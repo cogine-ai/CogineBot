@@ -65,7 +65,8 @@ function fixture(control = false) {
       NetworkSettings: { Networks: { "bot-network": { IPAddress: "172.28.0.2" } } },
     }),
     exec: vi.fn(async (options: { Cmd: string[] }) => ({
-      start: async () => Readable.from(options.Cmd[1] === "-lc" ? ["GEOM 1 1\nIMAGE AQID\n"] : []),
+      start: async () =>
+        Readable.from(options.Cmd.includes("-lc") ? ["GEOM 1 1\nIMAGE AQID\n"] : []),
       inspect: async () => ({ ExitCode: 0 }),
     })),
   };
@@ -310,9 +311,35 @@ describe("computer actions through the supervisor route", () => {
 
     expect(response.status).toBe(status);
     expect(fetchControl).toHaveBeenCalledTimes(1);
-    const execActionCalls = exec.mock.calls.filter(([options]) => options.Cmd[0] === "python3");
+    const execActionCalls = exec.mock.calls.filter(([options]) => options.Cmd.includes("python3"));
     expect(execActionCalls).toHaveLength(execCount);
     expect(acceptedHttpActions).toBe(accepted);
     expect(acceptedHttpActions + execActionCalls.length).toBeLessThanOrEqual(1);
+  });
+
+  it("sizes the fallback exec action deadline for multi-wait batches", async () => {
+    const { exec } = fixture(false);
+    const { supervisorApp } = await import("./index.js");
+    const response = await supervisorApp.request("/computers/computer/actions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${resolveSupervisorToken(process.env)}`,
+        "content-type": "application/json",
+        "x-rakazo-bot-id": "bot",
+        "x-rakazo-space-id": "space",
+        "x-rakazo-screen-id": "writer",
+      },
+      body: JSON.stringify({
+        actions: [
+          ...Array.from({ length: 7 }, () => ({ kind: "wait", ms: 5_000 })),
+          { kind: "key", key: "F8" },
+        ],
+        observe: false,
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    const execActionCall = exec.mock.calls.find(([options]) => options.Cmd.includes("python3"));
+    expect(execActionCall?.[0].Cmd.slice(0, 3)).toEqual(["timeout", "--kill-after=1s", "50s"]);
   });
 });

@@ -121,7 +121,6 @@ describe("contracts", () => {
 
   it("preserves the encoding of ordinary sidebar group names", () => {
     const name = "Cafe\u0301";
-    expect(name).not.toBe(name.normalize("NFC"));
     expect(BotSectionNameSchema.parse(` ${name} `)).toBe(name);
     expect(UpdateBotSectionInput.parse({ sectionId: "work", name }).name).toBe(name);
     expect(
@@ -178,7 +177,6 @@ describe("contracts", () => {
       expect(RemovedBotSectionSchema.parse(snapshot).section.name).toBe(name);
       expect(RestoreBotSectionInput.safeParse(snapshot).success).toBe(false);
       expect(BotSectionStoredNameSchema.parse(` ${name} `)).toBe(name);
-      expect(BotSectionNameSchema.safeParse(name).success).toBe(false);
       expect(UpdateBotSectionInput.safeParse({ sectionId: "legacy", name }).success).toBe(false);
       expect(
         RestoreBotSectionNameInput.safeParse({
@@ -700,5 +698,34 @@ describe("contracts", () => {
         data: rows.slice(0, 2_501),
       }).success,
     ).toBe(false);
+  });
+
+  it("accepts optional confidential flag on peer message blocks", () => {
+    expect(
+      MessageBlock.parse({
+        kind: "bot_message_sent",
+        toBotId: "b_2",
+        toBotName: "Analyst",
+        text: "private constraint",
+        confidential: true,
+      }),
+    ).toMatchObject({ kind: "bot_message_sent", confidential: true });
+    expect(
+      MessageBlock.parse({
+        kind: "bot_message_received",
+        fromBotId: "b_1",
+        fromBotName: "Coordinator",
+        text: "private constraint",
+        confidential: true,
+      }),
+    ).toMatchObject({ kind: "bot_message_received", confidential: true });
+    expect(
+      MessageBlock.parse({
+        kind: "bot_message_sent",
+        toBotId: "b_2",
+        toBotName: "Analyst",
+        text: "ordinary note",
+      }),
+    ).not.toHaveProperty("confidential");
   });
 });

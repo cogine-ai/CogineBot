@@ -7,7 +7,7 @@ import type {
   BrowserProvider,
   ComputerRef,
 } from "@rakazo/adapter-kit";
-import { MAX_BROWSER_UPLOAD_FILES } from "@rakazo/adapter-kit";
+import { ComputerResourceError, MAX_BROWSER_UPLOAD_FILES } from "@rakazo/adapter-kit";
 import { LoginFieldLabel } from "@rakazo/contracts";
 import type { LoginCredentialRevision, LoginField } from "./bot-secrets.js";
 import {
@@ -15,6 +15,7 @@ import {
   CONNECTOR_REDACTION_MAX_NODES,
   redactConnectorPayload,
 } from "./connector-safety.js";
+import { isLoopbackAddress } from "./network-address.js";
 import { TOOL_RESULT_TEXT_LIMIT } from "./pi-runtime-limits.js";
 import { withAbort } from "./web-ssrf.js";
 
@@ -78,6 +79,47 @@ export type ResolveSecretFill = (step: SecretFillStep) => Promise<
   | { error: string }
 >;
 
+const DOCKER_LOOPBACK_NAVIGATION_NOTE =
+  "Could not reach this local address from the desktop browser. Servers started in `/workspace` `shell` exit when the command finishes and run in an isolated offline container that `browser_navigate` cannot reach. Verify local `/workspace` web servers inside a single `shell` command (start server, run tests/curl/headless checks, stop server), or use `save_page` for interactive UIs. Do not switch to `computer_act` for this error page.";
+
+function isLoopbackOrContainerHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "0.0.0.0" ||
+    host === "[::]" ||
+    host === "::" ||
+    host === "host.docker.internal"
+  ) {
+    return true;
+  }
+  return isLoopbackAddress(host);
+}
+
+const LOOPBACK_CONNECTION_ERROR_PATTERN =
+  /ERR_CONNECTION_REFUSED|ERR_NAME_NOT_RESOLVED|ERR_ADDRESS_UNREACHABLE|ERR_ADDRESS_INVALID|ERR_EMPTY_RESPONSE|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_CONNECTION_TIMED_OUT|ERR_CONNECTION_FAILED|ECONNREFUSED|ENOTFOUND|chrome-error:\/\//i;
+
+function isLoopbackNavigationFailure(result: { url?: string; error?: string }): boolean {
+  if (typeof result.error === "string" && result.error.trim().length > 0) {
+    return LOOPBACK_CONNECTION_ERROR_PATTERN.test(result.error);
+  }
+  return typeof result.url === "string" && result.url.startsWith("chrome-error://");
+}
+
+function looksLikeLocalFilePath(raw: string): boolean {
+  return (
+    /^file:/i.test(raw) ||
+    raw.startsWith("/") ||
+    raw.startsWith("./") ||
+    raw.startsWith("../") ||
+    /^[a-zA-Z]:[\\/]/.test(raw)
+  );
+}
+
+const LOCAL_FILE_NAVIGATE_ERROR =
+  "An HTTP(S) URL without embedded credentials is required. Local files cannot be opened directly in browser_navigate; use save_page to publish HTML, attach_file to share a file, or inspect/verify local HTML inside a single shell command.";
+
 export async function browserNavigateFromTool(
   browser: BrowserProvider,
   computer: ComputerRef,
@@ -85,8 +127,10 @@ export async function browserNavigateFromTool(
   args: Record<string, unknown>,
 ) {
   const url = String(args.url ?? "").trim();
+  if (looksLikeLocalFilePath(url)) return refusedInput(LOCAL_FILE_NAVIGATE_ERROR);
   if (!URL.canParse(url))
     return refusedInput("An HTTP(S) URL without embedded credentials is required");
+  let isDockerLoopback = false;
   try {
     const parsed = new URL(url);
     if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) {
@@ -95,12 +139,30 @@ export async function browserNavigateFromTool(
         uncertain: false,
       };
     }
+    isDockerLoopback = computer.kind === "docker" && isLoopbackOrContainerHost(parsed.hostname);
     const result = await browser.navigate(computer, { url, signal: context.signal }, context);
+    if (isDockerLoopback && isLoopbackNavigationFailure(result)) {
+      return {
+        ok: false,
+        ...(typeof result.url === "string" ? { url: result.url.slice(0, 256) } : {}),
+        error: result.error?.trim() || "Local address unreachable from the desktop browser",
+        note: DOCKER_LOOPBACK_NAVIGATION_NOTE,
+      };
+    }
     return formatBrowserResult(result);
   } catch (error) {
     context.signal.throwIfAborted();
+    if (error instanceof ComputerResourceError) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    if (isDockerLoopback && isLoopbackNavigationFailure({ error: message })) {
+      return {
+        ok: false,
+        error: message,
+        note: DOCKER_LOOPBACK_NAVIGATION_NOTE,
+      };
+    }
     return {
-      error: error instanceof Error ? error.message : String(error),
+      error: message,
       fallback: "computer_act" as const,
     };
   }
@@ -118,6 +180,7 @@ export async function browserSnapshotFromTool(
     return formatBrowserResult(result);
   } catch (error) {
     context.signal.throwIfAborted();
+    if (error instanceof ComputerResourceError) throw error;
     return {
       error: error instanceof Error ? error.message : String(error),
       fallback: "computer_act" as const,
@@ -278,6 +341,17 @@ export async function browserActFromTool(
     return redactBrowserResult(formatBrowserResult(outcome), options.redactions?.() ?? []);
   } catch (error) {
     context.signal.throwIfAborted();
+    if (error instanceof ComputerResourceError) {
+      if (dispatchStarted) {
+        options.onLoginFillOutcome?.(LOGIN_FILL_UNKNOWN_NOTE);
+        throw new ComputerResourceError(
+          error.kind,
+          `${error.message} The browser action may have already run; inspect the page after recovery before repeating it.`,
+          { health: error.health, cause: error, uncertain: true },
+        );
+      }
+      throw error;
+    }
     if (preparationSignal.aborted && !dispatchStarted) {
       return { ...refusedInput("Page browser action timed out before dispatch."), timedOut: true };
     }

@@ -23,8 +23,8 @@ import {
 import {
   CATALOG_EXECUTE,
   catalogEntries,
-  DIRECT_TOOL_LIMIT,
   executeLazyCatalogControl,
+  fitsDirectToolBudget,
   isLazyCatalogControlRoute,
   lazyCatalogTools,
   parseConnectorToolArgs,
@@ -260,7 +260,7 @@ export class PipedreamConnector implements ManagedConnectorProvider {
 
   async discoverTools(context: AdapterContext): Promise<ConnectorTool[]> {
     const tools = await this.allTools(context);
-    if (tools.length <= DIRECT_TOOL_LIMIT) return tools;
+    if (fitsDirectToolBudget(tools)) return tools;
     return lazyCatalogTools(
       catalogToolPrefix("pipedream"),
       "pipedream",

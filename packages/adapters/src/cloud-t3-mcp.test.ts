@@ -17,6 +17,7 @@ import {
   desktopMcpFetch,
   eligibleCloudComputer,
   ensureCloudServer,
+  isOwnerDedicatedCloudRoutine,
   permitsCloud,
   readCloudProjectFile,
   resolveCloudWakeAutoSendBudget,
@@ -151,6 +152,69 @@ it("permits scoped t3_thread_send on holding-backed wakes with strict thread, mo
       args: { threadId: "bound", environmentId: "desktop" },
     }),
   ).toBe(true);
+});
+
+it("scopes signal_pool readTargets strictly to DB-verified bindings for t3_thread_read only", () => {
+  const signalAccess = {
+    threadId: "bound-primary",
+    environmentId: "desktop",
+    readTargets: [{ threadId: "bound-secondary", environmentId: undefined }],
+  };
+  const signalCtx = { ...base, [cloudAccess]: signalAccess };
+
+  expect(cloudWakeAllowedTools(signalAccess, "full-access")).toEqual(new Set(["t3_thread_read"]));
+  // Primary and secondary DB-verified bindings are readable with exact environmentId matching.
+  expect(
+    permitsCloud(registration, server, signalCtx, {
+      name: "t3_thread_read",
+      args: { threadId: "bound-primary", environmentId: "desktop" },
+    }),
+  ).toBe(true);
+  expect(
+    permitsCloud(registration, server, signalCtx, {
+      name: "t3_thread_read",
+      args: { threadId: "bound-secondary" },
+    }),
+  ).toBe(true);
+  // Unlisted threadId or mismatched environmentId are rejected.
+  expect(
+    permitsCloud(registration, server, signalCtx, {
+      name: "t3_thread_read",
+      args: { threadId: "injected-from-signal", environmentId: "desktop" },
+    }),
+  ).toBe(false);
+  expect(
+    permitsCloud(registration, server, signalCtx, {
+      name: "t3_thread_read",
+      args: { threadId: "bound-secondary", environmentId: "desktop" },
+    }),
+  ).toBe(false);
+  // Write tools remain strictly forbidden on signal_pool read-only access (including readTargets).
+  for (const forbidden of ["t3_thread_send", "t3_thread_launch", "t3_thread_interrupt"]) {
+    expect(
+      permitsCloud(registration, server, signalCtx, {
+        name: forbidden,
+        args: { threadId: "bound-primary", environmentId: "desktop" },
+      }),
+    ).toBe(false);
+    expect(
+      permitsCloud(registration, server, signalCtx, {
+        name: forbidden,
+        args: { threadId: "bound-secondary" },
+      }),
+    ).toBe(false);
+  }
+  // Even if allowSend were enabled on primary, readTargets never allow t3_thread_send.
+  const mixedCtx = {
+    ...base,
+    [cloudAccess]: { ...signalAccess, allowSend: true, sendsUsed: 0, maxSendsInRun: 1 },
+  };
+  expect(
+    permitsCloud(registration, server, mixedCtx, {
+      name: "t3_thread_send",
+      args: { threadId: "bound-secondary", message: "sneaky send" },
+    }),
+  ).toBe(false);
 });
 
 it("enforces open non-standing holding and consecutive auto-send budget since latest owner message", async () => {
@@ -404,6 +468,87 @@ it("binds each Bot and computer separately, never the team or a different owner"
   expect(cloudModeSetting("inspect")).toBe("inspect");
   expect(cloudModeSetting("off")).toBeUndefined();
   expect(cloudModeSetting("invalid")).toBeUndefined();
+});
+
+it("allows Cloud T3 only on owner-authored private non-event routines", () => {
+  const valid = {
+    voiceCall: false,
+    messagingChannelRun: false,
+    channelId: null,
+    thread: {
+      userId: "owner",
+      botId: "bot-1",
+      groupId: null,
+      externalConversationId: null,
+      memberBotId: null,
+      teamBotId: null,
+    },
+    bot: {
+      id: "bot-1",
+      userId: "owner",
+      teamAccessKey: null,
+      sharedChat: false,
+    },
+    run: {
+      userId: "owner",
+      trigger: "routine",
+      origin: "human",
+      routineId: "routine-1",
+      sourceMessageId: null,
+      parentRunId: null,
+      memberGrant: null,
+      clientNonce: "routine-timer:routine-1:2026-12-29T02:20:00.000Z",
+    },
+    task: {
+      routineInstructions: "Run hourly PulseOps coding milestone with Cloud T3.",
+      connectionIds: [],
+    },
+  };
+  expect(isOwnerDedicatedCloudRoutine(valid)).toBe(true);
+  expect(
+    isOwnerDedicatedCloudRoutine({
+      ...valid,
+      run: { ...valid.run, clientNonce: "routine-test:abc" },
+    }),
+  ).toBe(true);
+  expect(
+    isOwnerDedicatedCloudRoutine({
+      ...valid,
+      run: { ...valid.run, clientNonce: null },
+    }),
+  ).toBe(true);
+
+  const deniedCases = [
+    { ...valid, voiceCall: true },
+    { ...valid, messagingChannelRun: true },
+    { ...valid, channelId: "chan-1" },
+    { ...valid, thread: { ...valid.thread, groupId: "group-1" } },
+    { ...valid, thread: { ...valid.thread, externalConversationId: "ext-1" } },
+    { ...valid, thread: { ...valid.thread, memberBotId: "member-1" } },
+    { ...valid, thread: { ...valid.thread, teamBotId: "team-1" } },
+    { ...valid, thread: { ...valid.thread, userId: "other" } },
+    { ...valid, thread: { ...valid.thread, botId: "other-bot" } },
+    { ...valid, bot: { ...valid.bot, userId: "other" } },
+    { ...valid, bot: { ...valid.bot, teamAccessKey: "k", sharedChat: true } },
+    { ...valid, run: { ...valid.run, trigger: "webhook" } },
+    { ...valid, run: { ...valid.run, trigger: "messaging" } },
+    { ...valid, run: { ...valid.run, trigger: "bot_message" } },
+    { ...valid, run: { ...valid.run, origin: "bot_message" } },
+    { ...valid, run: { ...valid.run, parentRunId: "parent-1" } },
+    { ...valid, run: { ...valid.run, memberGrant: { spaceId: "space" } } },
+    { ...valid, run: { ...valid.run, routineId: null } },
+    { ...valid, run: { ...valid.run, sourceMessageId: "msg-1" } },
+    {
+      ...valid,
+      run: { ...valid.run, clientNonce: "native-event:trig-1:1:deadbeef" },
+    },
+    { ...valid, task: { ...valid.task, connectionIds: ["conn-1"] } },
+    { ...valid, task: { ...valid.task, routineInstructions: null } },
+    { ...valid, task: { ...valid.task, routineInstructions: "   " } },
+  ];
+  for (const denied of deniedCases) {
+    expect(isOwnerDedicatedCloudRoutine(denied)).toBe(false);
+  }
 });
 
 it("reuses the desktop registration without enabling a disabled or altered server", async () => {

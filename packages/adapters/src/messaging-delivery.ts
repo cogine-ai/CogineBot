@@ -11,16 +11,19 @@ import type {
 import { messagingDeliverJob, runContinueJob } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import {
-  BOT_MESSAGE_MAX_HOPS,
+  askUserSelectionMode,
   botMessageHopExhausted,
+  isOrdinaryTextAnswerableAsk,
   nextBotMessageHop,
   projectExternalPageMessages,
+  sanitizeMessagingLabel,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   appendEventInTransaction,
   createThreadMessageInTransaction,
   readMessagingDelivery,
+  runAsSystem,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { MessagingSendError, providerOfThreadId } from "./chat-sdk-surface.js";
@@ -39,6 +42,7 @@ export const MESSAGING_CLAIM_TTL_MS = 2 * 60_000;
 export const MESSAGING_PENDING_STATUSES = ["pending", "file_pending"];
 const receiptRetentionMs = 15 * 60_000;
 const maxConcurrentConversations = 8;
+const DELEGATED_MIRROR_MAX_HOPS = 32;
 
 type OutboundRow = Prisma.MessagingOutboundGetPayload<Record<string, never>>;
 type Route = { kind: "dm" | "group"; identityId?: string; threadId?: string; provider: string };
@@ -60,6 +64,8 @@ type IdentityRow = {
   spaceId?: string;
   userId?: string;
   botId?: string;
+  lastInboundAt?: Date | null;
+  createdAt?: Date;
 };
 
 /**
@@ -91,6 +97,17 @@ export async function mirrorMessagingOutbound(
     include: {
       sourceMessage: true,
       thread: { select: { externalConversation: { select: { provider: true } } } },
+      routine: {
+        select: {
+          id: true,
+          spaceId: true,
+          botId: true,
+          userId: true,
+          deliverToMessaging: true,
+          groupScoped: true,
+        },
+      },
+      bot: { select: { name: true, archivedAt: true } },
     },
   });
   if (!run) return;
@@ -99,42 +116,107 @@ export async function mirrorMessagingOutbound(
   // Mark the legacy mirror as considered so recovery cannot queue it forever.
   if (
     !run.thread?.externalConversation?.provider.startsWith("slack~") &&
-    !(
-      run.trigger === "bot_message" &&
-      !(await delegatedRouteAllowsLegacyMirror(deps.prisma, run.parentRunId))
-    )
+    !(run.trigger === "bot_message" && !(await delegatedRouteAllowsLegacyMirror(deps.prisma, run)))
   ) {
     await mirrorRun(deps, run);
   }
+  const routineDeliverEnabled =
+    run.trigger === "routine" &&
+    Boolean(run.routine?.deliverToMessaging && !run.routine.groupScoped);
   // A running snapshot can precede the final reply even if the Run settles
   // before this write. Only a snapshot already terminal acknowledges its mirror.
-  if (run.trigger === "messaging" && terminal) {
+  if ((run.trigger === "messaging" || routineDeliverEnabled) && terminal) {
     await deps.prisma.run.updateMany({
-      where: { id: runId, trigger: "messaging" },
+      where: { id: runId, trigger: run.trigger },
       data: { messagingMirroredAt: new Date() },
     });
   }
 }
 
-async function delegatedRouteAllowsLegacyMirror(prisma: PrismaClient, parentId: string | null) {
-  for (let hop = 0; parentId && hop <= BOT_MESSAGE_MAX_HOPS; hop++) {
-    const parent = await prisma.run.findUnique({
+async function delegatedRouteAllowsLegacyMirror(
+  prisma: PrismaClient,
+  run: {
+    id: string;
+    spaceId: string;
+    userId?: string | null;
+    origin?: string | null;
+    parentRunId: string | null;
+    peerRequestRunId?: string | null;
+  },
+): Promise<boolean> {
+  if (
+    run.origin === "external_agent" ||
+    run.origin === "group_handoff" ||
+    run.origin === "child_prompt" ||
+    run.origin === "work_pool"
+  ) {
+    return false;
+  }
+  let parentId = run.parentRunId ?? run.peerRequestRunId ?? null;
+  if (!parentId) return false;
+  const visited = new Set<string>([run.id]);
+  for (let hop = 0; parentId && hop < DELEGATED_MIRROR_MAX_HOPS; hop++) {
+    if (visited.has(parentId)) return false;
+    visited.add(parentId);
+    const parent: {
+      id: string;
+      spaceId: string;
+      userId: string;
+      origin: string | null;
+      trigger: string;
+      parentRunId: string | null;
+      peerRequestRunId: string | null;
+      sourceMessage: { blocks: Prisma.JsonValue } | null;
+      thread: { externalConversation: { provider: string } | null } | null;
+    } | null = await prisma.run.findUnique({
       where: { id: parentId },
       select: {
+        id: true,
+        spaceId: true,
+        userId: true,
+        origin: true,
+        trigger: true,
         parentRunId: true,
+        peerRequestRunId: true,
+        sourceMessage: { select: { blocks: true } },
         thread: { select: { externalConversation: { select: { provider: true } } } },
       },
     });
-    if (!parent || parent.thread?.externalConversation?.provider.startsWith("slack~")) return false;
-    parentId = parent.parentRunId;
+    if (!parent) return false;
+    if (parent.spaceId !== run.spaceId) return false;
+    if (run.userId && parent.userId && parent.userId !== run.userId) return false;
+    if (parent.origin === "external_agent") return false;
+    if (parent.thread?.externalConversation?.provider.startsWith("slack~")) return false;
+    const nextParentId: string | null = parent.parentRunId ?? parent.peerRequestRunId ?? null;
+    if (!nextParentId) {
+      if (parent.trigger !== "messaging") return false;
+      if (!Array.isArray(parent.sourceMessage?.blocks)) return false;
+      const sourceBlocks = parent.sourceMessage.blocks as MessageBlock[];
+      return !sourceBlocks.some((block) => block.kind === "channel_message");
+    }
+    const allowedIntermediate =
+      (parent.trigger === "bot_message" &&
+        (parent.origin === "bot_peer" || parent.origin === "peer_return")) ||
+      (parent.trigger === "cloud_agent" && parent.origin !== "work_pool");
+    if (!allowedIntermediate) return false;
+    parentId = nextParentId;
   }
-  return !parentId;
+  return false;
 }
 
-async function mirrorRun(
-  deps: MessagingDeliveryDeps,
-  run: Prisma.RunGetPayload<{ include: { sourceMessage: true } }>,
-): Promise<void> {
+type MirrorableRun = Prisma.RunGetPayload<{ include: { sourceMessage: true } }> & {
+  routine?: {
+    id: string;
+    spaceId: string;
+    botId: string;
+    userId: string;
+    deliverToMessaging: boolean;
+    groupScoped: boolean;
+  } | null;
+  bot?: { name: string; archivedAt: Date | null } | null;
+};
+
+async function mirrorRun(deps: MessagingDeliveryDeps, run: MirrorableRun): Promise<void> {
   if (run.trigger === "messaging") {
     const sourceBlocks = (run.sourceMessage?.blocks ?? []) as MessageBlock[];
     const channelBlock = sourceBlocks.find(
@@ -143,11 +225,39 @@ async function mirrorRun(
     );
     if (channelBlock) {
       await mirrorChannelRun(deps, run, channelBlock);
+      // Group runs execute on the owner's thread too; if one pauses in waiting_input,
+      // notify the owner privately by DM (never posting approval prompts into the group).
+      if (run.status === "waiting_input") {
+        const ownerIdentity = await deps.prisma.messagingIdentity.findUnique({
+          where: { botId: run.botId },
+        });
+        if (ownerIdentity) {
+          const messages = await deps.prisma.message.findMany({
+            where: { runId: run.id, role: "bot" },
+            orderBy: { seq: "asc" },
+          });
+          await enqueueActionNeededNotices(
+            deps,
+            messages,
+            run.status,
+            {
+              kind: "dm",
+              identityId: ownerIdentity.id,
+              threadId: ownerIdentity.dmThreadId ?? undefined,
+              provider: ownerIdentity.provider,
+            },
+            { allowDirectReply: false },
+          );
+        }
+      }
       return;
     }
+  } else if (run.trigger === "routine") {
+    await mirrorRoutineRun(deps, run);
+    return;
   } else if (run.trigger !== "bot_message") {
-    // Mirror inbound messaging runs and delegated bot_message replies only.
-    // Do not push in-app user/routine runs out to the linked chat.
+    // Mirror inbound messaging runs, delegated bot_message replies, and opted-in routines only.
+    // Do not push ordinary in-app user/holding runs out to the linked chat.
     return;
   }
 
@@ -163,12 +273,257 @@ async function mirrorRun(
     where: { runId: run.id, role: "bot" },
     orderBy: { seq: "asc" },
   });
-  await enqueueReplyParts(deps, projectExternalPageMessages(messages), {
+  const dmRoute: Route = {
     kind: "dm",
     identityId: identity.id,
     threadId: identity.dmThreadId ?? undefined,
     provider: identity.provider,
+  };
+  await enqueueReplyParts(deps, projectExternalPageMessages(messages), dmRoute);
+  if (run.trigger === "messaging") {
+    await enqueueActionNeededNotices(deps, messages, run.status, dmRoute, {
+      allowDirectReply: true,
+    });
+  }
+}
+
+function messageHasConfidentialBlock(blocks: unknown): boolean {
+  return (
+    Array.isArray(blocks) &&
+    blocks.some(
+      (block) =>
+        Boolean(block) &&
+        typeof block === "object" &&
+        (block as { confidential?: unknown }).confidential === true,
+    )
+  );
+}
+
+async function resolveRoutineMessagingIdentity(
+  prisma: PrismaClient,
+  target: { spaceId: string; userId: string; botId: string },
+): Promise<IdentityRow | null> {
+  const candidates = await prisma.messagingIdentity.findMany({
+    where: { userId: target.userId },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
+  const owned = candidates.filter((row) => row.userId === target.userId);
+  if (!owned.length) return null;
+  owned.sort((a, b) => {
+    const exactDiff = Number(b.botId === target.botId) - Number(a.botId === target.botId);
+    if (exactDiff !== 0) return exactDiff;
+    const threadDiff = Number(Boolean(b.dmThreadId)) - Number(Boolean(a.dmThreadId));
+    if (threadDiff !== 0) return threadDiff;
+    const spaceDiff = Number(b.spaceId === target.spaceId) - Number(a.spaceId === target.spaceId);
+    if (spaceDiff !== 0) return spaceDiff;
+    const inboundDiff = (b.lastInboundAt?.getTime() ?? -1) - (a.lastInboundAt?.getTime() ?? -1);
+    if (inboundDiff !== 0) return inboundDiff;
+    const createdDiff = (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0);
+    if (createdDiff !== 0) return createdDiff;
+    return a.id.localeCompare(b.id);
+  });
+  return owned[0] ?? null;
+}
+
+async function mirrorRoutineRun(deps: MessagingDeliveryDeps, run: MirrorableRun): Promise<void> {
+  if (run.messagingMirroredAt) return;
+  const routine = run.routine;
+  if (!routine?.deliverToMessaging || routine.groupScoped) return;
+  if (
+    routine.spaceId !== run.spaceId ||
+    routine.userId !== run.userId ||
+    routine.botId !== run.botId
+  )
+    return;
+  if (run.bot?.archivedAt) return;
+
+  // Routine runs may live in a different Space from the owner's linked messaging identity.
+  // Re-verify active Space membership and resolve strictly the routine owner's own identity.
+  return runAsSystem(
+    "mirror routine replies to the owner's linked messaging identity",
+    async () => {
+      const member = await deps.prisma.spaceMember.findUnique({
+        where: { spaceId_userId: { spaceId: routine.spaceId, userId: routine.userId } },
+        select: { id: true },
+      });
+      if (!member) return;
+
+      const identity = await resolveRoutineMessagingIdentity(deps.prisma, {
+        spaceId: routine.spaceId,
+        userId: routine.userId,
+        botId: routine.botId,
+      });
+      if (!identity) return;
+
+      const rawMessages = await deps.prisma.message.findMany({
+        where: { runId: run.id, role: "bot" },
+        orderBy: { seq: "asc" },
+      });
+      const messages = rawMessages.filter(
+        (message) => !messageHasConfidentialBlock(message.blocks),
+      );
+      if (!messages.length) return;
+
+      const crossBot = identity.botId !== run.botId;
+      const botLabel = crossBot ? sanitizeMessagingLabel(run.bot?.name ?? "") || "Bot" : null;
+      const dmRoute: Route = {
+        kind: "dm",
+        identityId: identity.id,
+        threadId: identity.dmThreadId ?? undefined,
+        provider: identity.provider,
+      };
+      const projected = projectExternalPageMessages(messages).map(({ message, text }) => ({
+        message,
+        text: text && botLabel ? `[${botLabel}]\n${text}` : text,
+      }));
+      await enqueueReplyParts(deps, projected, dmRoute, {
+        attachmentBody: botLabel ? `[${botLabel}]` : undefined,
+      });
+      if (run.status === "waiting_input") {
+        // Inbound CANCEL commands exclude routine runs in messaging-inbound.ts,
+        // so never advertise direct reply or CANCEL for routine confirmation notices.
+        await enqueueActionNeededNotices(deps, messages, run.status, dmRoute, {
+          allowDirectReply: false,
+          allowCancelReply: false,
+          prefix: botLabel ? `[${botLabel}] ` : undefined,
+        });
+      }
+    },
+  );
+}
+
+const MAX_IM_ASK_OPTIONS = 8;
+const MAX_IM_ASK_OPTION_LENGTH = 60;
+
+function formatActionNeededNotice(
+  blocks: unknown,
+  runStatus: string,
+  options?: { allowDirectReply?: boolean; allowCancelReply?: boolean },
+): string | null {
+  if (!Array.isArray(blocks)) return null;
+  const typedBlocks = blocks.filter(
+    (item): item is Record<string, unknown> => Boolean(item) && typeof item === "object",
+  );
+  for (const block of typedBlocks) {
+    if (runStatus === "waiting_input" && block.kind === "ask" && block.status !== "answered") {
+      const headline =
+        typeof block.text === "string" && block.text.trim()
+          ? block.text.trim().replace(/\s+/g, " ").slice(0, 160)
+          : "Confirmation required";
+      const directReplyAllowed =
+        options?.allowDirectReply === true &&
+        isOrdinaryTextAnswerableAsk(
+          block as Parameters<typeof isOrdinaryTextAnswerableAsk>[0],
+          typedBlocks,
+          { singlePendingAsk: true },
+        );
+      if (directReplyAllowed) {
+        const rawActions = Array.isArray(block.actions)
+          ? block.actions.filter(
+              (action): action is { id: string; label: string } =>
+                Boolean(action) &&
+                typeof action === "object" &&
+                typeof (action as { id?: unknown }).id === "string" &&
+                typeof (action as { label?: unknown }).label === "string",
+            )
+          : [];
+        if (rawActions.length > 0) {
+          const displayed = rawActions.slice(0, MAX_IM_ASK_OPTIONS).map((action, index) => {
+            const normalizedLabel = action.label
+              .trim()
+              .replace(/\s+/g, " ")
+              .slice(0, MAX_IM_ASK_OPTION_LENGTH);
+            const fallbackId = action.id
+              .trim()
+              .replace(/\s+/g, " ")
+              .slice(0, MAX_IM_ASK_OPTION_LENGTH);
+            return `${index + 1}. ${normalizedLabel || fallbackId}`;
+          });
+          if (rawActions.length > MAX_IM_ASK_OPTIONS) displayed.push("...");
+          const multi = askUserSelectionMode(rawActions) === "multiple";
+          return multi
+            ? `Question from CogineBot: ${headline}\n${displayed.join("\n")}\nReply with option number(s) or your answer here, or reply CANCEL to stop.`
+            : `Question from CogineBot: ${headline}\n${displayed.join("\n")}\nReply with an option number or your answer here, or reply CANCEL to stop.`;
+        }
+        return `Question from CogineBot: ${headline}\nReply directly here to answer, or reply CANCEL to stop.`;
+      }
+      const isSensitive =
+        block.input === "secret" ||
+        Boolean(block.loginFields) ||
+        Boolean(block.loginRequestEffectId) ||
+        Boolean(block.loginBotName) ||
+        block.loginExpectedRevision !== undefined ||
+        Boolean(block.credential) ||
+        Boolean(block.purpose) ||
+        Boolean(block.outgoingDraft) ||
+        block.reviewMode === "screen" ||
+        Boolean(block.botSettings);
+      // Never copy block.detail over external messaging (it may carry endpoints, credentials,
+      // email bodies, or phone numbers). Only include the sanitized headline and optional site.
+      const site =
+        !isSensitive && typeof block.site === "string" && block.site.trim()
+          ? block.site.trim().slice(0, 120)
+          : "";
+      const summary = site ? `${headline} (${site})` : headline;
+      return options?.allowCancelReply === false
+        ? `Waiting for your confirmation in CogineBot: ${summary}. Open CogineBot to review.`
+        : `Waiting for your confirmation in CogineBot: ${summary}. Open CogineBot to review, or reply CANCEL to stop this request.`;
+    }
+    if (
+      block.kind === "mcp_approval" &&
+      (block.status === undefined || block.status === "pending")
+    ) {
+      const serverName =
+        typeof block.name === "string" && block.name.trim()
+          ? block.name.trim().slice(0, 100)
+          : "MCP server";
+      return runStatus === "waiting_input"
+        ? options?.allowCancelReply === false
+          ? `Waiting for your confirmation in CogineBot to enable ${serverName}. Open CogineBot to review.`
+          : `Waiting for your confirmation in CogineBot to enable ${serverName}. Open CogineBot to review, or reply CANCEL to stop this request.`
+        : `Action needed in CogineBot: approve ${serverName} MCP access to continue.`;
+    }
+  }
+  return null;
+}
+
+async function enqueueActionNeededNotices(
+  deps: MessagingDeliveryDeps,
+  messages: ReadonlyArray<{ id: string; blocks: unknown; createdAt?: Date }>,
+  runStatus: string,
+  route: Route,
+  options?: { allowDirectReply?: boolean; allowCancelReply?: boolean; prefix?: string },
+) {
+  for (const message of messages) {
+    const notice = formatActionNeededNotice(message.blocks, runStatus, options);
+    if (!notice) continue;
+    const body = options?.prefix ? `${options.prefix}${notice}` : notice;
+    // Omit sourceMessageId so ask:<id> never collides with enqueueReplyParts's partIndex=0
+    // or delivery receipt aggregation on messages that have both text and an ask card.
+    await deps.prisma.$transaction(async (tx) => {
+      await tx.messagingOutbound.createMany({
+        data: [
+          {
+            ...route,
+            createdAt: message.createdAt,
+            idempotencyKey: `ask:${message.id}`,
+            body,
+            partIndex: 0,
+          },
+        ],
+        skipDuplicates: true,
+      });
+    });
+  }
+}
+
+function providerSupportsFiles(messaging: MessagingSurface, provider: string): boolean {
+  return (
+    typeof messaging.platforms === "function" &&
+    messaging
+      .platforms()
+      .some((item) => item.provider === provider && Boolean(item.capabilities.files))
+  );
 }
 
 async function enqueueReplyParts(
@@ -178,10 +533,12 @@ async function enqueueReplyParts(
     text: string;
   }>,
   route: Route,
+  options?: { attachmentBody?: string },
 ) {
+  const canSendFiles = providerSupportsFiles(deps.messaging, route.provider);
   for (const { message, text } of replies) {
     const bodies = text ? splitOutboundBody(route.provider, text) : [];
-    const artifacts = replyArtifacts(message.blocks);
+    const artifacts = canSendFiles ? replyArtifacts(message.blocks) : [];
     const common = { ...route, sourceMessageId: message.id, createdAt: message.createdAt };
     const primaryKey = `msg:${message.id}`;
     const parts = [
@@ -195,7 +552,7 @@ async function enqueueReplyParts(
         ...common,
         idempotencyKey:
           bodies.length === 0 && index === 0 ? primaryKey : `${primaryKey}:file:${artifactId}`,
-        body: "",
+        body: options?.attachmentBody ?? "",
         // Previous workers keep handling text after a rollback.
         status: "file_pending",
         artifactId,
@@ -239,127 +596,153 @@ async function mirrorChannelRun(
   run: { id: string; botId: string },
   channelBlock: Extract<MessageBlock, { kind: "channel_message" }>,
 ): Promise<void> {
-  const identity = await deps.prisma.messagingIdentity.findUnique({
-    where: { botId: run.botId },
-  });
-  if (!identity) return;
-  const channel = await deps.prisma.messagingChannel.findUnique({
-    where: { id: channelBlock.channelId },
-  });
-  if (!channel) return;
-  const owner = await deps.prisma.user.findUnique({
-    where: { id: identity.userId },
-    select: { name: true },
-  });
-  const firstName = owner?.name.trim().split(/\s+/)[0] || "Owner";
-  const fromLabel = `${firstName}'s agent`;
+  // Channel ledgers (`messaging_channels`, `messaging_channel_members`),
+  // group outbounds (`identityId = null`), and peer-tenant fanout require
+  // system scope when mirrored from a tenant-scoped `run.continue` job.
+  return runAsSystem("mirror messaging channel outbound", async () => {
+    const identity = await deps.prisma.messagingIdentity.findUnique({
+      where: { botId: run.botId },
+    });
+    if (!identity) return;
+    const channel = await deps.prisma.messagingChannel.findUnique({
+      where: { id: channelBlock.channelId },
+    });
+    if (!channel) return;
+    const owner = await deps.prisma.user.findUnique({
+      where: { id: identity.userId },
+      select: { name: true },
+    });
+    const firstName = owner?.name.trim().split(/\s+/)[0] || "Owner";
+    const fromLabel = `${firstName}'s agent`;
 
-  const replies = await deps.prisma.message.findMany({
-    select: { id: true, blocks: true, createdAt: true },
-    where: { runId: run.id, role: "bot" },
-    orderBy: { seq: "asc" },
-  });
-  // Ask answers are entered privately in the app. Check the same snapshot as
-  // the replies so a resumed run cannot publish an answer-influenced response.
-  if (
-    replies.some((message) =>
-      (message.blocks as MessageBlock[]).some(
-        (block) => block.kind === "ask" && block.status === "answered",
-      ),
+    const replies = await deps.prisma.message.findMany({
+      select: { id: true, blocks: true, createdAt: true },
+      where: { runId: run.id, role: "bot" },
+      orderBy: { seq: "asc" },
+    });
+    // Ask answers are entered privately in the app. Check the same snapshot as
+    // the replies so a resumed run cannot publish an answer-influenced response.
+    if (
+      replies.some((message) =>
+        (message.blocks as MessageBlock[]).some(
+          (block) => block.kind === "ask" && block.status === "answered",
+        ),
+      )
     )
-  )
-    return;
-  const projected = projectExternalPageMessages(replies);
-  await enqueueReplyParts(
-    deps,
-    projected.map(({ message, text }) => ({ message, text: text ? `${fromLabel}: ${text}` : "" })),
-    { kind: "group", threadId: channel.threadId, provider: providerOfThreadId(channel.threadId) },
-  );
-  const messages = projected.filter((entry) => entry.text);
+      return;
+    const projected = projectExternalPageMessages(replies);
+    await enqueueReplyParts(
+      deps,
+      projected.map(({ message, text }) => ({
+        message,
+        text: text ? `${fromLabel}: ${text}` : "",
+      })),
+      { kind: "group", threadId: channel.threadId, provider: providerOfThreadId(channel.threadId) },
+    );
+    const messages = projected.filter((entry) => entry.text);
 
-  const hop = nextBotMessageHop(channelBlock.hop);
-  const peers = await deps.prisma.messagingChannelMember.findMany({
-    where: {
-      channelId: channel.id,
-      status: "approved",
-      identityId: { not: null },
-      NOT: { identityId: identity.id },
-    },
-  });
-  for (const { message, text, authoredText } of messages) {
-    for (const peer of peers) {
-      const peerIdentity = await deps.prisma.messagingIdentity.findUnique({
-        where: { id: peer.identityId! },
-      });
-      if (!peerIdentity) continue;
-      const peerThread = await deps.prisma.thread.findFirst({
-        where: { botId: peerIdentity.botId },
-      });
-      if (!peerThread) continue;
-      const peerBot = await deps.prisma.bot.findUnique({
-        where: { id: peerIdentity.botId },
-        select: { name: true },
-      });
-      const block: MessageBlock = {
-        kind: "channel_message",
-        provider: identity.provider,
-        ...(channelBlock.transport ? { transport: channelBlock.transport } : {}),
+    const hop = nextBotMessageHop(channelBlock.hop);
+    const peers = await deps.prisma.messagingChannelMember.findMany({
+      where: {
         channelId: channel.id,
-        fromAddress: identity.address,
-        fromLabel,
-        text,
-        hop,
-      };
-      const clientNonce = `messaging-peer:${message.id}:${peerIdentity.botId}`;
-      const mentioned = peerBot?.name
-        ? new RegExp(`@${escapeRegExp(peerBot.name)}\\b`, "i").test(authoredText)
-        : false;
-      if (mentioned && !botMessageHopExhausted(hop)) {
-        const sent = await deps.events.sendUserMessage({
-          spaceId: peerIdentity.spaceId,
-          threadId: peerThread.id,
-          botId: peerIdentity.botId,
-          userId: peerIdentity.userId,
-          blocks: [block],
-          prompt: `[Group "${channel.name ?? "group"}" — ${fromLabel}]: ${text}`,
-          trigger: "messaging",
-          clientNonce,
+        status: "approved",
+        identityId: { not: null },
+        NOT: { identityId: identity.id },
+      },
+    });
+    for (const { message, text, authoredText } of messages) {
+      for (const peer of peers) {
+        const peerIdentity = await deps.prisma.messagingIdentity.findUnique({
+          where: { id: peer.identityId! },
         });
-        if (sent.runId) {
-          await deps.jobs.enqueue(runContinueJob(sent.runId)).catch((error) => {
-            getLogger().error("messaging peer wake enqueue error", error);
-          });
-        }
-        continue;
-      }
-      // Context only: the peer sees the post in history without a wake.
-      const existing = await deps.prisma.message.findUnique({
-        where: { threadId_clientNonce: { threadId: peerThread.id, clientNonce } },
-      });
-      if (existing) continue;
-      const event = await deps.prisma.$transaction(async (tx) => {
-        const created = await createThreadMessageInTransaction(tx, {
-          threadId: peerThread.id,
-          role: "user",
-          blocks: [block],
-          clientNonce,
-        });
-        return appendEventInTransaction(tx, {
-          spaceId: peerIdentity.spaceId,
-          threadId: peerThread.id,
-          botId: peerIdentity.botId,
-          type: "thread.message.created",
-          payload: {
-            messageId: created.id,
-            messageSeq: created.seq,
-            role: "user",
-            blocks: [block],
+        if (!peerIdentity) continue;
+        const [peerMember, peerBot] = await Promise.all([
+          deps.prisma.spaceMember.findUnique({
+            where: {
+              spaceId_userId: { spaceId: peerIdentity.spaceId, userId: peerIdentity.userId },
+            },
+            select: { id: true },
+          }),
+          deps.prisma.bot.findUnique({
+            where: {
+              id: peerIdentity.botId,
+              spaceId: peerIdentity.spaceId,
+              userId: peerIdentity.userId,
+              archivedAt: null,
+            },
+            select: { name: true },
+          }),
+        ]);
+        if (!peerMember || !peerBot) continue;
+        const peerThread = await deps.prisma.thread.findFirst({
+          where: {
+            botId: peerIdentity.botId,
+            spaceId: peerIdentity.spaceId,
+            userId: peerIdentity.userId,
           },
         });
-      });
-      await deps.events.notify(peerThread.id, event.seq).catch(() => undefined);
+        if (!peerThread) continue;
+        const block: MessageBlock = {
+          kind: "channel_message",
+          provider: identity.provider,
+          ...(channelBlock.transport ? { transport: channelBlock.transport } : {}),
+          channelId: channel.id,
+          fromAddress: identity.address,
+          fromLabel,
+          text,
+          hop,
+        };
+        const clientNonce = `messaging-peer:${message.id}:${peerIdentity.botId}`;
+        const mentioned = peerBot?.name
+          ? new RegExp(`@${escapeRegExp(peerBot.name)}\\b`, "i").test(authoredText)
+          : false;
+        if (mentioned && !botMessageHopExhausted(hop)) {
+          const sent = await deps.events.sendUserMessage({
+            spaceId: peerIdentity.spaceId,
+            threadId: peerThread.id,
+            botId: peerIdentity.botId,
+            userId: peerIdentity.userId,
+            blocks: [block],
+            prompt: `[Group "${channel.name ?? "group"}" — ${fromLabel}]: ${text}`,
+            trigger: "messaging",
+            clientNonce,
+          });
+          if (sent.runId) {
+            await deps.jobs.enqueue(runContinueJob(sent.runId)).catch((error) => {
+              getLogger().error("messaging peer wake enqueue error", error);
+            });
+          }
+          continue;
+        }
+        // Context only: the peer sees the post in history without a wake.
+        const existing = await deps.prisma.message.findUnique({
+          where: { threadId_clientNonce: { threadId: peerThread.id, clientNonce } },
+        });
+        if (existing) continue;
+        const event = await deps.prisma.$transaction(async (tx) => {
+          const created = await createThreadMessageInTransaction(tx, {
+            threadId: peerThread.id,
+            role: "user",
+            blocks: [block],
+            clientNonce,
+          });
+          return appendEventInTransaction(tx, {
+            spaceId: peerIdentity.spaceId,
+            threadId: peerThread.id,
+            botId: peerIdentity.botId,
+            type: "thread.message.created",
+            payload: {
+              messageId: created.id,
+              messageSeq: created.seq,
+              role: "user",
+              blocks: [block],
+            },
+          });
+        });
+        await deps.events.notify(peerThread.id, event.seq).catch(() => undefined);
+      }
     }
-  }
+  });
 }
 
 function escapeRegExp(value: string): string {
@@ -855,6 +1238,10 @@ async function recordRejectedSend(
     },
   };
   if (exhausted && row.artifactId) {
+    const prefix = row.body.trim();
+    const noticeBody = prefix
+      ? `${prefix} An attachment could not be sent.`
+      : "An attachment could not be sent.";
     await deps.prisma.$transaction(async (tx) => {
       const changed = await tx.messagingOutbound.updateMany(update);
       if (changed.count !== 1) return;
@@ -866,7 +1253,7 @@ async function recordRejectedSend(
             identityId: row.identityId,
             threadId: row.threadId,
             provider,
-            body: "An attachment could not be sent.",
+            body: noticeBody,
             sourceMessageId: row.sourceMessageId,
             createdAt: row.createdAt,
             partIndex: 2_147_483_647,

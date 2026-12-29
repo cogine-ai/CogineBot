@@ -592,11 +592,11 @@ export async function applyTeachingDesktopInput(
   await sandbox.sendInput(toComputerRef(computer), input, lease, context);
 }
 
-function protectedInputMissesRecording(
+function inputMissesRecording(
   mapped: TeachComputerInput,
   activeSkillId: string | undefined,
 ): boolean {
-  return mapped.sensitive === true && Boolean(mapped.skillId) && activeSkillId !== mapped.skillId;
+  return Boolean(mapped.skillId) && activeSkillId !== mapped.skillId;
 }
 
 export async function recordTeachingInputEvent(
@@ -615,8 +615,8 @@ export async function recordTeachingInputEvent(
       expectedComputer?.memberThreadId,
     );
   const skill = await recording();
-  // Protected input names the recording it was queued for, so a later one cannot receive it.
-  if (protectedInputMissesRecording(mapped, skill?.id)) return "stale";
+  // Session-bound inputs must never fall through to idle control or a later recording.
+  if (inputMissesRecording(mapped, skill?.id)) return "stale";
   if (!skill) return "idle";
   if (skill.expiresAt && skill.expiresAt.getTime() <= Date.now()) {
     await expireTaughtSkillTeaching(deps, skill.id);
@@ -667,11 +667,10 @@ export async function recordTeachingInputEvent(
     return "stale";
   }
   if (computer?.providerRef) {
-    // The row lock above does not cover sandbox IO. Only protected input is
-    // bound to a recording, so ordinary events skip this extra read.
-    if (mapped.sensitive === true && mapped.skillId) {
+    // The row lock above does not cover sandbox IO. Recheck bound input just before dispatch.
+    if (mapped.skillId) {
       const active = await recording();
-      if (protectedInputMissesRecording(mapped, active?.id)) return "stale";
+      if (inputMissesRecording(mapped, active?.id)) return "stale";
     }
     if (
       expectedComputer &&

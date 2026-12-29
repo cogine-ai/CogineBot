@@ -1,26 +1,19 @@
 import { Trans } from "@lingui/react/macro";
+import { DEFAULT_SUPERMEMORY_LOCAL_URL, supermemoryConnectionDraft } from "@rakazo/core";
 import { Button, Field, FieldLabel, Input, Toggle } from "@rakazo/ui-web";
 import { useId, useState } from "react";
-import type { MemoryProviderConnectionDraft, MemoryProviderSettingsFormProps } from "./registry";
-
-const DEFAULT_LOCAL_BASE_URL = "http://localhost:6767";
+import type { MemoryProviderSettingsFormProps } from "./registry";
 
 export function SupermemorySettingsForm({ busy, onConnect }: MemoryProviderSettingsFormProps) {
   const baseUrlId = useId();
   const apiKeyId = useId();
   const [mode, setMode] = useState<"cloud" | "local">("cloud");
   const [apiKey, setApiKey] = useState("");
-  const [baseUrl, setBaseUrl] = useState(DEFAULT_LOCAL_BASE_URL);
+  const [baseUrl, setBaseUrl] = useState(DEFAULT_SUPERMEMORY_LOCAL_URL);
 
   async function connect() {
     if (!apiKey.trim()) return;
-    const draft: MemoryProviderConnectionDraft = {
-      settings: {
-        mode,
-        ...(mode === "local" ? { baseUrl: baseUrl.trim() } : {}),
-      },
-      credentials: { apiKey: apiKey.trim() },
-    };
+    const draft = supermemoryConnectionDraft({ mode, baseUrl, apiKey });
     if (await onConnect(draft)) setApiKey("");
   }
 
@@ -51,7 +44,7 @@ export function SupermemorySettingsForm({ busy, onConnect }: MemoryProviderSetti
             value={baseUrl}
             disabled={busy}
             onChange={(event) => setBaseUrl(event.target.value)}
-            placeholder={DEFAULT_LOCAL_BASE_URL}
+            placeholder={DEFAULT_SUPERMEMORY_LOCAL_URL}
           />
         </Field>
       ) : null}

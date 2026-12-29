@@ -1,4 +1,5 @@
 import type { T3SessionEntry } from "@rakazo/contracts";
+import { isVisibleT3Entry } from "@rakazo/core";
 
 type T3Activity =
   | { kind: "commands"; entries: T3SessionEntry[] }
@@ -7,14 +8,7 @@ type T3Activity =
 export function groupT3Activity(entries: readonly T3SessionEntry[]): T3Activity[] {
   const groups: T3Activity[] = [];
   for (const entry of entries) {
-    if (
-      entry.kind === "event" &&
-      !entry.active &&
-      !entry.more &&
-      /^(?:\[\s*\])?$/.test(entry.text.trim()) &&
-      /^(?:activity|动态|\[\s*\])?$/i.test(entry.title?.trim() ?? "")
-    )
-      continue;
+    if (!isVisibleT3Entry(entry)) continue;
     const previous = groups.at(-1);
     if (entry.kind === "command") {
       if (previous?.kind === "commands") previous.entries.push(entry);

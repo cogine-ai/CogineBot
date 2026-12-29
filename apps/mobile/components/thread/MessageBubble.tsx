@@ -1,25 +1,44 @@
 import { ChatMarkdown } from "@rakazo/chat-ui/native";
 import type { MessageBlock, WebsiteLoginAnswer } from "@rakazo/contracts";
+import type { SubagentSelection } from "@rakazo/core";
 import {
   askUserBatchQuestions,
   cloudAgentHttpsUrl,
   formatFileSize,
   isApprovalAskBlock,
   modelConnectionPrompt,
+  peerReceiptStatus,
+  pendingRoutineOffer,
+  selectSubagent,
+  subagentPreview,
 } from "@rakazo/core";
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
 import { memo, useRef, useState } from "react";
-import { Alert, Button, Linking, Pressable, Text, View } from "react-native";
+import {
+  Alert,
+  Button,
+  Linking,
+  Platform,
+  Pressable,
+  Text,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import type { MobileBot, MobileMessage, MobileSnapshot } from "../../lib/api";
-import { messagingProviderLabel, rpc } from "../../lib/api";
+import { messagingProviderLabel, rpc, selectedSpaceId } from "../../lib/api";
 import { mobileTokens } from "../../lib/appearance";
 import type { MobileArtifactTarget } from "../../lib/artifact-open";
 import { openMobileArtifact } from "../../lib/artifact-open";
 import { newClientNonce } from "../../lib/client-nonce";
+import { documentPreviewType } from "../../lib/document-artifact";
 import { t, useI18n } from "../../lib/i18n";
 import { isInlineImageMimeType } from "../../lib/inline-image";
-import { messagePresentationSegments } from "../../lib/message-presentation";
+import {
+  messageCardSegments,
+  messagePresentationSegments,
+  threadCardWidth,
+} from "../../lib/message-presentation";
 import { useResolvedAppearance } from "../../lib/native";
 import { useThreadReadOnly } from "../../lib/thread-read-only";
 import { errorText } from "../../lib/user-error";
@@ -28,35 +47,50 @@ import { BotAvatar } from "../bot-avatar";
 import { BotSettingsCard } from "../bot-settings-card";
 import { ChoiceCard } from "../ChoiceCard";
 import { ComputerCard } from "../ComputerCard";
+import type { DocumentArtifactPreviewTarget } from "../document-artifact-preview";
 import { HistorySourcesCard } from "../history-sources-card";
 import type { ImageArtifactPreviewTarget } from "../image-artifact-viewer";
 import { InlineImageAttachment } from "../inline-image-attachment";
 import { McpApprovalCard } from "../McpApprovalCard";
-import type { MarkdownArtifactPreviewTarget } from "../markdown-artifact-preview";
 import { MessageCaption } from "../message-caption";
 import { NativeSymbol } from "../native-symbol";
 import { PageCard } from "../pages/page-card";
+import { PeerPrivacyLabel } from "../peer-privacy-label";
+import { Chevron } from "../row-accessories";
 import { AskBatchCard, AskBlock, ChoiceAskCard } from "./AskBlock";
+import { ChartCard } from "./ChartCard";
 import type { MessageActionProps } from "./MessageRow";
 import { MessageTextCard } from "./MessageTextCard";
 import { memberName } from "./message-speaker";
+import { RoutineOfferCard } from "./RoutineOfferCard";
+import { ToolActivity } from "./ToolActivity";
+import { UsageCheckCard } from "./UsageCheckCard";
 
 function collaborationDeliveryLabel(
-  status: Extract<MessageBlock, { kind: "bot_message_sent" }>["deliveryStatus"],
+  status: ReturnType<typeof peerReceiptStatus>,
+  replied = false,
 ): string | undefined {
   if (status === "policy_disabled") return t("Automatic collaboration stopped");
+  if (status === "outcome_unknown") return t("Result unknown");
+  if (replied) return t("Replied");
   if (status === "waiting_peer") return t("Waiting…");
   if (status === "completed") return t("Done");
   return undefined;
 }
 
 type MessageBubbleProps = {
+  showToolActivity: boolean;
+  helperExpanded: boolean;
+  onSelectHelper: (helper: SubagentSelection | null) => void;
+  onReplySubagent?: () => void;
+  onStopSubagent?: () => Promise<void>;
   artifactDescriptions: ReadonlyMap<string, string>;
   botId: string;
   botName?: string;
   bots: MobileBot[];
   groupId?: string;
   message: MobileMessage;
+  repliedBlocks?: ReadonlySet<MessageBlock>;
   members?: MobileSnapshot["members"];
   canAnswer: boolean;
   modelConnected?: boolean;
@@ -69,7 +103,7 @@ type MessageBubbleProps = {
   onOpenBot: (botId: string, name: string) => void;
   onOpenComputer: (botId: string, name: string) => void;
   onChoiceDismissed?: (question: string) => void;
-  onPreviewMarkdown: (target: MarkdownArtifactPreviewTarget) => void;
+  onPreviewDocumentArtifact: (target: DocumentArtifactPreviewTarget) => void;
   onPreviewImage: (target: ImageArtifactPreviewTarget) => void;
   actionProps: MessageActionProps;
 };
@@ -88,7 +122,42 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
           .filter((block) => block.kind === "first_run_action")
           .map((block) => block.action)
       : [];
-  if (actions.length === 0) return <MessageBubbleContent {...props} />;
+  const [report] = message.blocks;
+  if (
+    message.role === "bot" &&
+    message.blocks.length === 1 &&
+    report?.kind === "text" &&
+    report.usageCheck
+  ) {
+    return (
+      <Pressable {...props.actionProps}>
+        <UsageCheckCard check={report.usageCheck} />
+      </Pressable>
+    );
+  }
+  if (actions.length === 0) {
+    const offer =
+      !readOnly && !groupId && message.role === "bot" && message.botId === botId
+        ? pendingRoutineOffer(message.blocks)
+        : undefined;
+    const spaceId = offer
+      ? (props.bots.find((bot) => bot.id === botId)?.spaceId ?? selectedSpaceId())
+      : undefined;
+    if (offer && spaceId && botId)
+      return (
+        <View style={{ gap: 10, width: "100%" }}>
+          <MessageBubbleContent {...props} />
+          <RoutineOfferCard
+            key={message.id}
+            botId={botId}
+            spaceId={spaceId}
+            messageId={message.id}
+            offer={offer}
+          />
+        </View>
+      );
+    return <MessageBubbleContent {...props} />;
+  }
 
   const welcome = actions.includes("chief_welcome");
   const t3 = welcome || actions.includes("connect_t3");
@@ -164,27 +233,85 @@ export const MessageBubble = memo(function MessageBubble(props: MessageBubblePro
   );
 });
 
-function MessageBubbleContent({
+function MessageBubbleContent(props: MessageBubbleProps) {
+  const { message, actionProps, showToolActivity } = props;
+  const segments = messageCardSegments(
+    message.blocks,
+    showToolActivity,
+    Boolean(message.botId ?? props.botId),
+  );
+  const first = segments[0];
+  if (!first) return null;
+  if (segments.length === 1 && first.kind === "content") {
+    return (
+      <MessagePart
+        {...props}
+        message={
+          first.blocks.length === message.blocks.length
+            ? message
+            : { ...message, blocks: first.blocks }
+        }
+      />
+    );
+  }
+  const live = message.id.startsWith("progress:");
+  return (
+    <View style={{ gap: 8, width: "100%" }}>
+      {segments.map((segment, index) =>
+        segment.kind === "steps" ? (
+          <ToolActivity
+            key={`${message.id}-tools-${index}-${live}`}
+            block={segment.block}
+            live={live}
+          />
+        ) : segment.kind === "chart" ? (
+          <ChartCard
+            key={`${message.id}-chart-${index}`}
+            block={segment.block}
+            actionProps={actionProps}
+          />
+        ) : (
+          <MessagePart
+            key={`${message.id}-part-${index}`}
+            {...props}
+            message={{ ...message, blocks: segment.blocks }}
+          />
+        ),
+      )}
+    </View>
+  );
+}
+
+function MessagePart({
+  helperExpanded,
+  onSelectHelper,
+  onReplySubagent,
+  onStopSubagent,
   artifactDescriptions,
   botId,
   botName,
   bots,
   groupId,
   message,
+  repliedBlocks,
   members,
   canAnswer,
   onAnswer,
   onOpenBot,
   onOpenComputer,
   onChoiceDismissed,
-  onPreviewMarkdown,
+  onPreviewDocumentArtifact,
   onPreviewImage,
   actionProps,
 }: MessageBubbleProps) {
   const colorScheme = useResolvedAppearance();
   const tokens = mobileTokens();
   const { t } = useI18n();
+  const router = useRouter();
+  const readOnly = useThreadReadOnly();
   const [peerExpanded, setPeerExpanded] = useState(false);
+  const [stopping, setStopping] = useState(false);
+
   const artifactTarget: MobileArtifactTarget = groupId ? { groupId } : { botId };
   const cardBotId = message.botId ?? botId;
 
@@ -279,21 +406,37 @@ function MessageBubbleContent({
     const origin = sent
       ? t("Messaged {peer}", { peer: peer ?? t("Bot") })
       : t("Message from {peer}", { peer: peer ?? t("Bot") });
-    const status = sent ? collaborationDeliveryLabel(peerMessage.deliveryStatus) : undefined;
+    const status = collaborationDeliveryLabel(
+      peerReceiptStatus(peerMessage),
+      repliedBlocks?.has(peerMessage),
+    );
     const label = status ? `${origin} · ${status}` : origin;
     const peerColor =
       bots.find((bot) => bot.id === peerBotId)?.color ??
       members?.find((member) => member.botId === peerBotId)?.color ??
       tokens.mutedForeground;
-    // Compact receipt only: peer bodies stay out of the human thread.
-    // Full view-only peer chat is web-first; mobile keeps the chip without expand.
+    // Group receipts must use the actual sender, never the first group member.
+    const sender = groupId ? message.botId : botId;
+    const open =
+      !readOnly && sender && peerBotId
+        ? () =>
+            router.push({
+              pathname: "/peer-chat",
+              params: { botId: sender, peerBotId, ...(groupId ? { groupId } : {}) },
+            })
+        : undefined;
     collaborationReceipt = (
       <Pressable
         {...actionProps}
         accessible
-        accessibilityLabel={label}
+        accessibilityLabel={
+          peerMessage.confidential ? `${t("peer.confidential")} · ${label}` : label
+        }
+        onPress={open}
+        accessibilityRole={open ? "button" : undefined}
         style={{
           width: "100%",
+          minHeight: open ? 44 : undefined,
           paddingVertical: 4,
           alignItems: "center",
           justifyContent: "flex-start",
@@ -302,12 +445,14 @@ function MessageBubbleContent({
         }}
       >
         <BotAvatar color={peerColor} identity={peerBotId} size={16} />
+        {peerMessage.confidential ? <PeerPrivacyLabel color={tokens.mutedForeground} /> : null}
         <Text
-          numberOfLines={1}
+          numberOfLines={peerMessage.outcomeUnknown || peerMessage.confidential ? 2 : 1}
           style={{ color: tokens.mutedForeground, fontSize: 13.5, flexShrink: 1 }}
         >
           {label}
         </Text>
+        {open ? <Text style={{ color: tokens.mutedForeground }}>›</Text> : null}
       </Pressable>
     );
     if (!hasAttachments) return collaborationReceipt;
@@ -316,7 +461,7 @@ function MessageBubbleContent({
     (block): block is Extract<MessageBlock, { kind: "channel_message" }> =>
       block.kind === "channel_message",
   );
-  if (channelMessage) {
+  if (channelMessage && !hasAttachments) {
     return (
       <Pressable
         {...actionProps}
@@ -336,57 +481,148 @@ function MessageBubbleContent({
   if (special?.kind === "subagent") {
     const running = special.status === "running";
     const failed = special.status === "failed";
+    const stopped = special.status === "stopped";
+    const name = special.name || t("subagent");
+    const output = special.result || special.progress;
+    const preview = subagentPreview(special);
     return (
-      <Pressable
-        {...actionProps}
+      <View
         style={{
           width: "90%",
           borderRadius: 18,
           borderWidth: 1,
           borderColor: tokens.border,
           backgroundColor: tokens.card,
-          paddingHorizontal: 16,
-          paddingVertical: 14,
         }}
       >
-        <View
-          style={{
-            flexDirection: "row",
-            justifyContent: "space-between",
-            gap: 8,
-          }}
-        >
-          <Text style={{ color: tokens.foreground, fontSize: 15, fontWeight: "600" }}>
-            {special.name || t("subagent")}
-          </Text>
-          <Text
+        <View style={{ flexDirection: "row", alignItems: "center" }}>
+          <Pressable
+            {...actionProps}
+            accessibilityRole="button"
+            accessibilityLabel={`${t("Task details")} · ${name}`}
+            accessibilityState={{ expanded: helperExpanded }}
+            onPress={() => onSelectHelper(helperExpanded ? null : selectSubagent(message, special))}
             style={{
-              color: failed ? tokens.destructive : running ? tokens.warning : tokens.success,
-              fontSize: 13,
+              minHeight: 44,
+              flexDirection: "row",
+              alignItems: "center",
+              flex: 1,
+              gap: 8,
+              paddingHorizontal: 14,
+              paddingVertical: 12,
             }}
           >
-            {running
-              ? t("Running")
-              : special.status === "failed"
-                ? t("Failed")
-                : special.status === "completed"
-                  ? t("Completed")
-                  : special.status}
-          </Text>
+            <View style={{ flex: 1, gap: 4 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    color: tokens.foreground,
+                    flexShrink: 1,
+                    fontSize: 15,
+                    fontWeight: "600",
+                  }}
+                >
+                  {name}
+                </Text>
+                <Text
+                  style={{
+                    color: failed
+                      ? tokens.destructive
+                      : running
+                        ? tokens.warning
+                        : stopped
+                          ? tokens.mutedForeground
+                          : tokens.success,
+                    fontSize: 13,
+                  }}
+                >
+                  {running
+                    ? t("Running")
+                    : failed
+                      ? t("Failed")
+                      : stopped
+                        ? t("Stopped")
+                        : t("Completed")}
+                </Text>
+              </View>
+              {!helperExpanded && preview ? (
+                <Text numberOfLines={1} style={{ color: tokens.mutedForeground, fontSize: 13.5 }}>
+                  {preview}
+                </Text>
+              ) : null}
+            </View>
+            <Chevron expanded={helperExpanded} />
+          </Pressable>
+          {onStopSubagent && running ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${t("Stop")} · ${name}`}
+              disabled={stopping}
+              onPress={async () => {
+                setStopping(true);
+                try {
+                  await onStopSubagent();
+                } finally {
+                  setStopping(false);
+                }
+              }}
+              style={{
+                minHeight: 44,
+                minWidth: 44,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <NativeSymbol
+                ios="stop.fill"
+                android="stop"
+                color={tokens.mutedForeground}
+                size={14}
+              />
+            </Pressable>
+          ) : null}
+          {onReplySubagent ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${t("Reply")} · ${name}`}
+              onPress={onReplySubagent}
+              style={{
+                minHeight: 44,
+                minWidth: 44,
+                paddingEnd: 14,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+              }}
+            >
+              <NativeSymbol
+                ios="arrowshape.turn.up.left"
+                android="arrow-undo-outline"
+                color={tokens.foreground}
+                size={14}
+              />
+              <Text style={{ color: tokens.foreground, fontSize: 14, fontWeight: "500" }}>
+                {t("Reply")}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
-        {special.task ? (
-          <Text style={{ color: tokens.mutedForeground, marginTop: 8, fontSize: 13.5 }}>
-            {special.task}
-          </Text>
-        ) : null}
-        {special.result || special.progress ? (
-          <View style={{ marginTop: 8 }}>
-            <ChatMarkdown palette={tokens} colorScheme={colorScheme} streaming={running}>
-              {special.result || special.progress || ""}
-            </ChatMarkdown>
+        {helperExpanded ? (
+          <View style={{ gap: 12, borderTopWidth: 1, borderTopColor: tokens.border, padding: 14 }}>
+            {special.task ? (
+              <Text selectable style={{ color: tokens.mutedForeground, fontSize: 14 }}>
+                {special.task}
+              </Text>
+            ) : null}
+            {output ? (
+              <ChatMarkdown palette={tokens} colorScheme={colorScheme} streaming={running}>
+                {output}
+              </ChatMarkdown>
+            ) : null}
           </View>
         ) : null}
-      </Pressable>
+      </View>
     );
   }
   if (special?.kind === "cloud_agent") {
@@ -545,10 +781,22 @@ function MessageBubbleContent({
     (block) => block.kind === "ask" && Boolean(block.actions?.length),
   );
   if (askBlock?.kind === "ask" && askBlock.actions?.length) {
+    const websiteAccessSpaceId =
+      bots.find((bot) => bot.id === cardBotId)?.spaceId ?? selectedSpaceId();
     return (
       <View style={{ gap: 8, width: "100%" }}>
         <ChoiceAskCard
           ask={askBlock}
+          onManage={readOnly ? undefined : () => router.push("/approvals")}
+          onManageWebsiteAccess={
+            !readOnly && websiteAccessSpaceId
+              ? () =>
+                  router.push({
+                    pathname: "/space-settings",
+                    params: { spaceId: websiteAccessSpaceId },
+                  })
+              : undefined
+          }
           canAnswer={canAnswer}
           onAnswer={(answer) => onAnswer(message, answer)}
           actionProps={actionProps}
@@ -633,6 +881,7 @@ function MessageBubbleContent({
             attachment.artifactId && isInlineImageMimeType(attachment.mimeType) ? (
               <InlineImageAttachment
                 key={attachment.artifactId}
+                marks={attachment.imageEdits}
                 threadTarget={artifactTarget}
                 artifactId={attachment.artifactId}
                 name={attachment.name ?? t("Image")}
@@ -644,6 +893,8 @@ function MessageBubbleContent({
                 pressableProps={actionProps}
                 onOpen={() =>
                   onPreviewImage({
+                    messageId: message.id.includes(":") ? undefined : message.id,
+                    marks: attachment.imageEdits,
                     artifactId: attachment.artifactId!,
                     name: attachment.name ?? t("Image"),
                     mimeType: attachment.mimeType ?? "image/png",
@@ -684,24 +935,32 @@ function MessageBubbleContent({
             <Pressable
               {...actionProps}
               key={attachment.artifactId ?? `file-${index}`}
-              onPress={() =>
-                attachment.artifactId
-                  ? attachment.mimeType === "text/markdown"
-                    ? onPreviewMarkdown({
-                        artifactId: attachment.artifactId,
-                        name: attachment.name ?? t("Markdown file"),
-                        mimeType: attachment.mimeType,
-                      })
-                    : void openMobileArtifact(
-                        artifactTarget,
-                        attachment.artifactId,
-                        attachment.name ?? t("File"),
-                        attachment.mimeType ?? "text/plain",
-                      ).catch((err) =>
-                        Alert.alert(t("Could not open file"), errorText(err, t("Try again."))),
-                      )
-                  : undefined
-              }
+              onPress={() => {
+                if (!attachment.artifactId) return;
+                const type = documentPreviewType(
+                  attachment.name ?? "",
+                  attachment.mimeType,
+                  Platform.OS,
+                );
+                const name =
+                  attachment.name ?? (type === "text/markdown" ? t("Markdown file") : t("File"));
+                if (type) {
+                  onPreviewDocumentArtifact({
+                    artifactId: attachment.artifactId,
+                    name,
+                    mimeType: type,
+                  });
+                  return;
+                }
+                void openMobileArtifact(
+                  artifactTarget,
+                  attachment.artifactId,
+                  name,
+                  attachment.mimeType ?? "text/plain",
+                ).catch((err) =>
+                  Alert.alert(t("Could not open file"), errorText(err, t("Try again."))),
+                );
+              }}
             >
               <Text
                 style={{
@@ -751,7 +1010,7 @@ function MessageBubbleContent({
       </View>
     );
   }
-  const segments = messagePresentationSegments(message.blocks, Boolean(cardBotId));
+  const segments = messagePresentationSegments(message.blocks);
   const speaker =
     message.role === "bot" ? (memberName(members, message.botId) ?? botName) : undefined;
   const choiceBlocks = message.blocks.filter(
@@ -783,6 +1042,24 @@ function MessageBubbleContent({
           onAccessibilityAction={actionProps.onAccessibilityAction}
         />
       ))}
+      {message.blocks.map((block) =>
+        block.kind === "skill_draft" ? (
+          <TaughtSkillCard
+            key={block.skillId}
+            block={block}
+            actionProps={actionProps}
+            onOpen={
+              !readOnly && computerBotId
+                ? () =>
+                    router.push({
+                      pathname: "/taught-skill",
+                      params: { botId: computerBotId, skillId: block.skillId },
+                    })
+                : undefined
+            }
+          />
+        ) : null,
+      )}
       {computerBlocks.map((block, index) => (
         <ComputerCard
           key={`computer-${index}`}
@@ -805,6 +1082,63 @@ function MessageBubbleContent({
         />
       ))}
     </View>
+  );
+}
+
+function TaughtSkillCard({
+  block,
+  actionProps,
+  onOpen,
+}: {
+  block: Extract<MessageBlock, { kind: "skill_draft" }>;
+  actionProps: MessageActionProps;
+  onOpen?: () => void;
+}) {
+  const { width } = useWindowDimensions();
+  const tokens = mobileTokens();
+  const { t } = useI18n();
+  return (
+    <Pressable
+      {...actionProps}
+      accessibilityRole="button"
+      disabled={!onOpen}
+      onPress={onOpen}
+      style={{
+        width: threadCardWidth(width),
+        maxWidth: "100%",
+        padding: 14,
+        borderRadius: 16,
+        backgroundColor: tokens.card,
+        borderWidth: 1,
+        borderColor: tokens.border,
+        gap: 6,
+      }}
+    >
+      <Text style={{ fontSize: 13, color: tokens.mutedForeground }}>
+        {block.status === "saved" ? t("Taught skill") : t("Draft skill")}
+      </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Text
+          numberOfLines={2}
+          style={{ flex: 1, fontSize: 17, fontWeight: "600", color: tokens.foreground }}
+        >
+          {block.name || block.goal}
+        </Text>
+        {onOpen ? (
+          <NativeSymbol
+            ios="chevron.right"
+            android="chevron-forward"
+            size={16}
+            color={tokens.mutedForeground}
+          />
+        ) : null}
+      </View>
+      {block.name && block.name !== block.goal ? (
+        <Text numberOfLines={2} style={{ fontSize: 14, color: tokens.mutedForeground }}>
+          {block.goal}
+        </Text>
+      ) : null}
+    </Pressable>
   );
 }
 

@@ -361,6 +361,41 @@ test("keeps the distinction between a literal cron and an interval with the same
   });
 });
 
+test("a saved interval outside the picker range stays intact after a rename", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `large-step-${Date.now()}@example.test`, "password12", "Routine Fixture");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const routine = await rpc<Routine>(page, "routines/create", {
+    botId,
+    name: "Nightly summary",
+    prompt: "Summarize daily orders",
+    crons: ["0 */24 * * *"],
+    intervalBased: true,
+    timezone: "UTC",
+    active: false,
+  });
+  await page.reload();
+  await page.getByTitle("Agent computer").click();
+  await page.getByRole("button", { name: /Nightly summary/ }).click();
+  await expect(page.getByLabel("How often")).toHaveValue("Advanced");
+  await expect(page.getByLabel("Cron expression")).toHaveValue("0 */24 * * *");
+  await captureScreenshot(page, testInfo, "routine-advanced-step");
+  await page.getByLabel("Name").fill("Daily summary");
+  const input = await saveAndReturn(page, "routines/update");
+  expect(input).not.toHaveProperty("crons");
+  expect(input).not.toHaveProperty("intervalBased");
+  expect(await rpc<Routine[]>(page, "routines/list", { botId })).toContainEqual(
+    expect.objectContaining({
+      id: routine.id,
+      name: "Daily summary",
+      crons: ["0 */24 * * *"],
+      intervalBased: true,
+    }),
+  );
+});
+
 test("routine editing inherits the bot model through unrelated edits", async ({
   page,
 }, testInfo) => {
@@ -378,10 +413,10 @@ test("routine editing inherits the bot model through unrelated edits", async ({
   await page.locator("label:has-text('Instruction') textarea").fill("Check the inbox");
   await addScheduleTrigger(page, "Every day");
   await expect(page.getByRole("button", { name: "Advanced", exact: true })).toHaveCount(0);
-  const model = page.locator('select[aria-label="Routine model"]');
+  const model = page.locator('button[aria-label="Routine model"]');
   await expect(model).toHaveCount(1);
   await expect(model).toBeHidden();
-  await expect(model).toHaveValue("");
+  await expect(model).toHaveAttribute("value", "");
   const createdInput = await saveAndReturn(page, "routines/create");
   expect(createdInput).toMatchObject({
     modelProvider: null,

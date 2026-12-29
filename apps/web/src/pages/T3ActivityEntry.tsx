@@ -1,6 +1,7 @@
 import { Plural, useLingui } from "@lingui/react/macro";
 import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { T3SessionEntry, T3SessionRef } from "@rakazo/contracts";
+import { t3EntrySource } from "@rakazo/core";
 import { Button, cn } from "@rakazo/ui-web";
 import { ChevronRight, Terminal, TriangleAlert, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -31,7 +32,7 @@ export function T3ActivityEntry({
   const [failedSource, setFailedSource] = useState<string>();
   const inFlight = useRef<AbortController>(null);
   useEffect(() => () => inFlight.current?.abort(), []);
-  const source = JSON.stringify([entry.updatedAt, entry.active, entry.text, entry.more]);
+  const source = t3EntrySource(entry);
   const failed = failedSource === source;
   const extra = loaded?.source === source ? loaded : undefined;
   const text = entry.text + (extra?.text ?? "");

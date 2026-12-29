@@ -657,7 +657,7 @@ describe("createJobReconciler", () => {
     vi.mocked(prisma.run.findMany).mockImplementation((async ({
       where,
     }: Prisma.RunFindManyArgs = {}) =>
-      where?.trigger === "messaging"
+      where?.messagingMirroredAt === null
         ? [{ id: "run-unmirrored" }]
         : []) as typeof prisma.run.findMany);
     const { jobs, enqueue } = publisher();
@@ -666,7 +666,13 @@ describe("createJobReconciler", () => {
 
     expect(prisma.run.findMany).toHaveBeenCalledWith({
       where: {
-        trigger: "messaging",
+        OR: [
+          { trigger: "messaging" },
+          {
+            trigger: "routine",
+            routine: { deliverToMessaging: true, groupScoped: false },
+          },
+        ],
         status: { in: ["completed", "failed"] },
         messagingMirroredAt: null,
       },
@@ -1384,6 +1390,7 @@ function messagingRecoveryFixture(
         }: {
           where: {
             trigger?: string;
+            OR?: Array<{ trigger?: string; routine?: { deliverToMessaging?: boolean } }>;
             status?: string | { in: string[] };
             messagingMirroredAt?: null;
           };
@@ -1392,9 +1399,18 @@ function messagingRecoveryFixture(
           if (where.messagingMirroredAt !== null) return [];
           const statuses =
             typeof where.status === "string" ? [where.status] : (where.status?.in ?? []);
-          return run.trigger === where.trigger &&
-            statuses.includes(run.status) &&
-            run.messagingMirroredAt === null
+          const matchesTrigger =
+            where.trigger !== undefined
+              ? run.trigger === where.trigger
+              : (where.OR?.some((branch) => {
+                  if (branch.trigger !== run.trigger) return false;
+                  if (!branch.routine) return true;
+                  const routine = (
+                    run as { routine?: { deliverToMessaging?: boolean; groupScoped?: boolean } }
+                  ).routine;
+                  return Boolean(routine?.deliverToMessaging) && !routine?.groupScoped;
+                }) ?? false);
+          return matchesTrigger && statuses.includes(run.status) && run.messagingMirroredAt === null
             ? [run]
             : [];
         },

@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 vi.mock("./ai-consent", () => ({ promptAiConsent: vi.fn() }));
 
 import {
+  findSubagent,
   isServerUnreachable,
   observeMemoryCleanup,
   ReplyAnnouncements,
   selectRunStatus,
+  selectSubagent,
   threadClearCancelledRunIds,
   withLiveStreamingProgress,
 } from "@rakazo/core";
@@ -30,6 +32,7 @@ import {
   IDLE_TIMEOUT_MS,
   isServerReachable,
   isSpaceSelectionPending,
+  isSpaceSelectionSettled,
   loadApiBase,
   MAX_MOBILE_AUTH_RESPONSE_BYTES,
   MAX_MOBILE_RPC_RESPONSE_BYTES,
@@ -56,6 +59,7 @@ import {
   subscribeSpaceSelectionPending,
   subscribeSubscriptionRequired,
   subscribeThread,
+  subscribeWorkbench,
 } from "./api.js";
 import {
   AVATAR_STYLE_KEY,
@@ -69,6 +73,7 @@ import {
   writeIntegrationsCache,
 } from "./integrations-cache.js";
 import { resumeLiveNotifications } from "./live-notifications.js";
+import { messageCardSegments } from "./message-presentation.js";
 import type { RejectedDraftContent } from "./rejected-session-draft";
 import {
   discardRejectedSessionDraft,
@@ -153,6 +158,7 @@ describe("mobile API authentication", () => {
     try {
       const selecting = selectSpace("space-a");
       expect(isSpaceSelectionPending()).toBe(true);
+      expect(isSpaceSelectionSettled()).toBe(false);
       expect(selectedSpaceId()).toBe("space-a");
       releaseCleanup();
       await vi.waitFor(() => expect(releaseWrite).toBeTypeOf("function"));
@@ -161,6 +167,7 @@ describe("mobile API authentication", () => {
       releaseWrite();
       await expect(selecting).resolves.toBe(true);
       expect(isSpaceSelectionPending()).toBe(false);
+      expect(isSpaceSelectionSettled()).toBe(true);
       expect(pendingEvents).toEqual([true, false]);
       expect(spaceEvents).toHaveBeenCalledTimes(originalSpaceEvents);
     } finally {
@@ -1187,6 +1194,109 @@ describe("mobile API authentication", () => {
     expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith("rakazo.session_token");
   });
 
+  it("finishes sign-out when a settings refresh gets a 401 during the local wipe", async () => {
+    const storage = new Map<string, string>();
+    mockSecureStore(storage);
+    await saveSessionToken("synthetic-session");
+    await selectSpace("space-a");
+    const fetchMock = vi.fn(async (url: string) =>
+      url.endsWith("/unregisterPush") || url.endsWith("/sign-out")
+        ? jsonResponse({ json: null })
+        : rpcErrorResponse(401, "UNAUTHORIZED", "Unauthorized"),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const changes = vi.fn();
+    const stop = subscribeSelectedSpace(changes);
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async (key) => {
+      storage.delete(key);
+      if (key === "rakazo.session_token") {
+        await rpc("usage/summary").catch(() => undefined);
+      }
+    });
+    try {
+      await expect(signOut()).resolves.toBe(true);
+      expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+        "/rpc/notifications/unregisterPush",
+        "/api/auth/sign-out",
+        "/rpc/usage/summary",
+      ]);
+      expect(changes).toHaveBeenCalledOnce();
+      expect(selectedSpaceId()).toBeNull();
+      expect(storage.has("rakazo.space_id")).toBe(false);
+    } finally {
+      stop();
+      await clearSpace();
+    }
+  });
+
+  it.each([200, 503])(
+    "reports a provisional Space until the recovery probe settles (%i)",
+    async (status) => {
+      mockSecureStore(new Map());
+      await saveSessionToken("synthetic-session");
+      await selectSpace("space-a");
+      const probe = deferredFetch();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) =>
+          url.endsWith("/spaces/list")
+            ? probe.fetchMock()
+            : rpcErrorResponse(401, "UNAUTHORIZED", "Unauthorized"),
+        ),
+      );
+      const events: boolean[] = [];
+      const stop = subscribeSpaceSelectionPending(() => events.push(isSpaceSelectionSettled()));
+      const request = rpc("integrationSetup/get").catch(() => undefined);
+      try {
+        await probe.fetchStarted;
+        expect(selectedSpaceId()).toBeNull();
+        expect(isSpaceSelectionSettled()).toBe(false);
+        probe.resolveFetch(
+          status === 200 ? jsonResponse({ json: [] }) : rpcErrorResponse(503, "BUSY", "Busy"),
+        );
+        await request;
+        expect(events).toEqual([false, true]);
+        expect(isSpaceSelectionSettled()).toBe(true);
+        expect(selectedSpaceId()).toBe(status === 200 ? null : "space-a");
+      } finally {
+        stop();
+        probe.resolveFetch(jsonResponse({ json: [] }));
+        await request;
+        await clearSpace();
+      }
+    },
+  );
+
+  it("does not restore a Space after sign-out clears a pending recovery", async () => {
+    const storage = new Map<string, string>();
+    mockSecureStore(storage);
+    await saveSessionToken("synthetic-session");
+    await selectSpace("space-a");
+    const probe = deferredFetch();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/usage/summary"))
+          return rpcErrorResponse(401, "UNAUTHORIZED", "Unauthorized");
+        if (url.endsWith("/spaces/list")) return probe.fetchMock();
+        return jsonResponse({ json: null });
+      }),
+    );
+    const pending = rpc("usage/summary").catch((error) => error);
+    try {
+      await probe.fetchStarted;
+      await expect(signOut()).resolves.toBe(true);
+      const generation = currentSpaceSelectionGeneration();
+      probe.resolveFetch(rpcErrorResponse(401, "UNAUTHORIZED", "Unauthorized"));
+      await expect(pending).resolves.toMatchObject({ status: 401 });
+      expect(selectedSpaceId()).toBeNull();
+      expect(currentSpaceSelectionGeneration()).toBe(generation);
+      expect(storage.has("rakazo.space_id")).toBe(false);
+    } finally {
+      await clearSpace();
+    }
+  });
+
   it("unregisters push delivery before invalidating the session", async () => {
     vi.mocked(SecureStore.getItemAsync).mockResolvedValue("session-token");
     const fetchMock = vi
@@ -1348,7 +1458,7 @@ describe("mobile API authentication", () => {
     expect(store.get("rakazo.space_id")).toBe("space-support");
   });
 
-  it("blocks mobile message and attachment submission when AI sharing is declined", async () => {
+  it("blocks messages, attachments and Page routine runs when AI sharing is declined", async () => {
     vi.mocked(promptAiConsent).mockResolvedValue(false);
     const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
       jsonResponse({
@@ -1367,7 +1477,19 @@ describe("mobile API authentication", () => {
         "AI data sharing",
       );
     }
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await expect(
+      rpc("routines/runFromPage", {
+        pageId: "page-1",
+        version: 1,
+        routineId: "r1",
+        revision: "a".repeat(64),
+      }),
+    ).rejects.toThrow("AI data sharing");
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body)).json).toEqual({
+      routineId: "r1",
+      uses: ["model", "memory"],
+    });
     for (const [url, init] of fetchMock.mock.calls) {
       expect(String(url)).toContain("/rpc/aiConsent/status");
       expect(init?.body).not.toContain("private content");
@@ -1993,7 +2115,7 @@ describe("mobile API authentication", () => {
   });
 
   it("recovers after restart when SecureStore could neither write nor clear after delete", async () => {
-    const storage = new Map<string, string>([["rakazo.space_id", "space-deleted"]]);
+    const storage = signedInSpaceStore("space-deleted");
     vi.mocked(SecureStore.getItemAsync).mockImplementation(async (key) => storage.get(key) ?? null);
     vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async () => {
       throw new Error("device locked");
@@ -2134,7 +2256,7 @@ describe("mobile API authentication", () => {
   });
 
   it("keeps a Space selected during unauthorized recovery when the retry succeeds", async () => {
-    const storage = new Map<string, string>([["rakazo.space_id", "space-deleted"]]);
+    const storage = signedInSpaceStore("space-deleted");
     vi.mocked(SecureStore.getItemAsync).mockImplementation(async (key) => storage.get(key) ?? null);
     vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async (key) => {
       storage.delete(key);
@@ -2167,7 +2289,7 @@ describe("mobile API authentication", () => {
   });
 
   it("keeps a Space selected during unauthorized recovery when the retry fails", async () => {
-    const storage = new Map<string, string>([["rakazo.space_id", "space-deleted"]]);
+    const storage = signedInSpaceStore("space-deleted");
     vi.mocked(SecureStore.getItemAsync).mockImplementation(async (key) => storage.get(key) ?? null);
     vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async (key) => {
       storage.delete(key);
@@ -2200,7 +2322,7 @@ describe("mobile API authentication", () => {
   });
 
   it("ignores a 401 from a request sent before the user switched Spaces", async () => {
-    const storage = new Map<string, string>([["rakazo.space_id", "space-a"]]);
+    const storage = signedInSpaceStore("space-a");
     vi.mocked(SecureStore.getItemAsync).mockImplementation(async (key) => storage.get(key) ?? null);
     vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async (key) => {
       storage.delete(key);
@@ -2235,7 +2357,7 @@ describe("mobile API authentication", () => {
   });
 
   it("ignores a stale 401 after switching away and back to the same Space", async () => {
-    const storage = new Map<string, string>([["rakazo.space_id", "space-a"]]);
+    const storage = signedInSpaceStore("space-a");
     vi.mocked(SecureStore.getItemAsync).mockImplementation(async (key) => storage.get(key) ?? null);
     vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async (key) => {
       storage.delete(key);
@@ -3424,7 +3546,7 @@ describe("mobile API authentication", () => {
   });
 
   it("does not let auth cleanup overwrite a newer selection with a stale snapshot", async () => {
-    const storage = new Map<string, string>([["rakazo.space_id", "space-deleted"]]);
+    const storage = signedInSpaceStore("space-deleted");
     vi.mocked(SecureStore.getItemAsync).mockImplementation(async (key) => storage.get(key) ?? null);
     let injected = false;
     let holdCleanupReconcile = false;
@@ -3469,7 +3591,7 @@ describe("mobile API authentication", () => {
   });
 
   it("re-persists a Space selected while recovery cleanup is in flight", async () => {
-    const storage = new Map<string, string>([["rakazo.space_id", "space-deleted"]]);
+    const storage = signedInSpaceStore("space-deleted");
     vi.mocked(SecureStore.getItemAsync).mockImplementation(async (key) => storage.get(key) ?? null);
     let injected = false;
     vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async (key) => {
@@ -3497,7 +3619,7 @@ describe("mobile API authentication", () => {
   });
 
   it("does not retry a mutating RPC against the default Space after Space auth failure", async () => {
-    const storage = new Map<string, string>([["rakazo.space_id", "space-deleted"]]);
+    const storage = signedInSpaceStore("space-deleted");
     vi.mocked(SecureStore.getItemAsync).mockImplementation(async (key) => storage.get(key) ?? null);
     vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async (key) => {
       storage.delete(key);
@@ -3674,6 +3796,61 @@ describe("mobile thread subscription", () => {
     });
     await subscription;
     expect(onEvent).not.toHaveBeenCalled();
+  });
+
+  it("decodes only workbench invalidations in the Space that opened the screen", async () => {
+    const context = await captureApiRequestContext("work");
+    const invalidate = vi.fn();
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"json":"ref'));
+        controller.enqueue(encoder.encode('resh"}\r\n\r\ndata: {"json":{"type":"refresh"}}\n\n'));
+        controller.enqueue(
+          encoder.encode('data: {"json":"other"}\n\ndata: {"json":"refresh"}\n\n'),
+        );
+        controller.close();
+      },
+    });
+    const fetch = vi.fn(async () => new Response(stream));
+    vi.stubGlobal("fetch", fetch);
+    await subscribeWorkbench(context, invalidate, new AbortController().signal);
+    expect(fetch).toHaveBeenCalledWith(
+      "http://127.0.0.1:3100/rpc/holdings/watchWorkbench",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          "x-rakazo-space-id": "work",
+          accept: "text/event-stream",
+        }),
+      }),
+    );
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops a revoked workbench and drops frames buffered during a Space change", async () => {
+    const context = await captureApiRequestContext("work");
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('data: {"json":{"code":"FORBIDDEN"}}\n\n'))
+      .mockResolvedValueOnce(
+        new Response('data: {"json":"refresh"}\n\ndata: {"json":"refresh"}\n\n'),
+      );
+    vi.stubGlobal("fetch", fetch);
+    let current = true;
+    const invalidate = vi.fn(() => {
+      current = false;
+    });
+    const watch = () =>
+      subscribeWorkbench(
+        { ...context, isCurrent: () => current },
+        invalidate,
+        new AbortController().signal,
+      );
+    await expect(watch()).resolves.toBe("denied");
+    await watch();
+    await watch();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(invalidate).toHaveBeenCalledTimes(1);
   });
 
   it("parses fragmented SSE frames and ignores malformed data and completion markers", async () => {
@@ -4040,6 +4217,33 @@ describe("mobile thread event reduction", () => {
     expect(applyMobileThreadEvent(cleared, handoff)?.messages).toEqual([]);
   });
 
+  it.each(["thread-1", undefined])(
+    "keeps an expanded live helper selected when its result replaces it (thread %s)",
+    (threadId) => {
+      const task = { agentId: "east", name: "East", task: "Check orders" };
+      const live = applyMobileThreadEvent(snapshot(), {
+        type: "thread.subagent",
+        seq: 4,
+        threadId,
+        runId: "report",
+        payload: { ...task, status: "running" },
+      })!;
+      const message = live.messages[0]!;
+      const block = message.blocks[0]!;
+      if (block.kind !== "subagent") throw new Error("Expected a live helper");
+      const selected = selectSubagent(message, block);
+      const result = { ...task, kind: "subagent", status: "completed", result: "142 orders" };
+      const saved = applyMobileThreadEvent(live, {
+        type: "thread.message.created",
+        seq: 5,
+        runId: "report",
+        threadId: "thread-1",
+        payload: { messageId: "east-result", role: "bot", blocks: [result] },
+      })!;
+      expect(findSubagent(saved.messages, selected)).toEqual(result);
+    },
+  );
+
   it("appends an emoji reply with its exact target", () => {
     const initial = snapshot([mobileMessage("message-1", [{ kind: "text", text: "Done" }])]);
 
@@ -4265,6 +4469,38 @@ describe("mobile thread event reduction", () => {
     });
     expect(finished?.runActivities).toEqual([]);
     expect(selectRunStatus(finished, finished?.run ? [finished.run] : [], false)).toBeUndefined();
+  });
+
+  it("keeps one inspectable chart when a streamed answer commits and replays after refresh", () => {
+    const chart = {
+      kind: "chart",
+      name: "Orders",
+      spec: { marks: [{ type: "barX", options: { x: "count", y: "city" } }] },
+      data: ["city,count", "East,42"],
+    } satisfies MobileMessage["blocks"][number];
+    const blocks = [{ kind: "text", text: "Sales" }, chart] satisfies MobileMessage["blocks"];
+    const partial = applyMobileThreadEvent(snapshot(), {
+      type: "thread.progress",
+      seq: 4,
+      runId: "run-1",
+      payload: { text: "Sal", streaming: true },
+    });
+    const event = {
+      type: "thread.message.created",
+      seq: 5,
+      runId: "run-1",
+      payload: { messageId: "orders", messageSeq: 1, role: "bot", blocks },
+    };
+    const committed = applyMobileThreadEvent(partial, event)!;
+    const refreshed = { ...snapshot([mobileMessage("orders", blocks, 1)]), cursor: 5 };
+    for (const view of [committed, refreshed]) {
+      const replay = applyMobileThreadEvent(view, event)!;
+      expect(replay.messages.map((m) => m.id)).toEqual(["orders"]);
+      expect(messageCardSegments(replay.messages[0]!.blocks)).toEqual([
+        { kind: "content", blocks: [blocks[0]] },
+        { kind: "chart", block: chart },
+      ]);
+    }
   });
 
   it("keeps hidden token progress so re-enabling streaming stays continuous", () => {
@@ -4873,6 +5109,13 @@ describe("mobile thread event reduction", () => {
   });
 });
 
+function signedInSpaceStore(spaceId: string) {
+  return new Map<string, string>([
+    ["rakazo.session_token", "synthetic-session"],
+    ["rakazo.space_id", spaceId],
+  ]);
+}
+
 function mockSecureStore(store: Map<string, string>) {
   vi.mocked(SecureStore.getItemAsync).mockImplementation(async (key) => store.get(key) ?? null);
   vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async (key) => {
@@ -5316,6 +5559,7 @@ describe("mobile screen released-event callback", () => {
       memoryCleanupOwnerRef,
       snapRef,
       replyEventObserver: { current: vi.fn() },
+      notifyPageSave: vi.fn(),
       commitSnap,
       applyMobileThreadEvent,
       observeMemoryCleanup,
@@ -5341,6 +5585,7 @@ describe("mobile screen released-event callback", () => {
     )(...Object.values(scope)) as (event: Parameters<typeof applyMobileThreadEvent>[1]) => void;
     return {
       handler,
+      notifyPageSave: scope.notifyPageSave,
       snapRef,
       commitSnap,
       state,
@@ -5350,6 +5595,24 @@ describe("mobile screen released-event callback", () => {
       pendingMemoryCleanupEvents,
     };
   }
+
+  it("forwards Page saves only from the active thread subscription", () => {
+    const h = screenCallback();
+    const event = {
+      type: "agent.tool.completed",
+      seq: 11,
+      botId: "bot-1",
+      threadId: "thread-1",
+      payload: { name: "save_page", outcome: "succeeded" },
+    } as const;
+    h.handler({ ...event, threadId: "other-thread" });
+    expect(h.notifyPageSave).not.toHaveBeenCalled();
+    h.handler(event);
+    expect(h.notifyPageSave).toHaveBeenCalledExactlyOnceWith("bot-1", event);
+    h.state.selection++;
+    h.handler({ ...event, seq: 12 });
+    expect(h.notifyPageSave).toHaveBeenCalledOnce();
+  });
 
   it("routes the screen's real released callback into the thread reducer", () => {
     const h = screenCallback();
@@ -5846,7 +6109,6 @@ describe("mobile external memory cleanup uncertainty", () => {
     const next = applyMobileThreadEvent(initial, event)!;
     expect(next.memoryCleanupUnconfirmed).toBe(true);
     expect(next.observedClearSeq).toBe(initial.cursor);
-    expect(next.messages).toHaveLength(initial.messages.length);
     expect(next.messages).toMatchObject(initial.messages);
     expect(next.run).toEqual(initial.run);
     expect(applyMobileThreadEvent(next, event)).toBe(next);

@@ -8,6 +8,7 @@ import {
   describeCronPreset,
   formatCron,
   hasMixedOneShotSchedule,
+  isIntervalCron,
   isOneShotRoutineCrons,
   nextCronDate,
   nextCronDateAcross,
@@ -445,9 +446,26 @@ describe("cronIntervalAmounts", () => {
     expect(clampIntervalAmount(59, "minutes")).toBe(59);
   });
 
+  it.each(["minutes", "hours", "days"] as const)(
+    "keeps steps above the %s picker limit as literal cron without changing saved cadence",
+    (unit) => {
+      const n = CRON_INTERVAL_MAX[unit];
+      const interval = { freq: "Interval", n, unit } as const;
+      expect(presetFromCron(cronFromPreset(interval))).toMatchObject(interval);
+      const cron = cronFromPreset({ ...interval, n: n + 1 });
+      expect(presetFromCron(cron)).toMatchObject({ freq: "Advanced", cron });
+      expect(formatCron(cron)).toBe(`Cron ${cron}`);
+      expect(isIntervalCron(cron)).toBe(true);
+      for (const intervalBased of [true, false, undefined]) {
+        const [preset] = routineCronPresets([cron], intervalBased);
+        expect(preset).toMatchObject({ freq: "Advanced", cron });
+        expect(cronFromPreset(preset!)).toBe(cron);
+      }
+    },
+  );
+
   it("lists a saved custom amount only when it fits the unit", () => {
     expect(cronIntervalAmounts("minutes", 7)).toContain(7);
-    expect(cronIntervalAmounts("hours", 4)).toContain(4);
     expect(cronIntervalAmounts("hours", 4)).toEqual([1, 2, 3, 4, 5, 10, 15]);
     expect(cronIntervalAmounts("hours", 45)).not.toContain(45);
     for (const unit of ["minutes", "hours", "days"] as const) {

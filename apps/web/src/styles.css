@@ -9,6 +9,13 @@
 @source "../../packages/ui-web/src/**/*.{ts,tsx}";
 @source "./src/**/*.{ts,tsx}";
 
+/* Keep the image and its edits side by side on wide screens and landscape phones. */
+@custom-variant image-split {
+  @media (min-width: 60rem), (min-width: 35rem) and (min-aspect-ratio: 6 / 5) {
+    @slot;
+  }
+}
+
 html,
 body,
 #root {

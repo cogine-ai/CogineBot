@@ -1,6 +1,10 @@
 import type { RealtimeFanout } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
-import { HISTORY_SOURCE_UNAVAILABLE, WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import {
+  HISTORY_SOURCE_UNAVAILABLE,
+  RoutineOfferDraft,
+  WORK_POOL_TRIGGER,
+} from "@rakazo/contracts";
 import { isOneShotRoutineCrons, sanitizeJsonValue } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
 import type { Prisma, PrismaClient } from "../client.js";
@@ -10,6 +14,7 @@ import {
   createThreadMessageInTransaction,
   RunHistoryWriteError,
 } from "../messages.js";
+import { canOfferRoutine } from "../routine-offer.js";
 import type {
   RoutineRetryExecutionInput,
   VerifyRoutineRetryNativeSource,
@@ -57,6 +62,7 @@ export type FinalizeRunInput = FinalizeRunBase &
     | {
         outcome: "completed";
         blocks: MessageBlock[];
+        routineOffer?: RoutineOfferDraft;
         peerOutcomeText?: string;
         workPoolStopReason?: string;
         routineId?: string;
@@ -351,7 +357,7 @@ async function finalizeRunOnce(
       : input.outcome === "completed"
         ? historyRevoked
           ? [{ kind: "text", text: HISTORY_SOURCE_UNAVAILABLE }]
-          : completedRunBlocks(input.blocks, writableRun.startedAt, now)
+          : completedRunBlocks(input.blocks, writableRun.startedAt, now).slice()
         : failureText
           ? [
               {
@@ -360,6 +366,28 @@ async function finalizeRunOnce(
               },
             ]
           : [];
+    if (input.outcome === "completed" && input.routineOffer && !historyRevoked) {
+      const offer = RoutineOfferDraft.safeParse(input.routineOffer);
+      const last = blocks.findLastIndex(
+        (block) => block.kind === "text" && !!block.text.trim() && !block.pageCardFallbackFor,
+      );
+      const answer = blocks[last];
+      if (
+        offer.success &&
+        answer?.kind === "text" &&
+        (await canOfferRoutine(tx, {
+          userId: writableRun.userId,
+          spaceId: input.spaceId,
+          botId: input.botId,
+          threadId: input.threadId,
+        }))
+      ) {
+        blocks[last] = {
+          ...answer,
+          routineOffer: { status: "pending", draft: offer.data },
+        };
+      }
+    }
     if (blocks.length > 0) {
       const message = await createThreadMessageInTransaction(tx, {
         threadId: input.threadId,

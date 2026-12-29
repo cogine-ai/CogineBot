@@ -1,22 +1,24 @@
 import { t } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import type { AgentSkillCatalogEntry, ThreadMessage } from "@rakazo/contracts";
-import { ATTACHMENT_ALLOWED_MIME_TYPES } from "@rakazo/contracts";
+import { ATTACHMENT_ALLOWED_MIME_TYPES, ATTACHMENT_PLAIN_TEXT_EXTENSIONS } from "@rakazo/contracts";
 import type { ComposerMention, SlashActionId } from "@rakazo/core";
 import {
   attachmentLabels,
   clampMentionHighlightIndex,
   inferAttachmentMimeType,
+  matchingSlashActions,
   mentionChipKey,
   replyAttachment,
   resolveComposerSendPlan,
   resolveMentionPickerKey,
-  SLASH_ACTIONS,
   serializeComposerPrompt,
   truncateSlashDescription,
+  USAGE_COMMAND,
+  withPageCitations,
 } from "@rakazo/core";
 import { AttachmentPreview, Button, cn, MessageInput } from "@rakazo/ui-web";
-import { ArrowUp, Box, Mic, Plus, Settings, Square, X } from "lucide-react";
+import { Activity, ArrowUp, Box, Mic, Plus, Settings, Square, X } from "lucide-react";
 import type {
   ClipboardEvent,
   DragEvent,
@@ -53,15 +55,21 @@ import { ComposerReplyPreview } from "./chat-context";
 import { ImageInputChoice } from "./image-input-choice";
 import { previewMessageText } from "./MessageView";
 import { MentionIdentity } from "./mention-display";
+import { PageCitations } from "./PageCitations";
+import { PointAndAsk } from "./PointAndAsk";
 
 export type PendingAttachment = PendingComposerAttachment;
 
-const ATTACHMENT_ACCEPT = ATTACHMENT_ALLOWED_MIME_TYPES.join(",");
+const ATTACHMENT_ACCEPT = [
+  ...ATTACHMENT_ALLOWED_MIME_TYPES,
+  ...ATTACHMENT_PLAIN_TEXT_EXTENSIONS,
+].join(",");
 
 export const Composer = memo(function Composer({
   imageAdmissionRevision = "",
   imageAdmissionTarget,
   imageAdmissionMessages,
+  chainTargetId,
   imageSendRefusal,
   pageSession,
   draftKey,
@@ -71,6 +79,8 @@ export const Composer = memo(function Composer({
   historyMessages,
   onLoadOlderHistory,
   artifactTarget,
+  privateChatTarget,
+  onScreenQuestionSent,
   activeName,
   running,
   disabled,
@@ -104,6 +114,7 @@ export const Composer = memo(function Composer({
   imageAdmissionRevision?: string;
   imageAdmissionTarget?: Parameters<typeof rpc.threads.imageInput>[0];
   imageAdmissionMessages?: readonly ThreadMessage[];
+  chainTargetId?: string;
   imageSendRefusal?: { revision: number; status: "unsupported" | "unknown"; botId?: string };
   pageSession?: PageSession;
   draftKey: string | null;
@@ -113,6 +124,8 @@ export const Composer = memo(function Composer({
   historyMessages?: readonly ThreadMessage[];
   onLoadOlderHistory?: () => Promise<readonly ThreadMessage[] | undefined>;
   activeName?: string;
+  privateChatTarget?: { botId: string; threadId: string; name: string };
+  onScreenQuestionSent?: (seq: number) => void;
   running: boolean;
   disabled?: boolean;
   disconnected?: boolean;
@@ -172,6 +185,17 @@ export const Composer = memo(function Composer({
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const selectedSkill = draftState.selectedSkill;
   const selectedMentions = draftState.selectedMentions;
+  const citations = draftState.citations ?? [];
+  function promptText() {
+    return withPageCitations(
+      serializeComposerPrompt(draft, selectedSkill, selectedMentions),
+      citations,
+      // A group mention sends outside the Page session, so no card reply can carry the source.
+      replyTarget || selectedMentions.some((mention) => mention.kind === "group")
+        ? undefined
+        : dock.page?.id,
+    );
+  }
   const setSelectedSkill = (value: AgentSkillCatalogEntry | null) =>
     onDraftChange({ selectedSkill: value });
   const setSelectedMentions = (
@@ -269,6 +293,7 @@ export const Composer = memo(function Composer({
   const dragDepth = useRef(0);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const hasSendContent =
+    citations.length > 0 ||
     draft.trim().length > 0 ||
     selectedSkill !== null ||
     selectedMentions.length > 0 ||
@@ -347,6 +372,13 @@ export const Composer = memo(function Composer({
   }
 
   function runSlashAction(action: SlashActionId) {
+    if (action === "check-usage") {
+      if (!canSend || sending || disabled || !draftKey) return;
+      setDraft(USAGE_COMMAND);
+      setSlashQuery(null);
+      void onSend(USAGE_COMMAND, [], readComposerDraft(draftKey).version);
+      return;
+    }
     setDraft("");
     setSlashQuery(null);
     onSlashAction?.(action);
@@ -396,11 +428,21 @@ export const Composer = memo(function Composer({
       .slice(0, 8);
   }, [agentSkills, slashQuery]);
 
-  const slashActionOptions = useMemo(() => {
-    if (slashQuery === null) return [];
-    const query = slashQuery.trim().toLowerCase();
-    return SLASH_ACTIONS.filter((action) => !query || action.label.toLowerCase().includes(query));
-  }, [slashQuery]);
+  const slashActionOptions =
+    slashQuery === null
+      ? []
+      : matchingSlashActions(
+          slashQuery,
+          Boolean(
+            privateChatTarget &&
+              !dock.node &&
+              !citations.length &&
+              !replyTarget &&
+              !pendingAttachments.length &&
+              !selectedMentions.length,
+          ),
+          (action) => slashActionLabel(action.id),
+        );
 
   const showSlashPicker =
     slashQuery !== null &&
@@ -469,7 +511,7 @@ export const Composer = memo(function Composer({
 
   function send() {
     if (!canSend || sending || disabled) return;
-    const text = serializeComposerPrompt(draft, selectedSkill, selectedMentions);
+    const text = promptText();
     // Keep the original draft while browsing. Sending a recalled message uses
     // the normal draft submission and recovery path from this point on.
     if (recalledMessage) setDraft(draft);
@@ -663,6 +705,11 @@ export const Composer = memo(function Composer({
           </button>
         </div>
       ) : null}
+      <PageCitations
+        session={pageSession}
+        items={citations}
+        onChange={(citations) => onDraftChange({ citations })}
+      />
       {replyTarget ? (
         <ComposerReplyPreview
           active={active}
@@ -770,7 +817,8 @@ export const Composer = memo(function Composer({
               </button>
             ))}
             {slashActionOptions.map((action) => {
-              const label = slashActionLabel(action.id);
+              const { label } = action;
+              const Icon = action.id === "check-usage" ? Activity : Settings;
               return (
                 <button
                   key={action.id}
@@ -779,11 +827,7 @@ export const Composer = memo(function Composer({
                   onClick={() => runSlashAction(action.id)}
                   className="flex w-full items-center gap-3 px-4 py-2.5 text-start hover:bg-accent"
                 >
-                  <Settings
-                    size={16}
-                    strokeWidth={1.7}
-                    className="shrink-0 text-muted-foreground"
-                  />
+                  <Icon size={16} strokeWidth={1.7} className="shrink-0 text-muted-foreground" />
                   <span className="text-[14px] text-foreground">{label}</span>
                 </button>
               );
@@ -869,7 +913,7 @@ export const Composer = memo(function Composer({
                   onChooseModel={onChooseImageModel}
                   target={(() => {
                     const plan = resolveComposerSendPlan({
-                      text: serializeComposerPrompt(draft, selectedSkill, selectedMentions),
+                      text: promptText(),
                       mentions: selectedMentions,
                       hasAttachments: true,
                     });
@@ -888,7 +932,7 @@ export const Composer = memo(function Composer({
                       pageContext: page?.pageContext,
                       replyToMessageId: plan.rerouteGroupId
                         ? undefined
-                        : (page?.replyToMessageId ?? replyTarget?.id),
+                        : (page?.replyToMessageId ?? replyTarget?.id ?? chainTargetId),
                       mentions: plan.mentionPayload,
                     };
                   })()}
@@ -904,19 +948,31 @@ export const Composer = memo(function Composer({
             className="hidden"
             onChange={(event) => void onAttachmentPick(event.target.files)}
           />
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={t`Attach file`}
-            disabled={disabled}
-            onClick={() => fileInputRef.current?.click()}
+          <div
             className={cn(
-              "col-start-1 size-8 shrink-0 rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+              "col-start-1 flex items-center gap-0.5",
               expandedLayout && (hasAttachmentContent ? "row-start-3" : "row-start-2"),
             )}
           >
-            <Plus size={16} strokeWidth={2} />
-          </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={t`Attach file`}
+              disabled={disabled}
+              onClick={() => fileInputRef.current?.click()}
+              className="size-8 shrink-0 rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <Plus size={16} strokeWidth={2} />
+            </Button>
+            {privateChatTarget && onScreenQuestionSent && (
+              <PointAndAsk
+                key={privateChatTarget.threadId}
+                {...privateChatTarget}
+                disabled={Boolean(disabled || sending || running || disconnected)}
+                onSent={onScreenQuestionSent}
+              />
+            )}
+          </div>
           <div
             className={cn(
               "flex min-w-0 items-center gap-x-2 gap-y-1.5",
@@ -1050,7 +1106,7 @@ export const Composer = memo(function Composer({
               expandedLayout && (hasAttachmentContent ? "row-start-3" : "row-start-2"),
             )}
           >
-            {onVoice && draft.trim().length === 0 ? (
+            {onVoice && !citations.length && draft.trim().length === 0 ? (
               <Button
                 variant="outline"
                 size="icon"
@@ -1116,6 +1172,8 @@ export const Composer = memo(function Composer({
 
 function slashActionLabel(id: SlashActionId) {
   switch (id) {
+    case "check-usage":
+      return t`Usage and performance`;
     case "chat-settings":
       return t`Chat Settings`;
     case "settings-general":

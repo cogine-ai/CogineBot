@@ -13,6 +13,19 @@ import {
 const mobileRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("settings sheet", () => {
+  it("leaves MCP callbacks to the active auth session without routing their fragments", () => {
+    const close = vi.fn();
+    const unregister = registerSettingsSheet(close);
+    try {
+      expect(
+        redirectSystemPath({ path: "coginebot://mcp-oauth#state=example", initial: false }),
+      ).toBeNull();
+      expect(close).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
   it("does nothing while no sheet is open", () => {
     expect(() => closeSettingsSheet()).not.toThrow();
   });

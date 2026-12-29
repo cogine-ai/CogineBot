@@ -3,18 +3,6 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 src="$root/install-images.sh"
 fail() { echo "FAIL: $*" >&2; exit 1; }
-g() { grep -F -e "$1" "$src" >/dev/null || fail "missing $1"; }
-g 'sync_curl_proxy_env'
-g 'export http_proxy="$HTTP_PROXY"'
-g 'export https_proxy="$HTTPS_PROXY"'
-g 'export no_proxy="$NO_PROXY"'
-g 'could not pull images'
-g 'registry-mirrors'
-g 'Set HTTP_PROXY/HTTPS_PROXY'
-g 'NO_PROXY for localhost'
-g '--pull never'
-bash -n "$src" || fail "bash -n"
-
 # Unit: source only the sync function
 eval "$(awk '
   /^sync_curl_proxy_env\(\) \{/ { p=1 }
@@ -26,9 +14,9 @@ HTTP_PROXY='http://proxy.example:8080'
 HTTPS_PROXY='http://proxy.example:8443'
 NO_PROXY='localhost,127.0.0.1'
 sync_curl_proxy_env
-[[ "$http_proxy" == "$HTTP_PROXY" ]] || fail "http_proxy not synced"
-[[ "$https_proxy" == "$HTTPS_PROXY" ]] || fail "https_proxy not synced"
-[[ "$no_proxy" == "$NO_PROXY" ]] || fail "no_proxy not synced"
+# curl runs as a child. A shell variable alone cannot configure it.
+bash -uc '[[ "$http_proxy" == "$1" && "$https_proxy" == "$2" && "$no_proxy" == "$3" ]]' \
+  _ "$HTTP_PROXY" "$HTTPS_PROXY" "$NO_PROXY" || fail "proxy variables not exported"
 # do not clobber explicit lowercase
 http_proxy='http://already:1'
 HTTP_PROXY='http://upper:1'

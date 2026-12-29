@@ -1,6 +1,8 @@
 import type { NativeRoutineEventSpec, NativeRoutineTrigger, Routine } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
+import { resetI18nForTests } from "./i18n";
 import { routineRowDetail, routineStatusLine, sortRoutinesByNextRun } from "./routine.js";
+import { newRoutineDraft, routineChanges } from "./routine-draft";
 
 function routine(partial: Partial<Routine>): Routine {
   return {
@@ -36,7 +38,164 @@ function trigger(spec: NativeRoutineEventSpec, id = spec.kind): NativeRoutineTri
   };
 }
 
+describe("mobile routine drafts", () => {
+  it("keeps an oversized saved step intact when renaming a routine", () => {
+    const original = routine({ crons: ["0 */24 * * *"], intervalBased: true });
+    const draft = newRoutineDraft(original);
+    expect(draft.schedules[0]).toMatchObject({ freq: "Advanced", cron: original.crons[0] });
+    draft.name = "Daily summary";
+    expect(routineChanges(draft, "UTC", original)).toEqual({ name: draft.name });
+  });
+
+  it("edits webhook conditions without resubmitting unchanged rules or silently widening invalid ones", () => {
+    const webhookFilter = {
+      keywords: ["paid", "ready"],
+      fields: [{ path: "item.status", value: "ok" }],
+    };
+    const original = routine({ webhookEnabled: true, webhookFilter });
+    const draft = newRoutineDraft(original);
+    expect(routineChanges(draft, "UTC", original)).toEqual({});
+    draft.webhookFilter = { keywords: "paid，sent", fields: [] };
+    expect(routineChanges(draft, "UTC", original)).toEqual({
+      webhookFilter: { keywords: ["paid", "sent"], fields: [] },
+    });
+    draft.webhookFilter = { keywords: "", fields: [] };
+    expect(() => routineChanges(draft, "UTC", original)).toThrow(/webhook/i);
+    draft.webhookFilter = null;
+    expect(routineChanges(draft, "UTC", original)).toEqual({ webhookFilter: null });
+  });
+
+  it("sends only edited webpage checks, including an explicit removal", () => {
+    const original = routine({ crons: ["0 9 * * *"], watchUrl: "https://example.test/price" });
+    const draft = newRoutineDraft(original);
+    expect(draft.watchUrl).toBe(original.watchUrl);
+    expect(routineChanges(draft, "UTC", original)).toEqual({});
+    draft.watchUrl = "https://example.test/update#section";
+    expect(routineChanges(draft, "UTC", original)).toEqual({
+      watchUrl: "https://example.test/update",
+    });
+    expect(routineStatusLine(original)).toContain("Webpage changes");
+    draft.watchUrl = null;
+    expect(routineChanges(draft, "UTC", original)).toEqual({ watchUrl: null });
+    draft.watchUrl = "http://example.test/";
+    expect(() => routineChanges(draft, "UTC", original)).toThrow();
+    draft.watchUrl = "https://example.test/";
+    draft.schedules = [];
+    draft.webhookEnabled = true;
+    expect(() => routineChanges(draft, "UTC", original)).toThrow();
+  });
+
+  it("creates a scheduled routine in the selected time zone and requires explicit instructions", () => {
+    const draft = newRoutineDraft();
+    expect(() => routineChanges(draft, "Asia/Taipei")).toThrow();
+    draft.name = "  Daily report ";
+    draft.prompt = " Summarize the day ";
+    expect(routineChanges(draft, "Asia/Taipei")).toMatchObject({
+      name: "Daily report",
+      prompt: "Summarize the day",
+      timezone: "Asia/Taipei",
+      crons: ["0 9 * * *"],
+      active: true,
+      notify: true,
+    });
+    draft.schedules = [];
+    expect(() => routineChanges(draft, "UTC")).toThrow();
+    draft.githubEnabled = true;
+    expect(routineChanges(draft, "UTC")).toMatchObject({ githubEnabled: true, crons: [] });
+  });
+
+  it("preserves live timing, model, event versions and message routing on a prompt-only edit", () => {
+    const original = routine({
+      crons: ["0 09 * * *"],
+      modelId: "pinned",
+      modelProvider: "model",
+      messageProvider: "slack",
+      active: false,
+      startAt: "2032-01-15T12:00:00Z",
+      nativeTriggers: [trigger({ kind: "drive.file_changed", fileId: "file" })],
+    });
+    const draft = newRoutineDraft(original);
+    expect(routineChanges(draft, "UTC", original)).toEqual({});
+    draft.prompt = "Check today's list.";
+    expect(routineChanges(draft, "UTC", original)).toEqual({ prompt: draft.prompt });
+    draft.nativeTriggers = [{ ...draft.nativeTriggers[0]!, fileId: "other" }];
+    expect(routineChanges(draft, "UTC", original)).toMatchObject({
+      nativeTriggers: [{ id: "drive.file_changed", expectedVersion: 1, spec: { fileId: "other" } }],
+    });
+  });
+
+  it("leaves clearing the start time to the server when removing the last repeat", () => {
+    const original = routine({
+      crons: ["0 9 * * *"],
+      startAt: "2032-01-15T12:00:00Z",
+      webhookEnabled: true,
+    });
+    const draft = newRoutineDraft(original);
+    draft.startAt = null;
+    expect(routineChanges(draft, "UTC", original)).toEqual({ startAt: null });
+    draft.schedules = [];
+    expect(routineChanges(draft, "UTC", original)).toEqual({
+      crons: [],
+      intervalBased: false,
+    });
+    draft.webhookEnabled = false;
+    expect(() => routineChanges(draft, "UTC", original)).toThrow();
+  });
+
+  it("keeps the timing cursor when a discarded preset leaves only hidden changes", () => {
+    const original = routine({ crons: ["0 9 * * *"] });
+    const draft = newRoutineDraft(original);
+    draft.schedules[0]!.n = 10;
+    draft.prompt = "Check new items";
+    expect(routineChanges(draft, "UTC", original)).toEqual({ prompt: "Check new items" });
+  });
+
+  it("rejects blank advanced cron, an injected one-shot or an incomplete app event", () => {
+    const draft = newRoutineDraft(routine({ crons: ["0 9 * * *"] }));
+    for (const cron of ["", "@once", "nonsense"]) {
+      draft.schedules = [{ ...draft.schedules[0]!, freq: "Advanced", cron }];
+      expect(() => routineChanges(draft, "UTC")).toThrow();
+    }
+    const original = routine({
+      crons: ["0 9 * * *"],
+      nativeTriggers: [trigger({ kind: "drive.file_changed", fileId: "file" })],
+    });
+    const eventDraft = newRoutineDraft(original);
+    eventDraft.nativeTriggers[0]!.fileId = "";
+    expect(() => routineChanges(eventDraft, "UTC", original)).toThrow();
+  });
+
+  it("does not re-arm a one-shot while editing its title", () => {
+    const original = routine({ crons: ["@once"], active: false });
+    const draft = newRoutineDraft(original);
+    draft.name = "Later";
+    expect(routineChanges(draft, "UTC", original)).toEqual({ name: "Later" });
+  });
+
+  it("includes deliverToMessaging only when changed", () => {
+    const original = routine({ crons: ["5 * * * *"], deliverToMessaging: false });
+    const unchanged = newRoutineDraft(original);
+    expect(routineChanges(unchanged, "UTC", original)).toEqual({});
+    unchanged.deliverToMessaging = true;
+    expect(routineChanges(unchanged, "UTC", original)).toEqual({ deliverToMessaging: true });
+  });
+});
+
 describe("routineStatusLine", () => {
+  it("shows the same localized wall time in the editor, profile and detail", () => {
+    resetI18nForTests("zh-CN");
+    try {
+      const schedule = routine({ crons: ["0 9 * * 1-5"], timezone: "Asia/Shanghai" });
+      expect(routineRowDetail(schedule, "Asia/Shanghai")).toBe("工作日 09:00");
+      expect(routineStatusLine(schedule)).toContain("工作日 09:00");
+      expect(routineRowDetail(routine({ crons: ["0 23 * * 7"] }), "UTC")).toContain("星期日 23:00");
+      expect(routineRowDetail(routine({ crons: ["@once"] }), "UTC")).toBe("仅一次");
+      expect(routineRowDetail(routine({ crons: ["*/15 * * * *"] }), "UTC")).toBe("每隔 15 分钟");
+    } finally {
+      resetI18nForTests();
+    }
+  });
+
   it("shows readable schedules instead of cron expressions", () => {
     expect(routineStatusLine(routine({ crons: ["0 6 * * *"] }))).toBe(
       "Active · Every day at 6:00 AM · UTC",

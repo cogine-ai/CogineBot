@@ -8,12 +8,14 @@ import type {
   ApprovalModelOption,
   ApprovalModelSaveInput,
   ApprovalModelSettings,
+  ModelCatalogEntry,
   ModelCredential,
   ReplaceInheritedApprovalModelsInput,
   UpdateApprovalModelDefaultsInput,
   UpdateApprovalModelDefaultsResult,
 } from "@rakazo/contracts";
 import { backupChoiceKey } from "@rakazo/contracts";
+import { catalogPickerItems } from "@rakazo/core";
 import { useMemo, useSyncExternalStore } from "react";
 import { Alert, StyleSheet, Text, View } from "react-native";
 import type { rpc as mobileRpc } from "../lib/api";
@@ -29,9 +31,11 @@ import { thinkingLevelLabel } from "../lib/model-catalog";
 import { useThemedStyles } from "../lib/native";
 import { errorText } from "../lib/user-error";
 import { MenuPicker } from "./menu-picker";
+import { ModelPicker } from "./model-picker";
 import { NativeActionButton } from "./native-action-button";
 
 export function ApprovalModelSettingsRows({
+  catalog,
   rpc,
   isCurrent,
   connections,
@@ -39,6 +43,7 @@ export function ApprovalModelSettingsRows({
 }: {
   rpc: typeof mobileRpc;
   isCurrent: () => boolean;
+  catalog: ModelCatalogEntry[];
   connections: ModelCredential[];
   onSaved(): void;
 }) {
@@ -121,6 +126,11 @@ export function ApprovalModelSettingsRows({
   }
   // Native events carry a key and can arrive after the menu props have changed.
   const version = `${transport.pickerScope}:${view.mode}:${view.settings?.revision}`;
+  const pickerModels = (options: ApprovalEditorOption[]) =>
+    catalogPickerItems(
+      options.map((option) => ({ ...option, key: optionKey(option), label: format(option) })),
+      catalog,
+    );
   const defaultKey = `${version}:default`;
   const optionKey = (item: ApprovalEditorOption) =>
     `${version}:${item.expectedConnectionRevision}:${backupChoiceKey(item)}`;
@@ -189,14 +199,11 @@ export function ApprovalModelSettingsRows({
             </Text>
           ))
         : null}
-      <MenuPicker
+      <ModelPicker
         label={title}
-        choices={[
-          { key: defaultKey, label: defaultLabel },
-          ...view.primaryOptions.map((option) => ({
-            key: optionKey(option),
-            label: format(option),
-          })),
+        models={[
+          { id: defaultKey, label: defaultLabel, fixed: true },
+          ...pickerModels(view.primaryOptions),
         ]}
         value={
           view.option && !view.draftNeedsReselection
@@ -225,12 +232,9 @@ export function ApprovalModelSettingsRows({
           onChange={view.setPrimaryThinking}
         />
       ) : null}
-      <MenuPicker
+      <ModelPicker
         label={t("Approval model backups")}
-        choices={view.backupOptions.map((option) => ({
-          key: optionKey(option),
-          label: format(option),
-        }))}
+        models={pickerModels(view.backupOptions)}
         value=""
         displayValue={t("Add connected model")}
         disabled={!view.editable || view.backupOptions.length === 0}

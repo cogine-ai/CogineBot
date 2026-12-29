@@ -2,7 +2,7 @@ import type { AppBootstrap } from "@rakazo/contracts";
 import { isServerUnreachable } from "@rakazo/core";
 import { initialBootstrapTarget } from "./bootstrap-target";
 import { markOnce } from "./performance";
-import { rpc } from "./rpc";
+import { currentSpaceSelectionGeneration, rpc, selectedSpaceId } from "./rpc";
 
 const BOOTSTRAP_TIMEOUT_MS = 15_000;
 
@@ -33,19 +33,27 @@ export function subscribeTicketBoardEnabled(listener: () => void) {
   };
 }
 
-let primedBootstrap: { botId?: string; promise: Promise<AppBootstrap> } | null = null;
+let primedBootstrap: {
+  botId?: string;
+  groupId?: string;
+  spaceId: string | null;
+  selectionGeneration: number;
+  promise: Promise<AppBootstrap>;
+} | null = null;
 
 const initialTarget = initialBootstrapTarget(
   window.location.pathname,
   Boolean(window.rakazoDesktop),
 );
 if (initialTarget) {
-  const { botId } = initialTarget;
-  const promise = requestBootstrap(botId);
+  const { botId, groupId } = initialTarget;
+  const spaceId = selectedSpaceId();
+  const selectionGeneration = currentSpaceSelectionGeneration();
+  const promise = requestBootstrap(botId, groupId);
   // Authentication can redirect before Shell consumes this speculative request.
   // Register a rejection handler immediately while preserving rejection for a consumer.
   void promise.catch(() => undefined);
-  primedBootstrap = { botId, promise };
+  primedBootstrap = { botId, groupId, spaceId, selectionGeneration, promise };
 }
 
 /** The speculative first-load bootstrap, left in place for the shell to take. */
@@ -53,14 +61,21 @@ export function peekInitialBootstrap(): Promise<AppBootstrap> | undefined {
   return primedBootstrap?.promise;
 }
 
-export function takeInitialBootstrap(botId?: string) {
+export function takeInitialBootstrap(botId?: string, groupId?: string) {
   const primed = primedBootstrap;
   primedBootstrap = null;
-  if (primed && primed.botId === botId) return primed.promise;
-  return requestBootstrap(botId);
+  if (
+    primed &&
+    primed.botId === botId &&
+    primed.groupId === groupId &&
+    primed.spaceId === selectedSpaceId() &&
+    primed.selectionGeneration === currentSpaceSelectionGeneration()
+  )
+    return primed.promise;
+  return requestBootstrap(botId, groupId);
 }
 
-async function requestBootstrap(botId?: string) {
+async function requestBootstrap(botId?: string, groupId?: string) {
   markOnce("rk:renderer:bootstrap-request-start");
   const controller = new AbortController();
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -74,7 +89,11 @@ async function requestBootstrap(botId?: string) {
   try {
     const bootstrap = await Promise.race([
       rpc.bootstrap(
-        { ...(botId ? { botId } : {}), includeRunActivity: true },
+        {
+          ...(botId ? { botId } : {}),
+          ...(groupId ? { groupId } : {}),
+          includeRunActivity: true,
+        },
         { signal: controller.signal },
       ),
       deadline,

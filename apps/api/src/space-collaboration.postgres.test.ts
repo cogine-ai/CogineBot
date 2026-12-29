@@ -677,6 +677,25 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const rejoined = await open(memberCookie);
     expect(rejoined.threadId).toBe(b.threadId);
     expect(rejoined.memberGrant).not.toBe(b.memberGrant);
+    const reply = rejoined.messages.find(
+      (message) => message.role === "bot" && message.blocks.some((block) => block.kind === "text"),
+    )!;
+    const copyReply = (memberGrant?: string) =>
+      request(
+        "pages/fromReply",
+        {
+          botId,
+          messageId: reply.id,
+          includeCharts: false,
+          memberGrant,
+          clientNonce: randomUUID(),
+        },
+        memberCookie,
+        spaceId,
+      );
+    expect((await copyReply(b.memberGrant)).status).toBe(403);
+    expect((await copyReply()).status).toBe(403);
+    expect((await copyReply(rejoined.memberGrant)).status).toBe(200);
     const react = (messageId: string, memberGrant?: string) =>
       request(
         "threads/react",
@@ -1139,12 +1158,33 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(await call("skills/list", { botId })).toEqual([]);
     await use("skills/stop", { skillId: teaching.id });
     await use("skills/save", { skillId: teaching.id, name: "Review guide" });
-    const routine = await use<{ id: string }>("routines/create", {
+    const schedule = {
       name: "My reminder",
       prompt: "Read the guide",
       crons: ["0 8 * * *"],
       active: true,
-    });
+    };
+    expect(
+      (
+        await request(
+          "routines/create",
+          { ...input, ...schedule, watchUrl: "https://example.test/news" },
+          memberCookie,
+          spaceId,
+        )
+      ).status,
+    ).toBe(403);
+    const routine = await use<{ id: string }>("routines/create", schedule);
+    expect(
+      (
+        await request(
+          "routines/update",
+          { memberGrant: first.memberGrant, routineId: routine.id, deliverToMessaging: true },
+          memberCookie,
+          spaceId,
+        )
+      ).status,
+    ).toBe(403);
     expect(await call("routines/list", { botId })).toEqual([]);
     const searchReminder = () => call("search/query", { q: "My reminder" }, memberCookie, spaceId);
     expect(await searchReminder()).toMatchObject({
@@ -1441,6 +1481,10 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         await handles.prisma.computer.update({
           where,
           data: { state: "booting", updatedAt: new Date(0) },
+        });
+        // A status read also tries to reclaim stale boots, even without a screen lease.
+        expect(await call("computer/status", target, cookie, spaceId)).toMatchObject({
+          state: "booting",
         });
         otherBoot = (await request("computer/boot", target, cookie, spaceId)).status;
         await handles.prisma.computer.update({ where, data: { state: "stopped" } });

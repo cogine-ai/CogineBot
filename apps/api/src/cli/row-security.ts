@@ -6,6 +6,7 @@ import {
   databaseUrls,
   describeRowSecurityPolicies,
   hasUnconfirmedComputerStops,
+  requiresT3ControlRecovery,
   requiresTeamAccess,
   runAsSystem,
   verifyRealtimeDatabase,
@@ -34,7 +35,8 @@ async function main(): Promise<void> {
   const [command = "status", ...extra] = process.argv.slice(2);
   const plan = extra[0] === "--plan-rollback";
   const toolsTarget = extra[0] === "--member-tools-rollback";
-  const sharedTarget = toolsTarget || extra[0] === "--shared-chat-rollback";
+  const t3Target = toolsTarget || extra[0] === "--t3-control-rollback";
+  const sharedTarget = t3Target || extra[0] === "--shared-chat-rollback";
   const teamTarget = sharedTarget || extra[0] === "--team-access-rollback";
   const memberChatTarget = teamTarget || extra[0] === "--member-chat-rollback";
   const rollback =
@@ -70,9 +72,17 @@ async function main(): Promise<void> {
       if (status.problems.includes("runtime-not-prepared"))
         throw new Error("Runtime role preparation failed");
       let writers = "standard";
+      let requireT3Writer = false;
       if (rollback) {
         const [schema] = await prisma.$queryRaw<
-          Array<{ present: boolean; teams: boolean; tools: boolean }>
+          Array<{
+            present: boolean;
+            teams: boolean;
+            tools: boolean;
+            controls: boolean;
+            policy: boolean;
+            wakeRevision: boolean;
+          }>
         >`
           SELECT EXISTS (
             SELECT FROM pg_catalog.pg_attribute WHERE attrelid = 'public.computers'::pg_catalog.regclass
@@ -83,7 +93,28 @@ async function main(): Promise<void> {
           ) AS teams, EXISTS (
             SELECT FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('public.routines')
               AND attname = 'memberThreadId' AND NOT attisdropped
-          ) AS tools`;
+          ) AS tools, (
+            SELECT count(*) = 5 FROM pg_catalog.pg_attribute
+            WHERE attrelid = pg_catalog.to_regclass('public.t3_thread_bindings')
+              AND attname IN ('controlSequence', 'appliedControlSequence', 'controlLeaseUntil',
+                              'pendingSend', 'interruptedRunId')
+              AND NOT attisdropped
+          ) AS controls, (
+            SELECT count(*) = 2 FROM pg_catalog.pg_attribute
+            WHERE attrelid = pg_catalog.to_regclass('public.mcp_servers')
+              AND attname IN ('t3PolicyFrom', 't3PolicyThrough') AND NOT attisdropped
+          ) AS policy, EXISTS (
+            SELECT FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('public.runs')
+              AND attname = 't3WakeServerRevision' AND NOT attisdropped
+          ) AS "wakeRevision"`;
+        // Planning can detect pending work before the final recovery migration commits.
+        // Only admit a target once all columns used by this writer are present.
+        if (t3Target && (!schema?.controls || !schema.policy || !schema.wakeRevision))
+          throw new Error("T3 control migrations are missing");
+        if (schema?.controls && !t3Target && (await requiresT3ControlRecovery(prisma))) {
+          if (!plan) throw new Error("T3 controls require a compatible rollback target");
+          requireT3Writer = true;
+        }
         // Earlier readers expose all shared bots to the whole Space and use the
         // original creator's live instructions, even when row policies are active.
         if (schema?.teams && !teamTarget && (await requiresTeamAccess(prisma))) {
@@ -112,6 +143,7 @@ async function main(): Promise<void> {
             writers = "shared-chat";
           }
         }
+        if (requireT3Writer) writers = "t3-control";
         // A previous scheduler interprets a private routine as an ordinary bot routine.
         // Even without row policies, both returning writers must understand these rows.
         if (schema?.tools && !toolsTarget) {
@@ -153,6 +185,11 @@ async function main(): Promise<void> {
 }
 
 const commandHints = new Map([
+  ["T3 control migrations are missing", "T3 control migrations are missing."],
+  [
+    "T3 controls require a compatible rollback target",
+    "T3 controls require a compatible rollback target. Run db:row-security verify --t3-control-rollback with both target writers.",
+  ],
   [
     "Private tools require a compatible rollback target",
     "Run db:row-security verify --member-tools-rollback on both target writers before manual recovery.",

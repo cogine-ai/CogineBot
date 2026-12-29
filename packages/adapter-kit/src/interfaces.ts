@@ -30,6 +30,7 @@ import type {
   ComputerActionRequest,
   ComputerActionResult,
   ComputerFileEntry,
+  ComputerHealthSnapshot,
   ComputerInput,
   ComputerObservation,
   ComputerRef,
@@ -58,6 +59,8 @@ import type {
   PageBrowserResult,
   PortableFile,
   ProcessEvent,
+  ReclaimComputerResult,
+  ReclaimComputerScope,
   SandboxCapabilities,
   SandboxPowerState,
   ScreenRequest,
@@ -111,6 +114,19 @@ export interface SandboxProvider {
     request: ManagedDiskProbe,
     context: AdapterContext,
   ): Promise<ComputerDiskProbeOutcome>;
+  /** Out-of-band resource health snapshot without requiring container exec. */
+  inspectComputerHealth?(
+    computer: ComputerRef,
+    context: AdapterContext,
+  ): Promise<ComputerHealthSnapshot>;
+  /** Out-of-band per-bot resource reclamation (zero impact on teammates). */
+  reclaimBotResources?(
+    computer: ComputerRef,
+    request: { scope?: ReclaimComputerScope },
+    context: AdapterContext,
+  ): Promise<ReclaimComputerResult>;
+  /** Latest >=80% resource pressure warning observed for this computer and bot, if any. */
+  consumePressureWarning?(computer: ComputerRef, context: AdapterContext): string | undefined;
   /** Whether this provider bills for the running time of this computer. */
   billsWhileRunning?(computer: ComputerRef): boolean;
   /** Optional live browser on the same leased screen as observe/act. */
@@ -124,6 +140,7 @@ export interface SandboxProvider {
     request: {
       botId: string;
       homePath: string;
+      scope?: "dedicated" | "team";
       providerRef?: string;
       providerKind?: ComputerRef["kind"];
       isolatedOnly?: boolean;
@@ -441,7 +458,11 @@ export interface RealtimeFanout {
 
 export interface NotificationProvider {
   describe(): AdapterDescriptor<{ push: boolean; email: boolean }>;
-  send(message: NotificationMessage, context: AdapterContext): Promise<void>;
+  /** A resolved legacy void means accepted. Reject on provider errors. Acceptance does not imply device display. */
+  send(
+    message: NotificationMessage,
+    context: AdapterContext,
+  ): Promise<"delivered" | "undeliverable"> | Promise<void>;
 }
 
 /** Outbound account and security email. Product code owns content; adapters own delivery. */

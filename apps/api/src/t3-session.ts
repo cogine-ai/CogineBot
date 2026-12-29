@@ -9,6 +9,7 @@ import type {
   T3SessionPage,
   T3SessionSendInput,
 } from "@rakazo/contracts";
+import { T3_COMPUTER_OFFLINE_REASON } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 
 async function findOwnedT3Binding(
@@ -64,6 +65,12 @@ export async function readT3Session(
 
   const page = await readT3SessionPage(readThread, binding, bot.name, input, signal);
   if (page === "not-found") throw new ORPCError("NOT_FOUND");
+  if (page === "computer-offline") {
+    throw new ORPCError("CONFLICT", {
+      message: "Computer is not running.",
+      data: { reason: T3_COMPUTER_OFFLINE_REASON, botId: binding.botId, botName: bot.name },
+    });
+  }
   if (page === "unavailable") throw new ORPCError("SERVICE_UNAVAILABLE");
   return page;
 }

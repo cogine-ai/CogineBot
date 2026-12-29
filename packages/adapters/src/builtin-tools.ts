@@ -4,14 +4,17 @@ import {
   ATTACHMENT_MAX_COUNT,
   BotSecretName,
   botSecretDestinationSchema,
+  GenerateImageInputSchema,
   GenerateSecretInput,
   HISTORY_QUERIES_MAX_BYTES,
   HOLDING_STAGE_NOTE_MAX,
   LoginFieldLabel,
   LoginFieldLabels,
   MAX_HISTORY_SEARCH_OFFSET,
+  RoutineOfferDraft,
   SecretAskPurpose,
   SecretHttpRequest,
+  ThinkingLevelSchema,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
 } from "@rakazo/contracts";
@@ -98,10 +101,15 @@ export const DELEGATION_TOOL_NAMES = new Set([
 
 const scheduleCreateProperties = {
   name: { type: "string", description: "Short label shown in Routines." },
+  watchUrl: {
+    type: "string",
+    description:
+      "Repeats only. Check one public HTTPS page. First check saves a baseline, then run only on text changes. Requires approval.",
+  },
   prompt: {
     type: "string",
     description:
-      "Concrete steps for when the schedule fires: name the connected plugin tools to call (e.g. GITHUB_LIST_RELEASES for owner/repo), what to extract, and how to report. Prefer plugin tools over computer browser or web search for app data. Each run starts without earlier chat messages. To refresh an existing Page, include its exact pageId and the save_page update steps. If the Page is gone, report the failure and end that run.",
+      "Concrete steps for when the schedule fires: name the connected plugin tools to call (e.g. GITHUB_LIST_RELEASES for owner/repo), what to extract, and how to report. Prefer plugin tools over computer browser or web search for app data. Each run starts without earlier chat messages. To refresh an existing Page, include its exact pageId and the save_page update steps. For declared sources, specify the ids and send only new snapshots in data. If the Page is gone, report the failure and end that run.",
   },
   timezone: { type: "string", description: "IANA timezone (defaults to the user's saved zone)." },
 };
@@ -167,8 +175,14 @@ const historyTextOffset = {
   description: "Text cursor from nextRead.",
 };
 
+export const PAGEABLE_LIST_TOOLS: ReadonlySet<string> = new Set([
+  "list_files",
+  "holding_list",
+  "schedule_list",
+]);
+
 export const storedHistoryResultProperties = {
-  toolResultId: { type: "string", description: "Stored connector result reference." },
+  toolResultId: { type: "string", description: "Stored tool result reference." },
   textOffset: historyTextOffset,
   viewHash: { type: "string", description: "Keep the viewHash returned with nextRead." },
 };
@@ -283,7 +297,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "browser_navigate",
     description:
-      'Open a URL in the page browser on this bot\'s computer and return the page like browser_snapshot. Prefer this over pixel clicks for web pages. If the result includes fallback:"computer_act", inspect the current state before continuing with the desktop tools.',
+      'Open an http(s) URL (not file:// or local paths) in the page browser and return the page like browser_snapshot. Prefer this over pixel clicks for web pages. If the result includes fallback:"computer_act", inspect the current state before continuing with the desktop tools.',
     inputSchema: {
       type: "object",
       properties: {
@@ -450,6 +464,30 @@ export const builtinAgentTools: ConnectorTool[] = [
     },
   },
   {
+    name: "manage_computer",
+    description:
+      'Out-of-band computer health check and resource recovery. Works even when shell or browser tools cannot start new processes. Actions: "inspect" reads thread, memory, disk, own screen/tab counts, and active teammate counts; "reclaim_own" safely reclaims only this bot\'s own resources with zero impact on teammates (scope "own_screen" stops this bot\'s browser/screen processes and clears saved tab restore state while keeping login cookies; scope "extra_tabs" closes background browser tabs while keeping the front tab open); "recover_computer" recreates the computer container while preserving workspace files (refused when any teammate run or user takeover is active, and limited to once per run).',
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["inspect", "reclaim_own", "recover_computer"],
+          description:
+            "inspect (read-only health), reclaim_own (zero-collateral cleanup of this bot's tabs or screen), or recover_computer (container recreate when teammates are idle, max once per run).",
+        },
+        scope: {
+          type: "string",
+          enum: ["own_screen", "extra_tabs"],
+          description:
+            'Optional scope for reclaim_own: "own_screen" (default, stops own browser/screen processes and clears tab session restore while keeping cookies) or "extra_tabs" (closes background tabs via CDP while keeping the front tab).',
+        },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "request_takeover",
     description:
       "Ask the user to take over the computer screen for passwords, 2FA, CAPTCHA, payment, passkeys, or other protected input. Never ask the user to paste protected values in chat.",
@@ -550,6 +588,12 @@ export const builtinAgentTools: ConnectorTool[] = [
     inputSchema: z.toJSONSchema(z.object({ name: BotSecretName })),
   },
   {
+    name: "generate_image",
+    description:
+      'Generate or edit illustrations, photos, logos, icons, or UI mockups from a visual prompt, save as a versioned image artifact, and attach it to the chat (default attach: true). Do NOT use this for statistical charts or data plots from numbers or tables — use render_plot for charts. To edit or redesign an image attached by the user, pass references: [{"kind": "latest_attached"}]. To refine, recolor, or iterate on the most recent image in the conversation (including the last image you generated), pass references: [{"kind": "latest_thread_image"}] directly (no need to search history for artifactId); pass the same name if you want to create a new version (v2, v3) of that file. You can also reference a specific artifact via {"kind": "artifact", "artifactId": "..."}. Write a clear visual prompt covering subject, composition, style, lighting, and any exact text to render.',
+    inputSchema: z.toJSONSchema(GenerateImageInputSchema, { io: "input" }),
+  },
+  {
     name: "render_plot",
     description:
       'Render a chart from tabular data as a PNG and attach it to the chat. Backed by Observable Plot: bar, line, area, scatter, histogram, heatmap, box plot, facets, and more via a declarative JSON spec. Call with {"charts": true} FIRST to list every chart type with a complete runnable example spec ({"charts": "<keyword>"} searches), then copy the closest example and substitute your rows and columns. {"help": true} returns the full guide. Pass rows inline as data, or data_path for a .csv/.tsv/.json file in your home.',
@@ -592,14 +636,25 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "save_page",
     description:
-      'Save a page the user opens from the chat: a dashboard, report, tracker, comparison or clickable prototype of a screen. Pass the page as JSX source written against the CogineBot page kit; call with {"help": true} first for the kit guide. Problems come back with line numbers and nothing is saved. To change a page, pass its pageId with edits (applied together, or not at all) or full source; pass only pageId to read its current source. A result with sharedByLink identifies a shared page. Anyone with its link can see the current saved version, so the owner reviews each change before it is saved.',
+      'Save a page the user opens from the chat: a dashboard, report, tracker, comparison or clickable prototype of a screen. Pass the page as JSX source written against the CogineBot page kit; call with {"help": true} first for the kit guide, or {"list": true} to list existing pages and find a pageId before updating so you do not create duplicates. Problems come back with line numbers and nothing is saved. To change a page, pass its pageId with exactly one of data (refresh declared snapshots without changing layout), edits (applied together, or not at all) or full source; pass only pageId to read its current source. A result with sharedByLink identifies a shared page. Anyone with its link can see the current saved version, so the owner reviews each change before it is saved.',
     inputSchema: {
       type: "object",
       properties: {
         help: { type: "boolean", description: "Return the page kit guide instead of saving." },
+        list: {
+          type: "boolean",
+          description:
+            "List existing pages in this bot or chat (pageId, title, version) so you can update an existing page instead of creating a duplicate.",
+        },
         pageId: { type: "string", description: "The page to read or update." },
         title: { type: "string", description: "Page title; required for a new page." },
         source: { type: "string", description: "The whole page as JSX." },
+        data: {
+          type: "object",
+          additionalProperties: true,
+          description:
+            'New JSON values keyed by existing page-sources ids, e.g. {"sales":[10,12]}. Omit unchanged sources. Requires pageId.',
+        },
         edits: {
           type: "array",
           description: "Changes to the current source; each find must occur exactly once.",
@@ -953,6 +1008,13 @@ export const builtinAgentTools: ConnectorTool[] = [
     readOnly: true,
   },
   {
+    name: "inspect_usage",
+    description:
+      "Check my recorded token usage, run failures and response times in this private chat over 7 days. Recent metrics cover the last 24 hours. Typical tokens average the prior active days. Durations are milliseconds. Null means unknown. These are recorded totals, not a bill or a remaining quota.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    readOnly: true,
+  },
+  {
     name: "holding_list",
     description:
       "Read your list: what you hold, what each item waits for, and its next wake. Closed items are left out unless includeClosed is true.",
@@ -969,7 +1031,8 @@ export const builtinAgentTools: ConnectorTool[] = [
   },
   {
     name: "holding_add",
-    description: "Add an item to your list.",
+    description:
+      'Add an item to your own list. Never notifies or wakes a teammate; to assign work, call message_bot (intent: "request") in 1:1 chat or handoff_to_bot in group chat.',
     inputSchema: {
       type: "object",
       properties: {
@@ -982,7 +1045,8 @@ export const builtinAgentTools: ConnectorTool[] = [
         },
         forBotId: {
           type: "string",
-          description: "Teammate bot ID when you hold this on their behalf.",
+          description:
+            'Teammate bot ID for tracking on your own list only. Does NOT notify or wake that teammate; call message_bot (intent: "request") in 1:1 chat or handoff_to_bot in group chat to assign work.',
         },
         workPoolItemId: {
           type: "string",
@@ -1045,7 +1109,7 @@ export const builtinAgentTools: ConnectorTool[] = [
           type: "string",
           maxLength: HOLDING_STAGE_NOTE_MAX,
           description:
-            "Replace the owner's progress sentence when this item changes stage. An empty string clears it.",
+            'Held items only (not "standing"): replace the owner\'s progress sentence, or "" to clear.',
         },
         requestIds: {
           type: "array",
@@ -1167,6 +1231,13 @@ export const builtinAgentTools: ConnectorTool[] = [
       },
       required: ["id", "body"],
     },
+  },
+  {
+    name: "suggest_routine",
+    description:
+      "Offer an optional editable draft after completing repeatable read-only work. No job is created. Use HH:mm local time. Weekly means Monday. Never use this to fulfill an explicit scheduling request.",
+    inputSchema: z.toJSONSchema(RoutineOfferDraft, { io: "input" }),
+    readOnly: true,
   },
   {
     name: "schedule_create",
@@ -1317,31 +1388,36 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "run_subagent",
     description:
-      "Run a short-lived helper inside this turn only. It is not a bot: no list entry, no thread, no computer of its own, and it disappears when this turn ends. Never call this because the user asked to create a bot — that is spawn_bot, and spawn_bot alone.",
+      "Run a helper for this turn only, with no bot, thread or computer of its own. To create a bot use spawn_bot alone.",
     inputSchema: {
       type: "object",
       properties: {
         name: {
           type: "string",
-          description: "Short label shown in the thread, e.g. scout or reviewer.",
+          description: "Short thread label, e.g. scout.",
         },
-        task: { type: "string", description: "The work the helper should complete." },
+        task: { type: "string" },
         instructions: {
           type: "string",
-          description: "Optional extra system instructions for the helper.",
+          description: "Extra helper system instructions.",
         },
         model_provider: {
           type: "string",
-          description: "Optional connected model provider. Set together with model_id.",
+          description: "Connected provider. Requires model_id.",
         },
         model_id: {
           type: "string",
-          description: "Optional connected model ID. Set together with model_provider.",
+          description: "Connected ID. Requires model_provider.",
         },
         model_credential_id: {
           type: "string",
           description:
-            "Connection identity for the selected model. Required to change connections or providers; omit to stay on the current provider's connection.",
+            "Required to change provider or connection. Omit to keep the current connection.",
+        },
+        thinking_level: {
+          type: "string",
+          enum: ThinkingLevelSchema.options,
+          description: "Helper only. Omit to inherit. Use low for lookups, high for analysis.",
         },
       },
       required: ["name", "task"],
@@ -1516,6 +1592,11 @@ export const builtinAgentTools: ConnectorTool[] = [
           description:
             "With request intent, transfer the whole task to the teammate. Their replies go to the user in their own chat.",
         },
+        confidential: {
+          type: "boolean",
+          description:
+            "Private 1-on-1 message: recipient cannot forward, hand off to groups, or save to memory/holdings; replies inherit it.",
+        },
         holdingId: {
           type: "string",
           description:
@@ -1560,7 +1641,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "handoff_to_bot",
     description:
-      "Transfer a genuinely distinct next stage to another current group member. In a group, stay in that group. Outside a group, supply group_id from your groups list to coordinate there. Appends a visible handoff and starts that bot asynchronously. Do not hand a stage back merely to report or repeat the same work; post results in the shared thread.",
+      "Transfer a genuinely distinct next stage to another current group member. In a group, stay in that group. Outside a group, supply group_id from your groups list to coordinate there. Appends a visible group handoff (never include private 1-on-1 details) and starts that bot asynchronously. Do not hand a stage back merely to report or repeat the same work; post results in the shared thread.",
     inputSchema: {
       type: "object",
       properties: {

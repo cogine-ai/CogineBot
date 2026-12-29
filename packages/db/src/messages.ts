@@ -28,6 +28,7 @@ export async function findPendingAsk(
       return {
         messageId: message.id,
         pendingAsk,
+        blocks: parsed.data,
         grouped: Boolean(askUserBatchQuestions(parsed.data)),
       };
   }
@@ -51,6 +52,8 @@ export function loadRunHistoryMessages(
   return prisma.message.findMany({
     where: {
       threadId: run.threadId,
+      // A private helper instruction must never become a new instruction to the parent on replay.
+      NOT: { blocks: { array_contains: [{ subagentReply: {} }] } },
       AND: [
         ...(run.trigger === WORK_POOL_TRIGGER || taskOnly
           ? [

@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import * as Plot from "@observablehq/plot";
-import { MAX_CHART_DATA_ROWS } from "@rakazo/contracts";
-import { autoType, csvParse, tsvParse } from "d3-dsv";
+import { MAX_CHART_DATA_ROWS } from "@rakazo/contracts/chart-limits";
+import { autoType, csvParseRows, tsvParseRows } from "d3-dsv";
 
 /**
  * Declarative, JSON-only surface over Observable Plot for the render_plot
@@ -254,8 +254,18 @@ function buildMark(
 }
 
 export function parsePlotData(name: string, content: string): unknown[] {
-  if (/\.csv$/i.test(name)) return csvParse(content, autoType);
-  if (/\.tsv$/i.test(name)) return tsvParse(content, autoType);
+  // d3's object parsers compile the header with Function, blocked in sandboxed viewers.
+  const parseRows = /\.csv$/i.test(name)
+    ? csvParseRows
+    : /\.tsv$/i.test(name)
+      ? tsvParseRows
+      : null;
+  if (parseRows) {
+    const [keys = [], ...rows] = parseRows(content);
+    return rows.map((row) =>
+      autoType(Object.fromEntries(keys.map((key, i) => [key, row[i] ?? ""]))),
+    );
+  }
   const parsed = JSON.parse(content) as unknown;
   if (!Array.isArray(parsed))
     throw new Error("JSON data files must contain a top-level array of rows");
@@ -309,13 +319,18 @@ export function buildPlotParts(
   spec: PlotSpec,
   data: unknown[] | undefined,
   document: Document,
-  overrides: { width?: number; height?: number } = {},
+  overrides: { width?: number; height?: number; interactive?: boolean } = {},
 ): PlotParts {
   if (!Array.isArray(spec.marks) || spec.marks.length === 0) {
     throw new Error("The spec needs a non-empty marks array.");
   }
   assertPlotDataWithinLimits(spec, data);
   const { title, marks, data: nestedData, ...plotOptions } = spec;
+  // Chat and copied pages offer the same inspection unless the author configured tips.
+  const tipIndex =
+    overrides.interactive && !marks.some((mark) => mark.options && "tip" in mark.options)
+      ? marks.findIndex((mark) => Object.hasOwn(DATA_MARKS, mark.type))
+      : -1;
   const sharedData = data ?? (Array.isArray(nestedData) ? nestedData : undefined);
   const normalizedData = new WeakMap<unknown[], unknown[]>();
   const normalizeData = (rows: unknown[]) => {
@@ -342,11 +357,21 @@ export function buildPlotParts(
     ...(sanitizedPlotOptions as Plot.PlotOptions),
     ...(overrides.width ? { width: overrides.width } : {}),
     ...(overrides.height ? { height: overrides.height } : {}),
-    marks: marks.map((mark) => buildMark(mark, sharedData, normalizeData)),
+    marks: marks.map((mark, index) =>
+      buildMark(
+        index === tipIndex ? { ...mark, options: { ...mark.options, tip: true } } : mark,
+        sharedData,
+        normalizeData,
+      ),
+    ),
   });
   sanitizePlotLinks(plotted);
   const svg = plotted.tagName === "svg" ? plotted : plotted.querySelector("svg");
   if (!svg) throw new Error("Plot did not produce an SVG element");
+  // Plot defaults to a white tip even when its text inherits a dark theme's light foreground.
+  if (overrides.interactive && !svg.style.getPropertyValue("--plot-background")) {
+    svg.style.setProperty("--plot-background", "var(--popover, Canvas)");
+  }
   const width = Number(svg.getAttribute("width") ?? overrides.width ?? spec.width ?? 640);
   const height = Number(svg.getAttribute("height") ?? overrides.height ?? spec.height ?? 400);
   const colorScale = (

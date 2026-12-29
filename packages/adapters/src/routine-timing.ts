@@ -1,5 +1,6 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { routineJobKey, routineWakeupJob } from "@rakazo/adapter-kit";
+import { RoutineWebpageUrl } from "@rakazo/contracts";
 import {
   hasMixedOneShotSchedule,
   intervalUsesAnchor,
@@ -16,6 +17,26 @@ import type { PrismaClient, Routine, ThreadEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 
 export class RoutineTimingError extends Error {}
+
+/** A changed target must establish its own baseline. Timing and metadata edits keep it. */
+export function routineWatchPatch(
+  current: string | null | undefined,
+  requested: unknown,
+  crons: string[],
+) {
+  const parsed = RoutineWebpageUrl.nullable().safeParse(
+    requested === undefined ? (current ?? null) : requested,
+  );
+  if (!parsed.success) throw new RoutineTimingError("Choose a public HTTPS web page.");
+  if (
+    parsed.data !== null &&
+    (!crons.length || isOneShotRoutineCrons(crons) || hasMixedOneShotSchedule(crons))
+  ) {
+    throw new RoutineTimingError("A webpage check requires a repeating schedule.");
+  }
+  if (parsed.data === (current ?? null)) return {};
+  return { watchUrl: parsed.data, watchText: null, watchCheckedAt: null, watchFailed: false };
+}
 
 export function repeatStartAt(value: string, timezone: string, now: Date): Date {
   const date = parseRoutineDateTime(value, timezone);

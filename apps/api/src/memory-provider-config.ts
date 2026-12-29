@@ -27,13 +27,36 @@ export interface MemoryProviderConfigDeps {
   ) => ReturnType<typeof prepareMemoryProviderConnection>;
 }
 
-async function requireSpaceOwner(prisma: PrismaClient, actor: Actor): Promise<void> {
+async function requireSpaceOwner(
+  prisma: Pick<PrismaClient, "spaceMember">,
+  actor: Actor,
+): Promise<void> {
   const member = await prisma.spaceMember.findUnique({
     where: { spaceId_userId: { spaceId: actor.spaceId, userId: actor.userId } },
     select: { role: true },
   });
   const roles = member?.role.split(",").map((role) => role.trim());
   if (!roles?.includes("owner")) throw new ORPCError("FORBIDDEN");
+}
+
+// Check the reviewed state on every transaction attempt, including after a slow probe.
+async function checkedProvider(
+  tx: Prisma.TransactionClient,
+  actor: Actor,
+  expectedUpdatedAt: string | null | undefined,
+) {
+  await requireSpaceOwner(tx, actor);
+  const current = await findSpaceMemoryConfig(tx, actor.spaceId);
+  if (expectedUpdatedAt !== undefined) {
+    const expected = expectedUpdatedAt === null ? null : Date.parse(expectedUpdatedAt);
+    if ((current?.updatedAt.getTime() ?? null) !== expected) throw new ORPCError("CONFLICT");
+  }
+  return current;
+}
+
+// A second change in the same millisecond must invalidate the previous timestamp.
+function nextUpdate(previous: Date) {
+  return new Date(Math.max(Date.now(), previous.getTime() + 1));
 }
 
 export async function persistMemoryProviderConfig(
@@ -44,6 +67,7 @@ export async function persistMemoryProviderConfig(
     settings: Record<string, string>;
     credentials: Record<string, string>;
     defaultMemoryScope: "isolated" | "shared";
+    expectedUpdatedAt?: string | null;
   },
 ) {
   await requireSpaceOwner(deps.prisma, actor);
@@ -67,7 +91,8 @@ export async function persistMemoryProviderConfig(
       throw new ORPCError("FORBIDDEN");
     }
     prepared = await prepare({
-      ...input,
+      provider: input.provider,
+      credentials: input.credentials,
       settings: classifiedSettings,
       allowPrivateEndpoint: actor.isDeploymentOwner,
     });
@@ -97,7 +122,7 @@ export async function persistMemoryProviderConfig(
   const save = () =>
     deps.prisma.$transaction(
       async (tx) => {
-        const existing = await findSpaceMemoryConfig(tx, actor.spaceId);
+        const existing = await checkedProvider(tx, actor, input.expectedUpdatedAt);
         const secret = await tx.secret.create({
           data: {
             id: stored.id,
@@ -118,6 +143,7 @@ export async function persistMemoryProviderConfig(
             defaultMemoryScope: input.defaultMemoryScope,
           },
           update: {
+            updatedAt: existing ? nextUpdate(existing.updatedAt) : undefined,
             userId: actor.userId,
             provider: prepared.provider,
             settings: prepared.settings,
@@ -149,14 +175,21 @@ export async function updateMemoryProviderDefaultScope(
   deps: MemoryProviderConfigDeps,
   actor: Actor,
   defaultMemoryScope: "isolated" | "shared",
+  expectedUpdatedAt?: string,
 ) {
-  await requireSpaceOwner(deps.prisma, actor);
-  const existing = await findSpaceMemoryConfig(deps.prisma, actor.spaceId);
-  if (!existing) throw new ORPCError("NOT_FOUND");
-  const updated = await deps.prisma.spaceMemoryConfig.update({
-    where: { id: existing.id },
-    data: { defaultMemoryScope },
-  });
+  const updated = await withSerializableRetry(() =>
+    deps.prisma.$transaction(
+      async (tx) => {
+        const existing = await checkedProvider(tx, actor, expectedUpdatedAt);
+        if (!existing) throw new ORPCError("NOT_FOUND");
+        return tx.spaceMemoryConfig.update({
+          where: { id: existing.id },
+          data: { defaultMemoryScope, updatedAt: nextUpdate(existing.updatedAt) },
+        });
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    ),
+  );
   return serializeSpaceMemoryConfig(updated);
 }
 
@@ -174,12 +207,16 @@ export function serializeSpaceMemoryConfig(config: {
   };
 }
 
-export async function disconnectMemoryProvider(deps: MemoryProviderConfigDeps, actor: Actor) {
+export async function disconnectMemoryProvider(
+  deps: MemoryProviderConfigDeps,
+  actor: Actor,
+  expectedUpdatedAt?: string,
+) {
   await requireSpaceOwner(deps.prisma, actor);
   const configIds = await withSerializableRetry(() =>
     deps.prisma.$transaction(
       async (tx) => {
-        const existing = await findSpaceMemoryConfig(tx, actor.spaceId);
+        const existing = await checkedProvider(tx, actor, expectedUpdatedAt);
         if (!existing) return [];
         const removed = await tx.spaceMemoryConfig.delete({ where: { id: existing.id } });
         await tx.secret.deleteMany({ where: { id: existing.secretId } });

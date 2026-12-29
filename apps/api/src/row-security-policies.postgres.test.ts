@@ -986,6 +986,61 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     }
   });
 
+  it("isolates background confirmations without pinning automatic review or losing legacy edits", async () => {
+    const api = (await auditRouterFor(userA, spaceA)).autoReview;
+    const other = (await auditRouterFor(userA, spaceC)).autoReview;
+    const scope = { spaceId: spaceA, userId: userA };
+    const save = () => inA(() => api.set({ confirmBackgroundActions: true }));
+    const changes = {
+      actorId: userA,
+      spaceId: spaceA,
+      action: "approval.policy.changed",
+      targetType: "space_member",
+    };
+    try {
+      vi.stubEnv("RAKAZO_AUTO_REVIEW", "1");
+      expect((await inA(() => api.get())).confirmBackgroundActions).toBeFalsy();
+      const initial = (await inA(() => api.getModel())).revision;
+      expect(await save()).toMatchObject({ enabled: true, confirmBackgroundActions: true });
+      const enabled = (await inA(() => api.getModel())).revision;
+      expect(enabled).not.toBe(initial);
+      await save();
+      expect((await inA(() => api.getModel())).revision).toBe(enabled);
+      expect(await owner.prisma.actionAutoReviewPreference.count({ where: scope })).toBe(0);
+      expect(
+        (await runAsTenant({ spaceId: spaceC, userId: userA }, () => other.get()))
+          .confirmBackgroundActions,
+      ).toBeFalsy();
+      expect(await inA(() => api.set({ enabled: false }))).toMatchObject({
+        enabled: false,
+        confirmBackgroundActions: true,
+      });
+      expect((await inA(() => api.set({ confirmBackgroundActions: false }))).enabled).toBe(false);
+      const audit = await owner.prisma.auditEvent.findMany({
+        where: changes,
+        select: { metadata: true },
+      });
+      expect(audit).toHaveLength(2);
+      expect(audit).toEqual(
+        expect.arrayContaining(
+          [true, false].map((confirmBackgroundActions) => ({
+            metadata: { confirmBackgroundActions },
+          })),
+        ),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      await owner.prisma.spaceMember.updateMany({
+        where: scope,
+        data: { confirmBackgroundActions: false },
+      });
+      await owner.prisma.actionAutoReviewPreference.deleteMany({ where: scope });
+      await owner.prisma.auditEvent.deleteMany({
+        where: { actorId: userA, spaceId: spaceA, action: "approval.policy.changed" },
+      });
+    }
+  });
+
   it("audits explicit automatic-review preferences once per committed change", async () => {
     const api = (await auditRouterFor(userA, spaceA)).autoReview;
     const otherSpace = (await auditRouterFor(userA, spaceC)).autoReview;

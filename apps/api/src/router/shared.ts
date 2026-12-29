@@ -18,6 +18,7 @@ import type {
   ConnectorRegistry,
   FaviconResolver,
   IntegrationProviderSettings,
+  LarkMessagingSettings,
   McpConnector,
   McpOAuthBroker,
   MemoryProviderResolver,
@@ -78,6 +79,7 @@ import {
   MAX_ENABLED_MODEL_IDS,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   usableModelId,
+  WebhookFilterSchema,
 } from "@rakazo/contracts";
 import type { PlatformModelAllowlist } from "@rakazo/core";
 import { clampCatalogThinkingLevel } from "@rakazo/core";
@@ -235,6 +237,8 @@ export interface RouterDeps {
   localT3Probe?: (endpoint: string) => Promise<boolean>;
   /** Offline test seam for the optional ChatGPT plan protocol. */
   chatgptPlanFetch?: typeof fetch;
+  /** Offline test seam for OpenCode OAuth revocation on disconnect. */
+  opencodeOAuthFetch?: typeof fetch;
   /** Live Codex catalog seam; defaults to the shared per-process cache. */
   codexCatalog?: CodexLiveCatalog;
   /** The pinned models-list transport can be replaced in offline tests. */
@@ -260,7 +264,7 @@ export interface RouterDeps {
   nativeConnectors?: NativeConnectorProvider;
   composio?: ComposioProvider;
   mcpOAuth?: McpOAuthBroker;
-  mcpConnector?: Pick<McpConnector, "check">;
+  mcpConnector?: Pick<McpConnector, "check" | "listServerTools">;
   readT3Thread?: T3ThreadReader;
   t3SessionController?: T3SessionController;
   connectors: ConnectorRegistry;
@@ -269,6 +273,7 @@ export interface RouterDeps {
   dataDir: string;
   /** Present when the external messaging surface is enabled. */
   messagingInstallations?: MessagingInstallations;
+  larkMessagingSettings?: LarkMessagingSettings;
   messaging?: { enabled: boolean; providers: string[]; openSignup: boolean };
   /** Present only when the deployment bills; self-hosted installs leave it unset. */
   billing?: BillingService;
@@ -966,6 +971,9 @@ export function throwIfAborted(signal?: AbortSignal) {
 
 export function mapRoutine(
   row: {
+    watchUrl?: string | null;
+    watchCheckedAt?: Date | null;
+    watchFailed?: boolean;
     id: string;
     botId: string;
     name: string;
@@ -974,7 +982,9 @@ export function mapRoutine(
     timezone: string;
     active: boolean;
     notify: boolean;
+    deliverToMessaging?: boolean;
     webhookEnabled: boolean;
+    webhookFilter?: unknown;
     githubEnabled: boolean;
     messageProvider: string | null;
     modelProvider: string | null;
@@ -992,6 +1002,13 @@ export function mapRoutine(
 ): Routine {
   return {
     nativeTriggers,
+    ...(row.watchUrl
+      ? {
+          watchUrl: row.watchUrl,
+          watchCheckedAt: row.watchCheckedAt?.toISOString() ?? null,
+          watchFailed: row.watchFailed ?? false,
+        }
+      : {}),
     id: row.id,
     botId: row.botId,
     name: row.name,
@@ -1000,7 +1017,9 @@ export function mapRoutine(
     timezone: row.timezone,
     active: row.active,
     notify: row.notify,
+    deliverToMessaging: row.deliverToMessaging ?? false,
     webhookEnabled: row.webhookEnabled,
+    webhookFilter: row.webhookFilter == null ? null : WebhookFilterSchema.parse(row.webhookFilter),
     githubEnabled: row.githubEnabled,
     messageProvider: row.messageProvider,
     modelProvider: row.modelProvider ?? null,

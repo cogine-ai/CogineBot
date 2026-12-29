@@ -10,6 +10,8 @@ export type VolatileTurnEnvelopeInput = {
   botDirectory?: string | undefined;
   /** Open Holdings list (changes whenever a holding is created, updated, or closed). */
   redactedScratchpadContext?: string | undefined;
+  /** Compact summary of this bot's active schedules (routines) in the current scope. */
+  redactedActiveSchedulesContext?: string | undefined;
   /** Open ticket queue snapshot (volatile across runs). */
   redactedTicketContext?: string | undefined;
   /** Authoritative peer delegation WaitSet status for `peer_return` wakes. */
@@ -49,6 +51,7 @@ export function compileRunContext(input: {
   const volatileSections = [
     input.volatile.botDirectory,
     input.volatile.redactedScratchpadContext,
+    input.volatile.redactedActiveSchedulesContext,
     input.volatile.redactedTicketContext,
     input.volatile.peerWaitSetContext,
   ].filter((section): section is string => Boolean(section?.trim()));

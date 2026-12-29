@@ -88,7 +88,12 @@ function call(id: string, name: string, args: ToolCall["arguments"] = {}): ToolC
   return { type: "toolCall", id, name, arguments: args };
 }
 
-function run(names: string[], executeTool: AgentRunRequest["executeTool"]) {
+function run(
+  names: string[],
+  executeTool: AgentRunRequest["executeTool"],
+  onCompletedStep?: AgentRunRequest["onCompletedStep"],
+  turnCheckpoint?: string,
+) {
   return (async () => {
     const events: AgentRuntimeEvent[] = [];
     for await (const event of new PiAgentRuntime().run({
@@ -101,6 +106,8 @@ function run(names: string[], executeTool: AgentRunRequest["executeTool"]) {
       tools: builtinAgentTools.filter((tool) => names.includes(tool.name)),
       model: { provider: model.provider, id: model.id },
       executeTool,
+      onCompletedStep,
+      turnCheckpoint,
     })) {
       events.push(event);
     }
@@ -297,6 +304,73 @@ describe("real Pi tool batch ordering", () => {
       "schedule_list:end",
     ]);
     expect(providerState.stream).toHaveBeenCalledTimes(3);
+  });
+
+  it("awaits a single checkpoint for the whole batch before the next model request", async () => {
+    providerState.stream
+      .mockImplementationOnce(() =>
+        response([call("a", "read_file", { path: "a" }), call("b", "read_file", { path: "b" })]),
+      )
+      .mockImplementation(() => response());
+    const saved = barrier();
+    const release = barrier();
+    const snapshots: string[] = [];
+    const work = run(
+      ["read_file"],
+      async (_name, args) => ({ content: args.path }),
+      async (blob) => {
+        snapshots.push(blob);
+        saved.resolve();
+        await release.promise;
+      },
+    );
+    try {
+      await Promise.race([saved.promise, work]);
+      expect(providerState.stream).toHaveBeenCalledOnce();
+      expect(snapshots).toHaveLength(1);
+      const data = JSON.parse(snapshots[0]!);
+      expect(data.pendingToolCallId).toBeNull();
+      expect(data.messages.slice(-2)).toMatchObject([
+        { role: "toolResult", toolCallId: "a" },
+        { role: "toolResult", toolCallId: "b" },
+      ]);
+    } finally {
+      release.resolve();
+      await work;
+    }
+    expect(providerState.stream).toHaveBeenCalledTimes(2);
+    expect(snapshots).toHaveLength(1);
+  });
+
+  it("continues a live run if a completed step could not be saved", async () => {
+    providerState.stream
+      .mockImplementationOnce(() => response([call("a", "read_file", { path: "a" })]))
+      .mockImplementation(() => response());
+    const save = vi.fn(async () => {
+      throw new Error("fixture unavailable");
+    });
+    const events = await run(["read_file"], async () => ({ content: "ok" }), save);
+    expect(save).toHaveBeenCalledOnce();
+    expect(providerState.stream).toHaveBeenCalledTimes(2);
+    expect(events.at(-1)?.type).toBe("done");
+  });
+
+  it("keeps the per-turn tool limit across a completed step restore", async () => {
+    vi.stubEnv("MAX_TOOL_CALLS_PER_TURN", "1");
+    providerState.stream
+      .mockImplementationOnce(() => response([call("a", "read_file", { path: "a" })]))
+      .mockImplementation(() => response());
+    const execute = vi.fn(async () => ({ content: "ok" }));
+    let saved: string | undefined;
+    await run(["read_file"], execute, async (blob) => {
+      saved = blob;
+    });
+    expect(saved).toBeDefined();
+    providerState.stream.mockImplementationOnce(() =>
+      response([call("b", "read_file", { path: "b" })]),
+    );
+    await run(["read_file"], execute, undefined, saved);
+    expect(execute).toHaveBeenCalledOnce();
   });
 
   it("keeps batches of ordinary reads concurrent", async () => {

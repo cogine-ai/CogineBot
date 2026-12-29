@@ -1,8 +1,37 @@
 import { describe, expect, it } from "vitest";
-import { buildApprovalAskBlock } from "./approval-ask.js";
+import { buildApprovalAskBlock, RULE_APPROVAL_REASON } from "./approval-ask.js";
+import { boundDirectApprovalRequest, CATALOG_APPROVAL_TOOL } from "./approval-effect.js";
 import { connectorBatchActionNames } from "./composio-batch.js";
 
 describe("buildApprovalAskBlock", () => {
+  it("offers a single plain text send on its original account for one-time review", () => {
+    const route = {
+      connectorId: "native",
+      resourceId: "gmail",
+      resourceRevision: "rev",
+      toolName: "gmail.messages.send",
+      connectionId: "work",
+    };
+    const args = {
+      message: { to: ["team@example.test"], subject: "Update", text: "See you Monday." },
+    };
+    const block = buildApprovalAskBlock("effect", "mail", args, [], {
+      resolvedScope: { action: route.toolName, connection: "Work" },
+      draftRequest: boundDirectApprovalRequest(route, args, CATALOG_APPROVAL_TOOL),
+      reviewReason: RULE_APPROVAL_REASON,
+    });
+    expect(block.outgoingDraft).toMatchObject({
+      account: "Work",
+      to: "team@example.test",
+      subject: "Update",
+      body: "See you Monday.",
+    });
+    expect(block.reviewMode).toBe("screen");
+    expect(block.actions?.map((action) => action.id)).toEqual(["allow", "deny"]);
+    expect(block.approvalDetails).toBeUndefined();
+    expect(block.detail).toBeUndefined();
+  });
+
   it("shows the owner every field of a bot a Bot wants to create", () => {
     const block = buildApprovalAskBlock(
       "effect",

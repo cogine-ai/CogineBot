@@ -1,8 +1,9 @@
 import { Trans, useLingui } from "@lingui/react/macro";
+import { isMobileMcpState, MCP_MOBILE_RETURN } from "@rakazo/contracts";
 import { Button } from "@rakazo/ui-web";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { MCP_OAUTH_CHANNEL } from "../lib/mcp-connect";
+import { MCP_OAUTH_CHANNEL, returnToMobileMcp } from "../lib/mcp-connect";
 import { rpc } from "../lib/rpc";
 import { errorText } from "../lib/user-error";
 
@@ -11,9 +12,44 @@ import { errorText } from "../lib/user-error";
 const POPUP_NAME = MCP_OAUTH_CHANNEL;
 
 export function McpOAuthCallbackPage() {
+  const [params] = useSearchParams();
+  const state = params.get("state");
+  if (state && isMobileMcpState(state)) return <MobileCallback params={params} state={state} />;
+  return <BrowserCallback params={params} />;
+}
+
+function MobileCallback({ params, state }: { params: URLSearchParams; state: string }) {
+  // Keep the one-time PKCE code out of request paths and router params.
+  // Never forward arbitrary provider fields or a caller-supplied destination.
+  const result = new URLSearchParams({ state });
+  const code = params.get("code");
+  if (
+    !params.has("error") &&
+    params.getAll("state").length === 1 &&
+    params.getAll("code").length === 1 &&
+    code
+  )
+    result.set("code", code);
+  else result.set("error", params.get("error") === "access_denied" ? "cancelled" : "failed");
+  const destination = `${MCP_MOBILE_RETURN}#${result}`;
+  const attempted = useRef(false);
+  useEffect(() => {
+    if (attempted.current) return;
+    attempted.current = true;
+    returnToMobileMcp(destination);
+  }, [destination]);
+  return (
+    <div className="grid min-h-screen place-items-center bg-background p-6">
+      <Button onClick={() => returnToMobileMcp(destination)}>
+        <Trans>Return to CogineBot</Trans>
+      </Button>
+    </div>
+  );
+}
+
+function BrowserCallback({ params }: { params: URLSearchParams }) {
   const { t } = useLingui();
   const navigate = useNavigate();
-  const [params] = useSearchParams();
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const handledState = useRef<string | null>(null);

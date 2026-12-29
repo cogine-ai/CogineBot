@@ -1,6 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ORPCError } from "@orpc/client";
 import type { AgentSkill, AgentSkillCatalogEntry, MemoryDocument } from "@rakazo/contracts";
+import { formatMemoryMarkdown } from "@rakazo/core";
 import { Badge, Button, Skeleton, Textarea } from "@rakazo/ui-web";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -39,7 +40,6 @@ export function KnowledgeSection({
           load={() => rpc.memory.list({ botId, scope: "bot" })}
           exportFilename="memory.md"
           testId="bot-knowledge-memory"
-          checkRevision
         />
       </div>
       <div className="space-y-2 border-t border-sidebar-border pt-3">
@@ -65,7 +65,6 @@ export function PersonalMemory({ botId }: { botId: string }) {
         load={() => rpc.memory.list({ botId, scope: "bot" })}
         exportFilename="memory.md"
         testId="bot-knowledge-memory"
-        checkRevision
       />
     </section>
   );
@@ -95,13 +94,11 @@ function MemoryDocumentList({
   exportFilename,
   testId,
   shared = false,
-  checkRevision = false,
 }: {
   load: () => Promise<MemoryDocument[]>;
   exportFilename: string;
   testId: string;
   shared?: boolean;
-  checkRevision?: boolean;
 }) {
   const { t } = useLingui();
   const rpc = useSpaceRpc();
@@ -157,14 +154,14 @@ function MemoryDocumentList({
       const updated = await rpc.memory.update({
         documentId: doc.id,
         content: draft,
-        ...(checkRevision && { expectedRevision: openedRevision }),
+        expectedRevision: openedRevision,
       });
       if (!scopeCurrent() || current !== generation.current) return;
       setDocs((current) => current.map((entry) => (entry.id === updated.id ? updated : entry)));
       setOpenId(null);
     } catch (failure) {
       if (!scopeCurrent()) return;
-      if (checkRevision && failure instanceof ORPCError && failure.code === "CONFLICT") {
+      if (failure instanceof ORPCError && failure.code === "CONFLICT") {
         setConflict(true);
         return;
       }
@@ -195,7 +192,7 @@ function MemoryDocumentList({
       if (!scopeCurrent() || current !== generation.current) return;
       generation.current += 1;
       setDocs(fresh);
-      const markdown = fresh.map((doc) => `# ${doc.path}\n\n${doc.content}`).join("\n\n");
+      const markdown = formatMemoryMarkdown(fresh);
       downloadArtifactBytes(exportFilename, "text/markdown", new TextEncoder().encode(markdown));
     } catch {
       if (!scopeCurrent()) return;
@@ -349,6 +346,7 @@ function AgentSkills({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const generation = useRef(0);
   const selection = useRef(0);
 
@@ -399,66 +397,83 @@ function AgentSkills({
     }
   }
 
+  async function closeEditor(reload: boolean) {
+    selection.current += 1;
+    setOpen(null);
+    setCreating(false);
+    setConfirmingDelete(false);
+    setConflict(false);
+    setError(null);
+    if (!reload) return;
+    setBusy(true);
+    try {
+      await refresh();
+    } catch {
+      if (scopeCurrent()) setError(t`Could not load`);
+    } finally {
+      if (scopeCurrent()) setBusy(false);
+    }
+  }
+
+  function writeFailed(failure: unknown, fallback: string) {
+    if (!scopeCurrent()) return;
+    setConfirmingDelete(false);
+    if (
+      open &&
+      failure instanceof ORPCError &&
+      (failure.code === "PRECONDITION_FAILED" || failure.code === "NOT_FOUND")
+    )
+      setConflict(true);
+    else setError(fallback);
+    setBusy(false);
+  }
+
   async function save() {
-    if (busy || !draft.trim() || !scopeCurrent()) return;
+    if (busy || conflict || !draft.trim() || !scopeCurrent()) return;
     setBusy(true);
     setError(null);
     try {
       if (creating) {
         await rpc.agentSkills.create({ content: draft });
       } else if (open) {
-        await rpc.agentSkills.update({ skillId: open.id, content: draft });
+        await rpc.agentSkills.update({
+          skillId: open.id,
+          content: draft,
+          expectedUpdatedAt: open.updatedAt,
+        });
       }
-      if (!scopeCurrent()) return;
-      setOpen(null);
-      setCreating(false);
-      setConfirmingDelete(false);
-      try {
-        await refresh();
-      } catch {
-        setError(t`Could not load`);
-      }
-    } catch {
-      if (!scopeCurrent()) return;
-      setError(t`Could not save skill`);
-    } finally {
-      if (scopeCurrent()) setBusy(false);
+      if (scopeCurrent()) await closeEditor(true);
+    } catch (failure) {
+      writeFailed(failure, t`Could not save skill`);
     }
   }
 
   async function remove(skill: AgentSkill) {
-    if (busy || !scopeCurrent()) return;
+    if (busy || conflict || !scopeCurrent()) return;
     if (!confirmingDelete) {
       setConfirmingDelete(true);
       return;
     }
-    const skillId = skill.id;
     setBusy(true);
     setError(null);
     try {
-      await rpc.agentSkills.remove({ skillId });
-      if (!scopeCurrent()) return;
-      if (open?.id === skillId) {
-        setOpen(null);
-        setConfirmingDelete(false);
-      }
-      try {
-        await refresh();
-      } catch {
-        setError(t`Could not load`);
-      }
-    } catch {
-      if (!scopeCurrent()) return;
-      setError(t`Could not delete skill`);
-    } finally {
-      if (scopeCurrent()) setBusy(false);
+      await rpc.agentSkills.remove({ skillId: skill.id, expectedUpdatedAt: skill.updatedAt });
+      if (scopeCurrent()) await closeEditor(true);
+    } catch (failure) {
+      writeFailed(failure, t`Could not delete skill`);
     }
   }
 
   const editorOpen = creating || open;
   return (
     <div data-testid="bot-knowledge-skills">
-      {error ? <div className="px-2.5 pb-2 text-[13px] text-destructive">{error}</div> : null}
+      {conflict ? (
+        <div role="alert" className="px-2.5 pb-2 text-[13px] text-destructive">
+          <Trans>This skill changed. Copy your edits before reopening it.</Trans>
+        </div>
+      ) : error ? (
+        <div className="px-2.5 pb-2 text-[13px] text-destructive">{error}</div>
+      ) : null}
       {loading ? <Skeleton className="h-10 w-full" /> : null}
       {!loading && skills.length === 0 && !editorOpen && !error ? (
         <div className="px-2.5 py-1 text-[13.5px] text-muted-foreground">
@@ -515,7 +530,9 @@ function AgentSkills({
               <Button
                 variant="ghost"
                 type="button"
-                disabled={busy || !draft.trim() || (!creating && draft === open?.content)}
+                disabled={
+                  busy || conflict || !draft.trim() || (!creating && draft === open?.content)
+                }
                 onClick={() => void save()}
                 className="rounded-lg bg-muted px-3 py-1.5 text-[13px] text-foreground disabled:opacity-50"
               >
@@ -526,12 +543,7 @@ function AgentSkills({
               variant="ghost"
               type="button"
               disabled={busy}
-              onClick={() => {
-                selection.current += 1;
-                setOpen(null);
-                setCreating(false);
-                setConfirmingDelete(false);
-              }}
+              onClick={() => void closeEditor(conflict)}
               className="rounded-lg px-3 py-1.5 text-[13px] text-muted-foreground"
             >
               {open?.readOnly ? <Trans>Close</Trans> : <Trans>Cancel</Trans>}
@@ -540,7 +552,7 @@ function AgentSkills({
               <Button
                 variant="ghost"
                 type="button"
-                disabled={busy}
+                disabled={busy || conflict}
                 onClick={() => void remove(open)}
                 className={`ms-auto rounded-lg px-3 py-1.5 text-[13px] ${
                   confirmingDelete ? "bg-destructive/10 text-destructive" : "text-destructive"

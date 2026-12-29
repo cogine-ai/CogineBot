@@ -405,10 +405,12 @@ test("plugin discovery keeps pinned review and guides an explicitly enabled owne
   await expect(guide.getByText("Disabled", { exact: true })).toBeVisible();
   await expect(guide.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
   await guide.getByRole("button", { name: "Enable connection", exact: true }).click();
+  await expect(guide.getByText("Enabled", { exact: true })).toBeVisible();
   expect(writes).toEqual([{ id: server.id, connection: { revision: 1, enabled: true } }]);
   await guide.getByRole("button", { name: "Edit credentials", exact: true }).click();
   await guide.getByLabel("Authorization", { exact: true }).fill("fake-replacement");
   await guide.getByRole("button", { name: "Save credentials", exact: true }).click();
+  await expect(guide.getByRole("button", { name: "Edit credentials", exact: true })).toBeEnabled();
   expect(writes[1]).toEqual({
     id: server.id,
     connection: {

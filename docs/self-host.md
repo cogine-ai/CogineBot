@@ -296,13 +296,33 @@ both cached images to pass `pnpm db:row-security verify --shared-chat-rollback`.
 Private routines, taught skills or member computers take precedence. For
 `rollback-writers=member-tools`, run
 `pnpm db:row-security verify --member-tools-rollback` in **both** the target
-API and worker images. An older scheduler could deliver a private routine to
+API and worker images. This also checks the T3 control migrations. An older scheduler could deliver a private routine to
 the bot's original chat. For `standard`, use plain `pnpm db:row-security verify`.
 Keep both writers stopped if either check fails or the plan is unknown.
 
 A withdrawn member's computer can still require a reset after the provider
 confirms shutdown. Once cleanup records that confirmation, compatible API and
 worker images can restart without restoring the member's access.
+
+A prepared T3 session can be idle even after every running task has drained.
+Before manual recovery, stop writers and run
+`pnpm db:row-security verify --plan-rollback` with the current maintenance image.
+If it prints `rollback-writers=t3-control`, verify **both** cached API and worker
+images with `pnpm db:row-security verify --t3-control-rollback`. This includes
+the shared chat checks. The requirement covers prepared sessions, unexpired
+control reservations, unresolved send or stop receipts, pending peer replies
+after a T3 watch moves on and pending empty Work Pool launches. A peer reply
+can remain pending on the original request after its session starts a new run.
+Keep the five binding columns, both MCP server policy columns
+and `runs.t3WakeServerRevision` in place. A late send can claim a retained
+report only when the report and the receipt identify the same connection.
+Reports that predate this field stay in the original chat.
+If a target reports missing T3 control migrations, leave both
+writers stopped and complete the migrations before retrying verification.
+If either image rejects the option, use a compatible pair.
+An earlier controller can lose the first message's recovery watch if the
+executor accepts it but the receipt is lost. Updaters that do not recognize
+the plan refuse to restore the cached writers.
 
 Installation authenticates the prepared runtime login, checks the administrator's
 authority, reconciles recognized policies in one transaction, and verifies them
@@ -1686,9 +1706,18 @@ The iOS and Android app can also point at a self-hosted origin at runtime. On th
 ## Model catalogs
 
 Model settings use saved API keys to list models at supported providers' fixed HTTPS endpoints.
-When the response agrees with enough of the bundled catalog, listed choices appear first in the
-saved connection's picker. Set `MODEL_LIVE_CATALOG_ENABLED=false` and start the API with the
-updated environment to use the bundled order. The explicit connection check remains available.
+The picker shows recent models first. Expand the list or search to find older models and models
+without a known release date.
+
+With live catalogs enabled, the API also fetches the public [Models.dev catalog](https://models.dev/catalog.json)
+on demand, without sending credentials or model selections. It caches release dates for bundled
+models in `DATA_DIR/model-releases.json` and refreshes them after 24 hours on the next catalog
+request. The picker uses cached dates when offline and leaves unresolved dates unknown.
+Only unambiguous model references can supply a lab release date. Dates from other providers'
+listings are never copied. This metadata does not grant access to models.
+
+Set `MODEL_LIVE_CATALOG_ENABLED=false` and restart the API to disable both automatic lookups.
+The explicit connection check remains available.
 
 ## Shared model funding
 

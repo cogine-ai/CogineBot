@@ -81,6 +81,8 @@ function attachPrivateHtmlViewer(
       res.statusCode = 404;
       return res.end();
     }
+    // Prevent reverse proxies (e.g. Cloudflare Web Analytics) from injecting scripts into the sandboxed viewer.
+    res.setHeader("cache-control", "no-cache, no-transform");
     next();
   });
 }
@@ -221,6 +223,11 @@ function attachNovncProxy(server: ViteDevServer | PreviewServer, secret: string,
             });
           }
           const responseHeaders = safeScreenProxyResponseHeaders(incoming.headers);
+          const contentType = String(responseHeaders["content-type"] ?? "").toLowerCase();
+          if (contentType.includes("text/html") || contentType.includes("application/xhtml+xml")) {
+            // Prevent reverse proxies (e.g. Cloudflare RUM) from injecting scripts into sandboxed noVNC HTML.
+            responseHeaders["cache-control"] = "no-store, no-transform";
+          }
           if (shouldInjectNovncStorageShim(responseHeaders, target.hostname)) {
             const declaredLength = Number(incoming.headers["content-length"] ?? 0);
             if (Number.isFinite(declaredLength) && declaredLength > MAX_NOVNC_HTML_BYTES) {
@@ -486,6 +493,9 @@ export default defineConfig(({ mode }) => {
   );
   const rpcProxy = createRpcProxy(api, resolveWebClientIp);
   return {
+    ...(mode === "live"
+      ? { publicDir: false, build: { outDir: "dist-live", rollupOptions: { input: "live.html" } } }
+      : {}),
     plugins: [
       {
         name: "rakazo-index-html-theme",
@@ -511,7 +521,9 @@ export default defineConfig(({ mode }) => {
           ),
       },
       react(),
-      babel({ plugins: ["@lingui/babel-plugin-lingui-macro"] }),
+      // Keep source messages in production descriptors so any unextracted string
+      // falls back to readable text instead of its 6-character Lingui hash id.
+      babel({ plugins: [["@lingui/babel-plugin-lingui-macro", { descriptorFields: "message" }]] }),
       lingui(),
       tailwindcss(),
       {

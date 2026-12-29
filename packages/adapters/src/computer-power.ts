@@ -197,8 +197,9 @@ export async function checkpointComputerBeforeStop(
         },
         shouldReportFailure: async (error) => {
           if (exported || stagingFailed) return true;
-          if (isSandboxDamaged(error)) loss = "damaged";
-          else if (
+          if (isSandboxDamaged(error) || hasErrorName(error, "ComputerResourceError")) {
+            loss = "damaged";
+          } else if (
             !isSandboxUnsafeStop(error) &&
             ((ref.kind === "e2b" &&
               canTrustComputerGoneError(deps.sandbox, ref) &&
@@ -221,7 +222,7 @@ export async function checkpointComputerBeforeStop(
 export async function publishComputerPowerStatus(
   deps: { prisma: PrismaClient; events: ThreadEvents },
   computer: { id: string; spaceId: string },
-  status: "stopped" | "suspended" | "needs_recovery" | "quarantined",
+  status: "stopped" | "suspended" | "needs_recovery" | "quarantined" | "error",
   suspensionReason?: "active_limit" | null,
 ): Promise<void> {
   const bots = await deps.prisma.bot.findMany({

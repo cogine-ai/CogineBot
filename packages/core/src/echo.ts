@@ -24,6 +24,17 @@ function words(text: string): string[] {
     .filter(Boolean);
 }
 
+/** Match complete options with the same word boundaries used by echo detection. */
+export function spokenChoiceLabel(heard: string, choices: readonly string[]): string | undefined {
+  if (!choices.length) return undefined;
+  const exact = choices.find((label) => label.toLowerCase() === heard.toLowerCase());
+  if (exact) return exact;
+  const phrase = words(heard).join(" ");
+  if (!phrase) return undefined;
+  const matches = choices.filter((label) => words(label).join(" ") === phrase);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 /**
  * True when a transcript is the microphone catching the reply that just played.
  *

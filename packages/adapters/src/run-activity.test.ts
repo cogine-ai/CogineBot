@@ -1,8 +1,28 @@
 import type { ProductEvent } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { BUILTIN_AGENT_TOOL_NAMES } from "./builtin-tools.js";
 import { createRunActivityWriter, toolRunActivity } from "./run-activity.js";
 
 describe("tool status payloads", () => {
+  it("categorizes every builtin without including arguments or trusting connector names", () => {
+    const args = { query: "private phrase", title: "another private phrase" };
+    for (const name of BUILTIN_AGENT_TOOL_NAMES) {
+      const step = toolRunActivity(name, args, true, []);
+      expect(step, name).not.toEqual({ kind: "tool" });
+      expect(JSON.stringify(step)).not.toContain("private");
+    }
+    expect(toolRunActivity("recall_memory", args, true, [])).toEqual({
+      kind: "tool",
+      object: "memorySearch",
+    });
+    expect(toolRunActivity("recall_memory", args, false, [])).toEqual({ kind: "tool" });
+    expect(toolRunActivity("constructor", args, true, [])).toEqual({ kind: "tool" });
+    expect(toolRunActivity("generate_image", { references: ["fixture"] }, true, [])).toEqual({
+      kind: "tool",
+      object: "imageEdit",
+    });
+  });
+
   it("keeps only a static allowed executable or a safe workspace basename", () => {
     expect(toolRunActivity("shell", { command: "pytest -q export.py" }, true, [])).toEqual({
       kind: "shell",

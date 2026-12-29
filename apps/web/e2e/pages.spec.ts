@@ -58,7 +58,7 @@ async function send(page: Page, text: string) {
 async function seedPage(
   page: Page,
   target: { botId: string } | { groupId: string; authorBotId: string },
-  input: { title: string; source: string; reply: string; pageId?: string },
+  input: { title: string; source: string; reply: string; pageId?: string; extra?: MessageBlock[] },
 ) {
   const actor = await rpc<Me>(page, "me", {});
   const thread = await rpc<ThreadSnapshot>(page, "threads/get", target);
@@ -108,7 +108,7 @@ async function seedPage(
           });
       const messages: MessageBlock[][] = [
         [{ kind: "page", pageId: saved.id, version, title: input.title }],
-        [{ kind: "text", text: input.reply.replace("{pageId}", saved.id) }],
+        [{ kind: "text", text: input.reply.replace("{pageId}", saved.id) }, ...(input.extra ?? [])],
       ];
       for (const blocks of messages) {
         const message = await createThreadMessageInTransaction(tx, {
@@ -135,6 +135,339 @@ async function seedPage(
   }
 }
 
+test("the owner previews and restores a previous Page without replacing its history", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `history-${Date.now()}@example.test`, "password12", "Page Owner");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Weekly report";
+  const pageId = await seedPage(
+    page,
+    { botId },
+    { title, source: dashboard("2.1%"), reply: "First edition." },
+  );
+  await seedPage(
+    page,
+    { botId },
+    { pageId, title, source: dashboard("3.4%"), reply: "Updated report." },
+  );
+  await page
+    .getByTestId("page-card")
+    .last()
+    .getByRole("button", { name: `Open ${title}` })
+    .click();
+  const reader = page.getByTestId("page-view");
+  await expect(pageFrame(page, title).getByText("3.4%", { exact: true })).toBeVisible();
+  await reader.getByRole("button", { name: "Version history" }).click();
+  const first = page.getByRole("button", { name: /v1.*Weekly report/i });
+  await expect(first).toBeVisible();
+  await captureScreenshot(page, testInfo, "page-version-history");
+  await first.click();
+  await expect(pageFrame(page, `v1 · ${title}`).getByText("2.1%", { exact: true })).toBeVisible();
+  await expect(reader.getByRole("combobox")).toHaveCount(0);
+  await expect(reader.getByRole("button", { name: "Share" })).toHaveCount(0);
+  await reader.getByRole("button", { name: "Restore", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Restore", exact: true }).click();
+  await expect(pageFrame(page, title).getByText("2.1%", { exact: true })).toBeVisible();
+  await expect(reader.getByRole("button", { name: "Share" })).toBeVisible();
+  await expect(rpc(page, "pages/get", { pageId })).resolves.toMatchObject({ version: 3 });
+  await expect(rpc(page, "pages/versions", { pageId })).resolves.toMatchObject({
+    items: [{ version: 2 }, { version: 1 }],
+  });
+  await captureScreenshot(page, testInfo, "page-restored");
+});
+
+test("a private Page asks once before running the saved routine in its chat", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `page-routine-${Date.now()}@example.test`, "password12", "Page Owner");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Inventory overview";
+  const name = "Weekly stock report";
+  const longName = `Inventory_${"SKU".repeat(16)}`;
+  const prompt = "List any products that need restocking in this chat.";
+  const routine = await rpc<{ id: string }>(page, "routines/create", {
+    botId,
+    name: longName,
+    prompt,
+    active: true,
+    crons: ["0 9 * * 1"],
+  });
+  const source = `export default function Inventory() {
+    return <Page title="${title}">
+      <Metrics metrics={[{ label: "In stock", value: "142" }, { label: "Low stock", value: "8" }]} />
+      <RunRoutineButton label="Refresh report" routineId="${routine.id}" variant="primary" />
+    </Page>;
+  }`;
+  const pageId = await seedPage(
+    page,
+    { botId },
+    { title, source, reply: "Here is the inventory." },
+  );
+  const button = () => pageFrame(page, title).getByRole("button", { name: "Refresh report" });
+  const starts: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/rpc/routines/runFromPage"))
+      starts.push(request.postDataJSON().json);
+  });
+  await expect(button()).toBeDisabled();
+  await page
+    .getByTestId("page-card")
+    .getByRole("button", { name: `Open ${title}` })
+    .click();
+  const dialog = page.getByRole("alertdialog");
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await button().click();
+  await expect(dialog.getByRole("heading", { name: longName })).toBeVisible();
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(starts).toHaveLength(0);
+  if (viewport) await page.setViewportSize(viewport);
+  await rpc(page, "routines/update", { routineId: routine.id, name });
+  await button().click();
+  await expect(dialog.getByRole("heading", { name })).toBeVisible();
+  await expect(dialog).toContainText(prompt);
+  await captureScreenshot(page, testInfo, "page-routine-confirm");
+  await dialog.getByRole("button", { name: "Run once" }).click();
+  await expect(dialog).toContainText("Routine queued");
+  expect(starts).toEqual([
+    { pageId, version: 1, routineId: routine.id, revision: expect.any(String) },
+  ]);
+  await captureScreenshot(page, testInfo, "page-routine-queued");
+  await dialog.getByRole("button", { name: "View chat" }).click();
+  await expect(page.getByTestId("page-view")).toHaveCount(0);
+  await expect(page.getByTestId("message-bot-bubble").last()).toContainText(prompt);
+  expect(activeBotId(page)).toBe(botId);
+});
+
+test("a reply with a chart becomes a private Page only after confirmation", async ({
+  page,
+}, testInfo) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await signup(page, `reply-page-${Date.now()}@example.test`, "password12", "Page reader");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Weekly sales";
+  const list = () =>
+    rpc<{ items: { id: string; title: string; sharedByLink?: boolean }[] }>(page, "pages/list", {
+      botId,
+    });
+  await seedPage(
+    page,
+    { botId },
+    {
+      title: "Previous report",
+      source: 'export default function App() { return <Page title="Previous report" />; }',
+      reply:
+        '# Weekly sales\n\nMonday was our busiest day.\n\n> ```js\n> const label = "*sales*";\n> ```',
+      extra: [
+        {
+          kind: "chart",
+          name: "Sales",
+          spec: {
+            // Leave room between the points and the frame for a real pointer hit.
+            y: { domain: [0, 30] },
+            marks: [
+              { type: "frame" },
+              { type: "dot", options: { x: "day", y: "sales", fill: "currentColor", r: 5 } },
+            ],
+          },
+          data: [
+            { day: "Mon", sales: 24 },
+            { day: "Tue", sales: 16 },
+          ],
+        },
+      ],
+    },
+  );
+  const row = page.locator("[data-message-id]").filter({ hasText: "Monday was our busiest day." });
+  const offer = async () => {
+    await row.hover();
+    await row.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Share as page" }).click();
+    await expect(page.getByText(/including hidden columns/)).toBeVisible();
+  };
+  await offer();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect((await list()).items).toHaveLength(1);
+  await offer();
+  await captureScreenshot(page, testInfo, "reply-page-confirmation");
+  const create = page.getByRole("button", { name: "Create page", exact: true });
+  // Lose the response after the server commits, then retry from the same dialog.
+  await page.route(
+    "**/rpc/pages/fromReply",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort("internetdisconnected");
+    },
+    { times: 1 },
+  );
+  await create.click();
+  await expect(page.getByText("Could not create page", { exact: true })).toBeVisible();
+  expect((await list()).items).toHaveLength(2);
+  await create.click();
+  await expect(page.getByText("Share “Weekly sales”", { exact: true })).toBeVisible();
+  const frame = pageFrame(page, title);
+  await expect(frame.getByText("Monday was our busiest day.")).toBeVisible();
+  await expect(frame.locator(".rk-plot svg").first()).toBeVisible();
+  await expect(frame.locator("pre code")).toHaveText('const label = "*sales*";');
+  await captureScreenshot(page, testInfo, "reply-page-sharing");
+  await page.keyboard.press("Escape");
+  await frame.locator('.rk-plot [aria-label="dot"] circle').first().hover();
+  await expect(frame.locator('.rk-plot [aria-label="tip"]')).toContainText("24");
+  await captureScreenshot(page, testInfo, "reply-page-chart");
+  const pages = (await list()).items;
+  expect(pages).toHaveLength(2);
+  const copied = pages.find((item) => item.title === title);
+  expect(copied).toBeDefined();
+  expect(copied?.sharedByLink).toBeFalsy();
+});
+
+test("a structured Markdown reply renders sections, tables, lists and callouts cleanly as a Page", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await signup(page, `reply-md-${Date.now()}@example.test`, "password12", "Page reader");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "季度业务复盘";
+  const reply = [
+    `# ${title}`,
+    "",
+    "本季度**核心指标**全面达成，详见 [数据说明](https://example.com/metrics)。",
+    "",
+    "## 核心指标",
+    "",
+    "### 渠道对比",
+    "",
+    "| 渠道 | 占比 | 同比 | 说明 |",
+    "| :--- | :---: | ---: | :--- |",
+    "| 搜索 | 48.5% | +14.2% | **主力增长**，支持 `a \\| b` 管道转义 |",
+    "| 社媒 | 31.0% | +6.8% | 稳定投放 |",
+    "",
+    "### 下一步计划",
+    "",
+    "- 扩充高转化关键词",
+    "- 优化落地页加载速度",
+    "",
+    "1. 完成归因校准",
+    "2. 同步周度看板",
+    "",
+    "> [!NOTE] 口径说明",
+    "> 统计周期截至本周末，不含测试账号流量。",
+    "",
+    "---",
+    "",
+    "```sql",
+    "SELECT channel, share FROM metrics;",
+    "```",
+  ].join("\n");
+  await seedPage(
+    page,
+    { botId },
+    {
+      title: "Seed page",
+      source: 'export default function App() { return <Page title="Seed page" />; }',
+      reply,
+    },
+  );
+  const row = page.locator("[data-message-id]").filter({ hasText: "主力增长" });
+  await row.hover();
+  await row.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Share as page" }).click();
+  await page.getByRole("button", { name: "Create page", exact: true }).click();
+  await expect(page.getByText(`Share “${title}”`, { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  const frame = pageFrame(page, title);
+  await expect(frame.getByRole("heading", { level: 1, name: title })).toBeVisible();
+  await expect(frame.getByRole("heading", { level: 2, name: "核心指标" })).toBeVisible();
+  await expect(frame.getByRole("heading", { level: 3, name: "渠道对比" })).toBeVisible();
+  await expect(frame.getByRole("heading", { level: 3, name: "下一步计划" })).toBeVisible();
+
+  const table = frame.locator("table.rk-table");
+  await expect(table).toBeVisible();
+  await expect(table.locator("th")).toHaveText(["渠道", "占比", "同比", "说明"]);
+  await expect(table).toContainText("48.5%");
+  await expect(table).toContainText("a | b");
+  await expect(table.locator("strong")).toHaveText("主力增长");
+
+  await expect(frame.locator("ul.rk-list")).toContainText("扩充高转化关键词");
+  await expect(frame.locator("ol.rk-list")).toContainText("完成归因校准");
+  await expect(frame.locator('[role="note"]')).toContainText("统计周期截至本周末");
+  await expect(frame.locator("hr.rk-divider")).toBeVisible();
+  await expect(frame.locator("pre code")).toHaveText("SELECT channel, share FROM metrics;");
+
+  const bodyText = await frame.locator("main.rk-page").innerText();
+  expect(bodyText).not.toContain("###");
+  expect(bodyText).not.toContain("## ");
+  expect(bodyText).not.toContain("|---");
+  expect(bodyText).not.toContain("|:---");
+  expect(bodyText).not.toContain("**核心指标**");
+
+  await captureScreenshot(page, testInfo, "reply-page-structured-markdown");
+});
+
+test("a Page reader annotates two passages and sends a single reviewed draft", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `annotations-${Date.now()}@example.test`, "password12", "Page Reader");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Channel report";
+  const source = `export default function Report() {
+    return <Page title="${title}">
+      <Section heading="Traffic"><Text>Search brought in 240 readers.</Text></Section>
+      <Section heading="Next steps"><Text>Review the new reader guide.</Text></Section>
+    </Page>;
+  }`;
+  await seedPage(page, { botId }, { title, source, reply: "Here is the report." });
+  await page
+    .getByTestId("page-card")
+    .getByRole("button", { name: `Open ${title}` })
+    .click();
+  const composer = page.getByRole("combobox", { name: /^Message/ });
+  const users = page.getByTestId("message-user-bubble");
+  const frame = pageFrame(page, title);
+  const before = await users.count();
+  await composer.fill("Keep the layout.");
+  for (const [passage, comment] of [
+    ["Search brought in 240 readers.", "Compare with May."],
+    ["Review the new reader guide.", "Add the deadline."],
+  ] as const) {
+    // Select with the pointer so focus moves from the composer into both sandbox frames.
+    await frame
+      .getByText(passage, { exact: true })
+      .click({ clickCount: 3, position: { x: 10, y: 9 } });
+    await frame.getByRole("button", { name: "Annotate" }).click();
+    const note = page.getByRole("textbox", { name: "Add a comment" });
+    await expect(note).toBeFocused();
+    await note.fill(comment);
+    await note.press("Enter");
+  }
+  await expect(composer).toHaveValue("Keep the layout.");
+  await expect(page.getByRole("button", { name: "Remove annotation" })).toHaveCount(2);
+  await expect(users).toHaveCount(before);
+  await captureScreenshot(page, testInfo, "page-passages");
+  const sent = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/rpc/threads/send") && response.request().method() === "POST",
+  );
+  await composer.press("Enter");
+  expect((await sent).ok()).toBe(true);
+  await expect(page.getByRole("button", { name: "Remove annotation" })).toHaveCount(0);
+  await expect(users).toHaveCount(before + 1);
+  await expect(users.last()).toContainText("Compare with May.");
+  await expect(users.last()).toContainText("Add the deadline.");
+  await expect(users.last()).toContainText("Search brought in 240 readers.");
+  await expect(users.last()).toContainText("Review the new reader guide.");
+});
+
 test("the chat tool creates and updates a private Page", async ({ page }, testInfo) => {
   await signup(page, `page-tool-${Date.now()}@example.test`, "password12", "Page Tool");
   await completeOnboarding(page);
@@ -153,6 +486,13 @@ test("the chat tool creates and updates a private Page", async ({ page }, testIn
   const saved = result.items[0]!;
   expect(saved).toMatchObject({ currentVersion: 1, visibility: "private" });
 
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  // Read-only listing discovers existing pages without creating a duplicate card.
+  await send(page, `call save_page with ${JSON.stringify({ list: true })}\nthen say Listed pages.`);
+  await expect(
+    page.getByTestId("conversation-column").getByText("Listed pages.", { exact: true }),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(card).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   await send(
     page,
@@ -175,12 +515,60 @@ test("the chat tool creates and updates a private Page", async ({ page }, testIn
   expect(updated.items).toEqual([expect.objectContaining({ id: saved.id, currentVersion: 2 })]);
 });
 
+test("a routine refreshes only its data in the open Page without reloading", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `page-data-${Date.now()}@example.test`, "password12", "Report owner");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Order report";
+  const routine = await rpc<{ id: string }>(page, "routines/create", {
+    botId,
+    name: "Refresh orders",
+    prompt: "Refresh paid orders",
+    active: true,
+    crons: ["0 9 * * 1"],
+  });
+  const source = `/* page-sources
+{"orders":{"snapshot":1120},"stock":{"snapshot":386}}
+*/
+export default function Report(){
+  const orders=useSource("orders").value;
+  const stock=useSource("stock").value;
+  return <Page title="${title}">
+    <Section heading="This week" actions={<RunRoutineButton label="Refresh orders" routineId="${routine.id}" variant="primary" />}>
+      <Metrics metrics={[{label:"Paid orders",value:orders+" orders"},{label:"Inventory",value:stock+" items"}]} />
+    </Section>
+  </Page>;
+}`;
+  const pageId = await seedPage(page, { botId }, { title, source, reply: "Here is the report." });
+  await rpc(page, "routines/update", {
+    routineId: routine.id,
+    prompt: `call save_page with ${JSON.stringify({ pageId, data: { orders: 1248 } })}\nthen say NO_RESPONSE`,
+  });
+  await page
+    .getByTestId("page-card")
+    .getByRole("button", { name: `Open ${title}` })
+    .click();
+  const report = pageFrame(page, title);
+  await expect(report.getByText("1120 orders", { exact: true })).toBeVisible();
+  await expect(report.getByText("386 items", { exact: true })).toBeVisible();
+  await report.getByRole("button", { name: "Refresh orders" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByRole("button", { name: "Run once" }).click();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(report.getByText("1248 orders", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(report.getByText("386 items", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`[?&]page=${pageId}`));
+  await captureScreenshot(page, testInfo, "page-data-refresh");
+});
+
 test("a Page owner shares and revokes a read-only link", async ({ browser, page }, testInfo) => {
   await signup(page, `page-share-${Date.now()}@example.test`, "password12", "Page Owner");
   await completeOnboarding(page);
   const title = "Weekly stock plan";
   const source = `export default function Stock() {
-    return <Page title="${title}"><Text>Stock on hand: 14</Text><ReplyButton label="Ask about stock" reply="How much stock is available?" /></Page>;
+    return <Page title="${title}"><Text>Stock on hand: 14</Text><ReplyButton label="Ask about stock" reply="How much stock is available?" /><RunRoutineButton label="Check stock" routineId="stock-check" /></Page>;
   }`;
   const pageId = await seedPage(
     page,
@@ -263,9 +651,9 @@ test("a Page owner shares and revokes a read-only link", async ({ browser, page 
       window.print = () => document.documentElement.setAttribute("data-printed", "true");
     });
     const publicRead = outside.waitForResponse((response) => isPublicRead(response.url()));
-    const document = await outside.goto(shareUrl);
+    const documentResponse = await outside.goto(shareUrl);
     const data = await publicRead;
-    for (const response of [document!, data]) {
+    for (const response of [documentResponse!, data]) {
       expect(response.headers()).toMatchObject({
         "cache-control": "no-store",
         "referrer-policy": "no-referrer",
@@ -279,6 +667,9 @@ test("a Page owner shares and revokes a read-only link", async ({ browser, page 
       "version",
     ]);
     await expect(pageFrame(outside, title).getByText("Stock on hand: 14")).toBeVisible();
+    await expect(
+      pageFrame(outside, title).getByRole("button", { name: "Check stock" }),
+    ).toBeDisabled();
     await expect(
       pageFrame(outside, title).getByRole("button", { name: "Ask about stock" }),
     ).toBeDisabled();

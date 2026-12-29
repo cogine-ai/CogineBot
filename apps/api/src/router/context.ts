@@ -607,8 +607,9 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     input: Parameters<typeof sendThreadMessage>[3] & Parameters<typeof resolveChatAction>[2],
     prepareRoutines?: Parameters<typeof sendThreadMessage>[0]["prepareRoutines"],
   ) {
+    const regularSend = !prepareRoutines && !input.imageEdit && !input.screenSelection;
     const target = await resolveChatAction(deps.prisma, actor, input, {
-      allowPrivateOpen: !prepareRoutines,
+      allowPrivateOpen: regularSend,
     });
     if (target.kind === "bot" && target.memberGrant && prepareRoutines) throw new IsolationError();
     if (target.kind === "bot" && !target.sharedChat) {
@@ -631,7 +632,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
             actor,
             target,
             input,
-            !prepareRoutines && !callIdFromClientNonce(input.clientNonce),
+            regularSend && !callIdFromClientNonce(input.clientNonce),
           ),
       },
       actor,
@@ -646,7 +647,12 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     })
     .use(async ({ context, next }) => {
       const actor = authenticatedActor(context);
-      return asTenant(actor, () => next({ context: { ...context, actor } }));
+      try {
+        return await asTenant(actor, () => next({ context: { ...context, actor } }));
+      } catch (error) {
+        if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+        throw error;
+      }
     });
   const ticketDeps = {
     prisma: deps.prisma,

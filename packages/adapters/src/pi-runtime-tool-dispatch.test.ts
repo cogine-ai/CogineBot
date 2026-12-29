@@ -385,12 +385,16 @@ vi.mock("./pi-openai-compatible-provider.js", () => ({
 
 import { toolCompletionAuditPayload } from "./executor.js";
 import {
+  backgroundMaxToolCallsPerTurn,
+  consumeToolCallBudgetNotice,
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   maxToolCallsPerTurn,
   PiAgentRuntime,
   providerFailureText,
+  resolveEffectiveToolCallBudget,
 } from "./pi-runtime.js";
 import { TOOL_RESULT_TEXT_LIMIT } from "./pi-runtime-limits.js";
+import { toolResultFingerprint } from "./tool-loop.js";
 
 const destinationTool: ConnectorTool = {
   name: "destination.write",
@@ -770,6 +774,52 @@ describe("Pi connector tool dispatch", () => {
   });
 
   it.each([false, true])(
+    "counts repeated stored results by their full content, independent of the read ID (multipart=%s)",
+    async (multipart) => {
+      async function read(id: string, middle: string) {
+        const data = { body: "x".repeat(10_000) + middle + "y".repeat(10_000) };
+        const completed = vi.fn<(completion: AgentToolCompletion) => void>();
+        for await (const _event of new PiAgentRuntime().run(
+          {
+            botId: "b",
+            threadId: "t",
+            runId: id,
+            prompt: "read data",
+            instructions: "Use tools.",
+            history: [],
+            tools: [destinationTool],
+            model: { provider: "test", id: "dispatch-test-model" },
+            executeTool: async () =>
+              multipart
+                ? {
+                    kind: "agent_tool_result",
+                    content: [{ type: "text", text: JSON.stringify(data) }],
+                    details: { timing: id },
+                  }
+                : data,
+            storeToolResult: async () => ({
+              tool: "read_history",
+              arguments: { toolResultId: id },
+            }),
+            onToolCompleted: completed,
+          },
+          { signal: new AbortController().signal },
+        )) {
+          // Exhaust the offline stream.
+        }
+        const [completion] = completed.mock.calls[0]!;
+        const view = JSON.stringify((fakeAgentState.toolResult as { content: unknown[] }).content);
+        expect(view).toContain(id);
+        expect(view).not.toContain(middle);
+        return toolResultFingerprint(completion.result, completion.error);
+      }
+      const original = await read("history-a", "first-middle");
+      expect(await read("history-b", "first-middle")).toBe(original);
+      expect(await read("history-c", "other-middle")).not.toBe(original);
+    },
+  );
+
+  it.each([false, true])(
     "stores raw connector results before final clipping (multipart=%s)",
     async (multipart) => {
       const data = { id: "exact-id", nextCursor: "cursor", body: "x".repeat(40_000) };
@@ -918,7 +968,7 @@ describe("Pi connector tool dispatch", () => {
 
     expect(events).toContainEqual({
       type: "progress",
-      text: "Using destination_write",
+      text: "Using a tool",
       activity: true,
     });
     expect(events).not.toContainEqual({
@@ -1846,6 +1896,57 @@ describe("Pi connector tool dispatch", () => {
     expect(maxToolCallsPerTurn({ MAX_TOOL_CALLS_PER_TURN: "abc" })).toBe(0);
     expect(maxToolCallsPerTurn({ MAX_TOOL_CALLS_PER_TURN: "80" })).toBe(80);
     expect(maxToolCallsPerTurn({ MAX_TOOL_CALLS_PER_TURN: " 12.9 " })).toBe(12);
+  });
+
+  it("defaults BACKGROUND_MAX_TOOL_CALLS_PER_TURN to 160 and allows explicit disable", () => {
+    expect(backgroundMaxToolCallsPerTurn({})).toBe(160);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "" })).toBe(160);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "0" })).toBe(0);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "OFF" })).toBe(0);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "0.5" })).toBe(160);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "120" })).toBe(120);
+  });
+
+  it("emits visible soft-convergence notices at warnAt (70%) and final tier (90%) independently per agent", () => {
+    const budget = { count: 111, exceeded: false, limit: 160, inFlight: 1, warnAt: 112 };
+    expect(consumeToolCallBudgetNotice(budget, "en")).toBeUndefined();
+
+    // A helper consuming the 70% tier must not silence the parent's own 70% notice.
+    budget.count = 112;
+    expect(consumeToolCallBudgetNotice(budget, "en", "subagent-1")).toContain(
+      "112/160 tool calls used (48 remaining)",
+    );
+    const first = consumeToolCallBudgetNotice(budget, "en", "main");
+    expect(first).toContain("112/160 tool calls used (48 remaining)");
+    // Repeated calls before 90% do not spam the same notice.
+    budget.count = 120;
+    expect(consumeToolCallBudgetNotice(budget, "en", "main")).toBeUndefined();
+
+    budget.count = 144;
+    const urgent = consumeToolCallBudgetNotice(budget, "zh", "main");
+    expect(urgent).toContain("144/160");
+    expect(urgent).toContain("仅剩 16 次");
+    budget.count = 150;
+    expect(consumeToolCallBudgetNotice(budget, "zh", "main")).toBeUndefined();
+  });
+
+  it("recalculates warnAt against the effective ceiling when MAX_TOOL_CALLS_PER_TURN lowers the limit", () => {
+    expect(
+      resolveEffectiveToolCallBudget(
+        { limit: 160, warnAt: 112 },
+        { MAX_TOOL_CALLS_PER_TURN: "100" },
+      ),
+    ).toEqual({ limit: 100, warnAt: 70 });
+    expect(
+      resolveEffectiveToolCallBudget(
+        { limit: 160, warnAt: 80 },
+        { MAX_TOOL_CALLS_PER_TURN: "100" },
+      ),
+    ).toEqual({ limit: 100, warnAt: 80 });
+    expect(resolveEffectiveToolCallBudget({ limit: 160, warnAt: 112 }, {})).toEqual({
+      limit: 160,
+      warnAt: 112,
+    });
   });
 
   it("lets a parallel tool batch finish before the optional fuse aborts", async () => {

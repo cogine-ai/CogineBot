@@ -3,22 +3,27 @@ import type { RealtimeFanout } from "@rakazo/adapter-kit";
 import type {
   BotSecretDestination,
   MessageBlock,
+  OutgoingDraft,
   SharedPageUpdateRequest,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
 import {
   loginCardAnswer,
   MessageBlock as MessageBlockSchema,
+  RunHistoryEvidenceSchema,
+  readOutgoingDraftAnswer,
   runQuotaWaitStateSchema,
   SHARED_PAGE_UPDATE_REQUEST_KIND,
   SharedPageUpdateRequestSchema,
   sharedPageUpdateApprovalTitle,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
-import type { ConnectorBatchActionNames } from "@rakazo/core";
+import type { ActionApprovalRule, ConnectorBatchActionNames } from "@rakazo/core";
 import {
   ACTIVE_RUN_STATUSES,
+  ALLOW_RUN_WEB_READ_ACTION,
   askUserBatchQuestions,
+  CROSS_CHAT_RUN_WEB_READ_TOOLS,
   callIdFromClientNonce,
   canonicalApprovalSite,
   customAskChoiceAnswer,
@@ -26,10 +31,12 @@ import {
   formatBotSecretHttpApprovalDetail,
   isApprovalAskBlock,
   isCallClientNonce,
+  isOrdinaryTextAnswerableAsk,
   isSecretAskBlock,
   messageReaction,
   readBotSecretHttpEffect,
   releasedTakeoverComputerBlocks,
+  resolveActionApprovalDetail,
   resolveAskChoice,
   resolveAskUserBatchAnswer,
   resolveAskUserCardAnswer,
@@ -54,6 +61,7 @@ import { clearEndedRunState, runLoginGenerationKind } from "../run-secrets.js";
 import { loadRunTurnCheckpointSecretEffectId } from "../run-turn-checkpoint.js";
 import { withTransactionRetry } from "../transaction-retry.js";
 import { writeWorkPoolConclusionInTransaction } from "../work-pool-conclusion.js";
+import { recordWorkPoolDecisionsInTransaction } from "../work-pool-decisions.js";
 import {
   appendEventInTransaction,
   notifyCommittedEvent,
@@ -85,8 +93,6 @@ export interface PauseRunForInput {
   leaseOwner: string;
   leaseFence: number;
   blocks: MessageBlock[];
-  /** Set only for the runtime's ordinary ask event on a work pool assignment. */
-  workPoolQuestion?: boolean;
   historyGrant?: { userId: string; sourceMessageId: string | null };
   /**
    * Unredacted choice actions for resume. Persisted only on the run checkpoint
@@ -157,6 +163,8 @@ export interface AnswerRunInput {
   answerSourceMessageId?: string;
   /** Identifies a spoken answer as part of a live voice call. */
   clientNonce?: string;
+  /** Explicit call provenance forwarded from threads.send without duplicating the call message. */
+  fromCall?: boolean;
   /** Only for a login card; `answer` carries its password. */
   username?: string;
   login?: WebsiteLoginAnswer;
@@ -192,6 +200,12 @@ export type ResolveApprovalBatch = (
   context: ApprovalBatchResolutionContext,
 ) => ConnectorBatchActionNames | undefined | Promise<ConnectorBatchActionNames | undefined>;
 
+export type EditOutgoingDraft = (
+  effect: { id: string; request: unknown },
+  draft: OutgoingDraft,
+  body: string,
+) => unknown[] | undefined;
+
 function matchesSharedPageApprovalCard(
   card: Extract<MessageBlock, { kind: "ask" }>,
   request: SharedPageUpdateRequest,
@@ -209,7 +223,13 @@ async function commitAnswerRunInput(
   tx: Prisma.TransactionClient,
   input: AnswerRunInput,
   runSecretWriter?: RunSecretWriter,
-  resolveApprovalBatch?: ResolveApprovalBatch,
+  {
+    resolveApprovalBatch,
+    editOutgoingDraft,
+  }: {
+    resolveApprovalBatch?: ResolveApprovalBatch;
+    editOutgoingDraft?: EditOutgoingDraft;
+  } = {},
   delegation?: { effectId: string; nonceDigest: string },
 ): Promise<{
   threadId: string;
@@ -231,8 +251,11 @@ async function commitAnswerRunInput(
       botId: true,
       userId: true,
       origin: true,
-      workPoolScope: true,
+      workPoolPoolId: true,
+      workPoolItemId: true,
+      workPoolSourceRunId: true,
       parentRunId: true,
+      memberGrant: true,
       collaborationMessageId: true,
       collaborationSourceBotId: true,
       collaborationSourceSpaceId: true,
@@ -241,6 +264,7 @@ async function commitAnswerRunInput(
       trigger: true,
       holdingId: true,
       peerRequestRunId: true,
+      historySourceReferences: true,
     },
   });
   if (!run) return null;
@@ -269,11 +293,57 @@ async function commitAnswerRunInput(
   const choiceAsk = !approvalAsk && !secretAsk && Boolean(pendingAsk.actions?.length);
   const batch = askUserBatchQuestions(parsed.data);
   const fromCard = !input.answerSourceMessageId && !isCallClientNonce(input.clientNonce);
+  const draft = pendingAsk.outgoingDraft;
+  let editedRequest: unknown[] | undefined;
+  let editedBody: string | undefined;
+  if (draft) {
+    if (
+      !approvalAsk ||
+      pendingAsk.reviewMode !== "screen" ||
+      pendingAsk.status !== "pending" ||
+      !fromCard ||
+      delegation ||
+      run.origin !== "human" ||
+      run.parentRunId ||
+      run.memberGrant ||
+      input.answeredByUserId !== run.userId ||
+      !["user", "follow_up"].includes(run.trigger) ||
+      !(await tx.thread.findFirst({
+        where: {
+          id: input.threadId,
+          spaceId: input.spaceId,
+          userId: run.userId,
+          botId: run.botId,
+          bot: { userId: run.userId, OR: [{ teamAccessKey: null }, { sharedChat: false }] },
+          groupId: null,
+          externalConversationId: null,
+          memberBotId: null,
+          teamBotId: null,
+          memberGrant: null,
+        },
+        select: { id: true },
+      }))
+    )
+      return null;
+    if (input.answer !== "deny") {
+      editedBody = readOutgoingDraftAnswer(draft, input.answer);
+      if (!editedBody) return null;
+      // The card stores the reviewed body. Approval history records only the decision.
+      input = { ...input, answer: "allow" };
+    }
+  }
   const batchAnswer = batch && fromCard ? resolveAskUserBatchAnswer(input.answer, batch) : null;
   if (batch && (!batchAnswer || batch.some(({ status }) => status === "answered"))) return null;
   const cardAnswer =
-    choiceAsk && !batch && fromCard
-      ? resolveAskUserCardAnswer(input.answer, pendingAsk.actions)
+    choiceAsk && !batch
+      ? fromCard
+        ? resolveAskUserCardAnswer(input.answer, pendingAsk.actions)
+        : input.choiceAnswer
+          ? (() => {
+              const resolved = resolveAskUserCardAnswer(input.choiceAnswer, pendingAsk.actions);
+              return resolved?.kind === "multiple" ? resolved : undefined;
+            })()
+          : undefined
       : undefined;
   if (cardAnswer?.kind === "invalid") return null;
   const selectedChoice =
@@ -304,6 +374,13 @@ async function commitAnswerRunInput(
   } | null = null;
   let approvalSite: string | undefined;
   let approvalTools: string[] = [];
+  let grantRunWebRead:
+    | {
+        search: Array<{ threadId: string; messageId: string }>;
+        originals: Array<{ threadId: string; messageId: string }>;
+        webReadApproved: true;
+      }
+    | undefined;
 
   if (approvalAsk) {
     if (!pendingAsk.actions?.some((action) => action.id === input.answer)) return null;
@@ -343,7 +420,19 @@ async function commitAnswerRunInput(
         delegation
       )
         return null;
-      if (authenticated) {
+      if (draft) {
+        if (
+          authenticated ||
+          sharedPageRequest ||
+          pendingAsk.botSettings ||
+          pendingAsk.approvalScope
+        )
+          return null;
+        if (editedBody !== undefined) {
+          editedRequest = editOutgoingDraft?.(approvalEffect, draft, editedBody);
+          if (!editedRequest) return null;
+        }
+      } else if (authenticated) {
         if (input.answer === "allow") {
           const bound = readBotSecretHttpEffect(request);
           const detail = bound && formatBotSecretHttpApprovalDetail(bound.args);
@@ -411,6 +500,52 @@ async function commitAnswerRunInput(
           return null;
       }
     }
+    if (input.answer === ALLOW_RUN_WEB_READ_ACTION) {
+      if (
+        run.userId !== input.answeredByUserId ||
+        delegation ||
+        isCallClientNonce(input.clientNonce) ||
+        pendingAsk.approvalReason !== "cross_chat_history" ||
+        pendingAsk.approvalScope !== undefined ||
+        !CROSS_CHAT_RUN_WEB_READ_TOOLS.has(approvalEffect.kind) ||
+        run.origin !== "human" ||
+        (run.trigger !== "user" && run.trigger !== "follow_up") ||
+        approvalEffect.request === null ||
+        typeof approvalEffect.request !== "object" ||
+        Array.isArray(approvalEffect.request)
+      )
+        return null;
+      const evidence = RunHistoryEvidenceSchema.safeParse(run.historySourceReferences);
+      if (!evidence.success) return null;
+      const fetchSite =
+        approvalEffect.kind === "web_fetch" ? alwaysAllowedSite(approvalEffect) : undefined;
+      if (approvalEffect.kind === "web_fetch" && !fetchSite) return null;
+      const requiredRules = (
+        await tx.actionApprovalRule.findMany({
+          where: {
+            spaceId: input.spaceId,
+            createdByUserId: input.answeredByUserId,
+            effect: "require_approval",
+          },
+          select: { effect: true, matchKind: true, matchValue: true },
+        })
+      ).flatMap((rule): ActionApprovalRule[] =>
+        rule.effect === "require_approval" &&
+        (rule.matchKind === "site" ||
+          rule.matchKind === "tool" ||
+          rule.matchKind === "connector" ||
+          rule.matchKind === "category")
+          ? [{ effect: rule.effect, matchKind: rule.matchKind, matchValue: rule.matchValue }]
+          : [],
+      );
+      const resolved = resolveActionApprovalDetail({
+        toolName: approvalEffect.kind,
+        site: fetchSite,
+        rules: requiredRules,
+      });
+      if (resolved.matchingRules.some((rule) => rule.effect === "require_approval")) return null;
+      grantRunWebRead = { ...evidence.data, webReadApproved: true };
+    }
   }
 
   const quotaWait =
@@ -428,6 +563,9 @@ async function commitAnswerRunInput(
       ...(choiceAsk ? { checkpoint: null } : {}),
       ...(quotaWait && quotaWait.dispatchedFence !== null
         ? { quotaWait: { ...quotaWait, humanResume: "input" } }
+        : {}),
+      ...(grantRunWebRead
+        ? { historySourceReferences: grantRunWebRead as Prisma.InputJsonObject }
         : {}),
     },
   });
@@ -481,7 +619,10 @@ async function commitAnswerRunInput(
     !PROTECTED_APPROVAL_TOOLS.includes(approvalEffect.kind);
   let createdRules: CommittedApprovalDecision["createdRules"] = [];
   if (approvalEffect) {
-    const allowed = input.answer === "allow" || input.answer === "always";
+    const allowed =
+      input.answer === "allow" ||
+      input.answer === "always" ||
+      input.answer === ALLOW_RUN_WEB_READ_ACTION;
     const requiresPeerApprovalRecheck =
       allowed &&
       ordinaryApproval &&
@@ -509,9 +650,16 @@ async function commitAnswerRunInput(
             }))),
       );
     await tx.externalEffect.update({
-      where: { id: approvalEffect.id },
+      where: {
+        id: approvalEffect.id,
+        ...(draft && {
+          status: "intended",
+          request: { equals: approvalEffect.request as Prisma.InputJsonValue },
+        }),
+      },
       data: {
         status: allowed ? "approved" : "denied",
+        ...(editedRequest && { request: editedRequest as Prisma.InputJsonArray }),
         ...(delegation ? { delegatedApprovalNonce: delegation.nonceDigest } : {}),
         ...(requiresPeerApprovalRecheck ? { requiresPeerApprovalRecheck } : {}),
       },
@@ -598,6 +746,7 @@ async function commitAnswerRunInput(
     } else if (cardAnswer?.kind === "multiple") {
       const labels = cardAnswer.selected.map((action) => resumeChoiceLabel(action, run.checkpoint));
       prompt = `Selected choices: ${JSON.stringify(labels)}`;
+      if (!fromCard && input.taskPrompt !== undefined) prompt += `\n\n${input.taskPrompt}`;
     } else if (selectedChoice) {
       prompt = `Selected choice ${selectedChoice.id}: ${resumeChoiceLabel(selectedChoice, run.checkpoint)}`;
       if (input.choiceAnswer !== undefined && input.taskPrompt !== undefined)
@@ -616,36 +765,16 @@ async function commitAnswerRunInput(
           ...block,
           status: "answered" as const,
           answer: batchAnswer?.[index]?.recorded ?? recordedAnswer,
+          ...(draft &&
+            editedBody !== undefined && { outgoingDraft: { ...draft, body: editedBody } }),
         }
       : block,
   );
   await tx.message.update({ where: { id: message.id }, data: { blocks } });
-  const workPoolOwnerAnswer =
-    run.workPoolScope &&
-    run.origin === "work_pool" &&
-    input.answeredByUserId === run.userId &&
-    !isCallClientNonce(input.clientNonce) &&
-    !secretAsk &&
-    !approvalAsk &&
-    !pendingAsk.botSettings &&
-    !pendingAsk.loginRequestEffectId &&
-    !pendingAsk.credential &&
-    (await tx.event.findFirst({
-      where: {
-        runId: input.runId,
-        threadId: input.threadId,
-        spaceId: input.spaceId,
-        botId: run.botId,
-        type: "thread.message.created",
-        AND: [
-          { payload: { path: ["messageId"], equals: message.id } },
-          { payload: { path: ["workPoolQuestion"], equals: true } },
-        ],
-      },
-      select: { id: true },
-    }));
+  const fromCall =
+    Boolean(input.fromCall) || recordsCallUtterance || isCallClientNonce(input.clientNonce);
   const taskOwnerAnswer =
-    !secretAsk && !approvalAsk && !recordsCallUtterance && input.answeredByUserId === run.userId
+    !secretAsk && !approvalAsk && !fromCall && input.answeredByUserId === run.userId
       ? cardAnswer?.kind === "multiple"
         ? cardAnswer.selected
             .map(({ id }) => pendingAsk.actions?.find((action) => action.id === id)?.label ?? id)
@@ -665,7 +794,6 @@ async function commitAnswerRunInput(
       messageSeq: message.seq,
       role: "bot",
       blocks,
-      ...(workPoolOwnerAnswer && { workPoolOwnerAnswer: true }),
       ...(taskOwnerAnswer && {
         taskOwnerAnswer,
         taskOwnerQuestion: pendingAsk.text,
@@ -683,6 +811,71 @@ async function commitAnswerRunInput(
         : {}),
     },
   });
+  if (
+    input.answeredByUserId === run.userId &&
+    !run.memberGrant &&
+    !secretAsk &&
+    !approvalAsk &&
+    !fromCall
+  ) {
+    let workPoolPoolId = run.workPoolPoolId ?? null;
+    let workPoolItemId = run.workPoolItemId ?? null;
+    if ((!workPoolPoolId || !workPoolItemId) && run.workPoolSourceRunId) {
+      const sourceRun = await tx.run.findFirst({
+        where: {
+          id: run.workPoolSourceRunId,
+          spaceId: input.spaceId,
+          userId: run.userId,
+          botId: run.botId,
+          threadId: input.threadId,
+        },
+        select: { workPoolPoolId: true, workPoolItemId: true },
+      });
+      workPoolPoolId = sourceRun?.workPoolPoolId ?? null;
+      workPoolItemId = sourceRun?.workPoolItemId ?? null;
+    }
+    if (workPoolPoolId && workPoolItemId) {
+      const decisionEntries =
+        batchAnswer && batch
+          ? batchAnswer.flatMap((answer, index) => {
+              const questionBlock = batch[index];
+              if (
+                !questionBlock ||
+                questionBlock.input === "secret" ||
+                questionBlock.credential ||
+                questionBlock.loginRequestEffectId ||
+                questionBlock.approvalEffectId ||
+                questionBlock.reviewMode ||
+                questionBlock.botSettings
+              ) {
+                return [];
+              }
+              const resolved = answer.selected
+                ? answer.selected.map(({ label }) => label).join(", ")
+                : answer.text;
+              return resolved ? [{ question: questionBlock.text, answer: resolved }] : [];
+            })
+          : !pendingAsk.botSettings &&
+              !pendingAsk.loginRequestEffectId &&
+              !pendingAsk.credential &&
+              !pendingAsk.reviewMode &&
+              taskOwnerAnswer
+            ? [{ question: pendingAsk.text, answer: taskOwnerAnswer }]
+            : [];
+      if (decisionEntries.length) {
+        await recordWorkPoolDecisionsInTransaction(tx, {
+          spaceId: input.spaceId,
+          poolId: workPoolPoolId,
+          itemId: workPoolItemId,
+          answeredByUserId: input.answeredByUserId,
+          sourceMessageId: message.id,
+          sourceEventSeq: updated.seq,
+          sourceRunId: input.runId,
+          entries: decisionEntries,
+        });
+      }
+    }
+  }
   if (taskOwnerAnswer) {
     const ownerReference = `answer:${updated.id}`;
     await tx.run.updateMany({
@@ -737,7 +930,13 @@ async function commitAnswerRunInput(
           approvalDecision: {
             effectId: approvalEffect.id,
             decision:
-              input.answer === "always" ? "always" : input.answer === "allow" ? "allow" : "deny",
+              input.answer === "always"
+                ? "always"
+                : input.answer === ALLOW_RUN_WEB_READ_ACTION
+                  ? ALLOW_RUN_WEB_READ_ACTION
+                  : input.answer === "allow"
+                    ? "allow"
+                    : "deny",
             happenedAt: updated.createdAt,
             createdRules,
           },
@@ -752,10 +951,11 @@ export async function answerRunInput(
   realtime?: RealtimeFanout,
   runSecretWriter?: RunSecretWriter,
   resolveApprovalBatch?: ResolveApprovalBatch,
+  editOutgoingDraft?: EditOutgoingDraft,
 ): Promise<boolean> {
   const commit = (writer = runSecretWriter) =>
     prisma.$transaction(async (tx: Prisma.TransactionClient) =>
-      commitAnswerRunInput(tx, input, writer, resolveApprovalBatch),
+      commitAnswerRunInput(tx, input, writer, { resolveApprovalBatch, editOutgoingDraft }),
     );
   const committed = runSecretWriter?.withPrepared
     ? await runSecretWriter.withPrepared(prisma, input, commit)
@@ -838,7 +1038,7 @@ export async function answerDelegatedApproval(
             answer: input.action,
           },
           undefined,
-          resolveApprovalBatch,
+          { resolveApprovalBatch },
           { effectId: input.effectId, nonceDigest },
         )) ?? "conflict"
       );
@@ -859,7 +1059,7 @@ export async function answerDelegatedApproval(
 }
 
 /** Read-only eligibility for a targeted or immediately preceding ordinary question. */
-export async function eligibleWaitingTextAnswer(
+export async function findEligibleWaitingTextAsk(
   tx: Prisma.TransactionClient,
   input: {
     spaceId: string;
@@ -870,23 +1070,26 @@ export async function eligibleWaitingTextAnswer(
     taskPrompt?: string;
     choiceAnswer?: string;
     answerSourceMessageId?: string;
+    fromCall?: boolean;
     beforeMessageSeq?: number;
     targetsWaitingRun?: boolean;
     replyToMessageId?: string;
+    singlePendingAsk?: boolean;
   },
-): Promise<string | null> {
+): Promise<{ messageId: string; pendingAsk: Extract<MessageBlock, { kind: "ask" }> } | null> {
   if (!input.answer.trim()) return null;
   const found = await findPendingAsk(tx, input);
   if (
     !found ||
     found.grouped ||
-    isApprovalAskBlock(found.pendingAsk) ||
-    isSecretAskBlock(found.pendingAsk)
+    !isOrdinaryTextAnswerableAsk(found.pendingAsk, found.blocks, {
+      singlePendingAsk: input.singlePendingAsk,
+    })
   )
     return null;
-  if (input.replyToMessageId)
-    return input.replyToMessageId === found.messageId ? found.messageId : null;
-  if (input.targetsWaitingRun) return found.messageId;
+  const matched = { messageId: found.messageId, pendingAsk: found.pendingAsk };
+  if (input.replyToMessageId) return input.replyToMessageId === found.messageId ? matched : null;
+  if (input.targetsWaitingRun) return matched;
   let beforeSeq = input.beforeMessageSeq;
   while (true) {
     const latest = await tx.message.findFirst({
@@ -899,20 +1102,41 @@ export async function eligibleWaitingTextAnswer(
     });
     if (!latest) return null;
     if (!messageReaction({ ...latest, blocks: latest.blocks as MessageBlock[] }))
-      return latest.id === found.messageId ? found.messageId : null;
+      return latest.id === found.messageId ? matched : null;
     beforeSeq = latest.seq;
   }
+}
+
+/** Read-only eligibility for a targeted or immediately preceding ordinary question. */
+export async function eligibleWaitingTextAnswer(
+  tx: Prisma.TransactionClient,
+  input: Parameters<typeof findEligibleWaitingTextAsk>[1],
+): Promise<string | null> {
+  const found = await findEligibleWaitingTextAsk(tx, input);
+  return found?.messageId ?? null;
 }
 
 /** Commit only ordinary answers that pass the read-only composer eligibility check. */
 export async function answerWaitingRunWithTextInTransaction(
   tx: Prisma.TransactionClient,
-  input: Parameters<typeof eligibleWaitingTextAnswer>[1],
+  input: Parameters<typeof findEligibleWaitingTextAsk>[1],
+  resolveAnswer?: (pendingAsk: Extract<MessageBlock, { kind: "ask" }>) => {
+    answer: string;
+    choiceAnswer?: string;
+    taskPrompt?: string;
+  },
 ): Promise<{ threadId: string; seq: number } | null> {
-  const messageId = await eligibleWaitingTextAnswer(tx, input);
-  return messageId
-    ? commitAnswerRunInput(tx, { ...input, messageId, answer: input.answer.trim() })
-    : null;
+  const found = await findEligibleWaitingTextAsk(tx, input);
+  if (!found) return null;
+  const resolved = resolveAnswer ? resolveAnswer(found.pendingAsk) : undefined;
+  const answer = (resolved?.answer ?? input.answer).trim();
+  if (!answer) return null;
+  return commitAnswerRunInput(tx, {
+    ...input,
+    ...(resolved ? { choiceAnswer: resolved.choiceAnswer, taskPrompt: resolved.taskPrompt } : {}),
+    messageId: found.messageId,
+    answer,
+  });
 }
 
 async function bindScriptedPause(
@@ -1068,7 +1292,6 @@ export async function pauseRunForInput(
         messageSeq: message.seq,
         role: "bot",
         blocks: input.blocks,
-        ...(input.workPoolQuestion && { workPoolQuestion: true }),
       },
     });
     const waitingEvent = await appendEventInTransaction(tx, {

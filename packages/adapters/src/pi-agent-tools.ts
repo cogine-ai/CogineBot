@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model, Models } from "@earendil-works/pi-ai";
-import { Type, validateToolArguments } from "@earendil-works/pi-ai";
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import type {
   AdapterContext,
   AgentRunRequest,
@@ -13,13 +14,16 @@ import type {
   ModelCallObserver,
   ToolResultHistoryReference,
 } from "@rakazo/adapter-kit";
+import { ThinkingLevelSchema } from "@rakazo/contracts";
 import {
   abortableDelay,
   createStreamingRedactor,
   MODEL_OUTPUT_CUT_ERROR,
   redactSecrets,
+  toolActivityLabels,
 } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
+import { Type } from "typebox";
 import { isToolPauseResult } from "./approval-effect.js";
 import { askUserParameters, askUserQuestions } from "./ask-user.js";
 import { automated } from "./automated-messages.js";
@@ -76,10 +80,12 @@ import type { PiAgentRuntimeOptions } from "./pi-runtime.js";
 import { clipToolResultContent, clipToolResultText } from "./pi-runtime-limits.js";
 import type { PiDispatchBudget } from "./pi-usage.js";
 import { observedPiStream } from "./pi-usage.js";
+import { builtinToolAction } from "./run-activity.js";
 import { createRuntimeContextPolicy, VERBATIM_TOOL_RESULTS } from "./runtime-context.js";
 import { compactScheduleInput, SCHEDULE_TOOL_NAMES } from "./schedule-tools.js";
 import type { FinishedShellCommand } from "./shell-command-stream.js";
 import { deliverFinishedShells } from "./shell-command-stream.js";
+import { withStoredResultFingerprint } from "./tool-loop.js";
 import { REGISTRY_MAX_SCHEMA_BYTES } from "./tool-registry.js";
 import { textContentArg } from "./tool-text.js";
 import {
@@ -93,6 +99,9 @@ export interface ToolCallBudget {
   exceeded: boolean;
   limit: number;
   inFlight: number;
+  warnAt?: number;
+  warnedThreshold?: number;
+  warnedThresholdsByAgent?: Map<string, number>;
 }
 
 // Pi forwards these names to OpenAI Responses, whose function-name contract is
@@ -103,6 +112,8 @@ const MAX_AGENT_TOOL_NAME_LENGTH = 64;
 
 const FALLBACK_AGENT_TOOL_NAME = "connector_tool";
 
+export const DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN = 160;
+
 /** Optional self-host fuse. Unset, empty, or 0 means unlimited (default). */
 export function maxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.MAX_TOOL_CALLS_PER_TURN?.trim();
@@ -110,6 +121,61 @@ export function maxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): numbe
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) return 0;
   return Math.floor(parsed);
+}
+
+/**
+ * Default safety ceiling for autonomous background runs (routines, holdings, bot messages).
+ * Unset/empty uses DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN (160); "0" or "off" disables it.
+ */
+export function backgroundMaxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.BACKGROUND_MAX_TOOL_CALLS_PER_TURN?.trim();
+  if (!raw) return DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN;
+  if (raw === "0" || raw.toLowerCase() === "off") return 0;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN;
+  return Math.floor(parsed);
+}
+
+/**
+ * Emits a visible remaining-budget signal at ~70% (`warnAt`) and ~90% of a turn's tool-call
+ * ceiling so the model can pace and wrap up cleanly instead of hitting an invisible hard abort.
+ * Tracks emitted thresholds per agent namespace so helper calls cannot silence parent warnings.
+ */
+export function consumeToolCallBudgetNotice(
+  budget: ToolCallBudget,
+  locale: "zh" | "en" = "en",
+  agentNamespace = "main",
+): string | undefined {
+  if (budget.limit <= 0 || budget.exceeded) return undefined;
+  const warnAt = budget.warnAt ?? 0;
+  if (warnAt <= 0 || warnAt >= budget.limit || budget.count < warnAt) return undefined;
+  const finalWarnAt = Math.min(
+    budget.limit - 1,
+    Math.max(warnAt + 1, Math.floor(budget.limit * 0.9)),
+  );
+  let triggerThreshold = 0;
+  if (budget.count >= finalWarnAt && finalWarnAt > warnAt) {
+    triggerThreshold = finalWarnAt;
+  } else {
+    triggerThreshold = warnAt;
+  }
+  const previousThreshold =
+    budget.warnedThresholdsByAgent?.get(agentNamespace) ??
+    (agentNamespace === "main" ? (budget.warnedThreshold ?? 0) : 0);
+  if (previousThreshold >= triggerThreshold) return undefined;
+  budget.warnedThresholdsByAgent ??= new Map();
+  budget.warnedThresholdsByAgent.set(agentNamespace, triggerThreshold);
+  if (agentNamespace === "main") budget.warnedThreshold = triggerThreshold;
+  const remaining = Math.max(0, budget.limit - budget.count);
+  const urgent = triggerThreshold === finalWarnAt && finalWarnAt > warnAt;
+  if (locale === "zh") {
+    return urgent
+      ? `[预算提醒：本轮已使用 ${budget.count}/${budget.limit} 次工具调用（仅剩 ${remaining} 次）。请立即收尾并给出最终结论或 NO_RESPONSE，避免触及上限被强制中止。]`
+      : `[预算提示：本轮已使用 ${budget.count}/${budget.limit} 次工具调用（剩余 ${remaining} 次）。请开始收敛验证，准备交付最终结果或 NO_RESPONSE。]`;
+  }
+  return urgent
+    ? `[Budget warning: ${budget.count}/${budget.limit} tool calls used (${remaining} remaining). Wrap up immediately and deliver your final response or NO_RESPONSE before hitting the hard limit.]`
+    : `[Budget notice: ${budget.count}/${budget.limit} tool calls used (${remaining} remaining). Start converging and prepare to deliver your final response or NO_RESPONSE.]`;
 }
 
 /**
@@ -138,8 +204,9 @@ export function legacyDirectDeferredMap(
 export function partitionRuntimeTools(
   toolDefs: readonly ConnectorTool[],
   deferComputerTools?: boolean,
+  deferConnectors = false,
 ) {
-  const { listed, deferred } = partitionTools(toolDefs, deferComputerTools);
+  const { listed, deferred } = partitionTools(toolDefs, deferComputerTools, deferConnectors);
   return {
     deferred,
     listed: listed.map((tool) =>
@@ -155,11 +222,16 @@ type RuntimeTool = AgentTool & {
 };
 
 export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost): RuntimeTool[] {
-  const { listed, deferred } = partitionRuntimeTools(toolDefs, host.request.deferComputerTools);
-  const tools = namedAgentTools(listed).map(({ tool, name }) =>
-    toAgentTool(tool, host, name, { deferred }),
+  const catalog = host.request.deferredConnectors;
+  const { listed, deferred } = partitionRuntimeTools(
+    toolDefs,
+    host.request.deferComputerTools,
+    Boolean(catalog),
   );
-  if (!deferred.length) return tools;
+  const tools = namedAgentTools(listed).map(({ tool, name }) =>
+    toAgentTool(tool, host, name, { deferred, loadConnectors }),
+  );
+  if (!deferred.length && !catalog) return tools;
   const deferredSchemaOversized = new Set(
     deferred
       .filter(
@@ -178,6 +250,27 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
       .filter((tool) => tool.name !== FIND_TOOL && tool.name !== USE_TOOL)
       .map((tool) => [tool.name, tool]),
   );
+  // Each agent binds its own tools, while the executor shares discovery across helpers.
+  let binding: Promise<void> | undefined;
+  async function loadConnectors() {
+    if (!catalog?.load) return;
+    host.signal.throwIfAborted();
+    binding ??= catalog.load().then((connectors) => {
+      host.signal.throwIfAborted();
+      for (const tool of connectors) {
+        if (runnable.has(tool.name)) continue;
+        runnable.set(tool.name, toAgentTool(tool, host, tool.name, { viaUseTool: true }));
+        host.bridgeToolNames?.add(tool.name);
+        deferred.push(tool);
+      }
+    });
+    try {
+      await binding;
+    } catch {
+      host.signal.throwIfAborted();
+      throw new Error("Connector tools are unavailable.");
+    }
+  }
   return tools.map((tool) =>
     tool.name === USE_TOOL
       ? {
@@ -185,6 +278,13 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
           executionMode: "sequential" as const,
           execute: async (toolCallId, params, signal, onUpdate) => {
             const { name, arguments: args } = params as { name: string; arguments?: unknown };
+            if (
+              typeof name === "string" &&
+              !runnable.has(name) &&
+              !BUILTIN_AGENT_TOOL_NAMES.has(name)
+            ) {
+              await loadConnectors();
+            }
             const inner = runnable.get(name);
             if (!inner) {
               host.queue.push({
@@ -287,10 +387,9 @@ export function describeToolActivity(toolName: string, args: unknown): string {
   if (toolName === "list_files") return `Listing ${detail(record.path ?? ".")}`;
   if (toolName === "attach_file") return `Attaching ${detail(record.path)}`;
   if (toolName === "open_path") return `Opening ${detail(record.path)}`;
-  if (toolName === "render_plot") return "Rendering a chart";
-  if (toolName === "save_page") {
-    return record.help === true ? "Reading the page kit reference" : "Working on a page";
-  }
+  if (toolName === "save_page" && record.help === true) return "Reading the page kit reference";
+  if (toolName === "read_history" || toolName === "search_history") return "Searching chat history";
+  if (toolName === "manage_computer") return "Using the computer";
   if (toolName === "add_mcp_server") return `Connecting MCP server: ${detail(record.name)}`;
   if (toolName === "computer_observe") return "Looking at the screen";
   if (toolName === "browser_navigate")
@@ -312,7 +411,8 @@ export function describeToolActivity(toolName: string, args: unknown): string {
     return `Deleting skill: ${detail(record.name ?? record.skillId)}`;
   const mcp = toolName.match(/^mcp__(.+?)__(.+)$/);
   if (mcp) return `Using ${mcp[1]}: ${mcp[2]}`;
-  return `Using ${toolName}`;
+  const action = builtinToolAction(toolName, record);
+  return action ? toolActivityLabels[action] : "Using a tool";
 }
 
 export function normalizeAgentToolNames(tools: readonly ConnectorTool[]): string[] {
@@ -402,7 +502,15 @@ function toAgentTool(
   tool: ConnectorTool,
   host: ToolHost,
   exposedName: string,
-  { deferred = [], viaUseTool = false }: { deferred?: ConnectorTool[]; viaUseTool?: boolean } = {},
+  {
+    deferred = [],
+    viaUseTool = false,
+    loadConnectors,
+  }: {
+    deferred?: ConnectorTool[];
+    viaUseTool?: boolean;
+    loadConnectors?: () => Promise<void>;
+  } = {},
 ): RuntimeTool {
   const builtin = !tool.route || tool.route.connectorId === "builtin";
   return {
@@ -456,11 +564,18 @@ function toAgentTool(
           return { source: validated.args };
         }
         if (tool.name === "schedule_create" && properties?.timing && raw.timing === undefined) {
-          const { name, prompt, timezone, t3ThreadId, ...timing } = raw;
-          return { name, prompt, timezone, t3ThreadId, timing: compactScheduleInput(timing) };
+          const { name, prompt, timezone, t3ThreadId, watchUrl, ...timing } = raw;
+          return {
+            name,
+            prompt,
+            timezone,
+            t3ThreadId,
+            ...(watchUrl != null && { watchUrl }),
+            timing: compactScheduleInput(timing),
+          };
         }
         if (tool.name === "schedule_update" && properties?.timing && raw.timing === undefined) {
-          const { id, name, prompt, timezone, active, ...fields } = raw;
+          const { id, name, prompt, timezone, active, watchUrl, ...fields } = raw;
           const timing = compactScheduleInput(fields);
           return {
             id,
@@ -468,6 +583,7 @@ function toAgentTool(
             prompt,
             timezone,
             active,
+            ...(watchUrl != null && { watchUrl }),
             ...(Object.keys(timing).length ? { timing } : {}),
           };
         }
@@ -539,6 +655,7 @@ function toAgentTool(
           model_provider: raw.model_provider ? String(raw.model_provider) : "",
           model_id: raw.model_id ? String(raw.model_id) : "",
           model_credential_id: raw.model_credential_id ? String(raw.model_credential_id) : "",
+          ...(raw.thinking_level !== undefined && { thinking_level: raw.thinking_level }),
         };
       }
       if (tool.name === "spawn_bot") {
@@ -750,13 +867,33 @@ function toAgentTool(
           }
           if (tool.name === FIND_TOOL && tool.route?.connectorId === "builtin") {
             onActivity?.({ kind: "tool" });
+            const onlyBuiltins =
+              Array.isArray(args.names) &&
+              args.names.length > 0 &&
+              args.names.every((name) => BUILTIN_AGENT_TOOL_NAMES.has(name));
+            if (!onlyBuiltins) await loadConnectors?.();
             const names = host.request.availableToolNames
               ? new Set(await host.request.availableToolNames())
               : undefined;
-            const found = findTools(
-              names ? deferred.filter((entry) => names.has(entry.name)) : deferred,
-              args,
-            );
+            const available = names ? deferred.filter((entry) => names.has(entry.name)) : deferred;
+            const result = findTools(available, args, host.request.availableSkills);
+            const apps =
+              host.depth === 0 &&
+              host.request.discoverApps &&
+              typeof args.query === "string" &&
+              args.query.trim() &&
+              !args.group &&
+              !(Array.isArray(args.names) && args.names.length) &&
+              available.some((entry) => entry.name === "connect_app")
+                ? await host.request.discoverApps(args.query)
+                : [];
+            const found = apps.length
+              ? {
+                  ...result,
+                  connectable_apps: apps,
+                  hint: "Prefer connected tools. Offer matching apps as options. Only if the user asks to connect, look up connect_app by name, pass the app value and wait for authorization.",
+                }
+              : result;
             return { content: [{ type: "text", text: JSON.stringify(found) }], details: found };
           }
           if (tool.name === "run_subagent") {
@@ -846,7 +983,8 @@ function toAgentTool(
                   }),
                 };
               }
-              return boundAgentToolResult(result, historyReference, true);
+              const view = boundAgentToolResult(result, historyReference, true);
+              return historyReference ? withStoredResultFingerprint(view, result) : view;
             }
             const serialized = serializeToolResultView(
               result,
@@ -858,13 +996,16 @@ function toAgentTool(
               host.request.verbatimMcpServers,
               resolvedRoute,
             );
-            return {
-              content: markToolResultContent([{ type: "text", text: serialized.text }], {
+            const view = {
+              content: markToolResultContent([{ type: "text" as const, text: serialized.text }], {
                 historyReference,
                 wrapped: serialized.wrapped,
               }),
               details: result,
             };
+            return historyReference
+              ? withStoredResultFingerprint(view, { content: result, details: result })
+              : view;
           }
           return {
             content: [
@@ -881,13 +1022,33 @@ function toAgentTool(
           isVerbatimMcpResult(resolvedRoute, host.request.verbatimMcpServers)
             ? (result as AgentToolResult<unknown>)
             : boundAgentToolResult(result as AgentToolResult<unknown>);
-        if (resolvedRoute?.connectorId !== "mcp" && !mcpToolResultRoute(prepared.content))
-          return prepared;
+        const budgetNotice =
+          !host.pausePending &&
+          !VERBATIM_TOOL_RESULTS.has(tool.name) &&
+          !isVerbatimMcpResult(resolvedRoute, host.request.verbatimMcpServers)
+            ? consumeToolCallBudgetNotice(
+                host.toolCallBudget,
+                host.request.stopLocale,
+                host.agentNamespace ?? "main",
+              )
+            : undefined;
+        const withNotice =
+          budgetNotice && Array.isArray(prepared.content)
+            ? {
+                ...prepared,
+                content: copyToolResultProvenance(prepared.content, [
+                  ...prepared.content,
+                  { type: "text" as const, text: budgetNotice },
+                ]),
+              }
+            : prepared;
+        if (resolvedRoute?.connectorId !== "mcp" && !mcpToolResultRoute(withNotice.content))
+          return withNotice;
         // Sessions may reuse a content array; each MCP execution owns a distinct identity.
         return {
-          ...prepared,
+          ...withNotice,
           content: markMcpToolResultRoute(
-            copyToolResultProvenance(prepared.content, [...prepared.content]),
+            copyToolResultProvenance(withNotice.content, [...withNotice.content]),
             resolvedRoute,
           ),
         };
@@ -941,7 +1102,10 @@ export function buildSubagentSystemPrompt(input: {
 async function executeSubagent(host: ToolHost, executionId: string, args: Record<string, unknown>) {
   if (host.depth > 0) return "Subagents cannot nest further.";
   await host.subagentGate.acquire();
-  const agentId = executionId;
+  // Provider call IDs can recur on retries. A live reply must address just this invocation,
+  // while the tool namespace stays stable for effect replay.
+  const readReplies = host.request.readSubagentReplies;
+  const agentId = readReplies ? randomUUID() : executionId;
   const name =
     String(args.name ?? "helper")
       .trim()
@@ -954,15 +1118,16 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     name,
     task,
     status: "running",
-    progress: "starting…",
   });
 
   const requestedProvider = String(args.model_provider ?? "").trim();
   const requestedModelId = String(args.model_id ?? "").trim();
   const requestedCredentialId = String(args.model_credential_id ?? "").trim();
+  const level = ThinkingLevelSchema.optional().safeParse(args.thinking_level);
   const hasBackups = Boolean(host.request.fallbackModels?.length);
   let requestModel = hasBackups ? host.activeModel.config : host.request.model;
   try {
+    if (!level.success) throw new Error("Invalid thinking_level for this helper");
     if (Boolean(requestedProvider) !== Boolean(requestedModelId)) {
       throw new Error("model_provider and model_id must both be set");
     }
@@ -1027,6 +1192,9 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     host.subagentGate.release();
     return `Subagent failed: ${message}`;
   }
+  // Preserve active-model identity during fallback selection. Only the helper's
+  // dispatch and retries should see this override.
+  if (level.data !== undefined) requestModel = { ...requestModel, thinkingLevel: level.data };
   const subagentModel = modelForCompletion(selectedModel.model, requestModel.maxTokens);
 
   const childDefs = host.request.tools.filter(
@@ -1043,9 +1211,20 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
         runSecrets: host.request.pageToolSecrets?.() ?? [],
       })
     : "";
+  const stopped = new AbortController();
+  const signal = AbortSignal.any([host.signal, stopped.signal]);
+  const execute = host.request.executeTool;
   let nested!: Agent;
   const nestedHost: ToolHost = {
     ...host,
+    signal,
+    request: {
+      ...host.request,
+      executeTool: execute
+        ? (toolName, input, id, route, observer) =>
+            execute(toolName, input, id, route, { ...observer, subagentSignal: signal })
+        : undefined,
+    },
     abortHelper: () => nested.abort(),
     activeModel: {
       config: requestModel,
@@ -1064,7 +1243,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
       ? (selectedModel.credentials?.accessToken ?? selectedModel.apiKey)
       : selectedModel.apiKey,
     depth: 1,
-    agentNamespace: agentId,
+    agentNamespace: executionId,
     pendingShells: [],
     modelResponses: undefined,
     captureCheckpoint: undefined,
@@ -1091,7 +1270,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
   const retryState: FallbackStreamState = {
     request: { ...host.request, model: requestModel, fallbackModels: [] },
     getActive: () => nestedHost.activeModel,
-    signal: host.signal,
+    signal,
     reserveSelfRecovery: host.reserveSelfRecovery,
     canRecover: () =>
       !host.pausePending && !nestedHost.pausePending && !("error" in host.controlFailure),
@@ -1154,11 +1333,14 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
         requestModel.cacheCapabilities?.retentionMode,
       ),
   };
+  let replySeq = -1;
   nested = new Agent({
     finishTurn: async (turn, turnSignal) => {
       if (retryState.nextRecovery) return;
+      let followingUp = false;
       await deliverFinishedShells(
         (text) => {
+          followingUp = true;
           nested.followUp({
             role: "user",
             content: text,
@@ -1169,6 +1351,35 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
         turn,
         turnSignal,
       );
+      if (
+        !readReplies ||
+        turnSignal?.aborted ||
+        host.pausePending ||
+        nestedHost.pausePending ||
+        host.toolCallBudget.exceeded ||
+        turn.message.stopReason === "error" ||
+        turn.message.stopReason === "aborted"
+      )
+        return;
+      // Flush progress before atomically checking for a racing last reply and closing the card.
+      await host.queue.waitForConsumer(host.signal);
+      const replies = await readReplies(
+        agentId,
+        replySeq,
+        !followingUp && !turn.toolResults.length,
+      );
+      if (replies === null) {
+        stopped.abort();
+        return;
+      }
+      if (!replies.length || signal.aborted) return;
+      replySeq = replies[replies.length - 1]!.seq;
+      streamed = "";
+      nested.steer({
+        role: "user",
+        content: `The owner replied directly to this subtask:\n${replies.map(({ text }) => text).join("\n\n")}`,
+        timestamp: Date.now(),
+      });
     },
     sessionId: conversationSessionId(host.request.threadId, host.request.botId, agentId),
     streamFn: (_m, ctx, options) =>
@@ -1218,6 +1429,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     });
   };
   nested.subscribe(async (event) => {
+    if (stopped.signal.aborted) return;
     if (event.type === "message_start" && event.message.role === "assistant") {
       currentMessageStreamed = "";
       truncatedToolBatch = false;
@@ -1273,6 +1485,10 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     }
   });
 
+  const finishStopped = () => {
+    host.queue.push({ type: "subagent", agentId, name, task, status: "stopped" });
+    return "Subagent stopped by the user. Do not restart it unless requested.";
+  };
   try {
     if (host.signal.aborted) {
       host.queue.push({
@@ -1286,8 +1502,10 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
       return "stopped";
     }
     const onAbort = () => nested.abort();
-    host.signal.addEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort);
+    const unwatch = host.request.watchSubagentStop?.(agentId, () => stopped.abort());
     try {
+      signal.throwIfAborted();
       await nested.prompt(
         `${automated(`Task from the parent bot (not from the user):\n${task || "Complete the delegated task."}`)}\n\n${formatCurrentTimeInstruction(new Date(), host.request.userTimezone)}`,
       );
@@ -1295,12 +1513,14 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
       try {
         await nested.waitForIdle();
       } finally {
-        host.signal.removeEventListener("abort", onAbort);
+        unwatch?.();
+        signal.removeEventListener("abort", onAbort);
         // nestedHost is a shallow copy; ask_user / request_takeover set pause
         // only on the child. Copy it up before the parent releases the budget.
         if (nestedHost.pausePending) host.pausePending = true;
       }
     }
+    if (stopped.signal.aborted) return finishStopped();
     // Shared-budget abort leaves errorMessage on the nested agent; surface it as a
     // completed stop rather than a failed subagent chip.
     const budgetExceeded = host.toolCallBudget.exceeded;
@@ -1330,7 +1550,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
       return partial ? `${failure}\n\n${partial}` : failure;
     }
     const budgetMessage = budgetExceeded
-      ? toolCallBudgetExceededMessage(host.toolCallBudget.limit)
+      ? toolCallBudgetExceededMessage(host.toolCallBudget.limit, host.request.stopLocale)
       : undefined;
     const result =
       budgetMessage && streamed.trim()
@@ -1347,6 +1567,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
     });
     return clipped;
   } catch (error) {
+    if (stopped.signal.aborted) return finishStopped();
     const message = sanitizeError(error instanceof Error ? error.message : String(error));
     host.queue.push({
       type: "subagent",
@@ -1442,6 +1663,7 @@ function builtinParameters(tool: ConnectorTool) {
       model_provider: Type.Optional(Type.String()),
       model_id: Type.Optional(Type.String()),
       model_credential_id: Type.Optional(Type.String()),
+      thinking_level: Type.Optional(Type.String({ enum: ThinkingLevelSchema.options })),
     });
   }
   if (tool.name === "spawn_bot") {
@@ -1780,6 +2002,7 @@ export interface EventQueue {
 }
 
 export interface ToolHost {
+  bridgeToolNames?: Set<string>;
   modelFetch?: typeof globalThis.fetch;
   context?: Partial<AdapterContext>;
   onContextDecision?: PiAgentRuntimeOptions["onContextDecision"];
@@ -1811,7 +2034,10 @@ export interface ToolHost {
   captureCheckpoint?: (toolCallId: string, executionId: string) => Promise<void>;
 }
 
-export function toolCallBudgetExceededMessage(limit: number) {
+export function toolCallBudgetExceededMessage(limit: number, locale: "zh" | "en" = "en") {
+  if (locale === "zh") {
+    return `本轮工具调用次数已达到上限（${limit} 次），已提前停止。如需继续，请再发一条消息。`;
+  }
   return `I stopped after reaching the limit of ${limit} tool calls in this turn. Send another message to continue.`;
 }
 

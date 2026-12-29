@@ -83,8 +83,8 @@ export async function appendEventInTransaction(
       throw new RunHistoryWriteError();
     firstResponseAt = run?.firstResponseAt;
   }
-  // Unpaired UTF-16 surrogates (e.g. a split emoji high half) are invalid JSON for Postgres.
-  const payload = activity ?? sanitizeJsonValue(input.payload);
+  // NUL bytes and unpaired UTF-16 surrogates (e.g. a split emoji high half) are invalid JSONB for Postgres.
+  const payload = sanitizeJsonValue(activity ?? input.payload);
   const event = await tx.event.create({
     data: {
       ...(eventId ? { id: eventId } : {}),

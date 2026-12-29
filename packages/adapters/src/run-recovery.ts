@@ -56,3 +56,55 @@ export async function findRunRecoveryBlockers(
   }
   return blockers;
 }
+
+type ThreadRecoveryRun = {
+  id: string;
+  botId: string;
+  status?: string;
+  threadId?: string | null;
+  trigger?: string | null;
+  origin?: string | null;
+  holdingId?: string | null;
+};
+
+function serializesBehindThreadPeer(run: ThreadRecoveryRun): boolean {
+  if (run.status !== "queued" || !run.threadId) return false;
+  if (run.trigger === "routine" || run.trigger === "holding" || run.holdingId) {
+    return true;
+  }
+  return run.trigger === "bot_message" && run.origin === "peer_return";
+}
+
+/**
+ * Skip re-enqueuing queued runs that executor admission (`peerThreadBusy`) will keep queued
+ * behind a live leased/running peer on the same `(threadId, botId)`. Runs with expired leases
+ * are excluded so recovery still reclaims crashed peers and unblocks queued work.
+ */
+export async function findQueuedThreadBlockers(
+  prisma: PrismaClient,
+  runs: readonly ThreadRecoveryRun[],
+  now: Date,
+): Promise<Map<string, string>> {
+  const candidates = runs.filter(serializesBehindThreadPeer);
+  if (!candidates.length || typeof prisma.run?.findMany !== "function") return new Map();
+  const activePeers = await prisma.run.findMany({
+    where: {
+      threadId: { in: [...new Set(candidates.map((run) => run.threadId!))] },
+      botId: { in: [...new Set(candidates.map((run) => run.botId))] },
+      status: { in: ["leased", "running"] },
+      OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { gt: now } }],
+    },
+    select: { id: true, threadId: true, botId: true },
+  });
+  const blockers = new Map<string, string>();
+  for (const run of candidates) {
+    const peer = activePeers.find(
+      (candidate) =>
+        candidate.threadId === run.threadId &&
+        candidate.botId === run.botId &&
+        candidate.id !== run.id,
+    );
+    if (peer) blockers.set(run.id, peer.id);
+  }
+  return blockers;
+}

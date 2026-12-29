@@ -93,18 +93,60 @@ export type WorkPoolItem = WorkPoolListItem & {
   revisionComments: WorkPoolComment[];
 };
 
-export type WorkPoolAssignmentCard = { itemId: string; owner: string; url: string };
+export type WorkPoolAssignmentCard = {
+  itemId: string;
+  owner: string;
+  url: string;
+  stage?: string;
+  stageVersion?: string;
+  ownerVersion?: string | null;
+};
+
+export type WorkPoolBoardItemState = {
+  itemId: string;
+  stage: string;
+  stageVersion?: string;
+  owner: string | null;
+  ownerVersion?: string | null;
+  isTerminal: boolean;
+  reopenId?: string | null;
+};
 
 export interface WorkPoolAssignmentReader {
-  listAssignments(
-    signal: AbortSignal,
-  ): Promise<{ projectId: string; assignments: WorkPoolAssignmentCard[] }>;
+  listAssignments(signal: AbortSignal): Promise<{
+    projectId: string;
+    assignments: WorkPoolAssignmentCard[];
+    itemStates?: WorkPoolBoardItemState[];
+  }>;
+  verifyComment?: WorkPoolProvider["verifyComment"];
+  read?: WorkPoolProvider["read"];
+  readLinkedPullRequest?: WorkPoolProvider["readLinkedPullRequest"];
+  hasComment?: WorkPoolProvider["hasComment"];
+  comment?: WorkPoolProvider["comment"];
+  setStage?: WorkPoolProvider["setStage"];
+  setOwner?: WorkPoolProvider["setOwner"];
 }
+
+export type WorkPoolLinkedPullRequest = {
+  id: string;
+  number: number;
+  url: string;
+  repository: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+  headSha: string;
+  statusCheckState: string | null;
+};
 
 export interface WorkPoolProvider {
   list(signal: AbortSignal): Promise<WorkPoolListItem[]>;
   read(itemId: string, signal: AbortSignal): Promise<WorkPoolItem | null>;
   stages(signal: AbortSignal): Promise<readonly string[]>;
+  readLinkedPullRequest?(
+    itemId: string,
+    pullRequest: string | number | undefined,
+    signal: AbortSignal,
+  ): Promise<WorkPoolLinkedPullRequest>;
   commentSubject(
     itemId: string,
     pullRequest: string | number | undefined,

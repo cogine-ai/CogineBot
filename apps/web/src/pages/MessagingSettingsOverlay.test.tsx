@@ -12,6 +12,9 @@ const api = vi.hoisted(() => ({
   channels: vi.fn(),
   connections: vi.fn(),
   installations: vi.fn(),
+  larkGet: vi.fn(),
+  larkSave: vi.fn(),
+  larkRemove: vi.fn(),
   bots: vi.fn(),
   spaces: vi.fn(),
   unlink: vi.fn(),
@@ -33,6 +36,7 @@ vi.mock("../lib/rpc", () => ({
       get installations() {
         return { list: api.installations };
       },
+      lark: { get: api.larkGet, save: api.larkSave, remove: api.larkRemove },
       channels: { list: api.channels, respond: api.channelRespond, leave: api.channelLeave },
       connections: {
         list: api.connections,
@@ -49,6 +53,8 @@ vi.mock("@lingui/react/macro", () => ({
   Trans: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock("@rakazo/ui-web", () => ({
+  BotAvatar: () => null,
+  DEFAULT_GROK_BOT_COLOR: "emerald",
   Button: ({
     variant: _variant,
     size: _size,
@@ -66,8 +72,31 @@ vi.mock("@rakazo/ui-web", () => ({
   AlertDialogFooter: () => null,
   AlertDialogHeader: () => null,
   AlertDialogTitle: () => null,
+  Field: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  FieldLabel: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  Input: (props: ComponentProps<"input">) => <input {...props} />,
   NativeSelect: (props: ComponentProps<"select">) => <select {...props} />,
   NativeSelectOption: (props: ComponentProps<"option">) => <option {...props} />,
+  Select: ({
+    value,
+    onValueChange,
+    children,
+  }: {
+    value: string | null;
+    onValueChange?: (value: string | null) => void;
+    children: ReactNode;
+  }) => (
+    <select value={value ?? ""} onChange={(e) => onValueChange?.(e.target.value || null)}>
+      <option value="">Choose a bot…</option>
+      {children}
+    </select>
+  ),
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: ReactNode }) => children,
+  SelectItem: ({ value, children }: { value: string; children: ReactNode }) => (
+    <option value={value}>{children}</option>
+  ),
 }));
 vi.mock("./ExternalConversationSettings", () => ({ ExternalConversationSettings: () => null }));
 
@@ -110,6 +139,17 @@ beforeEach(() => {
   api.channels.mockResolvedValue([]);
   api.connections.mockResolvedValue([]);
   api.installations.mockResolvedValue({ available: false, workspaces: [] });
+  api.larkGet.mockResolvedValue({
+    configured: false,
+    source: "none",
+    appId: null,
+    botName: null,
+    domain: "feishu",
+    mode: "websocket",
+    hasVerificationToken: false,
+    hasEncryptKey: false,
+    canManage: false,
+  });
   api.bots.mockResolvedValue([
     { id: "bot-1", name: "Helper" },
     { id: "bot-2", name: "Other" },
@@ -402,4 +442,36 @@ it("aborts the old polling read when the selected link Bot changes", async () =>
   expect(api.status).toHaveBeenCalledTimes(calls);
   expect(view.container.textContent).not.toContain("example");
   expect(view.container.textContent).not.toContain("ABCD-2345");
+});
+
+it("hides Agent connections when no messaging identity is linked and no connections exist", async () => {
+  api.status.mockResolvedValue({
+    enabled: false,
+    providers: [],
+    openSignup: false,
+    identities: [],
+  });
+  api.connections.mockResolvedValue([]);
+  view = await mount();
+  const summary = view.container.querySelector("summary")!;
+  expect(summary.textContent).toContain("Team conversations");
+  expect(summary.textContent).not.toContain("Agent connections");
+  expect(section("Agent connections")).toBeUndefined();
+  expect(view.container.textContent).not.toContain("No agent connections yet.");
+});
+
+it("hides Agent connections when a provider is enabled but no bot identity is linked yet", async () => {
+  api.status.mockResolvedValue(empty);
+  api.connections.mockResolvedValue([]);
+  view = await mount();
+  expect(view.container.querySelector("summary")!.textContent).not.toContain("Agent connections");
+  expect(section("Agent connections")).toBeUndefined();
+});
+
+it("shows Agent connections when a messaging identity is linked even with zero connections", async () => {
+  api.status.mockResolvedValue(linked);
+  api.connections.mockResolvedValue([]);
+  view = await mount();
+  expect(view.container.querySelector("summary")!.textContent).toContain("Agent connections");
+  expect(section("Agent connections").textContent).toContain("No agent connections yet.");
 });

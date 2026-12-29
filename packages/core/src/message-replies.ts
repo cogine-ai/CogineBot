@@ -1,6 +1,54 @@
 import type { MessageBlock, ReplyPreview } from "@rakazo/contracts";
 import { ReplyPreviewSchema } from "@rakazo/contracts";
 
+type ReplyTarget = { id: string; blocks: readonly MessageBlock[] };
+
+function liveSubagent(message?: ReplyTarget | null) {
+  const block = message?.blocks[0];
+  return block?.kind === "subagent" &&
+    block.status === "running" &&
+    message?.id === `subagent:${block.agentId}`
+    ? block
+    : undefined;
+}
+
+export function replyableSubagent(message?: ReplyTarget | null) {
+  const block = liveSubagent(message);
+  return block?.acceptsReplies && !block.stopGroupId ? block : undefined;
+}
+
+/** Capture the exact invocation on the live card. Never infer a target from the active chat. */
+export function subagentStopTarget(
+  message: ReplyTarget & {
+    botId?: string;
+    threadId?: string;
+    runId?: string;
+  },
+) {
+  const block = liveSubagent(message);
+  const { botId, threadId, runId } = message;
+  if ((!block?.acceptsReplies && !block?.stopGroupId) || !botId || !threadId || !runId) return;
+  return {
+    botId,
+    ...(block.stopGroupId && { groupId: block.stopGroupId }),
+    threadId,
+    runId,
+    agentId: block.agentId,
+  };
+}
+
+export type SubagentStopTarget = NonNullable<ReturnType<typeof subagentStopTarget>>;
+
+/** Check before mention routing, attachment uploads or starting a routine. */
+export function subagentReplyIssue(
+  target: ReplyTarget | null | undefined,
+  extras: { attachments: number; mentions: number; skill: boolean },
+) {
+  if (!target?.id.startsWith("subagent:")) return;
+  if (!replyableSubagent(target)) return "subagent_unavailable";
+  if (extras.attachments || extras.mentions || extras.skill) return "subagent_text_only";
+}
+
 type ReplyMetadata = {
   replyToMessageId?: string;
   replyQuote?: string;

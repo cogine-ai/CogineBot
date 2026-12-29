@@ -6,7 +6,7 @@ type AppPermissionTarget = {
   url: string;
 };
 
-function httpOrigin(value: string | undefined): string | null {
+export function httpOrigin(value: string | undefined): string | null {
   if (!value) return null;
   try {
     const url = new URL(value);

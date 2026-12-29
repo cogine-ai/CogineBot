@@ -16,7 +16,7 @@ import {
   subscribeSubscriptionRequired,
 } from "../lib/api";
 import { replaceWithSignIn } from "../lib/auth-routing";
-import { formatBillingPrice } from "../lib/billing";
+import { billingLink, formatBillingPrice } from "../lib/billing";
 import { useI18n } from "../lib/i18n";
 import {
   captureMobileScope,
@@ -229,10 +229,9 @@ function ScopedBillingRecovery({ enabled }: { enabled: boolean }) {
       if (!actionCurrent()) return;
       const result = await rpc<{ url: string }>(`billing/${target}`, {}, { requestContext });
       if (!actionCurrent()) return;
-      const url = new URL(result.url);
-      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password)
-        throw new Error(t("Could not open billing"));
-      await Linking.openURL(url.href);
+      const url = billingLink(result.url);
+      if (!url) throw new Error(t("Could not open billing"));
+      await Linking.openURL(url);
     } catch (error) {
       if (actionCurrent())
         setView((previous) => ({
@@ -285,7 +284,7 @@ function ScopedBillingRecovery({ enabled }: { enabled: boolean }) {
 
   const busy = view.pending || actionPending;
   const status = view.status;
-  const priceLabel = status?.price ? formatBillingPrice(status.price, locale) : null;
+  const priceLabel = status?.price ? formatBillingPrice(status.price, locale, t) : null;
   const showManagement =
     view.recovery === "subscription_required" || view.recovery === "billing_unavailable";
   const showPortal = Boolean(

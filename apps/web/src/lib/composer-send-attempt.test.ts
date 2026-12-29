@@ -11,6 +11,27 @@ function store() {
 }
 
 describe("composer send retries", () => {
+  it("keeps a retry on its original reply even if another answer has arrived", () => {
+    const attempts = store();
+    const send = { text: "More detail", target: { botId: "scout" }, attachments: [] };
+    const signature = composerSendSignature({ ...send, replyChainId: "topic" });
+    const original = attempts.acquire("chat", signature, { replyToMessageId: "old" })!;
+    attempts.finish("chat", original, false);
+    const retry = attempts.acquire("chat", signature, { replyToMessageId: "next" })!;
+    expect(retry.clientNonce).toBe(original.clientNonce);
+    expect(retry.pageReply.replyToMessageId).toBe("old");
+    attempts.finish("chat", retry, false);
+    expect(attempts.acquire("chat", composerSendSignature(send))?.clientNonce).not.toBe(
+      original.clientNonce,
+    );
+  });
+  it("keeps a selected skill distinct from a same-named usage command", () => {
+    const send = { text: "/usage", target: { botId: "scout" }, attachments: [] };
+    expect(composerSendSignature(send)).not.toBe(
+      composerSendSignature({ ...send, fromSkill: true }),
+    );
+  });
+
   it("retries a definitively rejected Page context with the same owner-intent nonce and existing receipts", () => {
     const attempts = store();
     const first = attempts.acquire("thread-a", "same-payload", {

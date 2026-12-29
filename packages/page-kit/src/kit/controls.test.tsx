@@ -11,12 +11,13 @@ import {
   Input,
   LinkButton,
   ReplyButton,
+  RunRoutineButton,
   replyText,
   Select,
   TextLink,
   Toggle,
 } from "./controls.js";
-import { Segmented } from "./data.js";
+import { Segmented, Table } from "./data.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -32,6 +33,7 @@ beforeEach(() => {
 afterEach(() => {
   host.remove();
   document.documentElement.removeAttribute("data-reply");
+  document.documentElement.removeAttribute("data-run-routine");
   vi.restoreAllMocks();
 });
 
@@ -62,6 +64,23 @@ describe("controls", () => {
     click(buttons[0]!);
     click(buttons[1]!);
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("only asks a capable host to confirm the saved routine id", () => {
+    const view = render(<RunRoutineButton label="Refresh" routineId="daily-1" />);
+    expect(q<HTMLButtonElement>("button")!.disabled).toBe(true);
+    document.documentElement.setAttribute("data-run-routine", "");
+    view.rerender(
+      <>
+        <RunRoutineButton label="Refresh" routineId="daily-1" />
+        <RunRoutineButton label="Invalid" routineId={"x".repeat(129)} />
+        <RunRoutineButton label="Blank" routineId="  " />
+      </>,
+    );
+    const buttons = [...host.querySelectorAll("button")];
+    expect(buttons.map((button) => button.disabled)).toEqual([false, true, true]);
+    for (const button of buttons) click(button);
+    expect(posted).toEqual([{ type: "rakazo-page:run-routine", routineId: "daily-1" }]);
   });
 
   it("offers a reply only where the host has a composer, collapsed and at most 300 characters", () => {
@@ -236,5 +255,44 @@ describe("controls", () => {
     const buttons = host.querySelectorAll("button");
     expect(buttons).toHaveLength(200);
     expect(q('[aria-pressed="true"]')!.textContent).toBe("o240");
+  });
+
+  it("filters and sorts rich React fragment cells by their visible text", () => {
+    const rows = [
+      [
+        <>
+          {"Project "}
+          <strong>{"Alpha"}</strong>
+        </>,
+        "10",
+      ],
+      [
+        <>
+          {"Project "}
+          <em>{"Zeta"}</em>
+        </>,
+        "20",
+      ],
+      ...Array.from({ length: 14 }, (_, index) => [`Item ${index + 1}`, String(index + 1)]),
+    ];
+    render(<Table columns={["Name", "Score"]} rows={rows} sortable />);
+    const filter = q<HTMLInputElement>(".rk-table-filter")!;
+    expect(filter).not.toBeNull();
+    const setFilter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setFilter.call(filter, "alpha");
+      filter.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(q("tbody tr")!.textContent).toContain("Project Alpha");
+    act(() => {
+      setFilter.call(filter, "project");
+      filter.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(2);
+    click(q("thead button.rk-sort"));
+    expect(host.querySelectorAll("tbody tr")[0]!.textContent).toContain("Project Alpha");
+    click(q("thead button.rk-sort"));
+    expect(host.querySelectorAll("tbody tr")[0]!.textContent).toContain("Project Zeta");
   });
 });

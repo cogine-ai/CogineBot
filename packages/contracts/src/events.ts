@@ -1,10 +1,15 @@
 import * as z from "zod";
 import { botSecretDestinationSchema, LoginFieldLabels } from "./bot-secrets.js";
 import { BotSettingsCardSchema } from "./bot-settings.js";
+import { MAX_CHART_DATA_ROWS } from "./chart-limits.js";
 import { HistorySourceReferencesSchema } from "./history.js";
 import { Id } from "./ids.js";
+import { ImageEditsSchema } from "./image-edits.js";
 import { McpTransportSchema } from "./mcp.js";
+import { OutgoingDraft } from "./outgoing-draft.js";
 import { PAGE_TITLE_MAX_LENGTH, PageTextContextSchema, PageVersionSchema } from "./pages.js";
+import { RoutineOffer } from "./routine-offer.js";
+import { UsageCheck } from "./usage-check.js";
 
 export const ProductEventType = z.enum([
   "thread.message.created",
@@ -70,7 +75,7 @@ export const BotCollaborationDeliveryStatus = z.enum([
   "policy_disabled",
 ]);
 
-export const MAX_CHART_DATA_ROWS = 5_000;
+export { MAX_CHART_DATA_ROWS };
 
 const ChartSpec = z.record(z.string(), z.any());
 
@@ -111,12 +116,15 @@ const AskMessageBlock = z.object({
   approvalEffectId: Id.optional(),
   /** Why the runtime requested approval, independent of the available actions. */
   approvalReason: z.enum(["cross_chat_history", "new_website"]).optional(),
+  /** Older clients interpret every additional approvalReason as a website request. */
+  backgroundConfirmation: z.literal(true).optional(),
   botSettings: BotSettingsCardSchema.optional(),
   /** The pending card presents an exact list of connector actions. */
   approvalScope: z.literal("connector_batch").optional(),
   detail: z.string().optional(),
   /** Full displayable arguments for this approval effect. The client reveals them on demand. */
   approvalDetails: z.string().optional(),
+  outgoingDraft: OutgoingDraft.optional(),
   /** This approval requires the full detail to be available on screen. */
   reviewMode: z.literal("screen").optional(),
   input: z.enum(["text", "secret"]).optional(),
@@ -152,9 +160,15 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     /** The reply was generated with attachment content in the model context. */
     attachmentContext: z.literal(true).optional(),
+    /** The reply was generated during a turn carrying confidential peer context. */
+    confidential: z.literal(true).optional(),
     ownerNotice: z.enum(["decide", "ready", "stuck", "proposal"]).optional(),
+    usageCheck: UsageCheck.optional(),
+    routineOffer: RoutineOffer.optional(),
     /** Only the authenticated send transaction adds the resolved Page title. */
     pageContext: PageTextContextSchema.optional(),
+    /** Server-resolved routing for a reply to a live helper, whose card has no message row yet. */
+    subagentReply: z.object({ agentId: Id, name: z.string() }).optional(),
     /** Transport-only text companion for clients without Page cards. */
     pageCardFallbackFor: z.strictObject({ pageId: Id, version: PageVersionSchema }).optional(),
   }),
@@ -236,9 +250,14 @@ export const MessageBlock = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("subagent"),
     agentId: z.string(),
+    acceptsReplies: z.literal(true).optional(),
+    /** A live group helper can be stopped without accepting directed replies. */
+    stopGroupId: z.string().min(1).optional(),
+    /** The subagent ran during a turn carrying confidential peer context. */
+    confidential: z.literal(true).optional(),
     name: z.string(),
     task: z.string(),
-    status: z.enum(["running", "completed", "failed"]),
+    status: z.enum(["running", "completed", "failed", "stopped"]),
     progress: z.string().optional(),
     result: z.string().optional(),
   }),
@@ -293,6 +312,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("image"),
+    imageEdits: ImageEditsSchema.optional(),
     imageHandling: z.literal("confirm").optional(),
     artifactId: Id,
     mimeType: z.string(),
@@ -343,6 +363,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     intent: BotMessageIntent.optional(),
     handoff: z.boolean().optional(),
+    confidential: z.boolean().optional(),
     requestReceiptId: Id.optional(),
     /** The sender's list item a request was sent for; its result wakes the sender about it. */
     holdingId: Id.optional(),
@@ -356,6 +377,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
     text: z.string(),
     intent: BotMessageIntent.optional(),
     handoff: z.boolean().optional(),
+    confidential: z.boolean().optional(),
     /** Sender-thread echo this delivery answers, when applicable. */
     returnToMessageId: Id.optional(),
     /** Links in a bot-started chain; absent when a person started it. */
@@ -410,6 +432,10 @@ export const ComputerCommandSchema = z.object({
   bytes: z.number().int().nonnegative().optional(),
 });
 export type ComputerCommand = z.infer<typeof ComputerCommandSchema>;
+export const ComputerCommandHistorySchema = z.array(
+  ComputerCommandSchema.extend({ createdAt: z.string() }),
+);
+export type ComputerCommandHistory = z.infer<typeof ComputerCommandHistorySchema>;
 
 /**
  * Collapse running/done events into one entry per command, in start order. A finished

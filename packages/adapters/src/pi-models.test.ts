@@ -9,6 +9,10 @@ import {
 import { probeOpenAiCompatibleModels } from "./pi-openai-compatible-provider.js";
 
 describe("Pi model catalog", () => {
+  it("leaves release dates unknown until a catalog supplies them", () => {
+    expect(listPiCatalog().every((row) => row.releaseDate === undefined)).toBe(true);
+  });
+
   it("keeps the custom catalog independent of server model IDs", () => {
     const custom = listPiCatalog().filter((entry) => entry.provider === "openai-compatible");
     expect(custom).toHaveLength(1);
@@ -64,12 +68,29 @@ describe("Pi model catalog", () => {
       oauthLabel: "Sign in with Claude Pro/Max",
       billing: "",
     });
+    const opencodeGo = catalog.find((entry) => entry.provider === "opencode-go");
+    expect(opencodeGo).toMatchObject({
+      auth: "both",
+      signIn: "device-code",
+      subscription: true,
+      authHint: "OpenCode Go / key",
+      oauthLabel: "Sign in with OpenCode Go",
+      billing: "",
+    });
+    const opencode = catalog.find((entry) => entry.provider === "opencode");
+    expect(opencode).toMatchObject({
+      auth: "both",
+      signIn: "device-code",
+      subscription: false,
+      authHint: "OpenCode / key",
+      oauthLabel: "Sign in with OpenCode",
+      billing: "",
+    });
     expect(scriptedCatalogEntry.provider).toBe("scripted");
   });
 
   it("identifies personal Bedrock API-key billing with the application name", () => {
     const bedrock = listPiCatalog().find((entry) => entry.provider === "amazon-bedrock");
-    expect(bedrock).toBeDefined();
     expect(bedrock?.billing).toBe(
       "Uses your Amazon Bedrock API key. CogineBot does not pay for model usage.",
     );

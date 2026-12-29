@@ -1,15 +1,18 @@
 import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useAskUserBatch } from "@rakazo/chat-ui/ask-user-batch";
+import { useOutgoingDraft } from "@rakazo/chat-ui/outgoing-draft";
 import { ChatMarkdown } from "@rakazo/chat-ui/web";
-import type { ThreadMessage, WebsiteLoginAnswer } from "@rakazo/contracts";
+import type { OutgoingDraft, ThreadMessage, WebsiteLoginAnswer } from "@rakazo/contracts";
 import {
   commandVariableName,
   LOGIN_VALUE_TOO_LONG,
   loginCardFields,
   NamedLoginSecretValue,
+  OUTGOING_DRAFT_LIMIT,
 } from "@rakazo/contracts";
 import {
+  ALLOW_RUN_WEB_READ_ACTION,
   askUserSelectionMode,
   customAskChoiceAnswer,
   isApprovalAskBlock,
@@ -19,8 +22,8 @@ import {
   selectedAskActionLabel,
   WebsiteLoginAnswerUnconfirmed,
 } from "@rakazo/core";
-import { Button, Checkbox, Input, Switch } from "@rakazo/ui-web";
-import { ShieldCheck, Sparkles } from "lucide-react";
+import { Button, Checkbox, Input, Switch, Textarea } from "@rakazo/ui-web";
+import { Mail, MessageSquare, Send, ShieldCheck, Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { errorText } from "../lib/user-error";
@@ -47,6 +50,7 @@ function formatAnsweredState(
   if (outcome === "created") return t`Created`;
   if (outcome === "cancelled") return t`Cancelled`;
   if (answer === "allow") return t`Allowed once`;
+  if (answer === ALLOW_RUN_WEB_READ_ACTION) return t`Allowed web lookups for this run`;
   if (answer === "always") return t`Always allowed`;
   if (answer === "deny") return t`Denied`;
   return t`Answered: ${answer}`;
@@ -62,6 +66,7 @@ function approvalActionLabel(
   if (outcome === "created") return t`Create space`;
   if (outcome === "cancelled") return t`Cancel`;
   if (id === "allow") return t`Allow once`;
+  if (id === ALLOW_RUN_WEB_READ_ACTION) return t`Allow web lookups for this run`;
   if (id === "always") {
     if (approvalScope === "connector_batch") return t`Always allow these actions`;
     return site ? t`Always allow ${site}` : t`Always allow this tool`;
@@ -205,14 +210,100 @@ function WebsiteLoginForm({
   );
 }
 
+function OutgoingMessage({
+  draft,
+  editable,
+  onAnswer,
+}: {
+  draft: OutgoingDraft;
+  editable: boolean;
+  onAnswer: (answer: string) => Promise<void>;
+}) {
+  const { t } = useLingui();
+  const { body, write, decide, valid, submitting, failed } = useOutgoingDraft(draft, onAnswer);
+  return (
+    <>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 border-t border-border pt-3 text-sm leading-5">
+        <dt className="text-muted-foreground">
+          <Trans>Send to</Trans>
+        </dt>
+        <dd className="wrap-anywhere" dir="auto">
+          {draft.to}
+        </dd>
+        {draft.subject ? (
+          <>
+            <dt className="text-muted-foreground">
+              <Trans>Subject</Trans>
+            </dt>
+            <dd className="wrap-anywhere font-medium" dir="auto">
+              {draft.subject}
+            </dd>
+          </>
+        ) : null}
+      </dl>
+      {editable ? (
+        <>
+          <Textarea
+            aria-label={t`Message`}
+            aria-invalid={!valid && body.length > 0}
+            className="min-h-28 max-h-72 resize-y rounded-xl bg-background px-3 py-2.5 leading-relaxed"
+            dir="auto"
+            readOnly={!!submitting}
+            value={body}
+            onChange={(event) => write(event.currentTarget.value)}
+          />
+          {body.length > OUTGOING_DRAFT_LIMIT ? (
+            <div role="alert" className="text-right text-xs tabular-nums text-destructive">
+              {body.length} / {OUTGOING_DRAFT_LIMIT}
+            </div>
+          ) : failed ? (
+            <p role="alert" className="text-[13px] text-destructive">
+              <Trans>Could not submit this answer</Trans>
+            </p>
+          ) : null}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              className="rounded-full px-3"
+              disabled={!!submitting}
+              onClick={() => void decide("deny")}
+            >
+              <Trans>Deny</Trans>
+            </Button>
+            <Button
+              type="button"
+              className="h-9 max-w-full rounded-full px-4"
+              disabled={!valid || !!submitting}
+              onClick={() => void decide("allow")}
+            >
+              <Send aria-hidden className="size-3.5" />
+              {submitting === "allow" ? <Trans>Sending…</Trans> : <Trans>Approve and send</Trans>}
+            </Button>
+          </div>
+        </>
+      ) : (
+        <p
+          className="max-h-72 overflow-auto border-t border-border pt-3 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere"
+          dir="auto"
+        >
+          {draft.body}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function AskCard({
   block,
   canAnswer,
   onAnswer,
+  onManageWebsiteAccess,
 }: {
   block: AskBlock;
   canAnswer: boolean;
   onAnswer: (text: string, username?: string, login?: WebsiteLoginAnswer) => Promise<void>;
+  onManageWebsiteAccess?: () => void;
 }) {
   const { t } = useLingui();
   const [editing, setEditing] = useState(false);
@@ -230,6 +321,8 @@ export function AskCard({
   const [error, setError] = useState<string | null>(null);
   const submitting = pendingAction !== null;
   const approvalActions = isApprovalAskBlock(block) ? block.actions : undefined;
+  const draft = approvalActions && block.reviewMode === "screen" ? block.outgoingDraft : undefined;
+  const ApprovalIcon = draft ? (draft.subject ? Mail : MessageSquare) : ShieldCheck;
   const askActions = block.actions;
   const secretInput = isSecretAskBlock(block);
   const ordinaryQuestion = !(
@@ -348,7 +441,7 @@ export function AskCard({
       ) : (
         <div className="flex min-h-8 items-start gap-3">
           {approvalActions ? (
-            <ShieldCheck aria-hidden className="mt-1 size-5 shrink-0 text-muted-foreground" />
+            <ApprovalIcon aria-hidden className="mt-1 size-5 shrink-0 text-muted-foreground" />
           ) : (
             <Sparkles aria-hidden className="mt-1 size-5 shrink-0 text-muted-foreground" />
           )}
@@ -357,12 +450,18 @@ export function AskCard({
               <div className="mb-1 text-sm font-medium">{block.loginBotName}</div>
             ) : null}
             {question}
+            {draft ? (
+              <span className="wrap-anywhere text-[13px] font-normal text-muted-foreground">
+                {" "}
+                · <bdi>{draft.account}</bdi>
+              </span>
+            ) : null}
           </div>
           {result ? (
             <ConversationCardStatus
               tone={block.answer === "deny" && approvalActions ? "error" : "success"}
             >
-              {result}
+              {draft && block.answer === "allow" ? <Trans>Approved</Trans> : result}
             </ConversationCardStatus>
           ) : !answered && canAnswer && !secretInput ? (
             <ConversationCardStatus tone="pending">
@@ -388,19 +487,42 @@ export function AskCard({
             : block.credential.origin}
         </div>
       ) : null}
-      {block.approvalReason ? (
-        <p className="mt-2 text-sm text-muted-foreground">
-          {block.approvalReason === "cross_chat_history" ? (
-            <Trans>
-              This run read history from other chats, so this action still needs confirmation.
-            </Trans>
-          ) : (
-            <Trans>This website needs approval before it can be accessed.</Trans>
-          )}
-        </p>
+      {block.approvalReason || block.backgroundConfirmation ? (
+        <div className="mt-2 space-y-1">
+          <p className="text-sm text-muted-foreground">
+            {block.backgroundConfirmation ? (
+              <Trans>This background action needs your confirmation.</Trans>
+            ) : block.approvalReason === "cross_chat_history" ? (
+              <Trans>
+                This run read history from other chats, so this action still needs confirmation.
+              </Trans>
+            ) : (
+              <Trans>This website needs approval before it can be accessed.</Trans>
+            )}
+          </p>
+          {block.approvalReason === "new_website" &&
+          !answered &&
+          canAnswer &&
+          onManageWebsiteAccess ? (
+            <button
+              type="button"
+              data-testid="manage-website-access-link"
+              onClick={onManageWebsiteAccess}
+              className="text-xs font-medium text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <Trans>Manage website access</Trans>
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {block.detail && !secretInput && !block.botSettings ? (
-        <pre className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-[1.7] text-muted-foreground">
+        <pre
+          className={
+            draft
+              ? "max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere font-sans text-[13px] leading-normal text-muted-foreground"
+              : "mt-3 max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-[1.7] text-muted-foreground"
+          }
+        >
           {block.detail}
         </pre>
       ) : null}
@@ -420,6 +542,14 @@ export function AskCard({
           ) : null}
         </details>
       ) : null}
+      {draft ? (
+        <OutgoingMessage
+          key={draft.revision}
+          draft={draft}
+          editable={!answered && canAnswer}
+          onAnswer={onAnswer}
+        />
+      ) : null}
       {answered ? (
         block.botSettings && block.approvalEffectId ? (
           <p className="text-sm text-muted-foreground">
@@ -432,7 +562,7 @@ export function AskCard({
         <div className="mt-3.5 text-[13.5px] font-medium text-muted-foreground">
           <Trans>No longer active</Trans>
         </div>
-      ) : choiceMode === "single" && askActions ? (
+      ) : draft ? null : choiceMode === "single" && askActions ? (
         <>
           <div data-testid="ask-options" className="divide-y divide-border">
             {askActions.map((action, index) => (

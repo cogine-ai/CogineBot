@@ -32,12 +32,12 @@ import {
   createModelProbe,
   credentialModelSettings,
   initialModelProbeState,
-  matchesSearchQuery,
   modelCatalogProbeInput,
   modelConnectChecksInference,
   modelConnectInferenceRejection,
   modelConnectRequest,
   modelInferenceProbeInput,
+  modelPickerRows,
   modelThinkingLevels,
   prioritizeProviderListedModels,
   savedCompatibleModelIds,
@@ -66,9 +66,8 @@ import {
   ModelThinkingOptions,
   NativeSelect,
   NativeSelectOption,
-  Spinner,
 } from "@rakazo/ui-web";
-import { Check, ChevronRight, Copy, Plus, Search, X } from "lucide-react";
+import { Check, ChevronRight, Copy, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ModelPreflightFeedback,
@@ -91,6 +90,7 @@ import { useBoundSpaceId, useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-r
 import { useModelOAuthSignIn } from "../lib/use-model-oauth-signin";
 import { errorCode, errorText } from "../lib/user-error";
 import { ApprovalModelSettings } from "./ApprovalModelSettings";
+import { ImageModelDefaultRow } from "./ImageModelSettings";
 import type { ModelConnectionSave } from "./ModelBackupsSettings";
 import { ModelBackupsSettings } from "./ModelBackupsSettings";
 import {
@@ -99,6 +99,7 @@ import {
   useModelDefaultSettings,
 } from "./ModelDefaultSettings";
 import { ModelSettingsTitle } from "./ModelSettingsTitle";
+import { ModelChoiceList, ModelListSearch, ModelPicker } from "./model-picker";
 import {
   modelSettingsGroupLabel as groupLabel,
   modelSettingsCard as settingsGroup,
@@ -128,37 +129,6 @@ function editableConnectionModel(
     (input.provider === OPENAI_COMPATIBLE_PROVIDER_ID
       ? (input.credential?.enabledModelIds?.[0] ?? "")
       : "")
-  );
-}
-
-function ModelListSearch({
-  label,
-  value,
-  onChange,
-  autoFocus,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  autoFocus?: boolean;
-}) {
-  return (
-    <div className="sticky top-0 z-10 border-b border-border bg-popover pb-3 pt-4">
-      <div className="relative">
-        <Search
-          className="pointer-events-none absolute start-3 top-3 size-4 text-muted-foreground"
-          aria-hidden="true"
-        />
-        <Input
-          autoFocus={autoFocus}
-          aria-label={label}
-          placeholder={label}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          className="h-10 rounded-[11px] ps-9"
-        />
-      </div>
-    </div>
   );
 }
 
@@ -196,7 +166,7 @@ export function ModelSettingsOverlay({
   const [defaultsRevision, setDefaultsRevision] = useState(0);
   const [thinkingRevision, setThinkingRevision] = useState(0);
   const [view, setView] = useState<
-    "main" | "provider" | "add" | "connect" | "backups" | "approval"
+    "main" | "picker" | "provider" | "add" | "connect" | "backups" | "approval"
   >("main");
   const mainScrollTop = useRef(0);
   const [replaceKey, setReplaceKey] = useState(false);
@@ -209,7 +179,6 @@ export function ModelSettingsOverlay({
   const refreshReferences = useCallback(() => setReferenceRevision((revision) => revision + 1), []);
   const [references, setReferences] = useState<ModelCredentialReference[]>([]);
   const [providerQuery, setProviderQuery] = useState("");
-  const [modelQuery, setModelQuery] = useState("");
   const [scrolled, setScrolled] = useState(false);
   const [modelId, setModelId] = useState("");
   const modelIdRef = useRef(modelId);
@@ -576,7 +545,11 @@ export function ModelSettingsOverlay({
             ? t`Sign in with Claude Pro/Max`
             : provider === "xai"
               ? t`Sign in with SuperGrok or X Premium`
-              : t`Sign in`;
+              : provider === "opencode-go"
+                ? t`Sign in with OpenCode Go`
+                : provider === "opencode"
+                  ? t`Sign in with OpenCode`
+                  : t`Sign in`;
   const billingNote =
     provider === "chatgpt-plan"
       ? t`Uses your ChatGPT plan.`
@@ -594,9 +567,11 @@ export function ModelSettingsOverlay({
   const referenceLabel = (entry: ModelCredentialReference) =>
     entry.kind === "space-default"
       ? t({ id: "modelSettings.spaceDefault", message: "Space default" })
-      : entry.kind === "backup"
-        ? t`Backup models`
-        : entry.name;
+      : entry.kind === "image-default"
+        ? t`Image generation`
+        : entry.kind === "backup"
+          ? t`Backup models`
+          : entry.name;
   const disconnectName = selectedProviderName;
   const hostCredentialSource = me?.hostCredentialSource ?? "";
   const serverCredentialsNote = (
@@ -627,7 +602,7 @@ export function ModelSettingsOverlay({
     (entry) => entry.modelCredentialId === credential?.id,
   );
   const blockingConnectionReferences = connectionReferences.filter(
-    (entry) => entry.kind !== "space-default",
+    (entry) => entry.kind !== "space-default" && entry.kind !== "image-default",
   );
   const unresolvedReferences = references.filter((entry) => entry.unresolved);
   const unconfirmedDraft = selected?.draftCatalogModel === "unconfirmed";
@@ -656,6 +631,13 @@ export function ModelSettingsOverlay({
     enabledModelIds,
     probeModels,
   );
+  // The multi-select editor always exposes every enabled switch, including undated server IDs.
+  const compatibleList = modelPickerRows(
+    compatibleRows.map((id) => ({ id, label: id })),
+    modelId,
+    compatibleQuery,
+    true,
+  );
   const defaultModelOptions = [...new Set([...enabledModelIds, modelId])].filter(Boolean);
   const defaultSettings = useModelDefaultSettings({
     choices,
@@ -670,21 +652,18 @@ export function ModelSettingsOverlay({
     finish: finishPreferenceWrite,
     onChange: refreshDefaults,
   });
-  const providerChoices = choices.filter((choice) => choice.credentialId === credential?.id);
-  const pinnedChoice = providerChoices.find((choice) => choice.id === activeChoice?.id);
-  const orderedChoices = pinnedChoice
-    ? [pinnedChoice, ...providerChoices.filter((choice) => choice !== pinnedChoice)]
-    : providerChoices;
-  const searchableModels = orderedChoices.length > 10;
-  const visibleChoices = !searchableModels
-    ? orderedChoices
-    : modelQuery.trim()
-      ? orderedChoices.filter((choice) =>
-          matchesSearchQuery(modelQuery, choice.label, choice.modelId),
-        )
-      : orderedChoices.slice(0, 6);
-  const hiddenChoices =
-    searchableModels && !modelQuery.trim() ? orderedChoices.length - visibleChoices.length : 0;
+  const pickingDefault = view === "picker";
+  const providerChoices = pickingDefault
+    ? choices
+    : choices.filter((choice) => choice.credentialId === credential?.id);
+  function choiceSource(choice: (typeof choices)[number]) {
+    const name = choice.providerName ?? choice.provider;
+    const connection = connectionLabels.get(choice.credentialId);
+    if (choice.provider === OPENAI_COMPATIBLE_PROVIDER_ID) return connection ?? name;
+    return connection && connection.toLowerCase() !== name.toLowerCase()
+      ? `${name} · ${connection}`
+      : name;
+  }
   const connectView = view === "connect";
   const cancelOAuthRef = useRef(cancelOAuthAttempt);
   cancelOAuthRef.current = cancelOAuthAttempt;
@@ -699,8 +678,9 @@ export function ModelSettingsOverlay({
     setView("main");
   }, []);
 
-  const subpageTitle =
-    view === "add"
+  const subpageTitle = pickingDefault
+    ? t`Choose model`
+    : view === "add"
       ? t`Add provider`
       : view === "backups"
         ? t`Backup models`
@@ -741,10 +721,14 @@ export function ModelSettingsOverlay({
 
   async function refreshDefaults(readConnection = false) {
     try {
-      await refresh(undefined, {
+      // The initiating render owns the write even if navigation changes before it resolves.
+      const updated = await refresh(undefined, {
         keepConnectionState: !readConnection,
         keepForm: true,
+        selectionRevision: settingsSelectionRevision,
       });
+      if (updated && pickingDefault && settingsSelectionRevision === selectionRevisionRef.current)
+        back();
     } catch (err) {
       if (contextCurrent()) setError(errorText(err, t`Could not load model defaults`));
     }
@@ -857,7 +841,6 @@ export function ModelSettingsOverlay({
     );
     setHeaderRows(null);
     setCompatibleQuery("");
-    setModelQuery("");
     resetDetailScroll();
     setApiKey("");
     setDraftDirectory(undefined);
@@ -1124,7 +1107,8 @@ export function ModelSettingsOverlay({
           updateThinkingLevelOnly: true as const,
         }),
       });
-      await refresh(undefined, { keepForm: true, selectionRevision });
+      const updated = await refresh(undefined, { keepForm: true, selectionRevision });
+      if (updated && pickingDefault && selectionRevision === selectionRevisionRef.current) back();
     } catch (error) {
       if (contextCurrent()) setError(errorText(error, t`Could not change the default model`));
     } finally {
@@ -1399,18 +1383,13 @@ export function ModelSettingsOverlay({
 
   const testModelSelect =
     testModelOptions.length > 1 ? (
-      <NativeSelect
-        aria-label={t`Model to test`}
+      <ModelPicker
+        label={t`Model to test`}
+        models={testModelOptions}
         value={selected?.id ?? ""}
         disabled={busy || preflightTesting}
-        onChange={(event) => selectTestModel(event.target.value)}
-      >
-        {testModelOptions.map((entry) => (
-          <NativeSelectOption key={entry.id} value={entry.id}>
-            {entry.label}
-          </NativeSelectOption>
-        ))}
-      </NativeSelect>
+        onChange={selectTestModel}
+      />
     ) : null;
 
   const directoryNotice = directoryStatus ? (
@@ -1641,7 +1620,7 @@ export function ModelSettingsOverlay({
           {!oauth && (credential || canTestSubscriptionModel) ? (
             <div className={`${settingsRow} border-t border-border`}>
               <div>
-                <p className="text-[15px]">
+                <p className="shrink-0 whitespace-nowrap text-[15px]">
                   <Trans>Test</Trans>
                 </p>
                 {canTestSubscriptionModel ? (
@@ -1650,7 +1629,7 @@ export function ModelSettingsOverlay({
                   </p>
                 ) : null}
               </div>
-              <div className="flex flex-wrap items-center justify-end gap-2">
+              <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
                 {credential?.authKind === "oauth" ? testModelSelect : null}
                 {credential && canTestSignIn ? (
                   <Button
@@ -1790,10 +1769,10 @@ export function ModelSettingsOverlay({
           {acceptsKey && (selected?.catalogProbe || selected?.inferenceProbe) ? (
             <>
               <div className={settingsRow}>
-                <span className="text-[15px]">
+                <span className="shrink-0 whitespace-nowrap text-[15px]">
                   <Trans>Test</Trans>
                 </span>
-                <div className="flex flex-wrap items-center justify-end gap-2">
+                <div className="flex min-w-0 flex-wrap items-center justify-end gap-1 sm:gap-2">
                   {testModelSelect}
                   {selected.catalogProbe ? (
                     <Button
@@ -1992,49 +1971,44 @@ export function ModelSettingsOverlay({
           ) : null}
           {view === "main" ? (
             <div className="space-y-[30px] pt-2">
-              {!loading ? (
-                <section aria-labelledby="connected-providers-heading">
-                  <h2 id="connected-providers-heading" className={groupLabel}>
-                    <Trans>Providers</Trans>
-                  </h2>
-                  {me?.defaultModelUnavailable ? (
-                    <p className="pb-2.5 text-[13px] text-destructive" role="status">
-                      <Trans>
-                        My default model is unavailable in this space. Open a provider to choose a
-                        model.
-                      </Trans>
-                    </p>
-                  ) : null}
-                  {connectedGroups.length ? (
-                    <div className={settingsGroup}>
-                      {connectedGroups.map((group) => renderProviderRow(group, true))}
-                      <button
-                        type="button"
-                        disabled={!groups.length || busy}
-                        className="flex min-h-[54px] w-full items-center gap-2 px-4 text-start text-[15px] font-medium hover:bg-accent/50"
-                        onClick={() => openPage("add")}
-                      >
-                        <Plus className="size-4" aria-hidden="true" />
-                        <Trans>Add provider</Trans>
-                      </button>
-                    </div>
-                  ) : (
-                    <Button
-                      disabled={!groups.length || busy}
-                      className="h-[42px] rounded-[11px] px-[18px] text-[15px]"
-                      onClick={() => openPage("add")}
-                    >
-                      <Plus className="size-4" aria-hidden="true" />
-                      <Trans>Add provider</Trans>
-                    </Button>
-                  )}
-                </section>
-              ) : null}
               <section aria-labelledby="model-default-heading">
                 <h2 id="model-default-heading" className={groupLabel}>
                   <Trans>Default settings</Trans>
                 </h2>
                 <div className={settingsGroup}>
+                  {choices.length > 0 ? (
+                    <button
+                      type="button"
+                      className={`${settingsRow} min-h-[62px] text-[15px] hover:bg-accent/50`}
+                      aria-label={t`Default model`}
+                      aria-describedby="default-model-value"
+                      disabled={busy}
+                      onClick={() => openPage("picker")}
+                    >
+                      <span className="shrink-0">
+                        <Trans>Default model</Trans>
+                      </span>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span id="default-model-value" className="min-w-0 text-end">
+                          <span className="block truncate font-medium">
+                            {activeChoice?.label ??
+                              (me?.defaultModelUnavailable
+                                ? t`Choose model`
+                                : t`Deployment default`)}
+                          </span>
+                          {activeChoice ? (
+                            <span className="block truncate text-[12.5px] text-muted-foreground">
+                              {choiceSource(activeChoice)}
+                            </span>
+                          ) : null}
+                        </span>
+                        <ChevronRight
+                          className="size-4 shrink-0 text-muted-foreground rtl:rotate-180"
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </button>
+                  ) : null}
                   {localOwner ? (
                     activeChoice && localCredential ? (
                       <DefaultThinkingSetting
@@ -2051,6 +2025,13 @@ export function ModelSettingsOverlay({
                   ) : (
                     defaultSettings.rows
                   )}
+                  {me && credentials.length ? (
+                    <ImageModelDefaultRow
+                      disabled={busy}
+                      refreshSignal={credentials}
+                      onSaved={refreshReferences}
+                    />
+                  ) : null}
                   {me ? (
                     <button
                       type="button"
@@ -2079,6 +2060,48 @@ export function ModelSettingsOverlay({
                   {defaultSettings.problem}
                 </div>
               </section>
+              {!loading ? (
+                <section aria-labelledby="connected-providers-heading">
+                  <div className="mb-2 flex items-center justify-between gap-3">
+                    <h2 id="connected-providers-heading" className={`${groupLabel} mb-0`}>
+                      {connectedGroups.length ? t`Connected` : t`Providers`}
+                    </h2>
+                    {connectedGroups.length ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => openPage("add")}
+                      >
+                        <Plus className="size-4" aria-hidden="true" />
+                        <Trans>Add provider</Trans>
+                      </Button>
+                    ) : null}
+                  </div>
+                  {me?.defaultModelUnavailable ? (
+                    <p className="pb-2.5 text-[13px] text-destructive" role="status">
+                      <Trans>
+                        My default model is unavailable in this space. Open a provider to choose a
+                        model.
+                      </Trans>
+                    </p>
+                  ) : null}
+                  {connectedGroups.length ? (
+                    <div className={settingsGroup}>
+                      {connectedGroups.map((group) => renderProviderRow(group, true))}
+                    </div>
+                  ) : (
+                    <Button
+                      disabled={!groups.length || busy}
+                      className="h-[42px] rounded-[11px] px-[18px] text-[15px]"
+                      onClick={() => openPage("add")}
+                    >
+                      <Plus className="size-4" aria-hidden="true" />
+                      <Trans>Add provider</Trans>
+                    </Button>
+                  )}
+                </section>
+              ) : null}
             </div>
           ) : null}
           {view === "add" ? (
@@ -2103,75 +2126,24 @@ export function ModelSettingsOverlay({
               </div>
             </>
           ) : null}
-          {view === "provider" && providerChoices.length > 0 ? (
-            <>
-              <h2 id="provider-models-heading" className={`pt-2 ${groupLabel}`}>
-                <Trans>Models</Trans>
-                {searchableModels ? (
-                  <span className="ms-2 text-[13px] font-normal text-muted-foreground">
-                    {orderedChoices.length}
-                  </span>
-                ) : null}
-              </h2>
-              {searchableModels ? (
-                <ModelListSearch
-                  label={t`Search ${orderedChoices.length} models`}
-                  value={modelQuery}
-                  onChange={(value) => {
-                    setModelQuery(value);
-                    resetDetailScroll();
-                  }}
-                />
-              ) : null}
-              <section
-                aria-labelledby="provider-models-heading"
-                className={`mb-6 ${settingsGroup} ${searchableModels ? "mt-2" : ""}`}
-              >
-                {visibleChoices.map((choice) => {
-                  const current = choice.id === activeChoice?.id;
-                  return (
-                    <button
-                      key={choice.id}
-                      type="button"
-                      aria-pressed={current}
-                      data-model-id={choice.modelId}
-                      className={`${settingsRow} text-[15px] hover:bg-accent/50 ${current ? "font-semibold" : ""}`}
-                      disabled={localOwner ? busy : defaultSettings.disabled}
-                      onClick={() => {
-                        if (current) return;
-                        if (localOwner) void setLocalOwnerDefault(choice.id);
-                        else defaultSettings.choose(choice);
-                      }}
-                    >
-                      <span className="min-w-0 wrap-anywhere">
-                        {choice.label}
-                        {searchableModels && choice.modelId !== choice.label ? (
-                          <span className="block text-[12.5px] font-normal text-muted-foreground">
-                            {choice.modelId}
-                          </span>
-                        ) : null}
-                      </span>
-                      {defaultSettings.savingChoiceId === choice.id ? (
-                        <Spinner className="size-4 shrink-0" />
-                      ) : current ? (
-                        <Check className="size-[18px] shrink-0" aria-hidden="true" />
-                      ) : null}
-                    </button>
-                  );
-                })}
-                {visibleChoices.length === 0 ? (
-                  <p className="py-4 text-[13px] text-muted-foreground">
-                    <Trans>No matching models</Trans>
-                  </p>
-                ) : null}
-                {hiddenChoices > 0 ? (
-                  <p className="px-4 py-3 text-[13px] text-muted-foreground">
-                    <Trans>{hiddenChoices} more. Search by name.</Trans>
-                  </p>
-                ) : null}
-                {defaultSettings.problem}
-              </section>
-            </>
+          {pickingDefault || (view === "provider" && providerChoices.length > 0) ? (
+            <ModelChoiceList
+              key={pickingDefault ? "picker" : credential?.id}
+              choices={providerChoices}
+              selectedId={activeChoice?.id}
+              source={pickingDefault ? choiceSource : undefined}
+              hideUnknownDate={!pickingDefault && isOpenAiCompatible}
+              disabled={localOwner ? busy : defaultSettings.disabled}
+              savingId={defaultSettings.savingChoiceId}
+              resetScroll={resetDetailScroll}
+              onSelect={(choice) => {
+                if (choice.id === activeChoice?.id) return;
+                if (localOwner) void setLocalOwnerDefault(choice.id);
+                else defaultSettings.choose(choice);
+              }}
+            >
+              {defaultSettings.problem}
+            </ModelChoiceList>
           ) : null}
           {(view === "provider" || view === "connect") && selected ? (
             <div className={view === "connect" ? "pt-2" : undefined}>
@@ -2300,28 +2272,24 @@ export function ModelSettingsOverlay({
                       <Trans>Model</Trans>
                     </span>
                     {compatibleRows.includes(modelId) ? (
-                      <NativeSelect
-                        className="mt-2 w-full text-foreground"
+                      <ModelPicker
+                        label={t`Models from server`}
+                        className="mt-2 w-full h-10 justify-between"
+                        models={[
+                          ...defaultModelOptions.map((id) => ({ id, label: id })),
+                          { id: "", label: t`Other model…`, fixed: true },
+                        ]}
                         value={modelId}
-                        onChange={(event) => {
+                        disabled={busy}
+                        onChange={(next) => {
                           cancelOAuthAttempt();
                           selectionRevisionRef.current += 1;
                           invalidatePreflight();
-                          stageCompatibleModelId(event.target.value);
+                          stageCompatibleModelId(next);
                           setError(null);
                           setNotice(null);
                         }}
-                        aria-label={t`Models from server`}
-                      >
-                        {defaultModelOptions.map((id) => (
-                          <NativeSelectOption key={id} value={id}>
-                            {id}
-                          </NativeSelectOption>
-                        ))}
-                        <NativeSelectOption value="">
-                          <Trans>Other model…</Trans>
-                        </NativeSelectOption>
-                      </NativeSelect>
+                      />
                     ) : (
                       <Input
                         value={modelId}
@@ -2338,7 +2306,7 @@ export function ModelSettingsOverlay({
                         className="mt-2 h-10 text-foreground"
                       />
                     )}
-                    {compatibleRows.length > 10 ? (
+                    {compatibleList.searchable ? (
                       <Input
                         aria-label={t`Search models`}
                         placeholder={t`Search models`}
@@ -2349,27 +2317,31 @@ export function ModelSettingsOverlay({
                     ) : null}
                     {compatibleRows.length ? (
                       <div className="mt-3 grid gap-2">
-                        {compatibleRows
-                          .filter(
-                            (id) =>
-                              !compatibleQuery.trim() || matchesSearchQuery(compatibleQuery, id),
-                          )
-                          .map((id) => (
-                            <Label key={id} className="font-normal text-foreground">
-                              <Checkbox
-                                checked={id === modelId || enabledModelIds.includes(id)}
-                                disabled={busy || id === modelId}
-                                onCheckedChange={(checked) => {
-                                  selectionRevisionRef.current += 1;
-                                  setEnabledModelIds((current) =>
-                                    toggleEnabledModelId(current, id, checked),
-                                  );
-                                  setNotice(null);
-                                }}
-                              />
-                              <span className="min-w-0 break-all">{id}</span>
-                            </Label>
-                          ))}
+                        {compatibleList.firstUndated ? (
+                          <p className="text-xs text-muted-foreground">
+                            <Trans>Release date unknown</Trans>
+                          </p>
+                        ) : (
+                          <p className="text-sm text-muted-foreground">
+                            <Trans>No matching models</Trans>
+                          </p>
+                        )}
+                        {compatibleList.visible.map(({ id }) => (
+                          <Label key={id} className="font-normal text-foreground">
+                            <Checkbox
+                              checked={id === modelId || enabledModelIds.includes(id)}
+                              disabled={busy || id === modelId}
+                              onCheckedChange={(checked) => {
+                                selectionRevisionRef.current += 1;
+                                setEnabledModelIds((current) =>
+                                  toggleEnabledModelId(current, id, checked),
+                                );
+                                setNotice(null);
+                              }}
+                            />
+                            <span className="min-w-0 break-all">{id}</span>
+                          </Label>
+                        ))}
                       </div>
                     ) : null}
                     {probeModels.length && !compatibleRows.includes(modelId) ? (
@@ -2554,6 +2526,7 @@ export function ModelSettingsOverlay({
           {!localOwner && me && credentials.length ? (
             <div hidden={view !== "main" && view !== "approval"}>
               <ApprovalModelSettings
+                catalog={catalog}
                 key={JSON.stringify([me.userId, me.spaceId])}
                 connections={credentials}
                 onSaved={refreshReferences}
@@ -2662,7 +2635,7 @@ export function ModelSettingsOverlay({
     >
       <DialogContent
         showCloseButton={false}
-        className="flex h-[760px] max-h-[calc(100%-2rem)] w-[1080px] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-2xl bg-popover p-0 sm:max-w-[1080px]"
+        className="flex h-[760px] max-h-[calc(100%-2rem)] w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-2xl bg-popover p-0 sm:max-w-[1080px]"
       >
         {body}
       </DialogContent>

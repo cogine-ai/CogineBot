@@ -52,10 +52,29 @@ name: Settings
     visible: "Search apps"
     timeout: 15000
 - takeScreenshot: 07-integrations
+- tapOn: "MCP servers"
+- extendedWaitUntil:
+    visible: "Add server"
+    timeout: 15000
+- tapOn: "Add server"
+- extendedWaitUntil:
+    visible: "Server name"
+    timeout: 10000
+- tapOn: "Server name"
+- inputText: "Notes"
+- hideKeyboard
+- takeScreenshot: 07a-add-mcp-server
+- openLink: "coginebot:///integrations"
+- scrollUntilVisible:
+    element:
+      id: "integrations-advanced"
+    direction: DOWN
+    timeout: 15000
 - tapOn:
     id: "integrations-advanced"
-- extendedWaitUntil:
-    visible: "Add MCP server"
+- scrollUntilVisible:
+    element: "Add MCP tool source"
+    direction: DOWN
     timeout: 10000
 - takeScreenshot: 08-integrations-advanced
 - openLink: "coginebot:///voice"

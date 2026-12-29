@@ -9,6 +9,7 @@ type AskAction = { id: string; label: string };
 
 const KNOWN_ASK_ACTION_LABELS: Record<string, string> = {
   allow: "Allow once",
+  allow_run_web_read: "Allow web lookups for this run",
   always: "Always allow",
   deny: "Deny",
 };
@@ -50,7 +51,8 @@ export function AskActions({
   return (
     <View style={{ marginTop: 12, gap: 6 }}>
       {actions.map((action) => {
-        const emphasized = action.id === "allow" || action.id === "always";
+        const emphasized =
+          action.id === "allow" || action.id === "always" || action.id === "allow_run_web_read";
         return (
           <Pressable
             key={action.id}

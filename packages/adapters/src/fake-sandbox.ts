@@ -3,16 +3,21 @@ import type {
   CommandRequest,
   ComputerActionRequest,
   ComputerFileEntry,
+  ComputerHealthSnapshot,
   ComputerInput,
   ComputerRef,
+  ComputerResourceExhaustionKind,
   ControlLeaseRef,
   PortableFile,
   ProcessEvent,
+  ReclaimComputerResult,
+  ReclaimComputerScope,
   SandboxProvider,
   ScreenRequest,
   ScreenSession,
   TerminalRequest,
 } from "@rakazo/adapter-kit";
+import { ComputerResourceError } from "@rakazo/adapter-kit";
 import { canReleaseScreenLease, canTakeScreenLease } from "@rakazo/core";
 import { ComputerScreenUnavailableError, screenSessionKey } from "./computer-screens.js";
 import {
@@ -25,17 +30,34 @@ import {
 import { FakeTerminalGateway } from "./fake-terminal.js";
 import { sandboxCommandEnvironment } from "./sandbox-command-environment.js";
 
+export interface FakeResourceSimulation {
+  mode?: "dedicated" | "team";
+  threadsUsed: number;
+  threadsLimit: number;
+  memoryUsedMB: number;
+  memoryLimitMB: number;
+  diskUsedMB?: number;
+  diskLimitMB?: number;
+  diskAvailableMB?: number;
+  openTabsByBot: Map<string, number>;
+  threadsByBotScreen: Map<string, number>;
+  sessionRestoreByBot: Set<string>;
+  exhaustedKind?: ComputerResourceExhaustionKind;
+}
+
 export interface FakeBox {
   ref: ComputerRef;
   files: Map<string, { content: Uint8Array; executable: boolean }>;
   running: boolean;
   screens: Map<string, string>;
   screenLeases: Map<string, string>;
+  resources?: FakeResourceSimulation;
 }
 
 export class FakeSandboxProvider implements SandboxProvider {
   readonly boxes = new Map<string, FakeBox>();
   private readonly terminals = new FakeTerminalGateway();
+  private readonly pressureWarnings = new Map<string, string>();
 
   describe() {
     return {
@@ -53,8 +75,198 @@ export class FakeSandboxProvider implements SandboxProvider {
     };
   }
 
+  simulateResourceState(
+    computerId: string,
+    input: {
+      mode?: "dedicated" | "team";
+      threadsUsed: number;
+      threadsLimit: number;
+      memoryUsedMB?: number;
+      memoryLimitMB?: number;
+      diskUsedMB?: number;
+      diskLimitMB?: number;
+      diskAvailableMB?: number;
+      openTabsByBot?: Record<string, number>;
+      threadsByBotScreen?: Record<string, number>;
+      sessionRestoreBots?: string[];
+      exhaustedKind?: ComputerResourceExhaustionKind;
+    },
+  ): void {
+    const box = this.boxes.get(computerId);
+    if (!box) throw new Error(`fake computer ${computerId} not found`);
+    box.resources = {
+      mode: input.mode ?? (computerId.includes("team") ? "team" : "dedicated"),
+      threadsUsed: input.threadsUsed,
+      threadsLimit: input.threadsLimit,
+      memoryUsedMB: input.memoryUsedMB ?? 512,
+      memoryLimitMB: input.memoryLimitMB ?? 2048,
+      diskUsedMB: input.diskUsedMB,
+      diskLimitMB: input.diskLimitMB,
+      diskAvailableMB: input.diskAvailableMB,
+      openTabsByBot: new Map(Object.entries(input.openTabsByBot ?? {})),
+      threadsByBotScreen: new Map(Object.entries(input.threadsByBotScreen ?? {})),
+      sessionRestoreByBot: new Set(input.sessionRestoreBots ?? []),
+      exhaustedKind: input.exhaustedKind,
+    };
+    for (const botKey of box.resources.threadsByBotScreen.keys()) {
+      if (!box.screens.has(botKey)) box.screens.set(botKey, `ready:${botKey}`);
+    }
+  }
+
+  private buildFakeHealth(box: FakeBox, context: AdapterContext): ComputerHealthSnapshot {
+    const key = screenSessionKey(context);
+    const res = box.resources;
+    const mode = res?.mode ?? (box.ref.botId.startsWith("team-") ? "team" : "dedicated");
+    const threads = res ? { used: res.threadsUsed, limit: res.threadsLimit } : undefined;
+    const memoryMB = res ? { used: res.memoryUsedMB, limit: res.memoryLimitMB } : undefined;
+    const diskMB =
+      res?.diskLimitMB !== undefined
+        ? {
+            used: res.diskUsedMB ?? 0,
+            limit: res.diskLimitMB,
+            available: res.diskAvailableMB ?? Math.max(0, res.diskLimitMB - (res.diskUsedMB ?? 0)),
+          }
+        : undefined;
+    const screenRunning = box.screens.has(key);
+    const openTabs = res?.openTabsByBot.get(key);
+    const approxThreads = res?.threadsByBotScreen.get(key);
+    const retainedScreens = [...box.screens.keys()].filter((k) => k !== "default").length;
+    const snapshot: ComputerHealthSnapshot = {
+      mode,
+      ...(threads ? { threads } : {}),
+      ...(memoryMB ? { memoryMB } : {}),
+      ...(diskMB ? { diskMB } : {}),
+      ownScreen: {
+        running: screenRunning,
+        ...(openTabs !== undefined ? { openTabs } : {}),
+        ...(approxThreads !== undefined ? { approxThreads } : {}),
+      },
+      ...(mode === "team" ? { teammates: { activeRuns: 0, retainedScreens } } : {}),
+    };
+    if (threads && threads.limit > 0) {
+      const threadRatio = threads.used / threads.limit;
+      const memRatio = memoryMB && memoryMB.limit > 0 ? memoryMB.used / memoryMB.limit : 0;
+      if (threadRatio >= 0.8 || memRatio >= 0.8) {
+        const pct = Math.round(threadRatio * 100);
+        const tabSuffix = openTabs !== undefined ? `, ownTabs=${openTabs}` : "";
+        snapshot.pressureWarning = `Computer resource pressure: threads ${threads.used}/${threads.limit} (${pct}%)${tabSuffix}. Use find_tool({ names: ["manage_computer"] }) to reclaim_own when ready.`;
+      }
+    }
+    return snapshot;
+  }
+
+  private assertFakeResourcesAvailable(box: FakeBox, context: AdapterContext): void {
+    const res = box.resources;
+    if (!res) return;
+    const health = this.buildFakeHealth(box, context);
+    const kind =
+      res.exhaustedKind ??
+      (res.threadsLimit > 0 && res.threadsUsed >= res.threadsLimit - 4
+        ? "threads_exhausted"
+        : undefined);
+    if (kind) {
+      const msg =
+        kind === "threads_exhausted"
+          ? `Computer cannot start new processes: thread limit exhausted (${res.threadsUsed}/${res.threadsLimit}).`
+          : kind === "memory_exhausted"
+            ? `Computer memory limit exhausted (${res.memoryUsedMB}/${res.memoryLimitMB} MB).`
+            : kind === "disk_full"
+              ? "Computer storage is full (ENOSPC)."
+              : "Computer container could not start a new process.";
+      throw new ComputerResourceError(kind, msg, { health });
+    }
+    const pKey = `${box.ref.id}\0${context.botId ?? ""}`;
+    if (health.pressureWarning) {
+      this.pressureWarnings.set(pKey, health.pressureWarning);
+    } else {
+      this.pressureWarnings.delete(pKey);
+    }
+  }
+
+  consumePressureWarning(computer: ComputerRef, context: AdapterContext): string | undefined {
+    const pKey = `${computer.id}\0${context.botId ?? ""}`;
+    const warning = this.pressureWarnings.get(pKey);
+    if (warning !== undefined) this.pressureWarnings.delete(pKey);
+    return warning;
+  }
+
+  async inspectComputerHealth(
+    computer: ComputerRef,
+    context: AdapterContext,
+  ): Promise<ComputerHealthSnapshot> {
+    return this.buildFakeHealth(this.requiredBox(computer), context);
+  }
+
+  async reclaimBotResources(
+    computer: ComputerRef,
+    request: { scope?: ReclaimComputerScope },
+    context: AdapterContext,
+  ): Promise<ReclaimComputerResult> {
+    const box = this.requiredBox(computer);
+    const scope = request.scope ?? "own_screen";
+    const key = screenSessionKey(context);
+    const res = box.resources;
+
+    if (scope === "extra_tabs") {
+      const openTabs = res?.openTabsByBot.get(key) ?? 0;
+      if (openTabs <= 1) {
+        return {
+          ok: true,
+          scope,
+          reclaimed: false,
+          closedTabs: 0,
+          remainingTabs: openTabs,
+          health: this.buildFakeHealth(box, context),
+        };
+      }
+      const closedTabs = openTabs - 1;
+      res!.openTabsByBot.set(key, 1);
+      const currentScreenThreads = res!.threadsByBotScreen.get(key) ?? 0;
+      const freedThreads = Math.min(
+        currentScreenThreads,
+        Math.max(1, Math.floor((currentScreenThreads * closedTabs) / openTabs)),
+      );
+      res!.threadsByBotScreen.set(key, Math.max(0, currentScreenThreads - freedThreads));
+      res!.threadsUsed = Math.max(0, res!.threadsUsed - freedThreads);
+      if (res!.exhaustedKind === "threads_exhausted" && res!.threadsUsed < res!.threadsLimit - 4) {
+        res!.exhaustedKind = undefined;
+      }
+      return {
+        ok: true,
+        scope,
+        reclaimed: true,
+        closedTabs,
+        remainingTabs: 1,
+        health: this.buildFakeHealth(box, context),
+      };
+    }
+
+    const hadScreen = box.screens.delete(key);
+    box.screenLeases.delete(key);
+    const freedThreads = res?.threadsByBotScreen.get(key) ?? 0;
+    let clearedSessionRestore = false;
+    if (res) {
+      res.threadsByBotScreen.delete(key);
+      res.openTabsByBot.delete(key);
+      res.threadsUsed = Math.max(0, res.threadsUsed - freedThreads);
+      clearedSessionRestore = res.sessionRestoreByBot.delete(key);
+      if (res.exhaustedKind === "threads_exhausted" && res.threadsUsed < res.threadsLimit - 4) {
+        res.exhaustedKind = undefined;
+      }
+    }
+    const reclaimed = hadScreen || freedThreads > 0 || clearedSessionRestore;
+    return {
+      ok: true,
+      scope: "own_screen",
+      reclaimed,
+      killedProcesses: hadScreen || freedThreads > 0 ? 1 : 0,
+      clearedSessionRestore,
+      health: this.buildFakeHealth(box, context),
+    };
+  }
+
   async provision(
-    request: { botId: string; homePath: string },
+    request: { botId: string; homePath: string; scope?: "dedicated" | "team" },
     _context: AdapterContext,
   ): Promise<ComputerRef> {
     const id = `fake-${request.botId}`;
@@ -85,7 +297,7 @@ export class FakeSandboxProvider implements SandboxProvider {
   async *execute(
     computer: ComputerRef,
     request: CommandRequest,
-    _context: AdapterContext,
+    context: AdapterContext,
   ): AsyncIterable<ProcessEvent> {
     const box = this.boxes.get(computer.id);
     if (!box) {
@@ -93,6 +305,7 @@ export class FakeSandboxProvider implements SandboxProvider {
       yield { type: "exit", code: 1 };
       return;
     }
+    this.assertFakeResourcesAvailable(box, context);
     if (request.argv[0] === "printenv") {
       const value = sandboxCommandEnvironment(request)[request.argv[1] ?? ""];
       if (value !== undefined) yield { type: "stdout", data: `${value}\n` };
@@ -177,14 +390,15 @@ export class FakeSandboxProvider implements SandboxProvider {
   }
 
   async observe(computer: ComputerRef, context: AdapterContext) {
+    const box = this.requiredBox(computer);
+    this.assertFakeResourcesAvailable(box, context);
     const key = screenSessionKey(context);
-    return placeholderObservation(
-      this.screenSlot(this.requiredBox(computer), key, context.screenLeaseId).screen,
-    );
+    return placeholderObservation(this.screenSlot(box, key, context.screenLeaseId).screen);
   }
 
   async act(computer: ComputerRef, request: ComputerActionRequest, context: AdapterContext) {
     const box = this.requiredBox(computer);
+    this.assertFakeResourcesAvailable(box, context);
     const slot = this.screenSlot(box, screenSessionKey(context), context.screenLeaseId);
     const actions = boundedComputerActions(request.actions);
     for (const action of actions) applyPlaceholderAction(slot, action);
@@ -197,9 +411,10 @@ export class FakeSandboxProvider implements SandboxProvider {
   async listFiles(
     computer: ComputerRef,
     directory: string,
-    _context: AdapterContext,
+    context: AdapterContext,
   ): Promise<ComputerFileEntry[]> {
     const box = this.requiredBox(computer);
+    this.assertFakeResourcesAvailable(box, context);
     const normalized = normalizeWorkspacePath(directory);
     const prefix = normalized ? `${normalized}/` : "";
     const entries = new Map<string, ComputerFileEntry>();
@@ -222,10 +437,12 @@ export class FakeSandboxProvider implements SandboxProvider {
   async readFile(
     computer: ComputerRef,
     filePath: string,
-    _context: AdapterContext,
+    context: AdapterContext,
     options?: { maxBytes?: number },
   ) {
-    const file = this.requiredBox(computer).files.get(normalizeWorkspacePath(filePath));
+    const box = this.requiredBox(computer);
+    this.assertFakeResourcesAvailable(box, context);
+    const file = box.files.get(normalizeWorkspacePath(filePath));
     if (!file) throw new Error("computer file not found");
     if (options?.maxBytes !== undefined && file.content.byteLength > options.maxBytes) {
       throw new Error(`computer file exceeds ${options.maxBytes} bytes`);
@@ -233,8 +450,10 @@ export class FakeSandboxProvider implements SandboxProvider {
     return new Uint8Array(file.content);
   }
 
-  async writeFile(computer: ComputerRef, file: PortableFile, _context: AdapterContext) {
-    this.requiredBox(computer).files.set(normalizeWorkspacePath(file.path), {
+  async writeFile(computer: ComputerRef, file: PortableFile, context: AdapterContext) {
+    const box = this.requiredBox(computer);
+    this.assertFakeResourcesAvailable(box, context);
+    box.files.set(normalizeWorkspacePath(file.path), {
       content: new Uint8Array(file.content),
       executable: file.executable === true,
     });

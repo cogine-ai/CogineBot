@@ -92,15 +92,20 @@ describe("archived thread read authorization", () => {
     },
   );
   it.each([
-    ["threads/get", 404],
-    ["threads/messages", 500],
-  ] as const)("%s keeps user and space isolation", async (proc, status) => {
+    ["threads/get", { botId: "bot-1" }, 404],
+    ["threads/messages", { botId: "bot-1" }, 500],
+    ["routines/list", { botId: "bot-1" }, 404],
+    ["skills/list", { botId: "bot-1" }, 404],
+    ["computer/status", { botId: "bot-1" }, 404],
+    ["holdings/timeline", { botId: "bot-1" }, 404],
+    ["threads/delegatedApprovals", { botId: "bot-1", dispatchMessageIds: ["message-1"] }, 404],
+  ] as const)("%s keeps user and space isolation", async (proc, input, status) => {
     const { actor, call, findMessages } = fixture();
     for (const other of [
       { ...actor, userId: "other-user" },
       { ...actor, spaceId: "other-space" },
     ]) {
-      const denied = await call(proc, { botId: "bot-1" }, other);
+      const denied = await call(proc, input, other);
       expect(denied.status).toBe(status);
     }
     expect(findMessages).not.toHaveBeenCalled();

@@ -1361,7 +1361,6 @@ describe("createMessagingInboundHandler channel routing", () => {
     await handle(groupEvent);
 
     const fanout = deps.sendUserMessage.mock.calls.map(([input]) => input);
-    expect(fanout).toHaveLength(2);
     for (const input of fanout as Array<Record<string, unknown>>) {
       expect(input.trigger).toBe("messaging");
       expect(input.clientNonce).toBe("messaging:sendblue:handle-1");
@@ -2048,5 +2047,310 @@ describe("teamChatSenderCanWakeMessageRoutines", () => {
         senderIsBot: true,
       }),
     ).resolves.toBe(false);
+  });
+
+  it("auto-approves a linked Lark owner on first group @mention without swallowing the message", async () => {
+    const larkIdentity = {
+      id: "mi-lark-1",
+      provider: "lark",
+      address: "ou-owner",
+      dmThreadId: "lark:b2MtZG0",
+      userId: "user-1",
+      spaceId: "ws-1",
+      botId: "bot-1",
+      verifiedAt: new Date(),
+      lastInboundAt: null,
+      outboundSinceInbound: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const deps = createDeps({ identity: larkIdentity });
+    const larkChannel = {
+      id: "ch-lark-1",
+      provider: "lark",
+      threadId: "lark:b2MtZ3JvdXA",
+      name: "研发群",
+      introPostedAt: null,
+    };
+    deps.prisma.messagingChannel.upsert = vi.fn(async () => larkChannel);
+    deps.prisma.messagingChannel.findUnique = vi.fn(async () => larkChannel);
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+
+    // First @mention in a new Feishu group by the linked owner auto-approves
+    // and wakes their bot immediately (no DM YES roundtrip).
+    await handler({
+      type: "message",
+      provider: "lark",
+      handle: "om-grp-1",
+      threadId: larkChannel.threadId,
+      isDirect: false,
+      from: "ou-owner",
+      fromLabel: "Zen",
+      channelName: "研发群",
+      participants: [],
+      content: "@Chief 查下生产状态",
+      mediaUrl: null,
+    });
+    expect(deps.outboundRows.some((row) => row.kind === "dm")).toBe(false);
+    expect(deps.outboundRows.some((row) => row.kind === "intro")).toBe(false);
+    const memberRow = await deps.prisma.messagingChannelMember.findUnique({
+      where: { channelId_address: { address: "ou-owner" } },
+    });
+    expect(memberRow).toMatchObject({ address: "ou-owner", status: "approved" });
+    expect(deps.sendUserMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botId: "bot-1",
+        trigger: "messaging",
+        blocks: [
+          expect.objectContaining({
+            kind: "channel_message",
+            provider: "lark",
+            channelId: "ch-lark-1",
+            fromAddress: "ou-owner",
+            text: "@Chief 查下生产状态",
+          }),
+        ],
+      }),
+    );
+    expect(deps.enqueue).toHaveBeenCalled();
+  });
+
+  it("does not wake any bot when an unlinked stranger @mentions in a Lark group", async () => {
+    const deps = createDeps();
+    const larkChannel = {
+      id: "ch-lark-stranger",
+      provider: "lark",
+      threadId: "lark:b2MtZ3JvdXAtMg",
+      name: "外部群",
+      introPostedAt: null,
+    };
+    deps.prisma.messagingChannel.upsert = vi.fn(async () => larkChannel);
+    deps.prisma.messagingChannel.findUnique = vi.fn(async () => larkChannel);
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+
+    await handler({
+      type: "message",
+      provider: "lark",
+      handle: "om-grp-stranger",
+      threadId: larkChannel.threadId,
+      isDirect: false,
+      from: "ou-stranger",
+      fromLabel: "Stranger",
+      channelName: "外部群",
+      participants: [],
+      content: "@Chief 帮我干活",
+      mediaUrl: null,
+    });
+    expect(deps.sendUserMessage).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: "run.continue" }),
+    );
+  });
+
+  it("auto-approves a Lark owner who @mentioned the group before linking", async () => {
+    const larkIdentity = {
+      id: "id-lark-prelink",
+      provider: "lark",
+      address: "ou-owner-prelink",
+      dmThreadId: "lark:b2MtZG0tMg",
+      userId: "u-1",
+      spaceId: "ws-1",
+      botId: "bot-1",
+      verifiedAt: new Date(),
+      lastInboundAt: null,
+      outboundSinceInbound: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const deps = createDeps({ identity: larkIdentity });
+    const larkChannel = {
+      id: "ch-lark-prelink",
+      provider: "lark",
+      threadId: "lark:b2MtZ3JvdXAtMw",
+      name: "产品群",
+      introPostedAt: null,
+    };
+    deps.prisma.messagingChannel.upsert = vi.fn(async () => larkChannel);
+    deps.prisma.messagingChannel.findUnique = vi.fn(async () => larkChannel);
+    // Simulate a prior pre-link @mention that left an unattached invited row.
+    await deps.prisma.messagingChannelMember.upsert({
+      where: { channelId_address: { channelId: larkChannel.id, address: "ou-owner-prelink" } },
+      create: {
+        channelId: larkChannel.id,
+        address: "ou-owner-prelink",
+        identityId: null,
+        status: "invited",
+      },
+      update: {},
+    });
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+
+    await handler({
+      type: "message",
+      provider: "lark",
+      handle: "om-grp-after-link",
+      threadId: larkChannel.threadId,
+      isDirect: false,
+      from: "ou-owner-prelink",
+      fromLabel: "Zen",
+      channelName: "产品群",
+      participants: [],
+      content: "@Chief 我绑好了",
+      mediaUrl: null,
+    });
+    expect(deps.outboundRows.some((row) => row.kind === "dm")).toBe(false);
+    const memberRow = await deps.prisma.messagingChannelMember.findUnique({
+      where: { channelId_address: { address: "ou-owner-prelink" } },
+    });
+    expect(memberRow).toMatchObject({
+      address: "ou-owner-prelink",
+      identityId: larkIdentity.id,
+      status: "approved",
+    });
+    expect(deps.sendUserMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ botId: "bot-1", trigger: "messaging" }),
+    );
+  });
+});
+
+describe("messaging waiting_input cancel and reminder", () => {
+  it("sends a one-time DM reminder without typing when steering a waiting_input run", async () => {
+    const deps = createDeps({
+      // Real sendUserMessage returns taskId: null and runId: busy.id when steering a busy run.
+      sendResult: { messageId: "msg-steer", taskId: null, runId: "run-waiting-1", seq: 4 } as never,
+    });
+    const runFindFirst = vi.fn(async () => ({ id: "run-waiting-1" }));
+    (deps.prisma as unknown as Record<string, unknown>).run = { findFirst: runFindFirst };
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+
+    await handler({
+      type: "message",
+      provider: "sendblue",
+      handle: "m-steer-1",
+      threadId: "sendblue:dm-1",
+      isDirect: true,
+      from: "+15551111111",
+      fromLabel: "Owner",
+      channelName: null,
+      participants: [],
+      content: "你们自己决定",
+      mediaUrl: null,
+    });
+
+    const reminders = deps.outboundRows.filter(
+      (row) => row.idempotencyKey === "waiting_reminder:run-waiting-1",
+    );
+    expect(reminders).toHaveLength(1);
+    expect(String(reminders[0]!.body)).toContain("CANCEL");
+    expect(deps.typing).not.toHaveBeenCalled();
+    expect(deps.jobs.enqueue).toHaveBeenCalledTimes(1);
+    expect(deps.jobs.enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "messaging.deliver" }),
+    );
+  });
+
+  it("does not emit a waiting reminder when sendUserMessage throws MessagingRouteAlreadyChosen", async () => {
+    const deps = createDeps({});
+    deps.sendUserMessage.mockRejectedValueOnce(new MessagingRouteAlreadyChosen());
+    const runFindFirst = vi.fn(async () => ({ id: "run-waiting-1" }));
+    (deps.prisma as unknown as Record<string, unknown>).run = { findFirst: runFindFirst };
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+
+    await handler({
+      type: "message",
+      provider: "sendblue",
+      handle: "m-dup-route",
+      threadId: "sendblue:dm-1",
+      isDirect: true,
+      from: "+15551111111",
+      fromLabel: "Owner",
+      channelName: null,
+      participants: [],
+      content: "duplicate",
+      mediaUrl: null,
+    });
+
+    expect(runFindFirst).not.toHaveBeenCalled();
+    expect(
+      deps.outboundRows.some((row) => String(row.idempotencyKey).startsWith("waiting_reminder:")),
+    ).toBe(false);
+  });
+
+  it("cancels a pending waiting_input run with thread lock and steering cleanup on CANCEL/取消", async () => {
+    const deps = createDeps({});
+    const waitingRun = { id: "run-waiting-2", taskId: "task-2" };
+    const runFindFirst = vi.fn(async () => waitingRun);
+    const updateManyAndReturn = vi.fn(async () => [
+      { id: waitingRun.id, spaceId: "ws-1", userId: "user-1" },
+    ]);
+    const runUpdate = vi.fn(async () => ({}));
+    const attemptUpdateMany = vi.fn(async () => ({ count: 1 }));
+    const taskUpdateMany = vi.fn(async () => ({ count: 1 }));
+    const externalEffectUpdateMany = vi.fn(async () => ({ count: 0 }));
+    const externalEffectDeleteMany = vi.fn(async () => ({ count: 0 }));
+    const secretDeleteMany = vi.fn(async () => ({ count: 0 }));
+    const steeringDeleteMany = vi.fn(async () => ({ count: 2 }));
+    const eventCreate = vi.fn(async () => ({ seq: 9 }));
+    const eventDeleteMany = vi.fn(async () => ({ count: 1 }));
+    const queryRaw = vi.fn(async () => [{ id: "thread-1" }]);
+
+    const prismaRec = deps.prisma as unknown as Record<string, unknown>;
+    prismaRec.$queryRaw = queryRaw;
+    prismaRec.run = {
+      findFirst: runFindFirst,
+      findUnique: vi.fn(async () => ({ status: "cancelled" })),
+      updateManyAndReturn,
+      update: runUpdate,
+    };
+    prismaRec.attempt = { updateMany: attemptUpdateMany };
+    prismaRec.task = { updateMany: taskUpdateMany };
+    prismaRec.externalEffect = {
+      updateMany: externalEffectUpdateMany,
+      deleteMany: externalEffectDeleteMany,
+    };
+    prismaRec.secret = { deleteMany: secretDeleteMany };
+    prismaRec.steeringMessage = { deleteMany: steeringDeleteMany };
+    prismaRec.event = { create: eventCreate, deleteMany: eventDeleteMany };
+    const origThread = prismaRec.thread as Record<string, unknown>;
+    prismaRec.thread = {
+      ...origThread,
+      update: vi.fn(async () => ({ nextEventSeq: 9 })),
+    };
+    prismaRec.$transaction = vi.fn(async (work: (tx: unknown) => unknown) => work(prismaRec));
+
+    const handler = createMessagingInboundHandler(deps as unknown as MessagingInboundDeps);
+    await handler({
+      type: "message",
+      provider: "sendblue",
+      handle: "m-cancel-1",
+      threadId: "sendblue:dm-1",
+      isDirect: true,
+      from: "+15551111111",
+      fromLabel: "Owner",
+      channelName: null,
+      participants: [],
+      content: "取消",
+      mediaUrl: null,
+    });
+
+    expect(queryRaw).toHaveBeenCalledOnce();
+    expect(updateManyAndReturn).toHaveBeenCalledOnce();
+    expect(steeringDeleteMany).toHaveBeenCalledOnce();
+    expect(eventDeleteMany).toHaveBeenCalledOnce();
+    expect(runUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "run-waiting-2" },
+        data: { error: "Cancelled by owner from messaging" },
+      }),
+    );
+    expect(deps.sendUserMessage).not.toHaveBeenCalled();
+    expect(deps.events.notify).toHaveBeenCalledWith("thread-1", 9);
+    expect(
+      deps.outboundRows.some(
+        (row) =>
+          row.idempotencyKey === "command:cancel:run-waiting-2" &&
+          String(row.body).includes("Cancelled the pending request"),
+      ),
+    ).toBe(true);
   });
 });

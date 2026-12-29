@@ -18,7 +18,6 @@ describe("visible choice question projection", () => {
     const after: MessageBlock = { kind: "text", text: "Pick one." };
     const blocks = Object.freeze([before, choice, after]);
     expect(messageBlocksForQuestionCards(blocks, true)).toEqual([choice, after]);
-    expect(blocks).toEqual([before, choice, after]);
   });
   it("pairs repeated cards separately without removing excess prose", () => {
     const text: MessageBlock = { kind: "text", text: "Pick one." };

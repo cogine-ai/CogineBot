@@ -11,19 +11,21 @@ import {
   appendEventInTransaction,
   cancelRunsInTransaction,
   loadDirectPeerInputs,
+  lockSpaceLifecycle,
   Prisma,
+  settleCollaborationReturnInTransaction,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import {
+  loadPeerReport,
   loadPeerSourceContexts,
   messageBot,
-  missingPeerReport,
   peerRequestWorkInFlight,
 } from "./bot-messages.js";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
-import { settlePeerDelivery } from "./collaboration-policy.js";
+import { notifyCollaborationNotices, settlePeerDelivery } from "./collaboration-policy.js";
 import { CURRENT_WORK_LIMIT_NOTE, CURRENT_WORK_LIST_LIMIT } from "./continuation-context.js";
-import { isT3PendingWake } from "./t3-thread-wake.js";
+import { isT3PendingWake, t3WakeBindingId } from "./t3-thread-wake.js";
 
 /**
  * A teammate request whose recipient handed the work to its own executor. Its run is finished,
@@ -142,9 +144,26 @@ export async function servedPeerRequest(
         }
       : undefined;
   }
+  // A receipt may have attached a peer since this wake started. Its binding
+  // may now serve a different request, so read the address from the wake itself.
+  const t3Wake = run.trigger === "cloud_agent" && t3WakeBindingId(run.clientNonce);
+  if (!requestId && t3Wake) {
+    const { id, spaceId, userId, threadId, botId } = run;
+    const wake = await prisma.run.findFirst({
+      where: { id, spaceId, userId, threadId, botId },
+      select: { peerRequestRunId: true },
+    });
+    requestId = wake?.peerRequestRunId;
+  }
   if (!requestId && continuationBindingId) {
+    // Older wakes carry the return address only on their original binding.
     const binding = await prisma.t3ThreadBinding.findFirst({
-      where: { id: continuationBindingId, botId: run.botId, spaceId: run.spaceId },
+      where: {
+        id: continuationBindingId,
+        botId: run.botId,
+        spaceId: run.spaceId,
+        ...(t3Wake && { wakeRunId: run.id }),
+      },
       select: { requestRunId: true },
     });
     requestId = binding?.requestRunId;
@@ -221,17 +240,6 @@ export async function formatServedRequestFact(
   return `This task works on a request from ${name} (bot id ${served.requesterId}).`;
 }
 
-/** Record that a T3 thread the Bot started or steered works on this teammate request. */
-export async function linkT3BindingToPeerRequest(
-  prisma: Pick<PrismaClient, "t3ThreadBinding">,
-  input: { bindingId: string; botId: string; requestRunId: string },
-): Promise<void> {
-  await prisma.t3ThreadBinding.updateMany({
-    where: { id: input.bindingId, botId: input.botId },
-    data: { requestRunId: input.requestRunId },
-  });
-}
-
 /** Return the request's outcome after the last linked task has settled. */
 export async function returnDeferredPeerOutcome(
   deps: PeerDispatchDeps,
@@ -288,43 +296,20 @@ export async function returnDeferredPeerOutcome(
     await settlePeerDelivery(deps, request.id, "completed");
     return true;
   }
-  const [unreadable, latestReport] = await Promise.all([
-    deps.prisma.t3ThreadBinding.findFirst({
-      where: { requestRunId: request.id, status: "unverified" },
-      select: { id: true },
-    }),
-    deps.prisma.run.findFirst({
-      where: {
-        peerRequestRunId: request.id,
-        peerOutcomeText: { not: "" },
-        spaceId: request.spaceId,
-        botId: request.botId,
-      },
-      select: { peerOutcomeText: true },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    }),
-  ]);
+  const report = await loadPeerReport(deps.prisma, request, sender.name);
   const outcome = await messageBot(
     deps,
     request,
     sender,
     {
       bot_id: requesterId,
-      message:
-        [
-          unreadable
-            ? "The T3 watch stopped after repeated read failures. The outcome is unknown."
-            : "",
-          latestReport?.peerOutcomeText?.trim(),
-        ]
-          .filter(Boolean)
-          .join("\n\n") || missingPeerReport(sender.name),
+      message: report.message,
       intent: "result",
       deliveryKey: `auto-outcome:${request.id}`,
     },
     {
       allowTerminalSource: true,
-      outcomeUnknown: !!unreadable || !latestReport?.peerOutcomeText?.trim(),
+      outcomeUnknown: report.outcomeUnknown,
     },
   );
   if (outcome.ok) {
@@ -615,6 +600,8 @@ export async function recallBotRequest(
     };
 
   const outcome = await deps.prisma.$transaction(async (tx) => {
+    // A pending T3 receipt may become a live binding while the requester detaches it.
+    await lockSpaceLifecycle(tx, run.spaceId);
     // Thread row first, then run row — matching messageBot, clearThread, and run lifecycle locks.
     await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM runs WHERE id = ${run.id} FOR UPDATE`;
@@ -640,7 +627,21 @@ export async function recallBotRequest(
         where: { requestRunId: current.id },
         data: { requestRunId: null },
       });
-      return { kind: "detached" as const };
+      // Keep the accepted run and its cursor. A late verification must not reattach the peer.
+      await tx.$executeRaw`
+        UPDATE t3_thread_bindings
+        SET "pendingSend" = "pendingSend" - 'requestRunId', "updatedAt" = NOW()
+        WHERE "spaceId" = ${current.spaceId} AND "userId" = ${current.userId}
+          AND "botId" = ${current.botId} AND "threadId" = ${current.threadId}
+          AND "pendingSend" ->> 'requestRunId' = ${current.id}
+      `;
+      // Close the return path before releasing the Space lock. An accepted T3 call can
+      // still carry the original request id when its receipt arrives after recall.
+      const notices =
+        current.origin === "bot_peer"
+          ? await settleCollaborationReturnInTransaction(tx, current.id)
+          : undefined;
+      return { kind: "detached" as const, notices };
     }
     const unstarted =
       !current.startedAt && (current.status === "queued" || current.status === "leased");
@@ -695,7 +696,8 @@ export async function recallBotRequest(
 
   if (outcome.kind === "error") return { ok: false, error: outcome.error };
   if (outcome.kind === "detached") {
-    await settlePeerDelivery(deps, run.id, "completed");
+    if (outcome.notices) await notifyCollaborationNotices(deps.events, outcome.notices);
+    else await settlePeerDelivery(deps, run.id, "completed");
     return {
       ok: true,
       recalled: "detached",

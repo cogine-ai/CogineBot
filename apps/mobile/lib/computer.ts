@@ -169,7 +169,7 @@ export function previewPlaceholder(
   if (state === "stopping") return t("Saving or stopping computer…");
   if (state === "booting" || booting) return t("Booting live desktop…");
   if (state === "running") return computerLabel(mode, name);
-  if (state === "suspended") return t("Computer is asleep. Take control to wake it.");
+  if (state === "suspended") return t("Computer is asleep. Tap to wake it.");
   if (state === "error") return t("Computer failed to boot");
   return t("Computer is stopped");
 }

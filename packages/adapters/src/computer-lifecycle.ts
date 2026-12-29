@@ -36,6 +36,7 @@ import {
   needsProviderIdentityProof,
   powerProvider,
   probeComputerPower,
+  publishComputerPowerStatus,
   requestClaimedComputerStop,
   saveComputerBeforeStop,
   stoppedComputerControl,
@@ -159,6 +160,71 @@ async function hasLiveForeignRunLease(
     select: { id: true },
   });
   return live !== null;
+}
+
+function abandonedBootWhere(now: Date): Prisma.ComputerWhereInput {
+  const liveRun = {
+    status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
+    leaseExpiresAt: { gt: now },
+  };
+  return {
+    state: "booting",
+    memberCleanup: null,
+    maintenanceId: null,
+    stopRequestedAt: null,
+    ...heldByNobodyElse(null),
+    // Dedicated provisioners heartbeat the run, not the computer execution lease.
+    bots: { none: { runs: { some: { ...liveRun, thread: { memberBotId: null } } } } },
+    NOT: { memberThread: { runs: { some: liveRun } } },
+    // An expired lease still identifies the provider stream until revocation succeeds.
+    controlLeaseId: null,
+  };
+}
+
+/** A stale snapshot must be reloaded even when another reader won recovery or a new boot started. */
+export async function refreshStaleBoot(
+  deps: { prisma: PrismaClient; events?: ThreadEvents },
+  computer: { id: string; spaceId: string; state: string; updatedAt: Date } | null,
+): Promise<boolean> {
+  if (computer?.state !== "booting" || !isAbandonedLifecycleClaim(computer.updatedAt)) return false;
+  const result = await deps.prisma.computer.updateMany({
+    where: {
+      ...abandonedBootWhere(new Date()),
+      id: computer.id,
+      spaceId: computer.spaceId,
+      updatedAt: computer.updatedAt,
+    },
+    data: { state: "error", screenUrl: null, ...stoppedComputerControl },
+  });
+  if (result.count === 1 && deps.events) {
+    await publishComputerPowerStatus(
+      { prisma: deps.prisma, events: deps.events },
+      computer,
+      "error",
+    );
+  }
+  return true;
+}
+
+export function createAbandonedBootRecovery(deps: { prisma: PrismaClient; events: ThreadEvents }) {
+  let nextScan = 0;
+  return async () => {
+    const now = new Date();
+    if (now.getTime() < nextScan) return;
+    nextScan = now.getTime() + 60_000;
+    await runAsSystem("recover interrupted computer boots", async () => {
+      const computers = await deps.prisma.computer.findMany({
+        where: {
+          ...abandonedBootWhere(now),
+          updatedAt: { lte: new Date(now.getTime() - BOOT_CLAIM_STALE_MS) },
+        },
+        select: { id: true, spaceId: true, state: true, updatedAt: true },
+        orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+        take: 25,
+      });
+      for (const computer of computers) await refreshStaleBoot(deps, computer);
+    });
+  };
 }
 
 export class ComputerBusyError extends Error {
@@ -589,6 +655,7 @@ export async function provisionComputer(
         botId: existing.homeKey,
         ...(existing.scope === "member" && { isolatedOnly: true }),
         homePath,
+        scope: existing.scope === "team" ? "team" : "dedicated",
         providerRef,
         providerKind: existing.kind as ComputerRef["kind"],
         isolateWorkspaceGeneration: true,
@@ -1268,7 +1335,7 @@ export async function replaceComputer(
   context: ComputerContext,
   controlHolder: "bot" | "none" = "none",
   onProgress?: ComputerUpdateProgress,
-  options?: { handBackIdleTakeover?: boolean },
+  options?: { handBackIdleTakeover?: boolean; allowActiveRunId?: string },
 ): Promise<ComputerRef> {
   let existing = await deps.prisma.computer.findUniqueOrThrow({ where: { id: computerId } });
   if (existing.maintenanceId && existing.maintenanceId !== context.operationId)
@@ -1344,6 +1411,7 @@ export async function replaceComputer(
       where: {
         status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
         ...runTarget,
+        ...(options?.allowActiveRunId ? { id: { not: options.allowActiveRunId } } : {}),
       },
       select: { id: true },
     });
@@ -1435,6 +1503,7 @@ export async function replaceComputer(
     where: {
       status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
       ...runTarget,
+      ...(options?.allowActiveRunId ? { id: { not: options.allowActiveRunId } } : {}),
     },
     select: { id: true },
   });

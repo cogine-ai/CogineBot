@@ -1,4 +1,5 @@
 import type { AdapterContext, ConnectorCall } from "@rakazo/adapter-kit";
+import { sanitizeJsonValue } from "@rakazo/core";
 import { stableJsonValue } from "@rakazo/core/node/approval-effect-key";
 import type { PrismaClient } from "@rakazo/db";
 import {
@@ -112,7 +113,7 @@ export async function nativeEffectCheckpoint(
           request: { equals: effect.request as never },
           run: { userId: context.userId, botId: context.botId, status: "running" },
         },
-        data: { result: { nativeRecovery: safe } as never },
+        data: { result: { nativeRecovery: sanitizeJsonValue(safe) } as never },
       });
       if (changed.count !== 1)
         throw new NativeActionError(

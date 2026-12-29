@@ -21,6 +21,7 @@
     "sandbox:build": "docker build -t rakazo/computer:local infra/sandboxes/computer",
     "sandbox:e2b-template": "tsx packages/adapters/src/cli/build-e2b-template.ts",
     "test": "vitest run",
+    "test:skills": "vitest run packages/core/src/agent-skill.test.ts apps/api/src/agent-skills.test.ts",
     "test:compose-smoke": "bash infra/compose/run-smokes.sh",
     "test:integration": "tsx packages/testkit/src/cli/harness.ts --integration",
     "test:e2e": "node --import tsx packages/testkit/src/cli/harness.ts --e2e",
@@ -33,6 +34,8 @@
     "test:computer-replay": "tsx packages/testkit/src/cli/computer-replay.ts",
     "test:bot-replay": "tsx packages/testkit/src/cli/bot-replay.ts",
     "test:computer": "tsx packages/testkit/src/cli/computer.ts",
+    "perf:pi": "node --import tsx packages/testkit/src/cli/pi-bench/run.ts",
+    "perf:pi:compare": "node --import tsx packages/testkit/src/cli/pi-bench/compare.ts",
     "perf:desktop": "tsx packages/testkit/src/cli/desktop-performance.ts",
     "perf:compare": "tsx packages/testkit/src/cli/compare-performance.ts",
     "compose:up": "docker compose --env-file .env -f infra/compose/docker-compose.yml up --build",
@@ -61,7 +64,10 @@
     },
     "patchedDependencies": {
       "app-builder-lib@26.15.3": "patches/app-builder-lib@26.15.3.patch",
-      "@earendil-works/pi-ai@1.3.0": "patches/@earendil-works__pi-ai@1.3.0.patch"
-    }
+      "@earendil-works/pi-ai@1.12.0": "patches/@earendil-works__pi-ai@1.12.0.patch"
+    },
+    "neverBuiltDependencies": [
+      "keytar"
+    ]
   }
 }

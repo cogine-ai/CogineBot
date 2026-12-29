@@ -215,7 +215,7 @@ export function assertBoundModelChoice(
 }
 
 export type ModelConnectionReference = {
-  kind: "bot" | "routine" | "backup" | "space-default" | "run" | "steering";
+  kind: "bot" | "routine" | "backup" | "space-default" | "image-default" | "run" | "steering";
   id: string;
   name: string;
   spaceId: string;
@@ -254,11 +254,15 @@ export async function listModelConnectionReferences(
         select: { ...pin, provider: true, position: true },
       }),
       prisma.spaceMember.findMany({
-        where: {
-          userId,
-          OR: [{ approvalModelOverride: true }, { approvalModelOverride: null }],
+        where: { userId },
+        select: {
+          spaceId: true,
+          approvalModelOverride: true,
+          approvalModelBackups: true,
+          imageModelProvider: true,
+          imageModelId: true,
+          imageModelCredentialId: true,
         },
-        select: { spaceId: true, approvalModelBackups: true },
       }),
       prisma.spaceModelPreference.findMany({
         where: { userId, isDefault: true, ...(credentialId ? { credentialId } : {}) },
@@ -327,18 +331,36 @@ export async function listModelConnectionReferences(
       modelCredentialId: row.modelCredentialId,
       unresolved: !bound(row.modelCredentialId, row.provider),
     })),
-    ...members.flatMap(({ spaceId, approvalModelBackups }) =>
-      (ApprovalModelBackupListSchema.safeParse(approvalModelBackups).data ?? [])
-        .filter((choice) => !credentialId || choice.modelCredentialId === credentialId)
-        .map((choice) => ({
-          kind: "backup" as const,
-          id: JSON.stringify(["approval", spaceId, backupChoiceKey(choice)]),
-          name: "Approval model backups",
-          spaceId,
-          ...choice,
-          unresolved: !bound(choice.modelCredentialId, choice.provider),
-        })),
+    ...members.flatMap(({ spaceId, approvalModelOverride, approvalModelBackups }) =>
+      approvalModelOverride === false
+        ? []
+        : (ApprovalModelBackupListSchema.safeParse(approvalModelBackups).data ?? [])
+            .filter((choice) => !credentialId || choice.modelCredentialId === credentialId)
+            .map((choice) => ({
+              kind: "backup" as const,
+              id: JSON.stringify(["approval", spaceId, backupChoiceKey(choice)]),
+              name: "Approval model backups",
+              spaceId,
+              ...choice,
+              unresolved: !bound(choice.modelCredentialId, choice.provider),
+            })),
     ),
+    ...members
+      .filter(
+        (row) =>
+          row.imageModelCredentialId &&
+          (!credentialId || row.imageModelCredentialId === credentialId),
+      )
+      .map((row) => ({
+        kind: "image-default" as const,
+        id: `image:${row.spaceId}`,
+        name: "Image generation model",
+        spaceId: row.spaceId,
+        provider: row.imageModelProvider ?? "",
+        modelId: row.imageModelId,
+        modelCredentialId: row.imageModelCredentialId,
+        unresolved: !bound(row.imageModelCredentialId, row.imageModelProvider ?? ""),
+      })),
     ...preferences.map((row) => ({
       kind: "space-default" as const,
       id: row.id,

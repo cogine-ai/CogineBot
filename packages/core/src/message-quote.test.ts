@@ -28,6 +28,12 @@ describe("deriveMessageQuote", () => {
   it.each([
     ["formatted text", "we saw **42%** growth", "42% growth", "42% growth"],
     [
+      "formatted text after a bare link",
+      "进展（https://example.test/任务）。**下周**继续。",
+      "下周继续。",
+      "下周继续。",
+    ],
+    [
       "ordered lists",
       "1. Review the diff\n2. Run the tests",
       "Review the diff\nRun the tests",
@@ -139,7 +145,6 @@ describe("deriveMessageQuote", () => {
     const parent = Array.from({ length: 1200 }, () => "a").join("\n\n\n");
     const hint = Array.from({ length: 1200 }, () => "a").join(" ");
     const quote = deriveMessageQuote(textBlock(parent), hint, "markdown");
-    expect(quote).toBeDefined();
     expect(quote?.length).toBe(REPLY_QUOTE_MAX_LENGTH);
   });
 

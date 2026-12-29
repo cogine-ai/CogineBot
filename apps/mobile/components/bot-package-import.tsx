@@ -21,6 +21,7 @@ import {
 import { useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
+import { canPickBackupFolder, pickBotBackupFolder } from "../lib/bot-backup-folder";
 import type { MobileBotPackageClient } from "../lib/bot-package-client";
 import { mobileBotPackageClient } from "../lib/bot-package-client";
 import { pickBotPackageFile } from "../lib/bot-package-file";
@@ -32,6 +33,14 @@ import { NativeBotPackageSkills } from "./bot-package-tools";
 import { NativeActionButton } from "./native-action-button";
 import { NativeDisclosure } from "./native-disclosure";
 import { NativeSwitch } from "./native-switch";
+
+type SourceKind = "file" | "folder";
+
+type LocalModelKey = {
+  read(model: AgentBackupModel): string | undefined | Promise<string | undefined>;
+  projection: string;
+  dispose?(): void;
+};
 
 export function NativeBotPackageImport({
   scope,
@@ -47,26 +56,27 @@ export function NativeBotPackageImport({
   const { t } = useI18n();
   const [state, setState] = useState<BotPackageImportState | null>(null);
   const [client, setClient] = useState<MobileBotPackageClient | null>(null);
-  const [fileError, setFileError] = useState(false);
+  const [sourceError, setSourceError] = useState<SourceKind | null>(null);
   const [initializationError, setInitializationError] = useState(false);
   const [reload, setReload] = useState(0);
-  const [reading, setReading] = useState(false);
+  const [reading, setReading] = useState<SourceKind | null>(null);
   const [recentOpen, setRecentOpen] = useState(false);
   const [backupContentOpen, setBackupContentOpen] = useState(false);
   const manager = useRef<ReturnType<typeof createBotPackageImport> | null>(null);
   const fileGeneration = useRef(0);
-  const localModelKey = useRef<{
-    read(model: AgentBackupModel): string | undefined;
-    projection: string;
-  } | null>(null);
+  const localModelKey = useRef<LocalModelKey | null>(null);
+  const replaceLocalKey = useCallback((next: LocalModelKey | null) => {
+    localModelKey.current?.dispose?.();
+    localModelKey.current = next;
+  }, []);
   useFocusEffect(
     useCallback(() => {
       let active = true;
       let review: ReturnType<typeof createBotPackageImport> | null = null;
       setState(null);
       setClient(null);
-      setReading(false);
-      setFileError(false);
+      setReading(null);
+      setSourceError(null);
       setInitializationError(false);
       setRecentOpen(false);
       setBackupContentOpen(false);
@@ -93,7 +103,7 @@ export function NativeBotPackageImport({
               `package-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
             isCurrent: next.isCurrent,
             changed(next) {
-              if (next.phase === "completed") localModelKey.current = null;
+              if (next.phase === "completed") replaceLocalKey(null);
               setState(next);
             },
           });
@@ -104,14 +114,14 @@ export function NativeBotPackageImport({
         });
       return () => {
         active = false;
-        localModelKey.current = null;
+        replaceLocalKey(null);
         fileGeneration.current++;
         review?.dispose();
         manager.current = null;
         setClient(null);
         setState(null);
       };
-    }, [scope, reload]),
+    }, [scope, reload, replaceLocalKey]),
   );
   const phase = state?.phase ?? "editing";
   const receipt = state?.receipt;
@@ -154,34 +164,43 @@ export function NativeBotPackageImport({
     importModelKey?: boolean;
   }) {
     fileGeneration.current++;
-    setReading(false);
-    setFileError(false);
+    setReading(null);
+    setSourceError(null);
     if (input.source !== undefined) {
       setBackupContentOpen(false);
-      localModelKey.current = null;
+      replaceLocalKey(null);
     }
     manager.current?.edit(input);
   }
-  async function pick() {
-    if (!client?.isCurrent()) return;
+  const pickerDisabled = !!reading || phase === "previewing" || (locked && !reattachingKey);
+  async function pick(kind: SourceKind) {
+    if (pickerDisabled || !client?.isCurrent()) return;
     const version = ++fileGeneration.current;
     const valid = () => client.isCurrent() && version === fileGeneration.current;
-    setReading(true);
-    setFileError(false);
+    setReading(kind);
+    setSourceError(null);
     try {
-      let readKey: ((model: AgentBackupModel) => string | undefined) | undefined;
-      const source = await pickBotPackageFile(valid, (read) => {
-        readKey = read;
-      });
-      if (valid() && source !== null) {
-        localModelKey.current = readKey ? { read: readKey, projection: source } : null;
-        setBackupContentOpen(false);
-        if (!reattachingKey) manager.current?.edit({ source, includeMemory: false });
+      const folder = kind === "folder" ? await pickBotBackupFolder(client.isCurrent) : null;
+      let readKey: LocalModelKey["read"] | undefined = folder?.readKey;
+      const source =
+        kind === "folder"
+          ? folder?.source
+          : await pickBotPackageFile(valid, (read) => {
+              readKey = read;
+            });
+      if (!valid() || source == null) {
+        folder?.dispose();
+        return;
       }
+      replaceLocalKey(
+        readKey ? { read: readKey, projection: source, dispose: folder?.dispose } : null,
+      );
+      setBackupContentOpen(false);
+      if (!reattachingKey) manager.current?.edit({ source, includeMemory: false });
     } catch {
-      if (valid()) setFileError(true);
+      if (valid()) setSourceError(kind);
     } finally {
-      if (valid()) setReading(false);
+      if (valid()) setReading(null);
     }
   }
   return (
@@ -232,16 +251,44 @@ export function NativeBotPackageImport({
               ? t("Choose the backup again to resume importing the API key.")
               : t("OpenClaw or Hermes backup")}
           </Text>
-          <NativeActionButton
-            label={t("Choose package file")}
-            disabled={reading || phase === "previewing" || (locked && !reattachingKey)}
-            busy={reading}
-            onPress={() => void pick()}
-            prominence="secondary"
-          />
+          <View style={styles.sources}>
+            <NativeActionButton
+              label={t("Choose package file")}
+              icon={{ ios: "doc", android: "document-outline" }}
+              disabled={pickerDisabled}
+              busy={reading === "file"}
+              onPress={() => void pick("file")}
+              prominence="plain"
+            />
+            {canPickBackupFolder() ? (
+              <NativeActionButton
+                label={t("Choose backup folder")}
+                icon={{ ios: "folder", android: "folder-outline" }}
+                disabled={pickerDisabled}
+                busy={reading === "folder"}
+                onPress={() => void pick("folder")}
+                prominence="plain"
+              />
+            ) : (
+              <Text style={styles.secondary}>
+                {t("Folder import is unavailable. Choose a backup archive instead.")}
+              </Text>
+            )}
+            {sourceError ? (
+              <Text accessibilityRole="alert" style={styles.secondary}>
+                {sourceError === "folder"
+                  ? t("Could not read the complete folder. Choose a backup archive instead.")
+                  : t(
+                      "Could not read this package. Use a JSON file or an agent backup up to 4 MiB.",
+                    )}
+              </Text>
+            ) : null}
+          </View>
           <Text style={styles.text}>{t("Name")}</Text>
           <TextInput
             accessibilityLabel={t("Imported bot name")}
+            autoCorrect={false}
+            returnKeyType="done"
             value={state?.name ?? ""}
             maxLength={BOT_NAME_MAX_LENGTH}
             placeholder={preview?.document.profile.name ?? ""}
@@ -275,7 +322,7 @@ export function NativeBotPackageImport({
                   <NativeSwitch
                     accessibilityLabel={t("Model")}
                     value={selection.model.selected}
-                    disabled={locked || reading}
+                    disabled={locked || !!reading}
                     onValueChange={(includeBackupModel) => edit({ includeBackupModel })}
                   />
                 </View>
@@ -289,7 +336,7 @@ export function NativeBotPackageImport({
                   <NativeSwitch
                     accessibilityLabel={t("Also import this model’s API key")}
                     value={state?.importModelKey ?? false}
-                    disabled={locked || reading}
+                    disabled={locked || !!reading}
                     onValueChange={(importModelKey) => edit({ importModelKey })}
                   />
                 </View>
@@ -315,7 +362,7 @@ export function NativeBotPackageImport({
                       <NativeSwitch
                         accessibilityLabel={label}
                         value={selected}
-                        disabled={locked || reading || atLimit}
+                        disabled={locked || !!reading || atLimit}
                         onValueChange={(included) =>
                           manager.current?.setBackupFileIncluded(path, included)
                         }
@@ -351,18 +398,16 @@ export function NativeBotPackageImport({
           <NativeActionButton
             label={phase === "previewing" ? t("Previewing…") : t("Preview")}
             disabled={
-              locked || reading || !state?.source.trim() || selection?.hasSelection === false
+              locked || !!reading || !state?.source.trim() || selection?.hasSelection === false
             }
             busy={phase === "previewing"}
-            onPress={() => void manager.current?.preview()}
+            onPress={() => {
+              setBackupContentOpen(false);
+              void manager.current?.preview();
+            }}
             prominence="secondary"
           />
         </>
-      ) : null}
-      {fileError ? (
-        <Text accessibilityRole="alert" style={styles.secondary}>
-          {t("Could not read this package. Use a JSON file or an agent backup up to 4 MiB.")}
-        </Text>
       ) : null}
       {state?.error ? (
         <Text accessibilityRole="alert" style={styles.secondary}>
@@ -411,7 +456,7 @@ export function NativeBotPackageImport({
           {phase === "review" && preview.canImport !== false ? (
             <NativeActionButton
               label={t("Import as new bot")}
-              disabled={reading}
+              disabled={!!reading}
               onPress={() => void manager.current?.confirm()}
             />
           ) : null}
@@ -421,14 +466,14 @@ export function NativeBotPackageImport({
         <>
           <NativeActionButton
             label={t("Check status")}
-            disabled={busy || reading}
+            disabled={busy || !!reading}
             onPress={() => void manager.current?.check()}
             prominence="secondary"
           />
           {state?.canRetry && (receipt || preview) ? (
             <NativeActionButton
               label={t("Resume import")}
-              disabled={busy || reading || (reattachingKey && localModelKey.current === null)}
+              disabled={busy || !!reading || (reattachingKey && localModelKey.current === null)}
               onPress={() =>
                 void (receipt ? manager.current?.resume() : manager.current?.confirm())
               }
@@ -437,7 +482,7 @@ export function NativeBotPackageImport({
           ) : null}
           <NativeActionButton
             label={t("Cancel import")}
-            disabled={busy || reading}
+            disabled={busy || !!reading}
             onPress={() => void manager.current?.cancel()}
             prominence="secondary"
           />
@@ -529,9 +574,9 @@ export function NativeBotPackageImport({
                 onPress={() => {
                   if (state?.clientNonce !== item.clientNonce) {
                     fileGeneration.current++;
-                    localModelKey.current = null;
-                    setReading(false);
-                    setFileError(false);
+                    replaceLocalKey(null);
+                    setReading(null);
+                    setSourceError(null);
                   }
                   void manager.current?.recover(item.clientNonce);
                 }}
@@ -558,7 +603,8 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: 10,
   },
-  source: { minHeight: 160, textAlignVertical: "top" },
+  source: { minHeight: 84, maxHeight: 180, textAlignVertical: "top" },
+  sources: { gap: 8 },
   backupPath: { flex: 1 },
   row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
 });

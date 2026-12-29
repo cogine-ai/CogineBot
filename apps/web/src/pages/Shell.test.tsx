@@ -13,6 +13,7 @@ import {
   readComposerDraft,
   writeComposerDraft,
 } from "../lib/composer-draft";
+import { createPageSession } from "../lib/pages";
 import { useComposerDraft } from "../lib/use-composer-draft";
 
 vi.mock("@lingui/react/macro", () => {
@@ -161,6 +162,29 @@ it("retains text and mentions until a send is accepted", async () => {
   expect(textarea.value).toBe("hello");
   expect(container?.querySelector('[data-testid="mention-chip"]')?.textContent).toContain("Bob");
 });
+it("names the annotated Page when a group mention routes the draft away from its card", async () => {
+  const group: ComposerMention = { kind: "group", id: "team", name: "Editorial" };
+  const page = { id: "report", title: "Channel report", version: 3 };
+  const pageSession = createPageSession();
+  pageSession.dock.set({ page });
+  const sendDraft = vi.fn().mockResolvedValue(false);
+  const input = renderComposer(sendDraft);
+  rerender({ pageSession, mentionTargets: [group] });
+  act(() => {
+    writeComposerDraft(draftKey, {
+      selectedMentions: [group],
+      citations: [{ page, section: "Traffic", text: "Search grew", comment: "Show last month." }],
+    });
+  });
+  send(input);
+  await act(async () => {});
+  expect(sendDraft).toHaveBeenCalledWith(
+    expect.stringContaining("[Channel report](page:report) · v3 · Traffic"),
+    [group],
+    expect.any(Number),
+  );
+});
+
 it("retains a chosen skill when a send fails", async () => {
   const textarea = renderComposer(vi.fn().mockResolvedValue(false));
   type(textarea, "/sum");

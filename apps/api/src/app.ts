@@ -32,10 +32,11 @@ import type {
 } from "@rakazo/adapters";
 import {
   applyMessagingOutboundStatus,
-  ChatSdkMessagingSurface,
   CodexCatalogCache,
   ComposioConnector,
+  canRunDynamicMessagingSurface,
   connectorBatchApprovalFromEffect,
+  createAbandonedBootRecovery,
   createBackgroundJobHandlers,
   createCloudAgentConnection,
   createComputerActiveLimitRecovery,
@@ -53,13 +54,17 @@ import {
   createT3SessionController,
   createT3ThreadReader,
   createTicketChangeNotifier,
+  createUsageCheckReconciler,
   createWebProvider,
   createWorkPoolTools,
+  DynamicMessagingSurface,
   deletePushToken,
   destroyBot,
   EmailEmulator,
   ExpoPushProvider,
+  editOutgoingDraft,
   endSessionPushToken,
+  enqueueDuePrivateReminders,
   GitHubWorkPool,
   GraphileJobPublisher,
   InMemoryJobQueue,
@@ -67,8 +72,8 @@ import {
   InstalledConnectorProvider,
   IntegrationProviderSettings,
   isComposioEnabled,
-  isMessagingSurfaceEnabled,
   isPipedreamEnabled,
+  LarkMessagingSettings,
   LocalAgentHomeStore,
   LocalArtifactStore,
   loadWorkPoolConfig,
@@ -110,6 +115,8 @@ import {
   COMPUTER_DISK_USAGE_TIMEOUT_MS,
   COMPUTER_STORAGE_SELECTION_HEADER,
   GITHUB_APP_SETUP_PATH,
+  isSlackInstallStart,
+  SLACK_INSTALL_START,
   WEBSITE_LOGIN_CARD_HEADER,
 } from "@rakazo/contracts";
 import { signupAllowlistBootUpdate, signupPolicyFromEnv } from "@rakazo/core";
@@ -322,6 +329,7 @@ async function buildApp(
   const events = createThreadEvents(prisma, realtime, {
     runSecretWriter: createRunSecretWriter(secrets),
     resolveApprovalBatch: connectorBatchApprovalFromEffect,
+    editOutgoingDraft,
   });
   const ticketBoardEnabled = env.ticketBoardEnabled;
   const boardEvents = createBoardEvents(realtime);
@@ -478,18 +486,29 @@ async function buildApp(
     pipedreamOverride ??
     (isPipedreamEnabled(pipedreamConfig) ? new PipedreamConnector(pipedreamConfig) : undefined);
   // This process registers the inbound sink (messaging.onInbound below),
-  // so it's the one that must hold Telegram's live getUpdates connection —
-  // see messagingPlatformsFromEnv's docstring for why a second poller
-  // elsewhere (e.g. the worker) would actively break this.
+  // so it's the one that must hold Telegram's live getUpdates connection and
+  // Feishu/Lark's live WebSocket connection — see messagingPlatformsFromEnv's
+  // docstring for why a second poller elsewhere (e.g. the worker) would break this.
   const messagingPlatforms = messagingPlatformsFromEnv(env, { pollInboundMessages: true });
-  const messaging =
-    messagingOverride ??
-    (isMessagingSurfaceEnabled(messagingPlatforms, {
-      deploymentModelConfigured: env.deploymentModelConfigured,
-      openSignup: env.messagingOpenSignup,
-    })
-      ? new ChatSdkMessagingSurface(messagingPlatforms)
-      : undefined);
+  let dynamicMessaging: DynamicMessagingSurface | undefined;
+  const larkMessagingSettings = new LarkMessagingSettings(prisma, secrets, {
+    envFallback: env,
+    onChanged: async () => {
+      await dynamicMessaging?.reload();
+    },
+  });
+  const canRunDynamicMessaging = canRunDynamicMessagingSurface({
+    deploymentModelConfigured: env.deploymentModelConfigured,
+    openSignup: env.messagingOpenSignup,
+  });
+  if (!messagingOverride && canRunDynamicMessaging) {
+    dynamicMessaging = new DynamicMessagingSurface({
+      staticPlatforms: messagingPlatforms,
+      larkSettings: larkMessagingSettings,
+      pollInboundMessages: true,
+    });
+  }
+  const messaging: MessagingSurface | undefined = messagingOverride ?? dynamicMessaging;
   const localEmailEmulator =
     !emailOverride && !env.smtpUrl && env.emailEmulator
       ? new EmailEmulator((message) => {
@@ -563,6 +582,7 @@ async function buildApp(
       provider: workPoolProvider,
       prisma,
       events,
+      notifications,
     });
   const auth = createAuth(prisma, {
     passwordAuth: env.passwordAuth,
@@ -724,6 +744,7 @@ async function buildApp(
     native.slackEventHooks,
   );
   const jobHandlers = createBackgroundJobHandlers({
+    reminderProvider: native,
     nativeEvents,
     executor,
     prisma,
@@ -753,11 +774,14 @@ async function buildApp(
         events,
         notifications,
         reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
+        reconcileUsageChecks: createUsageCheckReconciler({ prisma, events }),
+        reconcilePrivateReminders: () => enqueueDuePrivateReminders(prisma, jobs),
         reconcileSignalPools: async () => {
           await reconcilePendingSignals({ prisma, jobs });
         },
         reconcileComputerUpdates: () =>
           reconcileComputerMaintenance({ prisma, sandbox, home, jobs, events }),
+        reconcileAbandonedBoots: createAbandonedBootRecovery({ prisma, events }),
         reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
         reconcileGroupRunTeardowns: groupRunTeardowns.reconcile,
         reconcileNativeEvents: () => nativeEvents.reconcile(),
@@ -769,9 +793,22 @@ async function buildApp(
     inMemoryJobs && workPoolConfig && workPoolProvider?.listAssignments
       ? startWorkPoolAssignmentPolling({
           config: workPoolConfig.config,
-          provider: { listAssignments: workPoolProvider.listAssignments.bind(workPoolProvider) },
+          provider: {
+            listAssignments: workPoolProvider.listAssignments.bind(workPoolProvider),
+            verifyComment: workPoolProvider.verifyComment.bind(workPoolProvider),
+            read: workPoolProvider.read.bind(workPoolProvider),
+            hasComment: workPoolProvider.hasComment.bind(workPoolProvider),
+            comment: workPoolProvider.comment.bind(workPoolProvider),
+            setStage: workPoolProvider.setStage.bind(workPoolProvider),
+            setOwner: workPoolProvider.setOwner.bind(workPoolProvider),
+            ...(workPoolProvider.readLinkedPullRequest && {
+              readLinkedPullRequest: workPoolProvider.readLinkedPullRequest.bind(workPoolProvider),
+            }),
+          },
           prisma,
           jobs,
+          events,
+          notifications,
         })
       : undefined;
 
@@ -822,9 +859,14 @@ async function buildApp(
     dataDir: env.dataDir,
     billing,
     messagingInstallations,
+    larkMessagingSettings: dynamicMessaging ? larkMessagingSettings : undefined,
     messaging: {
-      enabled: Boolean(messaging || slackProvider),
-      providers: messaging?.platforms().map((platform) => platform.provider) ?? [],
+      get enabled() {
+        return Boolean((messaging?.platforms().length ?? 0) > 0 || slackProvider);
+      },
+      get providers() {
+        return messaging?.platforms().map((platform) => platform.provider) ?? [];
+      },
       openSignup: env.messagingOpenSignup,
     },
     env: {
@@ -904,6 +946,28 @@ async function buildApp(
   slackMessaging.start();
   if (slackProvider) {
     app.post(SLACK_INSTALL_EVENTS, (c) => slackMessaging.webhook(c.req.raw));
+    app.get(SLACK_INSTALL_START, async (c) => {
+      c.header("cache-control", "no-store");
+      c.header("referrer-policy", "no-referrer");
+      const url = new URL(c.req.url);
+      const next = `${SLACK_INSTALL_START}${url.search}`;
+      if (!isSlackInstallStart(next)) return c.body(null, 400);
+      try {
+        const session = await auth.api.getSession({ headers: sessionHeaders(c.req.raw) });
+        if (!session?.user.id) {
+          const signIn = new URL("/sign-in", env.webOrigin);
+          signIn.searchParams.set("next", next);
+          return c.redirect(signIn.toString(), 303);
+        }
+        const destination = await slackMessaging.installations.browserDestination(
+          session.user.id,
+          url.searchParams.get("state")!,
+        );
+        return c.redirect(destination, 303);
+      } catch {
+        return c.redirect(new URL("/app?slackInstallation=failed", env.webOrigin).toString(), 303);
+      }
+    });
     app.get(SLACK_INSTALL_CALLBACK, async (c) => {
       c.header("cache-control", "no-store");
       c.header("referrer-policy", "no-referrer");
@@ -1364,7 +1428,7 @@ async function buildApp(
         sandbox: env.sandboxProvider,
         composio: Boolean(stack.composio),
         pipedream: Boolean(pipedream),
-        messaging: Boolean(messaging),
+        messaging: (messaging?.platforms().length ?? 0) > 0,
         email: email?.describe().id ?? null,
         billing: billingProvider?.describe().id ?? null,
         jobs: jobKind,

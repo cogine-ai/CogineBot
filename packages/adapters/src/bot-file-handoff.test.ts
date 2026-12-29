@@ -25,7 +25,10 @@ const mocks = vi.hoisted(() => ({
     },
   })),
 }));
-vi.mock("./bot-messages.js", () => ({ messageBot: mocks.messageBot }));
+vi.mock("./bot-messages.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./bot-messages.js")>();
+  return { ...actual, messageBot: mocks.messageBot };
+});
 vi.mock("./group-handoff.js", () => ({ handoffToGroupBot: mocks.handoffToGroupBot }));
 vi.mock("./thread-artifacts.js", () => ({
   readWorkspaceFile: mocks.readWorkspaceFile,
@@ -303,6 +306,26 @@ describe("sending files to another bot", () => {
     );
   });
 
+  it("forwards confidential only when explicitly boolean true", async () => {
+    const { ctx } = context("computer-team");
+    await messagingTools.message_bot!(
+      ctx,
+      callWith("message_bot", { confidential: true, files: [] }),
+    );
+    expect(mocks.messageBot).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ confidential: true }),
+    );
+
+    await messagingTools.message_bot!(
+      ctx,
+      callWith("message_bot", { confidential: "true", files: [] }),
+    );
+    expect(mocks.messageBot.mock.calls.at(-1)?.[3]).not.toHaveProperty("confidential");
+  });
+
   it("reports an unreachable computer instead of failing the call", async () => {
     const { ctx } = context("computer-team");
     vi.mocked(ctx.computer.get).mockRejectedValueOnce(new Error("boot failed"));
@@ -399,5 +422,104 @@ describe("sending files to another bot", () => {
     expect(listFiles).not.toHaveBeenCalled();
     expect(mocks.readWorkspaceFile).toHaveBeenCalledTimes(1);
     expect(mocks.saveWorkspaceFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects confidential third-party sends and group handoffs before reading or copying files", async () => {
+    const { ctx } = context("computer-servo");
+    Object.assign(ctx.run, { sourceMessageId: "msg-conf-source" });
+    Object.assign(ctx.deps.prisma, {
+      message: {
+        findUnique: vi.fn(async () => ({
+          blocks: [
+            {
+              kind: "bot_message_received",
+              fromBotId: "bot-origin",
+              fromBotName: "Origin",
+              text: "Secret 1200",
+              confidential: true,
+            },
+          ],
+        })),
+        findMany: vi.fn(async () => []),
+      },
+    });
+    const sent = await messagingTools.message_bot(
+      ctx,
+      callWith("message_bot", { bot_id: "bot-servo", files: ["site.zip"] }),
+    );
+    expect(sent).toEqual({
+      error:
+        "This turn carries confidential teammate context and cannot message another bot outside that private exchange. Reply directly to the original sender instead.",
+    });
+    const handed = await messagingTools.handoff_to_bot(
+      ctx,
+      callWith("handoff_to_bot", { group_id: "group-1", bot_id: "bot-servo", files: ["site.zip"] }),
+    );
+    expect(handed).toEqual({
+      error:
+        "This turn carries confidential teammate context and cannot hand off into a group chat.",
+    });
+    expect(mocks.readWorkspaceFile).not.toHaveBeenCalled();
+    expect(mocks.saveWorkspaceFile).not.toHaveBeenCalled();
+    expect(mocks.messageBot).not.toHaveBeenCalled();
+  });
+
+  it("pins the verified confidential recipient ID so a subsequent name lookup cannot redirect file copies", async () => {
+    const { ctx, findMany } = context("computer-servo");
+    Object.assign(ctx.run, { sourceMessageId: "msg-conf-source" });
+    Object.assign(ctx.deps.prisma, {
+      message: {
+        findUnique: vi.fn(async () => ({
+          blocks: [
+            {
+              kind: "bot_message_received",
+              fromBotId: "bot-origin",
+              fromBotName: "Origin",
+              text: "Secret 1200",
+              confidential: true,
+            },
+          ],
+        })),
+        findMany: vi.fn(async () => []),
+      },
+    });
+    findMany
+      .mockResolvedValueOnce([
+        {
+          id: "bot-origin",
+          name: "Origin",
+          computerId: "computer-origin",
+          computerSwitching: false,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: "bot-origin",
+          name: "Origin",
+          computerId: "computer-origin",
+          computerSwitching: false,
+        },
+        { id: "bot-other", name: "Origin", computerId: "computer-other", computerSwitching: false },
+      ]);
+
+    await messagingTools.message_bot(
+      ctx,
+      callWith("message_bot", {
+        bot_id: undefined,
+        confirm_name: "Origin",
+        files: ["site.zip"],
+      }),
+    );
+
+    expect(mocks.saveWorkspaceFile).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ botId: "bot-origin" }),
+    );
+    expect(mocks.messageBot).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ bot_id: "bot-origin", confirm_name: undefined }),
+    );
   });
 });

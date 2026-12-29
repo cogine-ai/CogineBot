@@ -6,6 +6,9 @@ import {
   createVoiceProvider,
   deletePushToken,
   isScratchpadStatus,
+  LarkConfigForbiddenError,
+  LarkConfigValidationError,
+  LarkCredentialVerificationError,
   listScratchpadItems,
   listSpaceBotCredentialMetadata,
   mapScratchpadItem,
@@ -15,6 +18,7 @@ import {
   prepareApiInstall,
   prepareGraphqlInstall,
   resolveBotWorkspacePath,
+  resumePendingWebsiteAccessApprovals,
   sanitizeComposioError,
   savePushToken,
   toComputerRef,
@@ -29,10 +33,11 @@ import type {
 } from "@rakazo/contracts";
 import {
   appContract,
+  GROUP_MEMBER_MIN,
   IDENTITY_CONFIRMATION_REQUIRED,
   UsagePricingSnapshotSchema,
 } from "@rakazo/contracts";
-import { AttachmentValidationError, containsSecret } from "@rakazo/core";
+import { AttachmentValidationError, containsSecret, formatMemoryMarkdown } from "@rakazo/core";
 import type { createGroupRepos, createRepos, PrismaClient } from "@rakazo/db";
 import {
   CannotChangeCollaborationError,
@@ -75,6 +80,7 @@ import {
   SpaceNotEmptyError,
   SpaceNotFoundError,
   selectSpaceVoicePreference,
+  sharingPending,
   spaceMembers,
   updateReadAloud,
   updateSpaceCollaborationForMember,
@@ -114,15 +120,22 @@ import { getPageShare, setPageShare } from "./page-shares.js";
 import {
   getPage,
   listPages,
+  listPageVersions,
   PageListCursorError,
   pinPage,
   removePage,
   renamePage,
+  restorePageVersion,
 } from "./pages.js";
+import { createReplyPage } from "./reply-page.js";
 import { createApprovalRoutes } from "./router/approvals.js";
 import { createBotAndThreadRoutes } from "./router/bots-threads.js";
 import { createComputerRoutes } from "./router/computer.js";
-import { createConnectionRoutes, createMcpRoutes } from "./router/connectors.js";
+import {
+  createConnectionRoutes,
+  createMcpRoutes,
+  syncBuiltinFeishuMcpServers,
+} from "./router/connectors.js";
 import type { RouterRequestContext } from "./router/context.js";
 import { createRouterBindings } from "./router/context.js";
 import { createHoldingRoutes } from "./router/holdings.js";
@@ -388,11 +401,27 @@ export function createRouter(deps: RouterDeps) {
         runAsSystem("update website access for the verified Space owner", async () => {
           if (!context.sessionId) throw new ORPCError("FORBIDDEN");
           try {
-            return await updateSpaceWebsiteAccessForMember(deps.prisma, {
+            const saved = await updateSpaceWebsiteAccessForMember(deps.prisma, {
               currentSpaceId: context.actor.spaceId,
               userId: context.actor.userId,
               ...input,
             });
+            if (saved.allowAllWebsites && saved.revision > input.revision) {
+              await resumePendingWebsiteAccessApprovals(
+                { prisma: deps.prisma, events: deps.events, jobs: deps.jobs },
+                {
+                  spaceId: saved.spaceId,
+                  userId: context.actor.userId,
+                  revision: saved.revision,
+                },
+              ).catch((resumeError) => {
+                getLogger().warn("website access auto-resume failed", {
+                  spaceId: saved.spaceId,
+                  error: resumeError,
+                });
+              });
+            }
+            return saved;
           } catch (error) {
             if (error instanceof CannotChangeWebsiteAccessError)
               throw new ORPCError("FORBIDDEN", { message: error.message });
@@ -571,40 +600,65 @@ export function createRouter(deps: RouterDeps) {
       ),
     },
     bootstrap: authed.bootstrap.handler(async ({ context, input }) => {
-      const actor = context.actor;
-      const [me, navigation, archivedBots, archivedGroups] = await Promise.all([
-        meDto(deps, actor),
-        spaceNavigationDto(deps, actor, repos, groupRepos),
-        repos.listBots(actor, { archived: true }),
-        groupRepos.listGroups(actor, { archived: true }),
-      ]);
-      const { bots, groups, botSections } = navigation.current;
-      const active = bots.find((bot) => bot.id === input.botId) ?? bots[0];
-      const [thread, routines] = active
-        ? await Promise.all([
-            resolveChatTarget(deps.prisma, actor, { botId: active.id }, { openMember: "any" }).then(
-              (target) => threadSnapshot(deps, target, input.includeRunActivity),
-            ),
-            active.chatAccess?.kind === "member" ? [] : listRoutinesDto(deps, actor, active.id),
-          ])
-        : [null, []];
-      if (active?.chatAccess?.kind === "member" && thread?.memberGrant) {
-        active.threadId = thread.threadId;
-        active.chatAccess.grant = thread.memberGrant;
-      }
-      return {
-        me,
-        bots,
-        groups,
-        botSections,
-        archivedBots,
-        archivedGroups,
-        thread: thread
-          ? projectThreadPageFallbacks(thread, context.supportsWebsiteLoginCard)
-          : null,
-        routines,
-        spaces: navigation.spaces,
-      };
+      const loadBootstrap = (targetActor: Actor, allowFallback: boolean) =>
+        runAsTenant(targetActor, async () => {
+          const [me, navigation, archivedBots, archivedGroups] = await Promise.all([
+            meDto(deps, targetActor),
+            spaceNavigationDto(deps, targetActor, repos, groupRepos),
+            repos.listBots(targetActor, { archived: true }),
+            groupRepos.listGroups(targetActor, { archived: true }),
+          ]);
+          const { bots, groups, botSections } = navigation.current;
+          // If the resolved target vanished between discovery and roster read, fall back
+          // to the caller's original Space instead of opening a substitute chat there.
+          if (
+            !allowFallback &&
+            (input.groupId
+              ? !groups.some((group) => group.id === input.groupId)
+              : !bots.some((bot) => bot.id === input.botId))
+          ) {
+            return null;
+          }
+          const active = input.groupId
+            ? undefined
+            : (bots.find((bot) => bot.id === input.botId) ?? bots[0]);
+          const [thread, routines] = active
+            ? await Promise.all([
+                resolveChatTarget(
+                  deps.prisma,
+                  targetActor,
+                  { botId: active.id },
+                  { openMember: "any" },
+                ).then((target) =>
+                  threadSnapshot(deps, target, { includeRunActivity: input.includeRunActivity }),
+                ),
+                active.chatAccess?.kind === "member"
+                  ? []
+                  : listRoutinesDto(deps, targetActor, active.id),
+              ])
+            : [null, []];
+          if (active?.chatAccess?.kind === "member" && thread?.memberGrant) {
+            active.threadId = thread.threadId;
+            active.chatAccess.grant = thread.memberGrant;
+          }
+          return {
+            me,
+            bots,
+            groups,
+            botSections,
+            archivedBots,
+            archivedGroups,
+            thread: thread
+              ? projectThreadPageFallbacks(thread, context.supportsWebsiteLoginCard)
+              : null,
+            routines,
+            spaces: navigation.spaces,
+          };
+        });
+      const resolvedActor = await resolveBootstrapActor(deps.prisma, context.actor, input);
+      const switched = resolvedActor.spaceId !== context.actor.spaceId;
+      const result = await loadBootstrap(resolvedActor, !switched);
+      return result ?? (await loadBootstrap(context.actor, true))!;
     }),
     deployment: {
       get: authed.deployment.get.handler(async ({ context }) => {
@@ -704,8 +758,8 @@ export function createRouter(deps: RouterDeps) {
           include: { memberThread: { select: { id: true, memberGrant: true } } },
         });
         if (!doc) throw new IsolationError();
-        if (doc.scope === "bot" && input.expectedRevision === undefined)
-          throw new ORPCError("CONFLICT", { message: "Open the latest Bot memory before saving." });
+        if (input.expectedRevision === undefined)
+          throw new ORPCError("CONFLICT", { message: "Open the latest memory before saving." });
         const updated = await deps.memory
           .commit(
             {
@@ -750,7 +804,7 @@ export function createRouter(deps: RouterDeps) {
             ...(input.botId ? { botId: input.botId } : {}),
           },
         });
-        return docs.map((d) => `# ${d.path}\n\n${d.content}`).join("\n\n");
+        return formatMemoryMarkdown(docs);
       }),
       providerConfig: authed.memory.providerConfig.handler(async ({ context }) => {
         const config = await findSpaceMemoryConfig(deps.prisma, context.actor.spaceId);
@@ -760,10 +814,15 @@ export function createRouter(deps: RouterDeps) {
         persistMemoryProviderConfig(deps, context.actor, input),
       ),
       setDefaultScope: authed.memory.setDefaultScope.handler(async ({ context, input }) =>
-        updateMemoryProviderDefaultScope(deps, context.actor, input.defaultMemoryScope),
+        updateMemoryProviderDefaultScope(
+          deps,
+          context.actor,
+          input.defaultMemoryScope,
+          input.expectedUpdatedAt,
+        ),
       ),
-      disconnectProvider: authed.memory.disconnectProvider.handler(async ({ context }) =>
-        disconnectMemoryProvider(deps, context.actor),
+      disconnectProvider: authed.memory.disconnectProvider.handler(async ({ context, input }) =>
+        disconnectMemoryProvider(deps, context.actor, input?.expectedUpdatedAt),
       ),
     },
     routines: createRoutineRoutes(bindings),
@@ -809,6 +868,7 @@ export function createRouter(deps: RouterDeps) {
           throw new ORPCError("BAD_REQUEST", { message: "Invalid scratchpad status." });
         }
         const closing = input.status === "done" || input.status === "parked";
+        const reopening = input.status === "open" && existing.status !== "open";
         const expectedStatus = input.expectedStatus;
         const [row] = await deps.prisma.scratchpadItem.updateManyAndReturn({
           where: {
@@ -817,18 +877,30 @@ export function createRouter(deps: RouterDeps) {
           },
           data: {
             ...(input.title !== undefined ? { title: input.title.trim() } : {}),
-            ...(input.status !== undefined ? { status: input.status } : {}),
+            ...(input.status !== undefined
+              ? {
+                  status: input.status,
+                  workPoolAutoClosedAt: null,
+                  ...(input.status !== "done" ? { closedOutcome: null } : {}),
+                }
+              : {}),
             ...(input.notes !== undefined ? { notes: input.notes.trim() } : {}),
             ...(closing
               ? {
                   nextWakeAt: null,
                   missedPlans: 0,
+                  consecutiveSilentWakes: 0,
                   attentionAt: null,
                   wakeKey: null,
                   wakeRunId: null,
                   wakeAttempts: 0,
                 }
-              : {}),
+              : reopening
+                ? {
+                    consecutiveSilentWakes: 0,
+                    attentionAt: null,
+                  }
+                : {}),
           },
         });
         if (!row)
@@ -856,7 +928,12 @@ export function createRouter(deps: RouterDeps) {
     ...createBoardAndTicketRoutes(bindings),
     skills: {
       list: authed.skills.list.handler(async ({ context, input }) => {
-        if (!input.memberGrant) await repos.getBot(context.actor, input.botId);
+        try {
+          if (!input.memberGrant) await repos.getBot(context.actor, input.botId);
+        } catch (error) {
+          if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+          throw error;
+        }
         return taughtSkills.list({ ...context.actor, memberGrant: input.memberGrant }, input.botId);
       }),
       get: authed.skills.get.handler(async ({ context, input }) =>
@@ -929,7 +1006,7 @@ export function createRouter(deps: RouterDeps) {
         agentSkills.update(context.actor, input),
       ),
       remove: authed.agentSkills.remove.handler(async ({ context, input }) =>
-        agentSkills.remove(context.actor, input.skillId),
+        agentSkills.remove(context.actor, input.skillId, input.expectedUpdatedAt),
       ),
     },
     transfer: {
@@ -1371,6 +1448,80 @@ export function createRouter(deps: RouterDeps) {
           ),
         };
       }),
+      lark: {
+        get: authed.messaging.lark.get.handler(async ({ context }) => {
+          if (!deps.larkMessagingSettings) {
+            return {
+              configured: false,
+              source: "none" as const,
+              appId: null,
+              botName: null,
+              domain: "feishu" as const,
+              mode: "websocket" as const,
+              hasVerificationToken: false,
+              hasEncryptKey: false,
+              canManage: false,
+            };
+          }
+          return deps.larkMessagingSettings.summary(context.actor.userId);
+        }),
+        save: authed.messaging.lark.save.handler(async ({ context, input }) => {
+          if (!deps.larkMessagingSettings) {
+            throw new ORPCError("BAD_REQUEST", {
+              message: "Feishu/Lark configuration is unavailable.",
+            });
+          }
+          try {
+            const summary = await deps.larkMessagingSettings.save(input, {
+              operationId: `messaging.lark.save:${context.actor.userId}`,
+              traceId: `messaging.lark.save:${context.actor.userId}`,
+              spaceId: context.actor.spaceId,
+              userId: context.actor.userId,
+              signal: context.signal ?? new AbortController().signal,
+            });
+            await syncBuiltinFeishuMcpServers(deps, context.actor).catch((syncError) => {
+              getLogger().warn("failed to sync built-in Feishu MCP servers after messaging save", {
+                err: syncError,
+              });
+            });
+            return summary;
+          } catch (error) {
+            if (error instanceof LarkConfigForbiddenError) {
+              throw new ORPCError("FORBIDDEN", { message: error.message });
+            }
+            if (
+              error instanceof LarkConfigValidationError ||
+              error instanceof LarkCredentialVerificationError
+            ) {
+              throw new ORPCError("BAD_REQUEST", { message: error.message });
+            }
+            throw error;
+          }
+        }),
+        remove: authed.messaging.lark.remove.handler(async ({ context }) => {
+          if (!deps.larkMessagingSettings) {
+            throw new ORPCError("BAD_REQUEST", {
+              message: "Feishu/Lark configuration is unavailable.",
+            });
+          }
+          try {
+            const summary = await deps.larkMessagingSettings.remove({
+              operationId: `messaging.lark.remove:${context.actor.userId}`,
+              traceId: `messaging.lark.remove:${context.actor.userId}`,
+              spaceId: context.actor.spaceId,
+              userId: context.actor.userId,
+              signal: context.signal ?? new AbortController().signal,
+            });
+            await syncBuiltinFeishuMcpServers(deps, context.actor);
+            return summary;
+          } catch (error) {
+            if (error instanceof LarkConfigForbiddenError) {
+              throw new ORPCError("FORBIDDEN", { message: error.message });
+            }
+            throw error;
+          }
+        }),
+      },
       link: {
         start: authed.messaging.link.start.handler(async ({ context, input }) => {
           const bot = await deps.prisma.bot.findFirst({
@@ -1869,6 +2020,9 @@ export function createRouter(deps: RouterDeps) {
       }),
     },
     pages: {
+      fromReply: authed.pages.fromReply.handler(({ context, input }) =>
+        createReplyPage(deps.prisma, context.actor, input),
+      ),
       list: authed.pages.list.handler(async ({ context, input }) => {
         try {
           return await listPages(deps.prisma, context.actor, input);
@@ -1880,6 +2034,12 @@ export function createRouter(deps: RouterDeps) {
       }),
       get: authed.pages.get.handler(({ context, input }) =>
         getPage(deps.prisma, context.actor, input),
+      ),
+      versions: authed.pages.versions.handler(({ context, input }) =>
+        listPageVersions(deps.prisma, context.actor, input),
+      ),
+      restoreVersion: authed.pages.restoreVersion.handler(({ context, input }) =>
+        restorePageVersion(deps.prisma, context.actor, input),
       ),
       getShare: authed.pages.getShare.handler(({ context, input, signal }) =>
         getPageShare(deps, context.actor, input.pageId, signal),
@@ -2046,12 +2206,15 @@ export function createRouter(deps: RouterDeps) {
         return {
           ...exportBotSettings(bot),
           memory: memory.map((m) => ({ path: m.path, content: m.content })),
-          routines: routines.map((r) => ({
-            name: r.name,
-            prompt: r.prompt,
-            crons: r.crons,
-            timezone: r.timezone,
-          })),
+          // Older manifests cannot represent a change gate. Never turn it into an unconditional timer.
+          routines: routines
+            .filter((r) => !r.watchUrl)
+            .map((r) => ({
+              name: r.name,
+              prompt: r.prompt,
+              crons: r.crons,
+              timezone: r.timezone,
+            })),
           files,
           history,
         };
@@ -2237,6 +2400,123 @@ async function asMemberOf<T>(
   return runAsTenant({ spaceId, userId: actor.userId }, fn);
 }
 
+function visibleSpaceMemberships<
+  T extends {
+    spaceId: string;
+    organizationId: string;
+    member: { role: string };
+    space: { isDefault: boolean; createdByUserId: string | null };
+  },
+>(joined: T[], currentSpaceId: string, userId: string): T[] {
+  const currentMembership = joined.find((membership) => membership.spaceId === currentSpaceId);
+  if (!currentMembership) throw new IsolationError();
+  // Invited guests can switch back home. Other organizations keep their own navigation.
+  const home = joined.find(({ space }) => space.isDefault && space.createdByUserId === userId);
+  const includeGuests =
+    currentMembership.member.role === "guest" ||
+    currentMembership.organizationId === home?.organizationId;
+  return joined.filter(
+    ({ organizationId, member }) =>
+      organizationId === currentMembership.organizationId ||
+      (includeGuests && (member.role === "guest" || organizationId === home?.organizationId)),
+  );
+}
+
+/**
+ * Switch bootstrap to another Space the caller already belongs to when a deep
+ * link targets an accessible active bot or group there. Unauthorized, archived,
+ * and missing IDs stay on the caller's current Space without revealing existence.
+ */
+async function resolveBootstrapActor(
+  prisma: PrismaClient,
+  actor: Actor,
+  input: { botId?: string; groupId?: string },
+): Promise<Actor> {
+  if (!input.botId && !input.groupId) return actor;
+  return runAsSystem("resolve accessible Space for bootstrap deep link", async () => {
+    const joined = await prisma.spaceMember.findMany({
+      where: { userId: actor.userId },
+      select: {
+        spaceId: true,
+        organizationId: true,
+        role: true,
+        member: { select: { role: true } },
+        space: { select: { isDefault: true, createdByUserId: true } },
+      },
+      orderBy: { createdAt: "asc" },
+    });
+    const memberships = visibleSpaceMemberships(joined, actor.spaceId, actor.userId);
+    if (memberships.length <= 1) return actor;
+    const spaceIds = memberships.map((membership) => membership.spaceId);
+    if (input.groupId) {
+      const group = await prisma.chatGroup.findFirst({
+        where: {
+          id: input.groupId,
+          userId: actor.userId,
+          archivedAt: null,
+          spaceId: { in: spaceIds },
+        },
+        select: {
+          spaceId: true,
+          thread: { select: { id: true } },
+          members: {
+            where: { bot: { archivedAt: null } },
+            select: { botId: true },
+          },
+        },
+      });
+      if (
+        group &&
+        group.spaceId !== actor.spaceId &&
+        group.thread !== null &&
+        group.members.length >= GROUP_MEMBER_MIN
+      ) {
+        return { ...actor, spaceId: group.spaceId };
+      }
+      return actor;
+    }
+    const bot = await prisma.bot.findFirst({
+      where: {
+        id: input.botId,
+        archivedAt: null,
+        spaceId: { in: spaceIds },
+      },
+      select: {
+        spaceId: true,
+        userId: true,
+        sharedChat: true,
+        teamAccessKey: true,
+        teamMaintainerId: true,
+        teamRestricted: true,
+        teamMemberIds: true,
+        deletionPending: true,
+        thread: { select: { id: true } },
+      },
+    });
+    if (!bot || bot.spaceId === actor.spaceId) return actor;
+    const isSharedTeamChat = bot.sharedChat && bot.teamAccessKey !== null;
+    if (bot.userId === actor.userId && !isSharedTeamChat) {
+      return bot.thread ? { ...actor, spaceId: bot.spaceId } : actor;
+    }
+    if (
+      !bot.teamAccessKey ||
+      bot.deletionPending ||
+      (bot.userId === actor.userId && !bot.sharedChat) ||
+      (await sharingPending(prisma))
+    ) {
+      return actor;
+    }
+    const membership = memberships.find((entry) => entry.spaceId === bot.spaceId);
+    if (!membership) return actor;
+    const allowed =
+      membership.role === "owner" ||
+      !bot.teamRestricted ||
+      bot.teamMaintainerId === actor.userId ||
+      bot.teamMemberIds.includes(actor.userId);
+    return allowed ? { ...actor, spaceId: bot.spaceId } : actor;
+  });
+}
+
 function spaceNavigationDto(
   ...args: Parameters<typeof memberSpaceNavigation>
 ): Promise<SpaceNavigation> {
@@ -2273,20 +2553,9 @@ async function memberSpaceNavigation(
     },
     orderBy: { createdAt: "asc" },
   });
-  const currentMembership = joined.find((membership) => membership.spaceId === actor.spaceId);
+  const memberships = visibleSpaceMemberships(joined, actor.spaceId, actor.userId);
+  const currentMembership = memberships.find((membership) => membership.spaceId === actor.spaceId);
   if (!currentMembership) throw new IsolationError();
-  // Invited guests can switch back home. Other organizations keep their own navigation.
-  const home = joined.find(
-    ({ space }) => space.isDefault && space.createdByUserId === actor.userId,
-  );
-  const includeGuests =
-    currentMembership.member.role === "guest" ||
-    currentMembership.organizationId === home?.organizationId;
-  const memberships = joined.filter(
-    ({ organizationId, member }) =>
-      organizationId === currentMembership.organizationId ||
-      (includeGuests && (member.role === "guest" || organizationId === home?.organizationId)),
-  );
   const spaceIds = memberships.map((membership) => membership.spaceId);
   const inactiveSpaceIds = spaceIds.filter((spaceId) => spaceId !== actor.spaceId);
   const [
@@ -2487,7 +2756,7 @@ async function messagingIdentitiesFor(
 
 async function messagingIdentityDto(
   prisma: PrismaClient,
-  identity: { id: string; provider: string; address: string; botId: string },
+  identity: { id: string; provider: string; address: string; botId: string; spaceId: string },
 ) {
   const bot = await runAsSystem("resolve the bot label for an owned messaging identity", () =>
     prisma.bot.findUnique({
@@ -2500,6 +2769,7 @@ async function messagingIdentityDto(
     provider: identity.provider,
     address: identity.address,
     botId: identity.botId,
+    spaceId: identity.spaceId,
     botName: bot?.name ?? "Assistant",
   };
 }
@@ -2536,10 +2806,12 @@ async function messagingConnectionDto(
   },
 ) {
   const incoming = myBotIds.has(connection.targetBotId);
+  const botId = incoming ? connection.targetBotId : connection.requesterBotId;
   // The target's identity stays opaque until they approve (mirrors connect_agent).
   if (!incoming && connection.status !== "approved") {
     return {
       id: connection.id,
+      botId,
       requestVersion: connection.requestVersion,
       peerBotName: "agent",
       peerOwnerLabel: "owner",
@@ -2572,6 +2844,10 @@ async function messagingConnectionDto(
     : null;
   return {
     id: connection.id,
+    botId,
+    ...(incoming && myBotIds.has(connection.requesterBotId)
+      ? { ownedRequesterBotId: connection.requesterBotId }
+      : {}),
     requestVersion: connection.requestVersion,
     peerBotName: peerBot?.name ?? "agent",
     peerOwnerLabel: peerOwner?.name.trim().split(/\s+/)[0] || "owner",

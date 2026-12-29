@@ -145,7 +145,7 @@ read_config() {
         then error("invalid service image")
         elif (.value.image | test("(^|/)coginebot-deploy-[0-9a-f]{32}(:|@|$)"))
         then error("reserved deployment image namespace")
-        else {service:.key,image:.value.image,build:(.value.build != null)} end) | sort_by(.service))}
+        else {service:.key,image:.value.image,build:(.value.build != null),networkService:((.value.network_mode // "") | if type == "string" and startswith("service:") then ltrimstr("service:") else null end)} end) | sort_by(.service))}
     end'
 }
 
@@ -597,6 +597,7 @@ rollback() {
     case "${readiness##*$'\n'}" in
       rollback-writers=standard) ;;
       rollback-writers=shared-chat) writer_check+=(--shared-chat-rollback) ;;
+      rollback-writers=t3-control) writer_check+=(--t3-control-rollback) ;;
       rollback-writers=member-tools) writer_check+=(--member-tools-rollback) ;;
       *) echo "Database writer requirements could not be verified. Writers remain stopped." >&2; exit 1 ;;
     esac
@@ -647,6 +648,14 @@ rollback() {
   if ! docker_command "${ROLLBACK_TIMEOUT}" compose --project-name "${project}" "${compose_args[@]}" \
     -f "${state_dir}/rollback.json" up -d --remove-orphans --no-deps --no-build --pull never "${rollback_services[@]}"; then
     echo "Exact-image rollback could not restart the previous deployment." >&2; exit 1
+  fi
+  local -a rollback_sidecars=()
+  while IFS= read -r service; do [[ -z "${service}" ]] || rollback_sidecars+=("${service}"); done < <(jq -r '.services[] | select(.service != "migrate" and .networkService != null) | .service' <<<"${config}")
+  if ((${#rollback_sidecars[@]} > 0)); then
+    if ! docker_command "${ROLLBACK_TIMEOUT}" compose --project-name "${project}" "${compose_args[@]}" \
+      -f "${state_dir}/rollback.json" up -d --force-recreate --no-deps --no-build --pull never "${rollback_sidecars[@]}"; then
+      echo "Exact-image rollback could not reattach network sidecars." >&2; exit 1
+    fi
   fi
   for _ in {1..30}; do
     if healthy; then
@@ -718,6 +727,15 @@ runtime_services=()
 while IFS= read -r service; do runtime_services+=("${service}"); done < <(jq -r '.services[] | select(.service != "migrate") | .service' <<<"${config}")
 docker_command "${UP_TIMEOUT}" compose --project-name "${project}" "${compose_args[@]}" \
   -f "${state_dir}/forward.json" up -d --remove-orphans --no-deps --no-build --pull never "${runtime_services[@]}"
+# Services sharing another container's network namespace (e.g. t3-api-relay / t3-worker-relay
+# using `network_mode: service:api|worker`) stay attached to the replaced parent's dead netns
+# under `--no-deps` unless force-recreated after the parent starts.
+network_sidecars=()
+while IFS= read -r service; do [[ -z "${service}" ]] || network_sidecars+=("${service}"); done < <(jq -r '.services[] | select(.service != "migrate" and .networkService != null) | .service' <<<"${config}")
+if ((${#network_sidecars[@]} > 0)); then
+  docker_command "${UP_TIMEOUT}" compose --project-name "${project}" "${compose_args[@]}" \
+    -f "${state_dir}/forward.json" up -d --force-recreate --no-deps --no-build --pull never "${network_sidecars[@]}"
+fi
 expected_runtime_services="$(jq 'map(select(.service != "migrate"))' <<<"${expected_services}")"
 for _ in {1..30}; do
   if healthy; then

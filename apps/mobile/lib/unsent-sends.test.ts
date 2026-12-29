@@ -11,6 +11,7 @@ const host = vi.hoisted(() => ({
   reads: 0,
   generation: 0,
   readyGeneration: 0,
+  token: "fake-session",
   apiBase: "https://api.example.test",
   userId: "owner-a",
   spaceId: "space-a",
@@ -46,7 +47,7 @@ vi.mock("./api", () => ({
 vi.mock("./session", () => ({
   currentSessionGeneration: () => host.generation,
   currentReadySessionGeneration: () => host.readyGeneration,
-  loadSessionToken: async () => "fake-session",
+  loadSessionToken: async () => host.token,
   loadVerifiedIntegrationsScope: () => host.verified(),
   subscribeSessionGeneration: (listener: () => void) => {
     host.session.add(listener);
@@ -155,6 +156,7 @@ beforeEach(() => {
   host.reads = 0;
   host.generation += 1;
   host.readyGeneration = host.generation;
+  host.token = "fake-session";
   host.apiBase = "https://api.example.test";
   host.userId = "owner-a";
   host.spaceId = "space-a";
@@ -177,6 +179,51 @@ afterEach(() => {
 });
 
 describe("outbox startup storage recovery", () => {
+  it("skips identity lookups after sign-out and resumes on the next sign-in", async () => {
+    host.token = "";
+    host.verified.mockResolvedValue(null);
+    host.integrations.mockResolvedValue({ spaceId: host.spaceId, userId: host.userId });
+    stop = startUnsentSends();
+    await flush();
+    for (const callback of host.appState) callback("active");
+    await flush();
+    expect(host.integrations).not.toHaveBeenCalled();
+    expect(host.rpc).not.toHaveBeenCalled();
+
+    host.token = "replacement-session";
+    host.readyGeneration = ++host.generation;
+    for (const callback of host.session) callback();
+    await flush();
+    expect(host.integrations).toHaveBeenCalledOnce();
+  });
+
+  it("retains an expired subtask reply without retrying it as a regular message", async () => {
+    const attempt = storedAttempt();
+    attempt.artifactIds.clear();
+    attempt.payload = {
+      ...attempt.payload,
+      replyTargetId: "subagent:east",
+      attachments: [],
+      pageContext: undefined,
+      plan: resolveComposerSendPlan({ text: "Owner words", mentions: [], hasAttachments: false }),
+    };
+    seed(attempt);
+    host.rpc.mockRejectedValue({ status: 409, data: { reason: "subagent_unavailable" } });
+    stop = startUnsentSends();
+    await flush();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(host.rpc).toHaveBeenCalledTimes(1);
+    expect(host.rpc.mock.calls[0]?.[1]).toMatchObject({
+      replyToMessageId: "subagent:east",
+      text: "Owner words",
+    });
+    expect(JSON.parse(host.files.get("cache/outbox/sends-v4.json")!)[0]).toMatchObject({
+      state: "refused",
+      error: "This subtask is no longer accepting replies.",
+      payload: { replyTargetId: "subagent:east" },
+    });
+  });
+
   it("restores and delivers the saved intent after storage recovers without any external event", async () => {
     const attempt = seed();
     attempt.payload.plan.shouldRunRoutines = true;

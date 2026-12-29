@@ -482,9 +482,16 @@ export function subagentBlockFromPayload(
   return {
     kind: "subagent",
     agentId: String(payload.agentId ?? ""),
+    ...(status === "running" &&
+      Number.isSafeInteger(payload.replyAttempt) && { acceptsReplies: true as const }),
+    ...(status === "running" &&
+      Number.isSafeInteger(payload.stopAttempt) &&
+      typeof payload.stopGroupId === "string" &&
+      payload.stopGroupId && { stopGroupId: payload.stopGroupId }),
     name: String(payload.name ?? "subagent"),
     task: String(payload.task ?? ""),
-    status: status === "completed" || status === "failed" ? status : "running",
+    status:
+      status === "completed" || status === "failed" || status === "stopped" ? status : "running",
     progress: payload.progress ? String(payload.progress) : undefined,
     result: payload.result ? String(payload.result) : undefined,
   };
@@ -547,13 +554,23 @@ function endsWithHighSurrogate(value: string): boolean {
 }
 
 /**
- * Replace unpaired UTF-16 surrogates so the string is safe for JSON (Postgres rejects them).
+ * Replace unpaired UTF-16 surrogates and NUL code units so the string is safe for JSONB
+ * (Postgres rejects both with SQLSTATE 22P05).
  */
 export function sanitizeUtf16ForJson(value: string): string {
+  // Avoid rebuilding large tool results one code unit at a time on ES2024 runtimes.
+  const text = value as string & { toWellFormed?: () => string };
+  if (typeof text.toWellFormed === "function") {
+    const wellFormed = text.toWellFormed();
+    return wellFormed.includes("\u0000") ? wellFormed.replaceAll("\u0000", "\uFFFD") : wellFormed;
+  }
+
   let result = "";
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if (isHighSurrogate(code)) {
+    if (code === 0) {
+      result += "\uFFFD";
+    } else if (isHighSurrogate(code)) {
       const next = i + 1 < value.length ? value.charCodeAt(i + 1) : -1;
       if (isLowSurrogate(next)) {
         result += value[i]! + value[i + 1]!;
@@ -570,11 +587,12 @@ export function sanitizeUtf16ForJson(value: string): string {
   return result;
 }
 
-/** Deep-sanitize string leaves so event payloads never carry unpaired surrogates into JSON. */
+/** Deep-sanitize string leaves so event payloads never carry unpaired surrogates or NUL bytes into JSONB. */
 export function sanitizeJsonValue<T>(value: T): T {
   if (typeof value === "string") return sanitizeUtf16ForJson(value) as T;
   if (Array.isArray(value)) return value.map((item) => sanitizeJsonValue(item)) as T;
   if (value && typeof value === "object") {
+    if (value instanceof Date) return value;
     const out: Record<string, unknown> = {};
     const used = new Map<string, number>();
     for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {

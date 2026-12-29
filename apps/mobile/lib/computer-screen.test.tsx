@@ -16,8 +16,40 @@ const route = vi.hoisted(() => ({
   name: "Basil",
   memberGrant: undefined as string | undefined,
 }));
+const push = vi.hoisted(() => vi.fn());
+vi.mock("../components/settings-group", () => ({
+  SettingsGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  SettingsRow: ({
+    title,
+    onPress,
+    accessibilityRole,
+    accessibilityLabel,
+  }: {
+    title: string;
+    accessibilityLabel?: string;
+    onPress?: () => void;
+    accessibilityRole?: string;
+  }) =>
+    onPress ? (
+      <button
+        type="button"
+        role={accessibilityRole}
+        aria-label={accessibilityLabel}
+        onClick={onPress}
+      >
+        {title}
+      </button>
+    ) : (
+      <span>{title}</span>
+    ),
+}));
+vi.mock("./space-request-context", () => ({
+  spaceRequestContext: async () => ({ headers: { "x-rakazo-space-id": "workspace" } }),
+}));
 
 const nativeFiles = vi.hoisted(() => ({
+  pick: vi.fn(),
+  base64: vi.fn(),
   createDirectory: vi.fn(),
   deleteDirectory: vi.fn(),
   createFile: vi.fn(),
@@ -25,6 +57,8 @@ const nativeFiles = vi.hoisted(() => ({
   share: vi.fn(async () => undefined),
 }));
 
+vi.mock("expo-document-picker", () => ({ getDocumentAsync: nativeFiles.pick }));
+vi.mock("expo-file-system/legacy", () => ({ readAsStringAsync: nativeFiles.base64 }));
 vi.mock("expo-file-system", () => ({
   Directory: class {
     exists = true;
@@ -76,6 +110,18 @@ vi.mock("react-native", () => {
       currentState: "active",
       addEventListener: () => ({ remove: () => undefined }),
     },
+    TextInput: (props: {
+      value: string;
+      onChangeText: (text: string) => void;
+      accessibilityLabel: string;
+    }) =>
+      createElement("textarea", {
+        value: props.value,
+        "aria-label": props.accessibilityLabel,
+        onChange: (e: { target: { value: string } }) => props.onChangeText(e.target.value),
+      }),
+    Image: ({ source }: { source: { uri: string } }) => <div data-image={source.uri} />,
+    Platform: { OS: "ios", select: (options: { ios?: string }) => options.ios },
     Modal: MockModal,
     Pressable: MockPressable,
     ScrollView: MockView,
@@ -97,11 +143,13 @@ vi.mock("react-native-webview", () => {
     WebView: (props: {
       accessibilityElementsHidden?: boolean;
       importantForAccessibility?: string;
+      injectedJavaScriptBeforeContentLoaded?: string;
     }) =>
       createElement("iframe", {
         title: "screen",
         "data-elements-hidden": String(Boolean(props.accessibilityElementsHidden)),
         "data-important": props.importantForAccessibility ?? "auto",
+        "data-native-keys": String(!!props.injectedJavaScriptBeforeContentLoaded),
       }),
   };
 });
@@ -117,6 +165,7 @@ vi.mock("react-native-safe-area-context", () => {
 });
 
 vi.mock("expo-router", () => ({
+  router: { push },
   useIsFocused: () => true,
   useLocalSearchParams: () => route,
   useNavigation: () => ({ setOptions: () => undefined }),
@@ -129,10 +178,20 @@ vi.mock("expo-screen-orientation", () => ({
 
 vi.mock("../components/native-action-button", () => {
   return {
-    NativeActionButton: (props: { label: string; onPress: () => void; prominence?: string }) =>
+    NativeActionButton: (props: {
+      label?: string;
+      accessibilityLabel?: string;
+      onPress: () => void;
+      prominence?: string;
+    }) =>
       createElement(
         "button",
-        { type: "button", "data-prominence": props.prominence, onClick: props.onPress },
+        {
+          type: "button",
+          "data-prominence": props.prominence,
+          onClick: props.onPress,
+          "aria-label": props.accessibilityLabel,
+        },
         props.label,
       ),
   };
@@ -169,6 +228,9 @@ vi.mock("@expo/ui/community/menu", () => ({
     ),
 }));
 
+vi.mock("../components/computer-terminal", () => ({
+  ComputerTerminal: ({ botId }: { botId: string }) => <div data-terminal="">{botId}</div>,
+}));
 vi.mock("../components/computer-mode-picker", () => ({ ComputerModePicker: () => null }));
 vi.mock("../components/computer-storage", () => ({ ComputerStorageRow: () => null }));
 
@@ -192,6 +254,7 @@ vi.mock("./i18n", () => {
 
 vi.mock("./native", () => ({
   useResolvedAppearance: () => "light",
+  native: {},
   useMobileTokens: () => ({
     background: "background",
     border: "border",
@@ -225,6 +288,7 @@ const botWorking: ComputerStatus = {
 
 function respond(status: ComputerStatus) {
   rpc.mockImplementation(async (method: string) => {
+    if (method === "skills/list") return [];
     if (method === "computer/status") return status;
     if (method === "computer/screenUrl") return { url: "https://screen.example.test/embed" };
     return {};
@@ -314,6 +378,181 @@ describe("computer screen", () => {
       expect(view.textContent).not.toContain("Reset computer");
     },
   );
+
+  it("recovers an existing lesson without offering to start a second recording", async () => {
+    const lesson = {
+      id: "lesson",
+      name: "",
+      goal: "Sort notes",
+      botId: "bot-1",
+      status: "recording",
+      expiresAt: null,
+    };
+    rpc.mockImplementation(async (method: string) => {
+      if (method === "skills/list") return [lesson];
+      if (method === "skills/stop") return { ...lesson, status: "draft" };
+      if (method === "computer/status")
+        return { ...botWorking, controlHolder: "user", controlBotId: "bot-1" };
+      if (method === "computer/screenUrl") return { url: "https://screen.example.test/embed" };
+      return {};
+    });
+    const view = await render();
+    expect(view.textContent).toContain("Sort notes");
+    expect(view.textContent).not.toContain("Teach a task");
+    await act(async () => preview(view).click());
+    const viewer = view.querySelector("section iframe");
+    expect(viewer?.getAttribute("data-elements-hidden")).toBe("true");
+    expect(viewer?.getAttribute("data-native-keys")).toBe("true");
+    expect(view.querySelectorAll("section [data-keyboard-bar]")).toHaveLength(1);
+    const stop = Array.from(view.querySelectorAll("section button")).find(
+      (button) => button.textContent === "Stop teaching",
+    ) as HTMLButtonElement;
+    await act(async () => {
+      stop.click();
+      stop.click();
+    });
+    expect(calls("skills/start")).toHaveLength(0);
+    expect(calls("skills/stop")).toHaveLength(1);
+    expect(calls("skills/stop")[0]?.[1]).toEqual({ skillId: "lesson" });
+    expect(push).toHaveBeenCalledWith({
+      pathname: "/taught-skill",
+      params: { botId: "bot-1", skillId: "lesson" },
+    });
+  });
+
+  it("recovers lost start and stop responses without replaying either write", async () => {
+    const lesson = { id: "lesson", botId: "bot-1", name: "", goal: "Sort notes", expiresAt: null };
+    let status: "recording" | "draft" | undefined;
+    rpc.mockImplementation(async (method: string) => {
+      if (method === "computer/status") return botWorking;
+      if (method === "skills/list") return status ? [{ ...lesson, status }] : [];
+      if (method === "skills/start" || method === "skills/stop") {
+        status = method === "skills/start" ? "recording" : "draft";
+        throw new Error("Response lost");
+      }
+      return {};
+    });
+    const view = await render();
+    async function press(label: string) {
+      const button = Array.from(view.querySelectorAll("button")).find(
+        (item) => item.textContent === label,
+      );
+      if (!button) throw new Error(`Missing ${label}`);
+      await act(async () => button.click());
+    }
+    await press("Teach a task");
+    const goal = view.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        goal,
+        "Sort notes",
+      );
+      goal.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("Start recording");
+    expect(calls("skills/start")[0]?.[1]).toEqual({ botId: "bot-1", goal: "Sort notes" });
+    await press("Retry");
+    expect(view.textContent).not.toContain("Teach a task");
+    await press("Stop teaching");
+    await press("Retry");
+    expect(view.textContent).not.toContain("Stop teaching");
+    await press("Sort notes");
+    expect(push).toHaveBeenCalledWith({
+      pathname: "/taught-skill",
+      params: { botId: "bot-1", skillId: "lesson" },
+    });
+    expect(calls("skills/start")).toHaveLength(1);
+    expect(calls("skills/stop")).toHaveLength(1);
+  });
+
+  it("keeps teaching unavailable until a failed status check is retried", async () => {
+    let ready = false;
+    rpc.mockImplementation(async (method: string) => {
+      if (method === "computer/status") return botWorking;
+      if (method === "skills/list") {
+        if (!ready) throw new Error("offline");
+        return [];
+      }
+      return {};
+    });
+    const view = await render();
+    expect(view.textContent).not.toContain("Teach a task");
+    ready = true;
+    const retry = Array.from(view.querySelectorAll("button")).find(
+      (button) => button.textContent === "Retry",
+    )!;
+    await act(async () => retry.click());
+    expect(view.textContent).toContain("Teach a task");
+  });
+
+  it("only opens a terminal on an explicit tap in a controlled desktop and closes it with the window", async () => {
+    respond({
+      ...botWorking,
+      controlHolder: "user",
+      controlBotId: "bot-1",
+      terminalAvailable: true,
+    });
+    const view = await render();
+    const toggle = (label: string) =>
+      view.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+    expect(toggle("Terminal")).toBeNull();
+    await act(async () => preview(view).click());
+    await settle();
+    expect(toggle("Terminal")).toBeTruthy();
+    expect(view.querySelector("[data-terminal]")).toBeNull();
+    await act(async () => toggle("Terminal")?.click());
+    expect(view.querySelector("[data-terminal]")?.textContent).toBe("bot-1");
+    expect(view.querySelector("section iframe")).toBeNull();
+    expect(view.querySelectorAll("[data-keyboard-bar]")).toHaveLength(0);
+    await act(async () => toggle("Show desktop")?.click());
+    expect(view.querySelector("[data-terminal]")).toBeNull();
+    await act(async () => toggle("Terminal")?.click());
+    await act(async () => toggle("Close computer")?.click());
+    expect(view.querySelector("[data-terminal]")).toBeNull();
+    await act(async () => preview(view).click());
+    await settle();
+    expect(toggle("Terminal")).toBeTruthy();
+    expect(view.querySelector("[data-terminal]")).toBeNull();
+    expect(calls("computer/takeover")).toEqual([]);
+  });
+
+  it.each([
+    { ...botWorking, terminalAvailable: true },
+    { ...botWorking, terminalAvailable: true, controlHolder: "user", controlBotId: "other" },
+    { ...botWorking, terminalAvailable: false, controlHolder: "user", controlBotId: "bot-1" },
+  ] as ComputerStatus[])(
+    "keeps the shell unavailable without support and current control",
+    async (status) => {
+      respond(status);
+      const view = await render();
+      await act(async () => preview(view).click());
+      await settle();
+      expect(view.querySelector('[aria-label="Terminal"]')).toBeNull();
+      expect(view.querySelector("[data-terminal]")).toBeNull();
+    },
+  );
+
+  it("keeps desktop hosts outside the recording flow", async () => {
+    respond({ ...botWorking, kind: "desktop" });
+    const view = await render();
+    expect(view.textContent).not.toContain("Teach a task");
+    expect(calls("skills/list")).toHaveLength(0);
+  });
+
+  it("opens computer activity without taking control", async () => {
+    respond(botWorking);
+    const view = await render();
+    const item = Array.from(view.querySelectorAll("button")).find(
+      (button) => button.textContent === "Computer activity",
+    );
+    expect(item).toBeDefined();
+    await act(async () => item?.click());
+    expect(push).toHaveBeenCalledWith({
+      pathname: "/computer-activity",
+      params: { botId: "bot-1" },
+    });
+    expect(calls("computer/takeover")).toEqual([]);
+  });
 
   it("opens the full window from the preview without taking control from the bot", async () => {
     respond(botWorking);
@@ -445,6 +684,7 @@ describe("computer screen", () => {
       ["computer/files", { botId: "bot-1", path: "", source: undefined }, expect.anything()],
     ]);
     expect(view.textContent).toContain("report.txt");
+    expect(view.textContent).not.toContain("Choose files");
   });
 
   it("shows the saved bytes and completed files during the stopping state", async () => {
@@ -473,6 +713,175 @@ describe("computer screen", () => {
     expect(
       Array.from(view.querySelectorAll("button")).some((button) => button.textContent === "Files"),
     ).toBe(false);
+  });
+
+  async function openFileList(live = false) {
+    const view = await render();
+    const press = async (label: string) => {
+      const surface = view.querySelector("section") ?? view;
+      const target = [...surface.querySelectorAll<HTMLButtonElement>("button")].find(
+        (item) => item.getAttribute("aria-label") === label || item.textContent === label,
+      );
+      expect(target, label).toBeDefined();
+      await act(async () => target?.click());
+      await settle();
+    };
+    await press(live ? "View files" : "Files");
+    return { view, press };
+  }
+
+  const binaryImages = ["diagram.bmp", "scan.TIF", "page.tiff", "favicon.ico"];
+
+  function respondWithFiles(live: boolean, load: (method: string, path: string) => unknown) {
+    rpc.mockImplementation(async (method: string, input: { path: string }) => {
+      if (method === "skills/list") return [];
+      if (method === "computer/status")
+        return {
+          ...botWorking,
+          state: live ? "running" : "stopped",
+          homeRevision: "saved-revision",
+          screenAvailable: false,
+          busyBotName: null,
+        };
+      if (method === "computer/files")
+        return !input.path
+          ? [{ path: "Notes", kind: "dir", size: 0 }]
+          : [
+              { path: "Notes/plan.txt", kind: "file", size: 22 },
+              { path: "Notes/map.PNG", kind: "file", size: 12 },
+              { path: "Notes/large.txt", kind: "file", size: 2 * 1024 * 1024 + 1 },
+              { path: "Notes/archive.zip", kind: "file", size: 123 },
+              { path: "Notes/README", kind: "file", size: 18 },
+              ...binaryImages.map((name) => ({
+                path: `Notes/${name}`,
+                kind: "file",
+                size: 128,
+              })),
+            ];
+      if (method === "computer/readFile" || method === "computer/downloadFile")
+        return load(method, input.path);
+      return {};
+    });
+  }
+
+  it.each([true, false])(
+    "previews text and images in place without takeover or sharing (live=%s)",
+    async (live) => {
+      respondWithFiles(live, (method, path) =>
+        method === "computer/readFile"
+          ? { path, content: "<b>计划</b>\nnext" }
+          : { path, contentBase64: "cGljdHVyZQ==" },
+      );
+      const { view, press } = await openFileList(live);
+      await press("Notes");
+      expect(calls("computer/readFile")).toHaveLength(0);
+      expect(calls("computer/downloadFile")).toHaveLength(0);
+      await press("Preview plan.txt");
+      const source = live ? undefined : "saved";
+      expect(calls("computer/readFile")).toEqual([
+        [
+          "computer/readFile",
+          { botId: "bot-1", path: "Notes/plan.txt", source },
+          expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        ],
+      ]);
+      expect(view.querySelector("section")?.textContent).toContain("<b>计划</b>\nnext");
+      expect(view.querySelector("section b")).toBeNull();
+      await press("Close preview");
+      expect(view.querySelector("section")).toBeNull();
+      await press("Preview map.PNG");
+      expect(calls("computer/downloadFile")).toEqual([
+        [
+          "computer/downloadFile",
+          { botId: "bot-1", path: "Notes/map.PNG", source },
+          expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        ],
+      ]);
+      expect(view.querySelector("[data-image]")?.getAttribute("data-image")).toBe(
+        "data:image/png;base64,cGljdHVyZQ==",
+      );
+      await press("Close preview");
+      expect(calls("computer/files")).toHaveLength(2);
+      expect(nativeFiles.share).not.toHaveBeenCalled();
+      expect(nativeFiles.writeFile).not.toHaveBeenCalled();
+      expect(calls("computer/boot").map(([, input]) => input)).toEqual(
+        live ? [{ botId: "bot-1", onlyIfRunning: true }] : [],
+      );
+      expect(calls("computer/takeover")).toHaveLength(0);
+      expect(view.querySelector('[aria-label="Preview large.txt"]')).toBeNull();
+      expect(view.querySelector('[aria-label="Preview archive.zip"]')).toBeNull();
+      expect(view.querySelector('[aria-label="Download archive.zip"]')).not.toBeNull();
+      expect(view.querySelector('[aria-label="Download large.txt"]')).not.toBeNull();
+    },
+  );
+
+  it.each([true, false])(
+    "downloads unsupported image formats directly and still previews extensionless text (live=%s)",
+    async (live) => {
+      respondWithFiles(live, (method, path) =>
+        method === "computer/downloadFile"
+          ? { path, contentBase64: "Qk0AAA==" }
+          : { path, content: "Example" },
+      );
+      const { view, press } = await openFileList(live);
+      await press("Notes");
+      for (const name of binaryImages) {
+        expect(view.querySelector(`[aria-label="Preview ${name}"]`)).toBeNull();
+        expect(view.querySelectorAll(`[aria-label="Download ${name}"]`)).toHaveLength(1);
+      }
+      await press("Download diagram.bmp");
+      expect(calls("computer/readFile")).toHaveLength(0);
+      expect(calls("computer/downloadFile")[0]?.[1]).toEqual({
+        botId: "bot-1",
+        path: "Notes/diagram.bmp",
+        source: live ? undefined : "saved",
+      });
+      expect(nativeFiles.share).toHaveBeenCalledOnce();
+      await press("Preview README");
+      expect(view.querySelector("section")?.textContent).toContain("Example");
+    },
+  );
+
+  it("cancels a closed preview and ignores its response after opening a second file", async () => {
+    let finish!: (value: unknown) => void;
+    const pending = new Promise((resolve) => {
+      finish = resolve;
+    });
+    respondWithFiles(false, (method, path) =>
+      method === "computer/readFile" ? pending : { path, contentBase64: "cGljdHVyZQ==" },
+    );
+    const { view, press } = await openFileList();
+    await press("Notes");
+    await press("Preview plan.txt");
+    const signal = calls("computer/readFile")[0]?.[2].signal;
+    expect(signal.aborted).toBe(false);
+    await press("Close preview");
+    expect(signal.aborted).toBe(true);
+    await press("Preview map.PNG");
+    await act(async () => finish({ path: "Notes/plan.txt", content: "old file" }));
+    expect(view.textContent).not.toContain("old file");
+    expect(view.querySelector("[data-image]")).not.toBeNull();
+  });
+
+  it("keeps the download action after a failed preview and can retry an empty file", async () => {
+    let attempt = 0;
+    respondWithFiles(false, (method, path) => {
+      if (method === "computer/downloadFile") return { path, contentBase64: "c2F2ZWQ=" };
+      if (++attempt === 1) throw new Error("unavailable");
+      return { path, content: "" };
+    });
+    const { view, press } = await openFileList();
+    await press("Notes");
+    await press("Preview plan.txt");
+    expect(calls("computer/readFile")).toHaveLength(1);
+    expect(view.querySelector("section")?.textContent).toContain("Could not open file");
+    await press("Retry");
+    expect(attempt).toBe(2);
+    expect(view.querySelector("section")?.textContent).toContain("Empty file");
+    await press("Close preview");
+    await press("Download plan.txt");
+    expect(nativeFiles.share).toHaveBeenCalledOnce();
+    expect(calls("computer/readFile")).toHaveLength(2);
   });
 
   it.each([
@@ -512,7 +921,7 @@ describe("computer screen", () => {
         ],
       ]);
       await act(async () => {
-        const file = button("notes.txt");
+        const file = view.querySelector<HTMLButtonElement>('[aria-label="Download notes.txt"]')!;
         file.click();
         file.click();
       });
@@ -524,6 +933,7 @@ describe("computer screen", () => {
           expect.objectContaining({ signal: expect.any(AbortSignal) }),
         ],
       ]);
+      expect(view.textContent).not.toContain("Choose files");
       expect(nativeFiles.writeFile).toHaveBeenCalledExactlyOnceWith("c2F2ZWQ=", {
         encoding: "base64",
       });
@@ -540,6 +950,220 @@ describe("computer screen", () => {
       }
     },
   );
+
+  describe("live computer files", () => {
+    const controlled = { ...botWorking, controlHolder: "user", controlBotId: "bot-1" } as const;
+    const note = { name: "notes.txt", uri: "file:///picked/notes.txt", size: 4 };
+    const report = { name: "report.pdf", uri: "content://picker/report.pdf", size: 4 };
+
+    function workspace(status: ComputerStatus = controlled, files: string[] = []) {
+      rpc.mockImplementation(async (method: string, input) => {
+        if (method === "skills/list") return [];
+        if (method === "computer/status") return status;
+        if (method === "computer/screenUrl")
+          return { url: status.screenAvailable ? "https://screen.example.test/embed" : null };
+        if (method === "computer/files")
+          return input.path === ""
+            ? [{ path: "reports", kind: "dir" }]
+            : files.map((name) => ({ path: `reports/${name}`, kind: "file", size: 4 }));
+        if (method === "computer/uploadFile") {
+          const name = input.path.split("/").at(-1);
+          if (!files.includes(name)) files.push(name);
+          return { ok: true };
+        }
+        return {};
+      });
+      nativeFiles.base64.mockResolvedValue("ZGF0YQ==");
+      nativeFiles.pick.mockResolvedValue({ canceled: false, assets: [note] });
+    }
+
+    async function press(view: HTMLElement, label: string) {
+      const action = Array.from(view.querySelectorAll("button")).find(
+        (item) => item.textContent === label,
+      );
+      if (!action) throw new Error(`Missing ${label}`);
+      await act(async () => action.click());
+      await settle();
+    }
+
+    async function openFiles() {
+      const view = await render();
+      await press(view, "View files");
+      expect(
+        Array.from(view.querySelectorAll('button[role="button"]')).some(
+          (row) => row.textContent === "reports",
+        ),
+      ).toBe(true);
+      await press(view, "reports");
+      return view;
+    }
+
+    it("keeps uploads and folder refreshes on the member's private computer", async () => {
+      route.memberGrant = "current-grant";
+      workspace();
+      const view = await openFiles();
+      await press(view, "Choose files");
+      await press(view, "Upload");
+      const target = { botId: "bot-1", memberGrant: "current-grant" };
+      expect(calls("computer/uploadFile")[0]?.[1]).toMatchObject({
+        ...target,
+        path: "reports/notes.txt",
+      });
+      expect(calls("computer/files").at(-1)?.[1]).toMatchObject({ ...target, path: "reports" });
+    });
+
+    it("previews selected names and uploads one at a time into the current folder", async () => {
+      workspace();
+      nativeFiles.pick.mockResolvedValueOnce({ canceled: false, assets: [note, report] });
+      const view = await openFiles();
+      await press(view, "Choose files");
+      expect(nativeFiles.pick).toHaveBeenCalledWith(expect.objectContaining({ multiple: true }));
+      expect(view.textContent).toContain("notes.txt");
+      expect(view.textContent).toContain("report.pdf");
+      expect(nativeFiles.base64).not.toHaveBeenCalled();
+      expect(calls("computer/uploadFile")).toEqual([]);
+      await press(view, "Upload");
+      expect(calls("computer/uploadFile").map(([, body]) => body)).toEqual([
+        { botId: "bot-1", path: "reports/notes.txt", contentBase64: "ZGF0YQ==" },
+        { botId: "bot-1", path: "reports/report.pdf", contentBase64: "ZGF0YQ==" },
+      ]);
+      expect(calls("computer/files").at(-1)?.[1]).toMatchObject({
+        path: "reports",
+        botId: "bot-1",
+      });
+      expect(view.textContent).toContain("notes.txt");
+      expect(view.textContent).toContain("Choose files");
+    });
+
+    it("keeps file selection local until explicit control and submission", async () => {
+      workspace(botWorking);
+      const view = await openFiles();
+      await press(view, "Choose files");
+      expect(view.textContent).not.toContain("Upload");
+      expect(takeControlButtons(view)).toHaveLength(1);
+      expect(calls("computer/takeover")).toEqual([]);
+      expect(nativeFiles.base64).not.toHaveBeenCalled();
+      expect(calls("computer/uploadFile")).toEqual([]);
+      await press(view, "Cancel");
+      expect(view.textContent).not.toContain("notes.txt");
+      expect(view.textContent).toContain("Choose files");
+    });
+
+    it("requires confirmation for an existing name and bounds reads to the chosen length plus one", async () => {
+      workspace(controlled, ["notes.txt"]);
+      const view = await openFiles();
+      await press(view, "Choose files");
+      expect(view.textContent).not.toContain("Upload");
+      expect(nativeFiles.base64).not.toHaveBeenCalled();
+      await press(view, "Replace");
+      expect(nativeFiles.base64).toHaveBeenCalledExactlyOnceWith(note.uri, {
+        encoding: "base64",
+        position: 0,
+        length: 5,
+      });
+      expect(calls("computer/uploadFile")).toHaveLength(1);
+      expect(view.textContent).not.toContain("Replace");
+    });
+
+    it("keeps unread or changed files for retry without resubmitting finished files", async () => {
+      workspace();
+      nativeFiles.pick.mockResolvedValueOnce({ canceled: false, assets: [note, report] });
+      nativeFiles.base64.mockResolvedValueOnce("ZGF0YQ==").mockResolvedValueOnce("MTIzNDU=");
+      const view = await openFiles();
+      await press(view, "Choose files");
+      await press(view, "Upload");
+      expect(calls("computer/uploadFile")).toHaveLength(1);
+      expect(view.textContent).toContain("File changed");
+      expect(view.textContent).not.toContain("notes.txt");
+      expect(view.textContent).toContain("report.pdf");
+      await press(view, "Upload");
+      expect(calls("computer/uploadFile").map(([, body]) => body.path)).toEqual([
+        "reports/notes.txt",
+        "reports/report.pdf",
+      ]);
+      expect(view.textContent).toContain("Choose files");
+    });
+
+    it("rejects duplicate destinations and unsupported URIs before reading any selection", async () => {
+      workspace();
+      nativeFiles.pick
+        .mockResolvedValueOnce({ canceled: false, assets: [note, { ...report, name: note.name }] })
+        .mockResolvedValueOnce({
+          canceled: false,
+          assets: [{ ...note, uri: "https://example.test/notes.txt" }],
+        });
+      const view = await openFiles();
+      for (let index = 0; index < 2; index++) {
+        await press(view, "Choose files");
+        expect(view.textContent).toContain("Could not upload file");
+      }
+      expect(nativeFiles.base64).not.toHaveBeenCalled();
+      expect(calls("computer/uploadFile")).toEqual([]);
+    });
+
+    it("never wakes a stopped computer to take file control when no screen URL is available", async () => {
+      workspace({ ...botWorking, screenAvailable: false });
+      const view = await openFiles();
+      await press(view, "Choose files");
+      await press(view, "Take control");
+      expect(calls("computer/takeover")).toHaveLength(1);
+      for (const [, input] of calls("computer/boot"))
+        expect(input).toMatchObject({ onlyIfRunning: true });
+      expect(calls("computer/uploadFile")).toHaveLength(0);
+    });
+
+    it("rechecks names after selection and never silently replaces a new file", async () => {
+      const files: string[] = [];
+      workspace(controlled, files);
+      const view = await openFiles();
+      await press(view, "Choose files");
+      files.push("notes.txt");
+      await press(view, "Upload");
+      expect(calls("computer/uploadFile")).toEqual([]);
+      expect(view.textContent).toContain("Replace");
+      await press(view, "Cancel");
+      expect(calls("computer/uploadFile")).toEqual([]);
+    });
+
+    it("handles cancellation, invalid names and oversized files without reading bytes", async () => {
+      workspace();
+      nativeFiles.pick
+        .mockResolvedValueOnce({ canceled: true })
+        .mockResolvedValueOnce({ canceled: false, assets: [{ ...note, name: "../outside.txt" }] })
+        .mockResolvedValueOnce({
+          canceled: false,
+          assets: [{ ...note, size: 10 * 1024 * 1024 + 1 }],
+        });
+      const view = await openFiles();
+      await press(view, "Choose files");
+      expect(view.textContent).not.toContain("Could not upload file");
+      await press(view, "Choose files");
+      expect(view.textContent).toContain("Could not upload file");
+      await press(view, "Choose files");
+      expect(view.textContent).toContain("File is too large to upload.");
+      expect(nativeFiles.base64).not.toHaveBeenCalled();
+      expect(calls("computer/uploadFile")).toEqual([]);
+    });
+
+    it("discards an upload after its screen is closed while the file is being read", async () => {
+      workspace();
+      let finish!: (content: string) => void;
+      nativeFiles.base64.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const view = await openFiles();
+      await press(view, "Choose files");
+      await press(view, "Upload");
+      expect(nativeFiles.base64).toHaveBeenCalledOnce();
+      act(() => root?.unmount());
+      root = undefined;
+      finish("ZGF0YQ==");
+      await settle();
+      expect(calls("computer/uploadFile")).toEqual([]);
+    });
+  });
 
   it("takes control only from the Take control button", async () => {
     respond(botWorking);

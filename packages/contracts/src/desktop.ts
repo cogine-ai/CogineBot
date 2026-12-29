@@ -42,7 +42,16 @@ export interface RakazoDesktopOAuthCallback {
   callbackUrl?: string;
 }
 
+export type DesktopScreenPick =
+  | { status: "selected"; png: Uint8Array }
+  | { status: "cancelled" | "unavailable" };
+
 export interface RakazoDesktop {
+  /** The packaged picker returns only the region the user chose. */
+  pointAndAsk?: {
+    pick: () => Promise<DesktopScreenPick>;
+    onRequest: (listener: (pick: DesktopScreenPick) => void) => () => void;
+  };
   /** Only the isolated local settings window is authorized to call this bridge. */
   localSettings?: {
     request: (pathname: string, body: string) => Promise<{ status: number; body: string }>;

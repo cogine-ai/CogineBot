@@ -30,11 +30,18 @@ export default defineConfig({
     baseURL,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
-    video: "retain-on-failure",
+    // The failure trace already records screenshots, DOM snapshots and network activity.
+    video:
+      process.env.GITHUB_ACTIONS === "true" && process.env.SANDBOX_PROVIDER === "fake"
+        ? "off"
+        : "retain-on-failure",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
-    command: "pnpm dev",
+    command:
+      process.env.PLAYWRIGHT_USE_PREVIEW === "1"
+        ? "pnpm preview --host 127.0.0.1 --strictPort"
+        : "pnpm dev",
     url: baseURL,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

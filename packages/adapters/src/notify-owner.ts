@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
 import type { NotificationMessage } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
-import type { PrismaClient } from "@rakazo/db";
+import type {
+  PrismaClient,
+  WorkPoolOwnerNotificationClaim,
+  WorkPoolOwnerNotificationKey,
+} from "@rakazo/db";
+import {
+  claimWorkPoolOwnerNotification,
+  releaseWorkPoolOwnerNotification,
+  settleWorkPoolOwnerNotificationPush,
+} from "@rakazo/db";
 
 export const NOTIFY_OWNER_KINDS = ["decide", "ready", "stuck", "proposal"] as const;
 export type NotifyOwnerKind = (typeof NOTIFY_OWNER_KINDS)[number];
@@ -160,6 +169,61 @@ async function claimReadyPush(
   `;
 }
 
+export async function readWorkPoolOwnerChat(
+  prisma: PrismaClient,
+  key: WorkPoolOwnerNotificationKey,
+) {
+  const row = await prisma.workPoolOwnerNotification.findUnique({
+    where: { spaceId_poolId_itemId_conclusionVersion_conclusionKind_recipientUserId: key },
+    select: {
+      id: true,
+      botId: true,
+      pushStatus: true,
+      pendingChatText: true,
+      pendingChatThreadId: true,
+      pendingChatScope: true,
+    },
+  });
+  if (!row || row.pushStatus === "pending") return "pending";
+  if (row.pendingChatText === null) return "complete";
+  if (!row.pendingChatThreadId || !row.pendingChatScope) throw new Error("Incomplete owner notice");
+  return {
+    key: { ...key, id: row.id, botId: row.botId },
+    threadId: row.pendingChatThreadId,
+    text: row.pendingChatText,
+    dedupeScope: row.pendingChatScope,
+    pushed: row.pushStatus === "sent",
+  };
+}
+
+export async function claimWorkPoolToolNotification(
+  prisma: PrismaClient,
+  key: WorkPoolOwnerNotificationKey,
+  botId: string,
+  threadId: string,
+  runId?: string,
+) {
+  const result = await claimWorkPoolOwnerNotification(prisma, { ...key, botId, runId });
+  if (!result.claimed) {
+    const retry = await readWorkPoolOwnerChat(prisma, key);
+    if (typeof retry === "string" || retry.key.botId !== botId || retry.threadId !== threadId) {
+      return { claimed: false };
+    }
+    return { claimed: true, key: retry.key, retry };
+  }
+  return {
+    claimed: true,
+    key: result.claim,
+    settlePush: (pushed: boolean, text: string, dedupeScope: string) =>
+      settleWorkPoolOwnerNotificationPush(prisma, result.claim, pushed ? "sent" : "skipped", {
+        threadId,
+        text,
+        dedupeScope,
+      }),
+    release: () => releaseWorkPoolOwnerNotification(prisma, result.claim),
+  };
+}
+
 export type NotifyOwnerDeps = {
   task?: NoticeTask;
   deduper?: NotifyOwnerDeduper;
@@ -168,14 +232,22 @@ export type NotifyOwnerDeps = {
   validateHoldingId?: (holdingId: string) => Promise<boolean>;
   /** Durable cross-worker check for whether a push with this scope was sent after `cutoff`. */
   hasRecentPush?: (dedupeScope: string, cutoff: Date) => Promise<boolean>;
-  /** Returns true if a push notification was actually delivered, false if skipped or disabled. */
+  /** Returns true if a push notification was accepted, false if skipped or disabled. */
   sendNotification: (kind: NotificationMessage["kind"], text: string) => Promise<boolean>;
   /** Persists the marked chat line; always called even when duplicate push is suppressed. */
   publishChatLine: (
     kind: NotifyOwnerKind,
     text: string,
-    meta: { pushed: boolean; dedupeScope: string },
+    meta: { pushed: boolean; dedupeScope: string; workPoolKey?: WorkPoolOwnerNotificationClaim },
   ) => Promise<void>;
+  /** Optional cross-bot work-pool conclusion deduplication gate. Suppresses BOTH chat and push on dedup. */
+  claimWorkPoolNotification?: (kind: NotifyOwnerKind) => Promise<{
+    claimed: boolean;
+    key?: WorkPoolOwnerNotificationClaim;
+    retry?: { text: string; dedupeScope: string; pushed: boolean };
+    settlePush?: (pushed: boolean, text: string, dedupeScope: string) => Promise<number>;
+    release?: () => Promise<number>;
+  }>;
 };
 
 export type NotifyOwnerInput = {
@@ -209,57 +281,71 @@ export async function notifyOwnerFromTool(
     }
   }
 
+  // Claim the cross-bot work-pool conclusion slot FIRST so same-bot or cross-bot duplicates
+  // suppress BOTH chat and push instead of falling through local push-dedupe to publishChatLine.
+  const wpClaim = deps.claimWorkPoolNotification
+    ? await deps.claimWorkPoolNotification(kind)
+    : undefined;
+  if (wpClaim && !wpClaim.claimed) {
+    return { ok: true, notified: false, deduplicated: true, kind };
+  }
+
   const dedupeScope = notifyOwnerDedupeScope({
     kind,
     text,
     holdingId: holdingId ?? (kind === "ready" ? deps.task?.holdingId : undefined),
   });
+  const publish = async (pushed: boolean) => {
+    if (wpClaim?.settlePush && (await wpClaim.settlePush(pushed, text, dedupeScope)) !== 1) return;
+    await deps.publishChatLine(kind, text, {
+      pushed,
+      dedupeScope,
+      ...(wpClaim?.key && { workPoolKey: wpClaim.key }),
+    });
+  };
+  if (wpClaim?.retry) {
+    const { text: original, pushed, dedupeScope: scope } = wpClaim.retry;
+    await deps.publishChatLine(kind, original, {
+      pushed,
+      dedupeScope: scope,
+      workPoolKey: wpClaim.key,
+    });
+    return { ok: true, notified: false, deduplicated: true, kind };
+  }
   const deduper = deps.deduper ?? defaultNotifyOwnerDeduper;
   const nowMs = deps.now ? deps.now() : Date.now();
   const lease = deduper.begin(
     { spaceId: input.spaceId, botId: input.botId, scope: dedupeScope },
     nowMs,
   );
-  if (!lease) {
-    await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
-    return { ok: true, notified: false, deduplicated: true, kind };
-  }
-
+  let pushed = false;
   try {
-    if (deps.hasRecentPush) {
-      const cutoff = new Date(nowMs - NOTIFY_OWNER_DEDUPE_MS);
-      const recentlyPushed = await deps.hasRecentPush(dedupeScope, cutoff);
-      if (recentlyPushed) {
-        lease.release();
-        await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
-        return { ok: true, notified: false, deduplicated: true, kind };
-      }
+    const cutoff = new Date(nowMs - NOTIFY_OWNER_DEDUPE_MS);
+    if (!lease || (await deps.hasRecentPush?.(dedupeScope, cutoff))) {
+      await publish(false);
+      return { ok: true, notified: false, deduplicated: true, kind };
     }
-
     const release =
       kind === "ready" && deps.task
         ? await claimReadyPush(deps.task, input, holdingId, nowMs)
         : undefined;
     if (release === null) {
-      lease.release();
-      await deps.publishChatLine(kind, text, { pushed: false, dedupeScope });
+      await publish(false);
       return { ok: true, notified: false, deduplicated: true, kind };
     }
-    let pushed = false;
     try {
       pushed = await deps.sendNotification(mapNotifyOwnerKind(kind), text);
     } finally {
       if (!pushed) await release?.();
     }
-    await deps.publishChatLine(kind, text, { pushed, dedupeScope });
-    if (pushed) {
-      lease.commit();
-    } else {
-      lease.release();
-    }
+    await publish(pushed);
+    if (pushed) lease.commit();
     return { ok: true, notified: pushed, kind };
   } catch (error) {
-    lease.release();
+    // Release only an unsettled claim. Never reopen an accepted push on chat failure.
+    if (!pushed) await wpClaim?.release?.().catch(() => undefined);
     throw error;
+  } finally {
+    lease?.release();
   }
 }

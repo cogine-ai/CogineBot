@@ -1,12 +1,32 @@
-const URL_PATTERN = /https?:\/\/[^\s<>"'\]]+/gi;
+import type { SearchHit } from "@rakazo/contracts";
 
-const URL_START = /https?:\/\/[^\s<>"'\]]/gi;
+// Bare links often touch the surrounding prose. Letters stay valid in paths and queries.
+export const CJK_LINK_PUNCTUATION = "，。！？；、（）【】《》〈〉「」『』“”‘’…";
+
+const URL_START = new RegExp(String.raw`https?://[^\s<>"'\]${CJK_LINK_PUNCTUATION}]`, "gi");
+const URL_PATTERN = new RegExp(String.raw`${URL_START.source}[^\s<>"'\]]*`, "gi");
+
+// A title can follow the URL after a space, outside the regex match. Look
+// behind the URL for inline and reference markers instead of a closing ')'.
+function hasDestinationPrefix(text: string, start: number): boolean {
+  let i = start - 1;
+  while (text[i] === " " || text[i] === "\t") i--;
+  if (text[i] === "\n" || text[i] === "\r") {
+    if (text[i] === "\n" && text[i - 1] === "\r") i--;
+    i--;
+    while (text[i] === " " || text[i] === "\t") i--;
+  }
+  return text[i - 1] === "]" && (text[i] === "(" || text[i] === ":");
+}
 
 function linkEnd(text: string, start: number, limit: number): number {
+  if (text[start - 1] === "<" && text[limit] === ">") return limit;
+  const explicit = hasDestinationPrefix(text, start);
   let depth = 0;
   for (let i = start; i < limit; i++) {
     if (text[i] === "(") depth += 1;
     else if (text[i] === ")" && --depth < 0) return i;
+    else if (!explicit && CJK_LINK_PUNCTUATION.includes(text[i]!)) return i;
   }
   return limit;
 }
@@ -50,6 +70,33 @@ export function snippetAroundMatch(text: string, query: string, maxLen = 120): s
   const prefix = start > 0 ? "…" : "";
   const suffix = end < text.length ? "…" : "";
   return `${prefix}${text.slice(start, end)}${suffix}`;
+}
+
+/**
+ * One row per hit. Link hits in the same message share a message id and differ
+ * by URL; keying only on the message id makes React warn about duplicate keys.
+ */
+export function searchHitListKey(hit: SearchHit): string {
+  return [
+    hit.kind,
+    hit.groupId ?? hit.botId ?? "",
+    hit.messageId ?? "",
+    hit.artifactId ?? "",
+    hit.routineId ?? "",
+    hit.url ?? "",
+  ].join("\u0000");
+}
+
+export function dedupeSearchHits(hits: readonly SearchHit[]): SearchHit[] {
+  const seen = new Set<string>();
+  const unique: SearchHit[] = [];
+  for (const hit of hits) {
+    const key = searchHitListKey(hit);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(hit);
+  }
+  return unique;
 }
 
 export type SearchThreadTarget =

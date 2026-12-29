@@ -442,6 +442,7 @@ export function createBotPackagesService(deps: Deps) {
           threadId: bot.thread!.id,
           active: false,
           notify: false,
+          deliverToMessaging: false,
         })),
       });
     const components: Prisma.BotPackageComponentCreateManyInput[] = [
@@ -962,7 +963,7 @@ export function createBotPackagesService(deps: Deps) {
         ),
       ];
       const portableRoutines = routines.flatMap((routine, index) => {
-        if (!routine.crons.length || routine.crons.some(isOneShotRoutineCron)) {
+        if (routine.watchUrl || !routine.crons.length || routine.crons.some(isOneShotRoutineCron)) {
           leftOut.push(
             note(`routines[${index}]`, "Event or one-shot schedules need manual setup.", "routine"),
           );

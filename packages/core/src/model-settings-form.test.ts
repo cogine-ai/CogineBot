@@ -214,4 +214,22 @@ describe("catalogEntryFor", () => {
     expect(catalogEntryFor(catalog, "zai", "missing")).toBeUndefined();
     expect(catalogEntryFor(catalog, "elsewhere", "glm-5.3")).toBeUndefined();
   });
+
+  it("round-trips per-model image generation protocol on configurable models", () => {
+    const populated = modelSettingsFields({ imageGeneration: "chat-completions" });
+    expect(populated.imageGeneration).toBe("chat-completions");
+    const savedReq = modelSettingsRequest({
+      fields: populated,
+      provider: COMPATIBLE,
+      entry: undefined,
+    });
+    expect(savedReq).toEqual({
+      status: "ready",
+      settings: {
+        images: false,
+        reasoning: false,
+        imageGeneration: "chat-completions",
+      },
+    });
+  });
 });

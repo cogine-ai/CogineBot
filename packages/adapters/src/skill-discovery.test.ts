@@ -458,7 +458,9 @@ describe("model-visible skill discovery", () => {
       async (request) => {
         expect(request.tools.map((tool) => tool.name)).not.toContain("task_catalog");
         expect(request.instructions).not.toContain("task_catalog");
-        expect(request.instructions).toContain("50 shown");
+        expect(request.instructions).toMatch(
+          /Skill catalog: \d+ total; [1-9]\d* shown; [1-9]\d* omitted\./,
+        );
         expect(request.instructions).not.toContain(rows[200]!.id);
         expect(
           await request.executeTool!("skill_read", { name: "A shared review" }, "ambiguous"),

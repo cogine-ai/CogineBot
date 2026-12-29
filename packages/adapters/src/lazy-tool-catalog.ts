@@ -13,7 +13,42 @@ import {
 } from "./tool-registry.js";
 
 export const DIRECT_TOOL_LIMIT = 20;
+/**
+ * Maximum aggregate wire-schema size (name + description + JSON inputSchema) for
+ * exposing external connector tools directly before deferring into lazy catalog
+ * / `find_tool` + `use_tool`. Prevents fat MCP servers with <= 20 tools (e.g.
+ * Feishu official MCP's 19 tools totaling ~85 KB) from bloating every turn.
+ */
+export const DIRECT_TOOL_SCHEMA_MAX_BYTES = 24_000;
 export const TOOL_SEARCH_LIMIT = 10;
+
+export function connectorToolWireBytes(
+  tool: Pick<ConnectorTool, "name" | "description" | "inputSchema">,
+): number {
+  let schemaJson: string;
+  try {
+    schemaJson = JSON.stringify(tool.inputSchema ?? {}) ?? "{}";
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+  return (
+    Buffer.byteLength(tool.name, "utf8") +
+    Buffer.byteLength(tool.description ?? "", "utf8") +
+    Buffer.byteLength(schemaJson, "utf8")
+  );
+}
+
+export function fitsDirectToolBudget(
+  tools: readonly Pick<ConnectorTool, "name" | "description" | "inputSchema">[],
+): boolean {
+  if (tools.length > DIRECT_TOOL_LIMIT) return false;
+  let totalBytes = 0;
+  for (const tool of tools) {
+    totalBytes += connectorToolWireBytes(tool);
+    if (totalBytes > DIRECT_TOOL_SCHEMA_MAX_BYTES) return false;
+  }
+  return true;
+}
 export const SELECTED_SCHEMA_MAX_BYTES = 100_000;
 export const NAME_INDEX_MAX_NAMES = 200;
 export const NAME_INDEX_MAX_BYTES = 2_048;

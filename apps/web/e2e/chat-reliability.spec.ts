@@ -37,6 +37,7 @@ function bot(id: string, name: string, spaceId = "space-primary"): Bot {
     spaceId,
     name,
     title: "",
+    role: "general",
     description: "",
     instructions: "",
     color: "#E4C05D",
@@ -140,6 +141,7 @@ async function mockChat(page: Page) {
       account("mail-secondary", "Mail Secondary"),
     ],
     sends: [] as Array<Record<string, unknown>>,
+    helperStops: [] as Array<Record<string, unknown>>,
     sendSpaces: [] as string[],
     uploads: [] as Array<Record<string, unknown>>,
     orders: [] as string[][],
@@ -319,6 +321,10 @@ async function mockChat(page: Page) {
     }
     if (path === "threads/subscribe")
       return route.fulfill({ contentType: "text/event-stream", body: "" });
+    if (path === "threads/stopSubagent") {
+      state.helperStops.push(request.postDataJSON().json);
+      return json(route, { ok: true });
+    }
     if (path === "threads/send") {
       const payload = request.postDataJSON().json as Record<string, unknown>;
       state.sends.push(payload);
@@ -415,6 +421,239 @@ async function ready(page: Page) {
   await expect(page.getByTestId("shell-root")).toHaveAttribute("data-ready", "true");
   await expect(page.getByRole("combobox", { name: "Message Chief", exact: true })).toBeVisible();
 }
+
+async function startComparison(
+  stream: Awaited<ReturnType<typeof controlledStream>>,
+  groupId?: string,
+) {
+  const start: ProductEvent = {
+    id: "compare-started",
+    spaceId: "space-primary",
+    threadId: `thread-${groupId ?? "chief"}`,
+    botId: "chief",
+    runId: "compare",
+    seq: 0,
+    type: "run.started",
+    payload: { trigger: "user" },
+    createdAt: stamp,
+  };
+  const helpers = ["East", "West"].map(
+    (name, index): ProductEvent => ({
+      ...start,
+      id: `helper-${name}`,
+      seq: index + 1,
+      type: "thread.subagent",
+      payload: {
+        agentId: name.toLowerCase(),
+        name,
+        task: `Count orders in the ${name} region`,
+        status: "running",
+        ...(groupId ? { stopGroupId: groupId, stopAttempt: 1 } : { replyAttempt: 1 }),
+      },
+    }),
+  );
+  await stream.emit([start, ...helpers]);
+  return start;
+}
+
+test("subtask details follow the live result and switch to inline on narrow screens", async ({
+  page,
+}, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  await ready(page);
+  await expect.poll(stream.activeTargets).toContain("bot:chief");
+  const start = await startComparison(stream);
+  const details = page.getByRole("button", { name: "Details · East" });
+  const panel = page.getByTestId("subagent-panel");
+  await details.click();
+  await expect(panel).toContainText("Count orders in the East region");
+  await expect(panel.getByRole("textbox")).toHaveCount(0);
+  await expect(page.getByTestId("reply-chip")).toHaveCount(0);
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(details).toBeFocused();
+  await details.click();
+  await stream.emit([
+    {
+      ...start,
+      id: "helper-east-done",
+      seq: 3,
+      type: "thread.message.created",
+      payload: {
+        messageId: "east-result",
+        messageSeq: 3,
+        role: "bot",
+        blocks: [
+          {
+            kind: "subagent",
+            agentId: "east",
+            name: "East",
+            task: "Count orders in the East region",
+            status: "completed",
+            result: "**142 paid orders**\n\nRefunded orders are excluded.",
+          },
+        ],
+      },
+    },
+  ]);
+  await expect(panel.getByText("142 paid orders", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reply · East" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reply · West" })).toBeVisible();
+  await captureScreenshot(page, testInfo, "subagent-details");
+  await panel.getByRole("button", { name: "Close panel" }).click();
+  await expect(details).toBeFocused();
+  await details.click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(panel).toHaveCount(0);
+  const card = page.getByTestId("subagent-card").filter({ has: details });
+  await expect(card.getByText("Count orders in the East region", { exact: true })).toBeVisible();
+  await expect(card.getByText("142 paid orders", { exact: true })).toBeVisible();
+  const extra = card.getByText("Refunded orders are excluded.", { exact: true });
+  await expect(extra).toBeVisible();
+  await details.click();
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await expect(extra).toHaveCount(0);
+  await expect(details).toHaveAccessibleDescription(
+    "Count orders in the East region 142 paid orders",
+  );
+  expect(state.sends).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("group helpers offer stop for the selected run without a reply action", async ({
+  page,
+}, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  state.groups = [
+    {
+      id: "orders",
+      spaceId: "space-primary",
+      name: "Regional orders",
+      pinned: false,
+      sectionId: null,
+      archivedAt: null,
+      threadId: "thread-orders",
+      preview: "Ready",
+      unread: false,
+      members: state.bots.slice(0, 2).map(({ id, name, color }) => ({ botId: id, name, color })),
+      updatedAt: stamp,
+      createdAt: stamp,
+    },
+  ];
+  await ready(page);
+  await page.goto("/app/g/orders");
+  await expect(page.getByRole("combobox", { name: "Message Regional orders" })).toBeVisible();
+  await expect.poll(stream.activeTargets).toContain("group:orders");
+  const start = await startComparison(stream, "orders");
+  const stop = page.getByRole("button", { name: "Stop · East", exact: true });
+  await expect(stop).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^Reply · / })).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "group-subagent-stop");
+  await stop.click();
+  await expect
+    .poll(() => state.helperStops)
+    .toEqual([
+      {
+        groupId: "orders",
+        botId: "chief",
+        threadId: "thread-orders",
+        runId: "compare",
+        agentId: "east",
+      },
+    ]);
+  await stream.emit([
+    {
+      ...start,
+      id: "east-stopped",
+      seq: 3,
+      type: "thread.subagent",
+      payload: { agentId: "east", name: "East", task: "Count orders", status: "stopped" },
+    },
+  ]);
+  await expect(stop).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Stop · West" })).toBeEnabled();
+  expect(state.sends).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("stopping a live subtask keeps the sibling available on a narrow screen", async ({
+  page,
+}, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ready(page);
+  await expect.poll(stream.activeTargets).toContain("bot:chief");
+  const start = await startComparison(stream);
+  const stop = page.getByRole("button", { name: "Stop · East", exact: true });
+  await stop.click();
+  await expect
+    .poll(() => state.helperStops)
+    .toEqual([{ botId: "chief", threadId: "thread-chief", runId: "compare", agentId: "east" }]);
+  await stream.emit([
+    {
+      ...start,
+      id: "east-stopped",
+      seq: 3,
+      type: "thread.message.created",
+      payload: {
+        messageId: "east-result",
+        messageSeq: 3,
+        role: "bot",
+        blocks: [
+          {
+            kind: "subagent",
+            agentId: "east",
+            name: "East",
+            task: "Count orders in the East region",
+            status: "stopped",
+          },
+        ],
+      },
+    },
+  ]);
+  await expect(stop).toHaveCount(0);
+  await expect(page.getByTestId("subagent-card").filter({ hasText: "East" })).toContainText(
+    "Stopped",
+  );
+  await expect(page.getByRole("button", { name: "Stop · West" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Reply · West" })).toBeEnabled();
+  await captureScreenshot(page, testInfo, "subagent-stop");
+  expect(state.sends).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("a reply carries only the last selected live subtask as its target", async ({
+  page,
+}, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  await ready(page);
+  await expect.poll(stream.activeTargets).toContain("bot:chief");
+  await startComparison(stream);
+  const composer = page.getByRole("combobox", { name: "Message Chief", exact: true });
+  await page.getByRole("button", { name: "Reply · West", exact: true }).click();
+  await expect(page.getByTestId("reply-chip")).toContainText("Replying to West");
+  await page.getByRole("button", { name: "Reply · East", exact: true }).click();
+  await expect(page.getByTestId("reply-chip")).toContainText("Replying to East");
+  await composer.fill("Count only paid orders.");
+  await captureScreenshot(page, testInfo, "subagent-directed-reply");
+  await composer.press("Enter");
+  await expect
+    .poll(() => state.sends)
+    .toEqual([
+      expect.objectContaining({
+        botId: "chief",
+        replyToMessageId: "subagent:east",
+        text: "Count only paid orders.",
+      }),
+    ]);
+  await expect(composer).toHaveValue("");
+  expect(errors).toEqual([]);
+});
 
 test("member chats stay outside creator ordering and computer panels", async ({ page }) => {
   const { state, errors } = await mockChat(page);
@@ -626,6 +865,11 @@ for (const colorScheme of ["light", "dark"] as const) {
       const voice = transcript.getByTestId("voice-chat-card");
       await voice.getByRole("button", { name: /Show transcript/ }).click();
       await expect(voice.getByText("A recorded voice message", { exact: true })).toBeVisible();
+      const handoff = transcript.getByRole("button", { name: /messaged/ });
+      await expect(handoff).toHaveAttribute("aria-expanded", "false");
+      await expect(transcript.getByText("Research handoff", { exact: true })).toHaveCount(0);
+      await handoff.click();
+      await expect(handoff).toHaveAttribute("aria-expanded", "true");
       const accessible = await transcript.ariaSnapshot();
       for (const text of [
         "Conversation checkpoint",
@@ -817,7 +1061,11 @@ for (const target of ["peer", "group"] as const) {
         await expect(transcript.getByTestId("peer-receipt-chip")).toContainText("Research One");
         await expect(transcript).not.toContainText("Internal delivery instructions");
       } else {
-        await expect(transcript).toContainText("Research One ← Chief");
+        const handoff = transcript.getByRole("button", { name: /Chief messaged Research One/ });
+        await expect(handoff).toHaveAttribute("aria-expanded", "false");
+        await expect(
+          transcript.getByText("Review selected materials", { exact: true }),
+        ).toHaveCount(0);
         await expect(senderProgress).toContainText("Before handoff.");
         await expect(senderProgress).toContainText("Read file");
         await stream.emit({
@@ -885,15 +1133,22 @@ for (const target of ["peer", "group"] as const) {
   }
 }
 
-for (const [locale, reason, copy, denyLabel] of [
+for (const [locale, reason, copy, denyLabel, runWebLabel] of [
   [
     "en",
     "cross_chat_history",
     "This run read history from other chats, so this action still needs confirmation.",
     "Deny",
+    "Allow web lookups for this run",
   ],
-  ["zh-CN", "cross_chat_history", "本次运行读取了其他聊天的历史，因此这项操作仍需确认", "拒绝"],
-  ["zh-CN", "new_website", "访问此网站前需要获得授权。", "拒绝"],
+  [
+    "zh-CN",
+    "cross_chat_history",
+    "本次运行读取了其他聊天的历史，因此这项操作仍需确认",
+    "拒绝",
+    "本次运行允许网页查询",
+  ],
+  ["zh-CN", "new_website", "访问此网站前需要获得授权。", "拒绝", null],
 ] as const) {
   test(`chat displays the ${reason} confirmation reason in ${locale}`, async ({
     page,
@@ -938,6 +1193,9 @@ for (const [locale, reason, copy, denyLabel] of [
           status: "pending",
           actions: [
             { id: "allow", label: "Allow once" },
+            ...(reason === "cross_chat_history"
+              ? [{ id: "allow_run_web_read", label: "Allow web lookups for this run" }]
+              : []),
             ...(reason === "new_website"
               ? [{ id: "always", label: "Always allow example.org" }]
               : []),
@@ -975,6 +1233,11 @@ for (const [locale, reason, copy, denyLabel] of [
     await page.goto("/app/chief");
     const card = page.locator('[data-message-id="web-approval"]');
     await expect(card.getByText(copy, { exact: true })).toBeVisible();
+    if (runWebLabel) {
+      await expect(card.getByRole("button", { name: runWebLabel, exact: true })).toBeVisible();
+    } else {
+      await expect(card.getByRole("button", { name: /web lookups|网页查询/ })).toHaveCount(0);
+    }
     await expect(card.getByTestId("action-approval-details")).not.toHaveAttribute("open", "");
     await captureScreenshot(page, testInfo, `approval-reason-${reason}-${locale}`);
     await card.getByRole("button", { name: denyLabel, exact: true }).click();
@@ -982,6 +1245,144 @@ for (const [locale, reason, copy, denyLabel] of [
     expect(errors).toEqual([]);
   });
 }
+
+test("a suggested routine opens a private editable draft without saving on click", async ({
+  page,
+}, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  const draft = {
+    name: "Weekly sales",
+    prompt: "Compare last week's sales with the week before.",
+    frequency: "weekly" as const,
+    time: "09:00",
+  };
+  const message: ThreadMessage = {
+    id: "report",
+    role: "bot",
+    botId: "chief",
+    threadId: "thread-chief",
+    seq: 1,
+    createdAt: stamp,
+    blocks: [
+      { kind: "text", text: "142 orders, up 12.", routineOffer: { status: "pending", draft } },
+    ],
+  };
+  await page.route("**/rpc/models/{credentials,list}", (route) => json(route, []));
+  await page.route("**/rpc/messaging/installations/list", (route) =>
+    json(route, { available: false, workspaces: [] }),
+  );
+  const withReport = (thread: ThreadSnapshot) => ({ ...thread, messages: [message] });
+  state.thread = (route, data) => json(route, withReport(data));
+  state.bootstrap = (route, data) => json(route, { ...data, thread: withReport(data.thread!) });
+  await ready(page);
+  await expect.poll(stream.activeTargets).toContain("bot:chief");
+  await expect(page.getByTestId("connection-status")).toHaveCount(0);
+  const offer = page.getByTestId("routine-offer");
+  await expect(offer).toContainText("Every Monday 09:00");
+  await captureScreenshot(page, testInfo, "routine-offer");
+  await offer.getByRole("button", { name: "Set up routine" }).click();
+  const panel = page.getByTestId("side-panel");
+  await expect(panel.getByPlaceholder("Name this routine")).toHaveValue(draft.name);
+  await expect(panel.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Test run", exact: true })).toHaveCount(0);
+  const instruction = panel.getByPlaceholder("What should this routine do each time it runs?");
+  await expect(instruction).toHaveValue(draft.prompt);
+  await instruction.fill("Use only paid orders.");
+  await captureScreenshot(page, testInfo, "routine-offer-draft");
+  await panel.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(offer).toBeVisible();
+  expect(state.sends).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("a question left open on a call can be answered in chat", async ({ page }, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  await controlledStream(page);
+  const run: NonNullable<ThreadSnapshot["run"]> = {
+    id: "trip",
+    botId: "chief",
+    threadId: "thread-chief",
+    taskId: "trip-task",
+    status: "waiting_input",
+    trigger: "user",
+    routineId: null,
+    modelProvider: null,
+    modelId: null,
+    error: null,
+    startedAt: stamp,
+    completedAt: null,
+    createdAt: stamp,
+  };
+  let answer: unknown;
+  const callId = "trip-call";
+  const turn = { threadId: run.threadId, runId: run.id, createdAt: stamp };
+  const withQuestion = (thread: ThreadSnapshot): ThreadSnapshot => ({
+    ...thread,
+    run: answer ? null : run,
+    activeRuns: answer ? [] : [run],
+    messages: [
+      {
+        ...turn,
+        id: "plan",
+        role: "user",
+        seq: 0,
+        callId,
+        blocks: [{ kind: "text", text: "Plan a trip" }],
+      },
+      {
+        ...turn,
+        id: "city",
+        role: "bot",
+        seq: 1,
+        blocks: [
+          {
+            kind: "ask",
+            text: "Which city?",
+            ...(answer ? { status: "answered", answer: "choice-2" } : { status: "pending" }),
+            actions: [
+              { id: "choice-1", label: "Berlin" },
+              { id: "choice-2", label: "Seoul" },
+            ],
+          },
+        ],
+      },
+      {
+        ...turn,
+        id: "end",
+        role: "bot",
+        seq: 2,
+        callId,
+        runId: "summary",
+        blocks: [{ kind: "voice_call", callId, title: "Trip plans", farewell: "" }],
+      },
+    ],
+  });
+  state.bootstrap = (route, data) => json(route, { ...data, thread: withQuestion(data.thread!) });
+  state.thread = (route, data) => json(route, withQuestion(data));
+  await page.route("**/rpc/threads/answer", (route) => {
+    answer = route.request().postDataJSON().json;
+    return json(route, { ok: true });
+  });
+
+  await ready(page);
+  await expect(page.getByTestId("voice-chat-card").getByText("Trip plans")).toBeVisible();
+  const card = page.locator('[data-message-id="city"]');
+  const seoul = card.getByRole("button", { name: "Seoul", exact: true });
+  await expect(seoul).toBeEnabled();
+  await captureScreenshot(page, testInfo, "question-after-voice-call");
+  await seoul.click();
+  await expect
+    .poll(() => answer)
+    .toMatchObject({
+      botId: "chief",
+      runId: run.id,
+      messageId: "city",
+      answer: "choice-2",
+    });
+  await expect(card.locator("[data-selected]").getByText("Seoul", { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});
 
 test("a voice-originated Page review stays actionable in chat after hanging up", async ({
   page,
@@ -1120,8 +1521,8 @@ async function highlighted(page: Page, name: string) {
 }
 
 /** Keep an actual ORPC-decoded SSE body open without a server, model or heartbeat sleeps. */
-async function controlledStream(page: Page) {
-  await page.addInitScript(() => {
+async function controlledStream(page: Page, { deferFirstHeartbeat = false } = {}) {
+  await page.addInitScript((deferFirstHeartbeat) => {
     const nativeFetch = window.fetch.bind(window);
     const openStreams = new Map<ReadableStreamDefaultController<Uint8Array>, string>();
     let failed: boolean | number = false;
@@ -1205,11 +1606,13 @@ async function controlledStream(page: Page) {
             payload: {},
             createdAt: "2026-10-17T00:00:00.000Z",
           };
-          controller.enqueue(
-            new TextEncoder().encode(
-              `event: message\ndata: ${JSON.stringify({ json: event })}\n\n`,
-            ),
-          );
+          if (!deferFirstHeartbeat || requests > 1) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                `event: message\ndata: ${JSON.stringify({ json: event })}\n\n`,
+              ),
+            );
+          }
           request.signal.addEventListener(
             "abort",
             () => {
@@ -1224,7 +1627,7 @@ async function controlledStream(page: Page) {
       });
       return new Response(body, { headers: { "content-type": "text/event-stream" } });
     };
-  });
+  }, deferFirstHeartbeat);
   const fail = (failed: boolean | number) =>
     page.evaluate(
       (value) =>
@@ -2096,7 +2499,7 @@ for (const scenario of [
     page,
   }, testInfo) => {
     const { state, errors, unknown } = await mockChat(page);
-    const stream = await controlledStream(page);
+    const stream = await controlledStream(page, { deferFirstHeartbeat: scenario.group });
     const targetId = scenario.group ? "crew" : "chief";
     const threadId = `thread-${targetId}`;
     if (scenario.group)
@@ -2151,8 +2554,12 @@ for (const scenario of [
     if (scenario.group) {
       await page.goto(`/app/g/${targetId}`);
       await expect(page.getByTestId("shell-root")).toHaveAttribute("data-ready", "true");
+      await expect.poll(stream.activeTargets).toContain(`group:${targetId}`);
+      await expect(page.getByTestId("transcript")).toContainText("Earlier message 149.");
     } else await ready(page);
     await expect(page.getByTestId("connection-status")).toHaveCount(0);
+    if (scenario.group && !scenario.clear)
+      await captureScreenshot(page, testInfo, "idle-group-before-heartbeat");
     if (scenario.expanded)
       await page.getByRole("button", { name: "Load earlier messages", exact: true }).click();
     const transcript = page.getByTestId("transcript");
@@ -2363,7 +2770,7 @@ for (const manual of [false, true]) {
           }
         : null,
       activeRuns: [],
-      computer: state.computer,
+      computer: state.computer ?? undefined,
     });
     state.bootstrap = (route, data) => json(route, { ...data, thread: snapshot(data.thread!) });
     state.thread = (route, data) => json(route, snapshot(data));
@@ -3249,7 +3656,7 @@ for (const group of [false, true]) {
           }
         : null,
       activeRuns: [],
-      computer: state.computer,
+      computer: state.computer ?? undefined,
     });
     state.bootstrap = (route, data) => json(route, { ...data, thread: snapshot(data.thread!) });
     state.thread = (route, data) => json(route, snapshot(data));
@@ -3524,7 +3931,7 @@ for (const refreshFails of [false, true]) {
       // Polling is a distinct read and must preserve the receipt too, whether
       // the server answers or the request fails.
       const pollOutcome = nextReadOutcome();
-      await page.clock.runFor(3000);
+      await page.clock.runFor(30_100);
       await pollOutcome;
       await page.clock.runFor(34);
       expect(refreshAttempts).toBe(2);

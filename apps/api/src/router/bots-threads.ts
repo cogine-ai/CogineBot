@@ -6,6 +6,7 @@ import {
   archiveBot,
   CHATGPT_OAUTH_PROVIDER,
   ComputerCheckpointChangedError,
+  changePrivateReminders,
   compatibleThinkingLevels,
   createVoiceProvider,
   defaultCatalogModelId,
@@ -16,6 +17,7 @@ import {
   listPiCatalog,
   loadStoredModelSecret,
   persistPreparedSecret,
+  readPrivateReminders,
   requestClaimedComputerStop,
   saveComputerBeforeStop,
   stoppedComputerControl,
@@ -41,9 +43,11 @@ import {
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_ACTIVE_RUN_STATUSES,
   callClientNonce,
+  callIdFromClientNonce,
   isBackgroundInputBlock,
   isBackgroundRunTrigger,
   isConversationalRun,
+  isUsageCommand,
   modelConnectionBlocks,
 } from "@rakazo/core";
 import type { BotSettingsRow } from "@rakazo/db";
@@ -58,6 +62,7 @@ import {
   findBoundModelCredential,
   findDefaultVoiceCredential,
   findEffectiveModelDefault,
+  GroupArchiveConflictError,
   GroupCreationConflictError,
   GroupMembershipConflictError,
   groupMemberOrderBy,
@@ -72,10 +77,12 @@ import {
   lockSpaceModelSelection,
   lockTeamBotManager,
   Prisma,
+  postUsageCheck,
   RetainedChatError,
   readAloudForBot,
   readThinkingPreferences,
   recordCredentialAudit,
+  requestSubagentStop,
   requireMemberGrant,
   restoreBotUnderComputerQuota,
   runAsSystem,
@@ -412,6 +419,35 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     procedures: { authed, newWork },
   } = bindings;
 
+  async function readPage(
+    context: { actor: Actor; supportsWebsiteLoginCard?: boolean },
+    input: {
+      botId?: string;
+      groupId?: string;
+      before?: number;
+      around?: Parameters<typeof loadMessagePage>[4];
+      includePeerRuns?: boolean;
+      includePeerReceipts?: boolean;
+    },
+  ) {
+    const target = await resolveChatTarget(deps.prisma, context.actor, input, {
+      includeArchived: true,
+    });
+    const page = await loadMessagePage(
+      deps.prisma,
+      target.threadId,
+      input.before,
+      THREAD_MESSAGE_PAGE_SIZE,
+      input.around,
+      input.includePeerRuns,
+      input.includePeerReceipts,
+      target.kind === "bot" && target.sharedChat ? context.actor.userId : undefined,
+    );
+    if (target.kind === "bot" && target.memberGrant)
+      await requireMemberGrant(deps.prisma, context.actor, target.threadId, target.memberGrant);
+    return projectThreadPageFallbacks(page, context.supportsWebsiteLoginCard);
+  }
+
   // A manager can stop a team bot without loading the creator's thread, settings or computer.
   async function lifecycleBot(context: { actor: Actor; sessionId?: string | null }, botId: string) {
     const { spaceId, userId } = context.actor;
@@ -598,6 +634,48 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
     }
   }
 
+  async function removeGroup(actor: Actor, groupId: string, expectedArchivedAt?: string) {
+    const removed = await groupRepos
+      .removeGroup(actor, groupId, expectedArchivedAt)
+      .catch((error) => {
+        if (error instanceof GroupArchiveConflictError) {
+          throw new ORPCError("CONFLICT", { message: error.message });
+        }
+        throw error;
+      });
+    try {
+      await Promise.all(
+        removed.cancelledRunIds.map((runId) =>
+          deps.jobs.cancel(runJobKey(runId)).catch(() => undefined),
+        ),
+      );
+      let failure: { error: unknown } | undefined;
+      for (const key of removed.teardowns) {
+        try {
+          await groupRunTeardown.settle(key);
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
+      if (failure) throw failure.error;
+    } finally {
+      // The group is already deleted. Sweep the captured objects even if lease teardown fails.
+      const cleanup = await Promise.allSettled(
+        removed.artifactStorageKeys.map(async (storageKey) =>
+          deps.artifacts.remove(
+            storageKey,
+            computerContext(actor, removed.contextBotId, `group-remove:${groupId}`),
+          ),
+        ),
+      );
+      for (const result of cleanup) {
+        if (result.status === "rejected")
+          getLogger().error("group artifact cleanup", result.reason);
+      }
+    }
+    return { ok: true as const };
+  }
+
   return {
     bots: {
       list: authed.bots.list.handler(async ({ context }) =>
@@ -627,6 +705,18 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       listArchived: authed.bots.listArchived.handler(async ({ context }) =>
         repos.listBots(context.actor, { archived: true }),
       ),
+      privateReminders: authed.bots.privateReminders.handler(({ context, input }) =>
+        readPrivateReminders(deps.prisma, context.actor, input.botId),
+      ),
+      setPrivateReminders: authed.bots.setPrivateReminders.handler(async ({ context, input }) => {
+        try {
+          return await changePrivateReminders(deps.prisma, context.actor, input);
+        } catch (error) {
+          if (error instanceof ChatRevisionConflict)
+            throw new ORPCError("CONFLICT", { message: error.message });
+          throw error;
+        }
+      }),
       holdingSummary: authed.bots.holdingSummary.handler(async ({ context }) =>
         summarizeBotHoldings(deps.prisma, context.actor),
       ),
@@ -1471,44 +1561,12 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         await groupRepos.restoreGroup(context.actor, input.groupId);
         return { ok: true as const };
       }),
-      remove: authed.groups.remove.handler(async ({ context, input }) => {
-        const removed = await groupRepos.removeGroup(context.actor, input.groupId);
-        try {
-          await Promise.all(
-            removed.cancelledRunIds.map((runId) =>
-              deps.jobs.cancel(runJobKey(runId)).catch(() => undefined),
-            ),
-          );
-          let failure: { error: unknown } | undefined;
-          for (const key of removed.teardowns) {
-            try {
-              await groupRunTeardown.settle(key);
-            } catch (error) {
-              failure ??= { error };
-            }
-          }
-          if (failure) throw failure.error;
-        } finally {
-          // The group is already deleted. Sweep the captured objects even if lease teardown fails.
-          const cleanup = await Promise.allSettled(
-            removed.artifactStorageKeys.map(async (storageKey) =>
-              deps.artifacts.remove(
-                storageKey,
-                computerContext(
-                  context.actor,
-                  removed.contextBotId,
-                  `group-remove:${input.groupId}`,
-                ),
-              ),
-            ),
-          );
-          for (const result of cleanup) {
-            if (result.status === "rejected")
-              getLogger().error("group artifact cleanup", result.reason);
-          }
-        }
-        return { ok: true as const };
-      }),
+      remove: authed.groups.remove.handler(({ context, input }) =>
+        removeGroup(context.actor, input.groupId),
+      ),
+      removeArchived: authed.groups.removeArchived.handler(({ context, input }) =>
+        removeGroup(context.actor, input.groupId, input.expectedArchivedAt),
+      ),
     },
     botSections: {
       list: authed.botSections.list.handler(async ({ context }) =>
@@ -1568,7 +1626,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             includeArchived: true,
           });
           return projectThreadPageFallbacks(
-            await threadSnapshot(deps, target, input.includeRunActivity),
+            await threadSnapshot(deps, target, input),
             context.supportsWebsiteLoginCard,
           );
         } catch (error) {
@@ -1576,24 +1634,10 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           throw error;
         }
       }),
-      messages: authed.threads.messages.handler(async ({ context, input }) => {
-        const target = await resolveChatTarget(deps.prisma, context.actor, input, {
-          includeArchived: true,
-        });
-        const page = await loadMessagePage(
-          deps.prisma,
-          target.threadId,
-          input.before,
-          THREAD_MESSAGE_PAGE_SIZE,
-          input.around,
-          input.includePeerRuns,
-          input.includePeerReceipts,
-          target.kind === "bot" && target.sharedChat ? context.actor.userId : undefined,
-        );
-        if (target.kind === "bot" && target.memberGrant)
-          await requireMemberGrant(deps.prisma, context.actor, target.threadId, target.memberGrant);
-        return projectThreadPageFallbacks(page, context.supportsWebsiteLoginCard);
-      }),
+      messages: authed.threads.messages.handler(({ context, input }) => readPage(context, input)),
+      replyChain: authed.threads.replyChain.handler(({ context, input }) =>
+        readPage(context, { ...input, around: { replyChainId: input.messageId } }),
+      ),
       groupPeerReplies: authed.threads.groupPeerReplies.handler(async ({ context, input }) => {
         const [group, bot] = await Promise.all([
           resolveThreadTarget(deps.prisma, context.actor, { groupId: input.groupId }),
@@ -1688,8 +1732,38 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           input,
         );
       }),
-      send: newWork.threads.send.handler(({ context, input }) =>
-        sendComposerMessage(context.actor, input),
+      send: newWork.threads.send.handler(async ({ context, input }) => {
+        if (!isUsageCommand(input)) return sendComposerMessage(context.actor, input);
+        const actor = context.actor;
+        const target = await resolveChatAction(deps.prisma, actor, input);
+        if (target.kind !== "bot" || target.memberGrant || target.sharedChat) {
+          throw new ORPCError("FORBIDDEN");
+        }
+        await assertTeachingSendAllowed(deps.prisma, actor.spaceId, target.botId);
+        const { botId, threadId } = target;
+        const receipt = await postUsageCheck(
+          deps.prisma,
+          { spaceId: actor.spaceId, userId: actor.userId, botId, threadId },
+          { kind: "command", clientNonce: input.clientNonce },
+        );
+        if (!receipt) throw new IsolationError();
+        await deps.events.notify(threadId, receipt.cursor).catch((error) => {
+          getLogger().error("usage check notification", error);
+        });
+        return { usageChecked: true as const, runIds: [], seq: receipt.seq };
+      }),
+      askAboutScreen: newWork.threads.askAboutScreen.handler(({ context, input }) =>
+        sendComposerMessage(context.actor, {
+          botId: input.botId,
+          text: input.question,
+          imageHandling: "confirm",
+          clientNonce: `screen:${input.clientNonce}`,
+          screenSelection: {
+            threadId: input.threadId,
+            contentBase64: input.contentBase64,
+            store: deps.artifacts,
+          },
+        }),
       ),
       sendWithRoutines: newWork.threads.sendWithRoutines.handler(({ context, input }) => {
         const { actor } = context;
@@ -1725,6 +1799,36 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             getLogger().error("thread reaction realtime notification", error);
           });
         }
+        return { ok: true as const };
+      }),
+      stopSubagent: authed.threads.stopSubagent.handler(async ({ context, input }) => {
+        const target = await resolveChatAction(
+          deps.prisma,
+          context.actor,
+          input.groupId ? { groupId: input.groupId } : { botId: input.botId },
+        );
+        if (
+          target.threadId !== input.threadId ||
+          (target.kind === "group"
+            ? !target.memberBotIds.includes(input.botId)
+            : target.memberGrant || target.sharedChat)
+        )
+          throw new ORPCError("FORBIDDEN");
+        const seq = await requestSubagentStop(
+          deps.prisma,
+          {
+            spaceId: context.actor.spaceId,
+            userId: context.actor.userId,
+            botId: input.botId,
+            threadId: target.threadId,
+          },
+          input,
+        );
+        if (seq === undefined)
+          throw new ORPCError("CONFLICT", { data: { reason: "subagent_unavailable" } });
+        await deps.events
+          .notify(target.threadId, seq)
+          .catch((error) => getLogger().error("subagent stop notification", error));
         return { ok: true as const };
       }),
       stop: authed.threads.stop.handler(async ({ context, input }) => {
@@ -1769,6 +1873,8 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
             prompt: input.text,
             trigger: "follow_up",
             allowParallelRun: true,
+            // Reloaded call transcripts need the same run link as the live message event.
+            linkMessageToRun: Boolean(callIdFromClientNonce(input.clientNonce)),
             clientNonce: input.clientNonce,
           });
           if (sent.taskId && sent.runId) {
@@ -1986,7 +2092,13 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         return { ok: true as const };
       }),
       delegatedApprovals: authed.threads.delegatedApprovals.handler(async ({ context, input }) => {
-        const target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        let target: Awaited<ReturnType<typeof resolveThreadTarget>>;
+        try {
+          target = await resolveThreadTarget(deps.prisma, context.actor, input);
+        } catch (error) {
+          if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+          throw error;
+        }
         return deps.prisma.$transaction(
           (tx) =>
             loadDelegatedApprovals(

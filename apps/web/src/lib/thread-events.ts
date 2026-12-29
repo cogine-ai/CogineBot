@@ -880,8 +880,9 @@ export function computerPanelNeedsScreen(
 export function computerPanelNeedsMaintenance(
   state: ComputerStatus["state"] | undefined,
   booting: boolean,
+  hasScreenError = false,
 ): boolean {
-  return !booting && (state === "error" || computerStateRequiresRecovery(state));
+  return !booting && (hasScreenError || state === "error" || computerStateRequiresRecovery(state));
 }
 
 export function reduceComputerStatus(
@@ -944,7 +945,8 @@ export function reduceComputerStatus(
       : undefined;
   const status = powerState ?? event.payload.status;
   if (!isComputerState(status)) return prev;
-  const unavailable = status === "stopping" || computerStateRequiresRecovery(status);
+  const unavailable =
+    status === "stopping" || status === "error" || computerStateRequiresRecovery(status);
   const screenAvailable =
     !unavailable && (status === "running" || status === "booting" || prev.screenAvailable);
   const suspensionReason =

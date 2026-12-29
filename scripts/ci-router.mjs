@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,7 +19,7 @@ const shellFiles = new Set([
   "scripts/restore-transfer-fence.sql",
   "scripts/restore-page-share-fence.sql",
   "scripts/install-ci-cjk-fonts.mjs",
-  "packages/testkit/src/deploy-script.test.ts",
+  "packages/testkit/src/deploy-script-fixture.ts",
   "packages/testkit/src/backup-scripts.test.ts",
   "packages/testkit/src/compose.backup.test.ts",
   "packages/testkit/src/compose-installer-smoke.test.ts",
@@ -49,6 +49,61 @@ const rootDocuments = new Set([
   "LICENSE",
 ]);
 
+// Worker seconds for specs averaging at least two minutes across full runs,
+// rounded to 30s. Generated cases make file size a poor predictor.
+const webTimings = new Map([
+  ["model-settings", 780],
+  ["chat-reliability", 450],
+  ["space-settings", 300],
+  ["onboarding-design", 240],
+  ["pages", 210],
+  ["group-member-settings", 180],
+  ["peer-messages", 180],
+  ["choice-card", 150],
+  ["composer-send-failure", 150],
+  ["onboarding-conversation", 150],
+  ["bot-templates", 120],
+  ["group-chat-creation", 120],
+  ["page-browser", 120],
+  ["routine-crud", 120],
+]);
+
+function webGroups() {
+  const directory = new URL("../apps/web/e2e/", import.meta.url);
+  const groups = Array.from({ length: 6 }, () => ({ specs: [], weight: 0 }));
+  const files = [];
+  for (const file of readdirSync(directory).sort()) {
+    if (!file.endsWith(".spec.ts")) continue;
+    if (!/^[a-z0-9-]+\.spec\.ts$/.test(file)) throw new Error(`Unexpected spec name: ${file}`);
+    const spec = file.slice(0, -".spec.ts".length);
+    const extra = spec === "board" || spec === "onboarding-model-skip";
+    const source = new URL(file, directory);
+    // Smaller specs averaged 3.3 worker seconds per KB. Round sizes to limit reshuffling.
+    const weight = webTimings.get(spec) ?? 3.3 * (1 + Math.round(statSync(source).size / 1024));
+    // The default build omits fixture HTML, the separate live entry and Vite source routes.
+    if (
+      !extra &&
+      /\/e2e\/fixtures\/|\/live\.html|\/@fs|\\\.tsx/.test(readFileSync(source, "utf8"))
+    ) {
+      groups[0].specs.push(spec);
+      groups[0].weight += weight;
+      continue;
+    }
+    // A separate backend for an extra spec costs about 30 seconds with two workers.
+    files.push({ spec, extra, weight: weight + (extra ? 60 : 0) });
+  }
+
+  // Preserve each file's Playwright execution mode and fixture boundaries.
+  for (const { spec, extra, weight } of files.sort((a, b) => b.weight - a.weight)) {
+    const candidates = extra ? groups.filter((group) => !group.extra) : groups;
+    const group = candidates.reduce((a, b) => (a.weight <= b.weight ? a : b));
+    if (extra) group.extra = spec;
+    else group.specs.push(spec);
+    group.weight += weight;
+  }
+  return groups.map(({ specs, extra }, index) => ({ specs, extra, preview: index !== 0 }));
+}
+
 function plan(lanes, reason) {
   const selected = new Set(lanes);
   const result = Object.fromEntries(laneNames.map((name) => [name, selected.has(name)]));
@@ -73,8 +128,16 @@ function plan(lanes, reason) {
     }
   }
   if (result.web) {
-    for (let shard = 1; shard <= 6; shard += 1) {
-      add(`Selected fake web E2E (${shard}/6)`, "web", 35, `${shard}/6`);
+    const groups = webGroups();
+    for (const [index, group] of groups.entries()) {
+      const shard = `${index + 1}/${groups.length}`;
+      include.push({
+        check: `Selected fake web E2E (${shard})`,
+        lane: "web",
+        shard,
+        timeout: 35,
+        ...group,
+      });
     }
   }
   return {
@@ -238,7 +301,22 @@ export function changedPaths({ cwd, base, head }) {
 
 export function planForEnvironment(env = process.env, cwd = process.cwd()) {
   if (env.GITHUB_EVENT_NAME !== "pull_request") {
-    return fullPlan("Main, manual, or unrecognized event; all checks retained.");
+    const result = fullPlan("Main, manual, or unrecognized event; all checks retained.");
+    if (env.GITHUB_REF === "refs/heads/main") {
+      // Start the longest suites first under the main matrix concurrency cap.
+      const priority = {
+        "shell-deploy": 1,
+        web: 2,
+        integration: 3,
+        unit: 4,
+        "shell-other": 5,
+        desktop: 6,
+        static: 7,
+      };
+      const rank = ({ lane }) => priority[lane] ?? 8;
+      result.matrix.include.sort((a, b) => rank(a) - rank(b));
+    }
+    return result;
   }
   try {
     const event = env.GITHUB_EVENT_PATH

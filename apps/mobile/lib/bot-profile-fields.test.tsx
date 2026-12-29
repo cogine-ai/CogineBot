@@ -15,12 +15,14 @@ import NewBot from "../app/new";
 import type { ThreadComposerHandle } from "../components/thread-composer";
 import { ThreadComposer } from "../components/thread-composer";
 import { insertMobileBotExample, readMobileBotExample } from "./bot-template-examples";
-import { allowFocusPrompt, scheduleFocusPrompt } from "./focus-prompt";
 
 const testFileUrl = import.meta.url;
 
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
+  pickAvatar: vi.fn(),
+  share: vi.fn(),
+  alert: vi.fn(),
   back: vi.fn(),
   replace: vi.fn(),
   push: vi.fn(),
@@ -52,6 +54,8 @@ vi.mock("./device-voice", () => ({ loadDeviceVoiceEnabled: async () => true }));
 vi.mock("./voice", () => ({ stopVoicePlayback: mocks.stopVoicePlayback }));
 vi.mock("expo-speech", () => ({ stop: mocks.stop, speak: mocks.speak }));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
+vi.mock("../components/memory-documents", () => ({ MemoryDocumentsRow: () => null }));
+vi.mock("./document-export", () => ({ shareDocument: mocks.share }));
 vi.mock("./space-settings", () => ({
   useSpaceSettings: () => ({ rpc: mocks.rpc, isCurrent: () => true }),
 }));
@@ -88,6 +92,9 @@ vi.mock("expo-router", () => ({
   useLocalSearchParams: () => ({ botId: mocks.botId }),
   useFocusEffect: (effect: () => (() => void) | undefined) => useEffect(effect, [effect]),
 }));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
 vi.mock("react-native", () => {
   const view = ({
     children,
@@ -114,6 +121,8 @@ vi.mock("react-native", () => {
     );
   return {
     Platform: { OS: "ios" },
+    Alert: { alert: mocks.alert },
+    useWindowDimensions: () => ({ fontScale: 1 }),
     StyleSheet: { create: (styles: unknown) => styles },
     ScrollView: view,
     View: view,
@@ -158,7 +167,11 @@ vi.mock("./i18n", () => {
     useI18n: () => ({ locale: templateLocale, t }),
   };
 });
-vi.mock("../components/bot-avatar", () => ({ BotAvatar: () => null }));
+vi.mock("./pick-bot-avatar", () => ({ pickBotAvatar: mocks.pickAvatar }));
+vi.mock("../components/bot-avatar", () => ({
+  BotAvatar: ({ color, size }: { color: string; size: number }) =>
+    size >= 64 ? <span data-profile-avatar={color} /> : null,
+}));
 vi.mock("../components/computer-mode-picker", () => ({
   ComputerModePicker: ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
     createElement(
@@ -229,8 +242,8 @@ vi.mock("@expo/ui/community/menu", () => ({
     ),
 }));
 
-vi.mock("./focus-prompt", () => ({ allowFocusPrompt: vi.fn(), scheduleFocusPrompt: vi.fn() }));
 vi.mock("../components/sheet-header", () => ({
+  trailingHeaderOptions: () => ({}),
   cancelHeaderOptions: (_label: string, close: () => void) => {
     mocks.close = close;
     return {};
@@ -315,6 +328,7 @@ describe("native profile fields", () => {
     templateLocale = "zh-CN";
     vi.clearAllMocks();
     mocks.botId = "bot-fixture";
+    mocks.pickAvatar.mockReset();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     mocks.scope = {
       apiBase: "https://api.example.test",
@@ -326,6 +340,7 @@ describe("native profile fields", () => {
     };
     mocks.rpc.mockImplementation(async (procedure: string, input: Record<string, unknown>) => {
       if (procedure === "bots/get") return acceptedBot;
+      if (procedure === "bots/privateReminders") return null;
       if (procedure === "bots/create") return createdBot(input);
       if (procedure === "me") return { userId: "user-1", spaceId: "space-1" };
       return [];
@@ -349,6 +364,202 @@ describe("native profile fields", () => {
         .find((button) => button.textContent === label)!
         .click(),
     );
+
+  const avatarValue = () =>
+    container.querySelector("[data-profile-avatar]")?.getAttribute("data-profile-avatar");
+  const photo = "data:image/webp;base64,AQ==";
+
+  const savedSettings = {
+    version: 1,
+    exportedAt: "2026-01-01T00:00:00Z",
+    bot: {
+      name: "Research Bot",
+      title: "Lab",
+      description: "Notes",
+      instructions: acceptedInstructions,
+    },
+  };
+
+  it("exports only the server's saved fields on demand without saving the visible draft", async () => {
+    const request = deferred<unknown>();
+    mocks.rpc.mockImplementation(async (method: string) => {
+      if (method === "bots/get") return { ...acceptedBot, spaceId: "studio" };
+      if (method === "bots/privateReminders") return null;
+      if (method === "export/botSettings") return request.promise;
+      return [];
+    });
+    await act(async () => root.render(<BotSettingsScreen />));
+    expect(container.textContent).not.toContain("Export saved settings");
+    await change(field("Instructions"), "An unsaved draft");
+    await submit("Advanced");
+    const action = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Export saved settings",
+    )!;
+    await act(async () => {
+      action.click();
+      action.click();
+    });
+    expect(mocks.rpc.mock.calls.filter(([method]) => method === "export/botSettings")).toEqual([
+      ["export/botSettings", { botId: acceptedBot.id }],
+    ]);
+    expect(mocks.share).not.toHaveBeenCalled();
+    await act(async () =>
+      request.resolve({
+        ...savedSettings,
+        bot: { ...savedSettings.bot, computer: "excluded" },
+        history: ["excluded"],
+        memory: ["excluded"],
+      }),
+    );
+    expect(mocks.share).toHaveBeenCalledExactlyOnceWith(
+      "research-bot-export.json",
+      JSON.stringify(savedSettings, null, 2),
+      "application/json",
+      expect.any(Function),
+    );
+    expect(mocks.rpc.mock.calls.some(([method]) => method === "bots/update")).toBe(false);
+    expect(field("Instructions").value).toBe("An unsaved draft");
+  });
+
+  it.each(["change space", "reopen", "invalid"])(
+    "drops a settings export after %s",
+    async (mode) => {
+      const request = deferred<unknown>();
+      mocks.rpc.mockImplementation(async (method: string) => {
+        if (method === "bots/get") return { ...acceptedBot, spaceId: "studio" };
+        if (method === "bots/privateReminders") return null;
+        if (method === "export/botSettings") return request.promise;
+        return [];
+      });
+      await act(async () => root.render(<BotSettingsScreen />));
+      await submit("Advanced");
+      await submit("Export saved settings");
+      if (mode === "change space") {
+        await act(async () => {
+          mocks.scope = { ...mocks.scope, spaceGeneration: mocks.scope.spaceGeneration + 2 };
+          for (const listener of mocks.listeners) listener();
+        });
+      }
+      if (mode === "reopen") {
+        await act(async () => root.render(null));
+        await act(async () => root.render(<BotSettingsScreen />));
+      }
+      await act(async () => request.resolve(mode === "invalid" ? { version: 42 } : savedSettings));
+      expect(mocks.share).not.toHaveBeenCalled();
+      expect(mocks.alert).toHaveBeenCalledTimes(mode === "invalid" ? 1 : 0);
+      if (mode === "invalid") expect(container.textContent).toContain("Export saved settings");
+    },
+  );
+
+  it("does not expose settings export for a member bot", async () => {
+    mocks.rpc.mockImplementation(async (method: string) =>
+      method === "bots/get"
+        ? { ...acceptedBot, spaceId: "studio", chatAccess: { kind: "member" } }
+        : [],
+    );
+    await act(async () => root.render(<BotSettingsScreen />));
+    expect(mocks.back).toHaveBeenCalled();
+    expect(container.textContent).not.toContain("Export saved settings");
+  });
+
+  it("opens tools and credentials with the loaded Bot and Space without saving the profile", async () => {
+    mocks.rpc.mockImplementation(async (method: string) => {
+      if (method === "bots/get") return { ...acceptedBot, spaceId: "studio" };
+      if (method === "bots/privateReminders") return null;
+      return [];
+    });
+    await act(async () => root.render(<BotSettingsScreen />));
+    expect(container.textContent).not.toContain("Built-in tools");
+    await submit("Advanced");
+    await submit("Built-in tools");
+    await submit("Credentials");
+    expect(mocks.push.mock.calls).toEqual([
+      [{ pathname: "/bot-tools", params: { spaceId: "studio", botId: acceptedBot.id } }],
+      [{ pathname: "/space-credentials", params: { spaceId: "studio", botId: acceptedBot.id } }],
+    ]);
+    expect(mocks.rpc.mock.calls.some(([method]) => method === "bots/update")).toBe(false);
+  });
+
+  it("previews the photo locally until the profile is explicitly saved", async () => {
+    mocks.pickAvatar.mockResolvedValueOnce(photo);
+    await act(async () => root.render(<BotSettingsScreen />));
+    await submit("Choose photo");
+    expect(avatarValue()).toBe(photo);
+    expect(mocks.rpc.mock.calls.some(([method]) => method === "bots/update")).toBe(false);
+    await submit();
+    expect(mocks.rpc).toHaveBeenCalledWith("bots/update", {
+      botId: acceptedBot.id,
+      color: photo,
+      requirePrivate: true,
+    });
+  });
+
+  it("keeps the last avatar after a cancellation or a failed decode and supports Undo", async () => {
+    mocks.pickAvatar
+      .mockResolvedValueOnce(photo)
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("Invalid image"));
+    await act(async () => root.render(<BotSettingsScreen />));
+    await submit("Choose photo");
+    await submit("Choose photo");
+    expect(avatarValue()).toBe(photo);
+    await submit("Choose photo");
+    expect(avatarValue()).toBe(photo);
+    expect(container.textContent).toContain("Could not open image");
+    await submit("Undo");
+    expect(avatarValue()).toBe(acceptedBot.color);
+    expect(container.textContent).not.toContain("Could not open image");
+    await submit();
+    expect(mocks.rpc.mock.calls.some(([method]) => method === "bots/update")).toBe(false);
+  });
+
+  it("restores the saved avatar if saving fails without dropping the other edits", async () => {
+    mocks.pickAvatar.mockResolvedValueOnce(photo);
+    await act(async () => root.render(<BotSettingsScreen />));
+    await change(field("What this bot is for"), "New role");
+    await submit("Choose photo");
+    mocks.rpc.mockRejectedValueOnce(new Error("Offline"));
+    await submit();
+    expect(avatarValue()).toBe(acceptedBot.color);
+    expect(field("What this bot is for").value).toBe("New role");
+    expect(mocks.back).not.toHaveBeenCalled();
+    await submit();
+    expect(
+      mocks.rpc.mock.calls.filter(([method]) => method === "bots/update").at(-1)?.[1],
+    ).not.toHaveProperty("color");
+  });
+
+  it.each(["bot", "space"])(
+    "discards an unfinished photo after changing the %s",
+    async (target) => {
+      const result = deferred<string>();
+      mocks.pickAvatar.mockReturnValueOnce(result.promise);
+      const original = mocks.rpc.getMockImplementation()!;
+      mocks.rpc.mockImplementation(async (method, input) =>
+        method === "bots/get"
+          ? { ...acceptedBot, id: input.botId, spaceId: mocks.scope.spaceId }
+          : original(method, input),
+      );
+      await act(async () => root.render(<BotSettingsScreen />));
+      await submit("Choose photo");
+      const current = mocks.pickAvatar.mock.calls[0]![0] as () => boolean;
+      expect(current()).toBe(true);
+      await submit();
+      expect(mocks.back).not.toHaveBeenCalled();
+      await act(async () => {
+        if (target === "bot") mocks.botId = "bot-next";
+        else {
+          mocks.scope = { ...mocks.scope, spaceId: "space-next", spaceGeneration: 2 };
+          for (const listener of mocks.listeners) listener();
+        }
+        root.render(<BotSettingsScreen />);
+      });
+      expect(current()).toBe(false);
+      await act(async () => result.resolve(photo));
+      expect(avatarValue()).toBe(acceptedBot.color);
+      expect(mocks.rpc.mock.calls.some(([method]) => method === "bots/update")).toBe(false);
+    },
+  );
 
   it("keeps public description edits independent from accepted execution rules", async () => {
     await act(async () => root.render(<BotSettingsScreen />));
@@ -608,6 +819,68 @@ describe("native profile fields", () => {
     );
   });
 
+  it("puts all previews in one checked menu and keeps import separate", async () => {
+    await act(async () => root.render(<NewBot />));
+    const picker = container.querySelector('[data-menu="Template"]');
+    expect(picker?.querySelectorAll("button")).toHaveLength(BOT_TEMPLATES.length + 1);
+    expect(picker?.querySelector('[data-state="on"]')?.textContent).toBe("Blank bot");
+    expect(picker?.textContent).not.toContain("Import bot");
+    expect(container.textContent).toContain("Import bot");
+    await submit("资料研究");
+    await submit("文档整理");
+    expect(container.querySelector('[data-menu="Template"] [data-state="on"]')?.textContent).toBe(
+      "文档整理",
+    );
+    await submit("Blank bot");
+    expect(field("Name this bot").value).toBe("");
+    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(mocks.rpc.mock.calls.map(([procedure]) => procedure)).toEqual(["me"]);
+  });
+
+  it("retains edits when reselecting or cancelling and confirms replacing only the same preview", async () => {
+    await act(async () => root.render(<NewBot />));
+    await submit("资料研究");
+    await change(field("Name this bot"), "Edited name");
+    await submit("资料研究");
+    expect(field("Name this bot").value).toBe("Edited name");
+    expect(mocks.alert).not.toHaveBeenCalled();
+    await submit("文档整理");
+    expect(mocks.alert).toHaveBeenLastCalledWith("Discard changes?", undefined, [
+      expect.objectContaining({ style: "cancel", text: "Cancel" }),
+      expect.objectContaining({ style: "destructive", text: "Discard changes" }),
+    ]);
+    const cancel = mocks.alert.mock.calls[0]![2][0];
+    act(() => {
+      cancel.onPress?.();
+    });
+    expect(field("Name this bot").value).toBe("Edited name");
+    await submit("Blank bot");
+    const stale = mocks.alert.mock.calls[1]![2][1];
+    await change(field("Name this bot"), "Newer edit");
+    act(() => {
+      stale.onPress();
+    });
+    expect(field("Name this bot").value).toBe("Newer edit");
+    await submit("文档整理");
+    act(() => {
+      mocks.alert.mock.calls[2]![2][1].onPress();
+    });
+    expect(field("Name this bot").value).toBe("文档整理");
+    expect(mocks.rpc.mock.calls.map(([procedure]) => procedure)).toEqual(["me"]);
+  });
+
+  it("prompts before replacing an edited blank draft but not after an undo", async () => {
+    await act(async () => root.render(<NewBot />));
+    await change(field("Instructions"), "Custom instructions");
+    await submit("测试");
+    expect(mocks.alert).toHaveBeenCalledOnce();
+    expect(field("Instructions").value).toBe("Custom instructions");
+    await change(field("Instructions"), "");
+    await submit("测试");
+    expect(mocks.alert).toHaveBeenCalledOnce();
+    expect(field("Name this bot").value).toBe("测试");
+  });
+
   it("snapshots the selected language and preserves edits when the interface language changes", async () => {
     templateLocale = "en";
     await act(async () => root.render(<NewBot />));
@@ -671,7 +944,7 @@ describe("native profile fields", () => {
   );
 
   it.each(["template", "blank"] as const)(
-    "creates the %s preview without scheduling the legacy focus flow",
+    "opens the new thread after creating a %s preview",
     async (mode) => {
       await act(async () => root.render(<NewBot />));
       const template = BOT_TEMPLATES[0]!;
@@ -684,8 +957,6 @@ describe("native profile fields", () => {
         params: { botId: "created-fixture", name },
       });
       expect(mocks.rpc.mock.calls.map(([procedure]) => procedure)).toEqual(["me", "bots/create"]);
-      expect(allowFocusPrompt).not.toHaveBeenCalled();
-      expect(scheduleFocusPrompt).not.toHaveBeenCalled();
     },
   );
 

@@ -43,27 +43,41 @@ export function ComputerKeyboardBar({
   const [draft, setDraft] = useState(COMPUTER_KEYBOARD_SEED);
   const [open, setOpen] = useState(false);
   const [control, setControl] = useState(false);
+  // Native can deliver several edits before React commits the next controlled value.
+  const latest = useRef({ draft, control, skipped: 0 });
+
+  function updateDraft(value: string, skipped = 0) {
+    latest.current.draft = value;
+    latest.current.skipped = skipped;
+    setDraft(value);
+  }
+
+  function updateControl(value: boolean) {
+    latest.current.control = value;
+    setControl(value);
+  }
 
   function placeCaretAtEnd() {
-    const end = draft.length;
+    const end = latest.current.draft.length;
     inputRef.current?.setNativeProps({ selection: { start: end, end } });
   }
 
   function onChangeText(next: string) {
-    const edit = normalizeComputerKeyboardEdit(draft, next);
+    const previous = latest.current.draft;
+    const edit = normalizeComputerKeyboardEdit(previous, next, latest.current.skipped);
     if (!edit.aligned) {
-      const end = draft.length;
-      inputRef.current?.setNativeProps({ text: draft, selection: { start: end, end } });
+      const end = previous.length;
+      inputRef.current?.setNativeProps({ text: previous, selection: { start: end, end } });
       return;
     }
-    const latched = control;
+    const latched = latest.current.control;
     const commands = commandsForKeyboardChange(edit.changes, latched);
     if (commands.some((command) => command.type === "key" && command.name === "Return")) {
       returnAt.current = Date.now();
     }
     for (const command of commands) onCommand(command);
-    if (latched && commands.length > 0) setControl(false);
-    setDraft(edit.draft);
+    if (latched && commands.length > 0) updateControl(false);
+    updateDraft(edit.draft, edit.skipped);
     if (next.length < 1) inputRef.current?.focus();
   }
 
@@ -72,15 +86,19 @@ export function ComputerKeyboardBar({
     if (now - returnAt.current < 30) return;
     returnAt.current = now;
     onCommand(
-      control ? { type: "key", name: "Return", control: true } : { type: "key", name: "Return" },
+      latest.current.control
+        ? { type: "key", name: "Return", control: true }
+        : { type: "key", name: "Return" },
     );
-    if (control) setControl(false);
-    setDraft((current) => nextComputerKeyboardDraft(`${current}\n`));
+    if (latest.current.control) updateControl(false);
+    updateDraft(nextComputerKeyboardDraft(`${latest.current.draft}\n`));
   }
 
   function press(name: ComputerKeyName) {
-    onCommand(control ? { type: "key", name, control: true } : { type: "key", name });
-    if (control) setControl(false);
+    onCommand(
+      latest.current.control ? { type: "key", name, control: true } : { type: "key", name },
+    );
+    if (latest.current.control) updateControl(false);
   }
 
   const keys = keySpecs(t);
@@ -102,7 +120,7 @@ export function ComputerKeyboardBar({
         onChangeText={onChangeText}
         onSelectionChange={(event) => {
           const { start, end } = event.nativeEvent.selection;
-          if (start >= draft.length && end >= draft.length) return;
+          if (start >= latest.current.draft.length && end >= latest.current.draft.length) return;
           placeCaretAtEnd();
         }}
         onFocus={() => setOpen(true)}
@@ -146,7 +164,7 @@ export function ComputerKeyboardBar({
         prominence="secondary"
         fill
         selected={control}
-        onPress={() => setControl((value) => !value)}
+        onPress={() => updateControl(!latest.current.control)}
         style={styles.key}
       />
       {keys.slice(2).map((key) => (

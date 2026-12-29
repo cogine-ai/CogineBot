@@ -11,6 +11,7 @@ import {
   ARTIFACT_NAME_MAX_LENGTH,
   ATTACHMENT_MAX_BASE64_LENGTH,
   ATTACHMENT_MAX_COUNT,
+  SCREEN_QUESTION_MAX_LENGTH,
 } from "./attachments.js";
 import {
   BoardEventSchema,
@@ -117,9 +118,14 @@ import {
   HoldingActivitySchema,
   HoldingListItemSchema,
   IntegrationCatalogResultSchema,
+  LarkMessagingConfigInputSchema,
+  LarkMessagingConfigSummarySchema,
+  MCP_BOT_SELECTION_LIMIT,
+  McpBotScopeSchema,
   McpServerConfigInput,
   McpServerHealthSchema,
   McpServerSchema,
+  McpServerToolCatalogSchema,
   McpServerUpdateConfigInput,
   MemoryDocumentSchema,
   MemoryScopeSchema,
@@ -184,7 +190,7 @@ import {
   validateModelPinInput,
 } from "./domain.js";
 import {
-  ComputerCommandSchema,
+  ComputerCommandHistorySchema,
   DelegatedApprovalAction,
   DelegatedApprovalSchema,
   MessageBlock,
@@ -192,11 +198,21 @@ import {
 } from "./events.js";
 import { HistorySourceReferencesSchema, HistorySourceSchema } from "./history.js";
 import { Id, IsoDate } from "./ids.js";
+import { ImageEditsSchema } from "./image-edits.js";
+import {
+  SetSpaceImageModelInputSchema,
+  SpaceImageModelSettingsSchema,
+} from "./image-generation.js";
 import {
   IntegrationProviderConfigSchema,
   IntegrationSetupStateSchema,
 } from "./integration-settings.js";
-import { PluginServerConnectionInputSchema } from "./mcp.js";
+import { McpOAuthBeginResultSchema, PluginServerConnectionInputSchema } from "./mcp.js";
+import {
+  MessagingInstallAttemptSchema,
+  MessagingInstallationsSchema,
+  MessagingInstallStartSchema,
+} from "./messaging-installations.js";
 import { ModelHeadersSchema } from "./model-headers.js";
 import {
   GithubRepositoriesSchema,
@@ -235,8 +251,13 @@ import {
   PAGE_LIST_MAX_LIMIT,
   PAGE_LIST_QUERY_MAX_LENGTH,
   PageDetailSchema,
+  PageHistorySchema,
   PageInputIdSchema,
   PageReplyContextSchema,
+  PageRestoreInputSchema,
+  PageRoutinePreviewSchema,
+  PageRoutineRefSchema,
+  PageRoutineRunSchema,
   PageShareInputSchema,
   PageShareStateSchema,
   PageSummarySchema,
@@ -253,7 +274,10 @@ import {
   PluginSearchResultSchema,
   PluginUninstallInputSchema,
 } from "./plugins.js";
+import { PrivateReminderChange, PrivateReminders } from "./private-reminders.js";
 import { MessageReactionSchema } from "./reactions.js";
+import { RoutineOfferDraft } from "./routine-offer.js";
+import { RoutineWebpageUrl } from "./routine-webpage.js";
 import { RoutineHistorySchema, RoutineRunCursorSchema, RunsListOutputSchema } from "./runs.js";
 import { SearchQueryOutputSchema } from "./search.js";
 import {
@@ -274,6 +298,7 @@ import {
   T3SessionPageSchema,
   T3SessionSendInputSchema,
 } from "./t3-session.js";
+import { WebhookFilterSchema } from "./webhook-filter.js";
 
 const botId = z.object({ botId: Id });
 const toolTarget = botId.extend({ memberGrant: Id.optional() });
@@ -306,7 +331,11 @@ const structuredMentionTarget = z.discriminatedUnion("kind", [
 const threadSendFields = threadTarget.safeExtend({
   memberGrant: Id.optional(),
   text: z.string().optional(),
+  /** An explicitly selected skill can have the same name as a built-in command. */
+  fromSkill: z.literal(true).optional(),
   artifactIds: z.array(Id).max(ATTACHMENT_MAX_COUNT).optional(),
+  // Old servers must reject an unknown edit rather than sending a bare image.
+  imageEdit: z.strictObject({ artifactId: Id, marks: ImageEditsSchema }).optional(),
   imageHandling: z.enum(["confirm", "file"]).optional(),
   /** Bare bot ids (legacy) or typed mention chips from the composer. */
   mentions: z
@@ -324,7 +353,26 @@ const threadSendFields = threadTarget.safeExtend({
 const threadSendInput = threadSendFields.superRefine((input, ctx) => {
   const text = input.text?.trim() ?? "";
   const artifactIds = input.artifactIds ?? [];
-  if (!text && artifactIds.length === 0) {
+  if (
+    input.imageEdit &&
+    (artifactIds.length ||
+      !input.replyToMessageId ||
+      !input.clientNonce ||
+      input.imageHandling !== "confirm" ||
+      text ||
+      input.mentions?.length ||
+      input.replyQuote ||
+      input.fromPage ||
+      input.pageContext ||
+      input.memberGrant)
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Image edits require a single image reply.",
+      path: ["imageEdit"],
+    });
+  }
+  if (!input.imageEdit && !text && artifactIds.length === 0) {
     ctx.addIssue({
       code: "custom",
       message: "Provide text or at least one attachment",
@@ -364,6 +412,11 @@ const threadSendResult = z.union([
   threadSendReceipt.extend({ taskId: Id, runId: Id }),
   threadSendReceipt.extend({ modelRequired: z.literal(true) }),
 ]);
+const composerSendResult = z.union([
+  threadSendResult,
+  threadSendReceipt.extend({ usageChecked: z.literal(true) }),
+]);
+export type ThreadSendResult = z.infer<typeof composerSendResult>;
 
 const spaceName = z.string().trim().min(1).max(60);
 
@@ -527,7 +580,13 @@ export const appContract = {
       .output(z.object({ ok: z.literal(true), activeSpaceId: Id })),
   },
   bootstrap: oc
-    .input(z.object({ botId: Id.optional(), includeRunActivity: z.boolean().optional() }))
+    .input(
+      z.object({
+        botId: Id.optional(),
+        groupId: Id.optional(),
+        includeRunActivity: z.boolean().optional(),
+      }),
+    )
     .output(AppBootstrapSchema),
   deployment: {
     get: oc.output(DeploymentSettingsSchema),
@@ -579,6 +638,10 @@ export const appContract = {
       .output(ModelConnectResultSchema)
       .errors({ BAD_REQUEST: { data: ModelConnectInferenceRejectionSchema.optional() } }),
     saveModelSettings: oc.input(ModelSettingsSaveSchema).output(z.object({ ok: z.literal(true) })),
+    imageModelSettings: oc.output(SpaceImageModelSettingsSchema),
+    setImageModel: oc
+      .input(SetSpaceImageModelInputSchema)
+      .output(z.object({ ok: z.literal(true) })),
     probeOpenAiCompatible: oc
       .input(
         z.object({
@@ -692,6 +755,10 @@ export const appContract = {
     list: oc.output(z.array(BotSchema)),
     listArchived: oc.output(z.array(BotSchema)),
     holdingSummary: oc.output(z.array(BotHoldingSummarySchema)),
+    privateReminders: oc.input(botId).output(PrivateReminders.nullable()),
+    setPrivateReminders: oc
+      .input(botId.extend({ revision: Id, change: PrivateReminderChange }))
+      .output(PrivateReminders),
     get: oc.input(botId).output(BotSchema),
     audience: oc.input(botId.extend({ spaceId: Id })).output(BotAudienceSchema),
     teamMemory: oc.input(TeamMemoryInput).output(TeamMemorySchema),
@@ -735,6 +802,10 @@ export const appContract = {
     archive: oc.input(groupId).output(z.object({ ok: z.literal(true) })),
     restore: oc.input(groupId).output(z.object({ ok: z.literal(true) })),
     remove: oc.input(groupId).output(z.object({ ok: z.literal(true) })),
+    // A separate procedure keeps older servers from ignoring the deletion precondition.
+    removeArchived: oc
+      .input(groupId.extend({ expectedArchivedAt: z.iso.datetime() }))
+      .output(z.object({ ok: z.literal(true) })),
   },
   botSections: {
     list: oc.output(z.array(BotSectionSchema)),
@@ -757,7 +828,13 @@ export const appContract = {
         }),
       ),
     get: oc
-      .input(threadTarget.safeExtend({ includeRunActivity: z.boolean().optional() }))
+      .input(
+        threadTarget.safeExtend({
+          includeRunActivity: z.boolean().optional(),
+          /** The client can render independent questions from concurrent Bot runs. */
+          includeWaitingQuestions: z.boolean().optional(),
+        }),
+      )
       .output(ThreadSnapshotSchema),
     messages: oc
       .input(
@@ -771,6 +848,14 @@ export const appContract = {
               seq: z.number().int().nonnegative().optional(),
             })
             .optional(),
+        }),
+      )
+      .output(ThreadMessagePageSchema),
+    replyChain: oc
+      .input(
+        threadTarget.safeExtend({
+          messageId: Id,
+          before: z.number().int().nonnegative().max(2147483647).optional(),
         }),
       )
       .output(ThreadMessagePageSchema),
@@ -823,10 +908,22 @@ export const appContract = {
         ]),
       )
       .output(imageInputResult),
-    send: oc.input(threadSendInput).output(threadSendResult),
+    send: oc.input(threadSendInput).output(composerSendResult),
+    askAboutScreen: oc
+      .input(
+        z.strictObject({
+          botId: Id,
+          threadId: Id,
+          question: z.string().trim().min(1).max(SCREEN_QUESTION_MAX_LENGTH),
+          contentBase64: z.string().min(1).max(ATTACHMENT_MAX_BASE64_LENGTH),
+          clientNonce: z.string().trim().min(1).max(128),
+        }),
+      )
+      .output(threadSendResult),
     sendWithRoutines: oc
       .input(
         threadSendInput.safeExtend({
+          imageEdit: z.never().optional(),
           artifactIds: z.array(Id).min(1).max(ATTACHMENT_MAX_COUNT),
           clientNonce: threadSendFields.shape.clientNonce.unwrap(),
           routineIds: z.array(Id).min(1).max(64),
@@ -840,6 +937,17 @@ export const appContract = {
           messageId: Id,
           reaction: MessageReactionSchema,
           clientNonce: z.string().min(1).max(200),
+        }),
+      )
+      .output(z.object({ ok: z.literal(true) })),
+    stopSubagent: oc
+      .input(
+        z.object({
+          botId: Id,
+          groupId: Id.optional(),
+          threadId: Id,
+          runId: Id,
+          agentId: Id.max(200),
         }),
       )
       .output(z.object({ ok: z.literal(true) })),
@@ -999,9 +1107,7 @@ export const appContract = {
       )
       .output(z.object({ ok: z.literal(true) })),
     terminalUrl: oc.input(toolTarget).output(z.object({ url: z.string().nullable() })),
-    commands: oc
-      .input(toolTarget)
-      .output(z.array(ComputerCommandSchema.extend({ createdAt: z.string() }))),
+    commands: oc.input(toolTarget).output(ComputerCommandHistorySchema),
     screenUrl: oc.input(toolTarget).output(z.object({ url: z.string().nullable() })),
     heartbeat: oc.input(toolTarget).output(z.object({ ok: z.literal(true) })),
   },
@@ -1027,16 +1133,31 @@ export const appContract = {
           settings: z.record(z.string(), z.string()),
           credentials: z.record(z.string(), z.string()),
           defaultMemoryScope: MemoryScopeSchema.default("isolated"),
+          // A new connection expects no provider. Older clients omit this precondition.
+          expectedUpdatedAt: z.iso.datetime().nullable().optional(),
         }),
       )
       .output(SpaceMemoryConfigSchema),
     setDefaultScope: oc
-      .input(z.object({ defaultMemoryScope: MemoryScopeSchema }))
+      .input(
+        z.object({
+          defaultMemoryScope: MemoryScopeSchema,
+          expectedUpdatedAt: z.iso.datetime().optional(),
+        }),
+      )
       .output(SpaceMemoryConfigSchema),
-    disconnectProvider: oc.output(z.object({ ok: z.literal(true) })),
+    disconnectProvider: oc
+      .input(z.object({ expectedUpdatedAt: z.iso.datetime().optional() }).nullish())
+      .output(z.object({ ok: z.literal(true) })),
   },
   routines: {
     list: oc.input(toolTarget).output(z.array(RoutineSchema)),
+    offer: oc.input(z.strictObject({ botId: Id, messageId: Id })).output(RoutineOfferDraft),
+    dismissOffer: oc
+      .input(z.strictObject({ botId: Id, messageId: Id }))
+      .output(z.object({ ok: z.literal(true) })),
+    previewPageRun: oc.input(PageRoutineRefSchema).output(PageRoutinePreviewSchema),
+    runFromPage: oc.input(PageRoutineRunSchema).output(z.strictObject({ runId: Id })),
     history: oc
       .input(
         z.object({
@@ -1046,7 +1167,13 @@ export const appContract = {
         }),
       )
       .output(RoutineHistorySchema),
-    create: oc.input(CreateRoutineInput).output(RoutineSchema),
+    create: oc
+      .input(CreateRoutineInput.safeExtend({ offerMessageId: z.never().optional() }))
+      .output(RoutineSchema),
+    // Older servers must reject an offer save rather than silently create a standalone routine.
+    createFromOffer: oc
+      .input(CreateRoutineInput.safeExtend({ offerMessageId: Id }))
+      .output(RoutineSchema),
     update: oc
       .input(
         z
@@ -1059,13 +1186,16 @@ export const appContract = {
             thinkingLevel: ThinkingLevelSchema.nullable().optional(),
             expectedRevision: z.number().int().positive().optional(),
             nativeTriggers: NativeRoutineTriggersInputSchema.optional(),
+            watchUrl: RoutineWebpageUrl.nullable().optional(),
             name: z.string().optional(),
             prompt: z.string().optional(),
             crons: z.array(z.string().min(1)).optional(),
             timezone: TimeZoneSchema.optional(),
             active: z.boolean().optional(),
             notify: z.boolean().optional(),
+            deliverToMessaging: z.boolean().optional(),
             webhookEnabled: z.boolean().optional(),
+            webhookFilter: WebhookFilterSchema.nullish(),
             githubEnabled: z.boolean().optional(),
             messageProvider: z
               .string()
@@ -1114,7 +1244,9 @@ export const appContract = {
   holdings: {
     workbench: oc.input(z.object({ timezone: TimeZoneSchema })).output(WorkbenchSchema),
     watchWorkbench: oc.output(eventIterator(z.literal("refresh"))),
-    list: oc.input(z.object({ botId: Id })).output(z.array(HoldingListItemSchema)),
+    list: oc
+      .input(z.object({ botId: Id, openOnly: z.boolean().optional() }))
+      .output(z.array(HoldingListItemSchema)),
     unattachedSessions: oc.input(z.object({ botId: Id })).output(z.array(BotT3SessionSchema)),
     timeline: oc
       .input(
@@ -1247,7 +1379,9 @@ export const appContract = {
       .output(AgentSkillSchema),
     create: oc.input(CreateAgentSkillInput).output(AgentSkillSchema),
     update: oc.input(UpdateAgentSkillInput).output(AgentSkillSchema),
-    remove: oc.input(z.object({ skillId: Id })).output(z.object({ ok: z.literal(true) })),
+    remove: oc
+      .input(z.object({ skillId: Id, expectedUpdatedAt: z.iso.datetime().optional() }))
+      .output(z.object({ ok: z.literal(true) })),
   },
   plugins: {
     search: oc.input(PluginSearchInputSchema).output(PluginSearchResultSchema),
@@ -1304,7 +1438,9 @@ export const appContract = {
       prepareLocalT3: oc
         .input(z.object({ shareCodingTools: z.literal(true) }).optional())
         .output(z.object({ id: Id })),
+      enableBuiltinFeishu: oc.output(McpServerSchema),
       check: oc.input(z.object({ id: Id })).output(McpServerHealthSchema),
+      listTools: oc.input(z.object({ id: Id })).output(McpServerToolCatalogSchema),
       create: oc.input(McpServerConfigInput).output(McpServerSchema),
       setTools: oc
         .input(
@@ -1314,6 +1450,10 @@ export const appContract = {
             allowAllTools: z.boolean(),
             allowedTools: z.array(z.string().min(1).max(200)).max(500),
             verbatimResults: z.boolean().optional(),
+            allowServerGuidance: z.boolean().optional(),
+            approvedGuidanceHash: z.string().min(1).max(128).nullable().optional(),
+            botScope: McpBotScopeSchema.optional(),
+            botIds: z.array(Id).max(MCP_BOT_SELECTION_LIMIT).optional(),
           }),
         )
         .output(McpServerSchema),
@@ -1369,18 +1509,15 @@ export const appContract = {
         .output(z.array(BotMcpServerSchema)),
     },
     oauth: {
-      begin: oc.input(z.object({ serverId: Id, redirectUri: z.string().url() })).output(
-        z.discriminatedUnion("status", [
-          z.object({
-            status: z.literal("authorization_required"),
-            sessionId: Id,
-            authorizationUrl: z.string().url(),
-          }),
-          z.object({
-            status: z.enum(["already_connected", "authorization_not_requested"]),
-          }),
-        ]),
-      ),
+      begin: oc
+        .input(
+          z.union([
+            z.object({ serverId: Id, redirectUri: z.string().url() }),
+            z.strictObject({ serverId: Id, mobile: z.literal(true) }),
+          ]),
+        )
+        .output(McpOAuthBeginResultSchema),
+      cancel: oc.input(z.object({ sessionId: Id })).output(z.object({ ok: z.literal(true) })),
       complete: oc
         .input(z.object({ sessionId: Id, code: z.string().min(1), state: z.string().min(1) }))
         .output(z.object({ ok: z.literal(true) })),
@@ -1498,23 +1635,13 @@ export const appContract = {
   /** External messaging surface: link state, group channels, agent connections. */
   messaging: {
     status: oc.output(MessagingStatusSchema),
+    lark: {
+      get: oc.output(LarkMessagingConfigSummarySchema),
+      save: oc.input(LarkMessagingConfigInputSchema).output(LarkMessagingConfigSummarySchema),
+      remove: oc.output(LarkMessagingConfigSummarySchema),
+    },
     installations: {
-      list: oc.output(
-        z.object({
-          available: z.boolean(),
-          managementUrl: z.url().optional(),
-          workspaces: z.array(
-            z.object({
-              id: Id,
-              botId: Id,
-              workspaceName: z.string(),
-              installerName: z.string().nullable(),
-              status: z.enum(["active", "paused", "revoked", "unavailable"]),
-              revision: z.number().int().positive(),
-            }),
-          ),
-        }),
-      ),
+      list: oc.output(MessagingInstallationsSchema),
       start: oc
         .input(
           z.object({
@@ -1524,12 +1651,10 @@ export const appContract = {
               .optional(),
           }),
         )
-        .output(z.object({ url: z.url(), attemptId: Id, expiresAt: IsoDate })),
+        .output(MessagingInstallStartSchema),
       attempt: oc
         .input(z.object({ attemptId: z.string().regex(/^[a-f0-9]{64}$/) }))
-        .output(
-          z.object({ status: z.enum(["pending", "connected", "cancelled", "failed", "expired"]) }),
-        ),
+        .output(MessagingInstallAttemptSchema),
       cancel: oc
         .input(z.object({ attemptId: z.string().regex(/^[a-f0-9]{64}$/) }))
         .output(z.object({ ok: z.literal(true) })),
@@ -1600,11 +1725,33 @@ export const appContract = {
         }),
       )
       .output(ActionApprovalRuleSchema),
+    /** Atomically replace or clear all non-deny rules for a single target. */
+    replace: oc
+      .input(
+        z.object({
+          effect: z.enum(["default", "always_allow", "require_approval"]),
+          matchKind: z.enum(["tool", "connector", "category", "site"]),
+          matchValue: z.string().min(1),
+        }),
+      )
+      .output(
+        z.object({
+          rule: ActionApprovalRuleSchema.nullable(),
+          removedIds: z.array(Id),
+        }),
+      ),
     remove: oc.input(z.object({ id: Id })).output(z.object({ ok: z.literal(true) })),
   },
   autoReview: {
     get: oc.output(ActionAutoReviewSettingsSchema),
-    set: oc.input(z.object({ enabled: z.boolean() })).output(ActionAutoReviewSettingsSchema),
+    set: oc
+      .input(
+        z.union([
+          z.strictObject({ enabled: z.boolean() }),
+          z.strictObject({ confirmBackgroundActions: z.boolean() }),
+        ]),
+      )
+      .output(ActionAutoReviewSettingsSchema),
     getModel: oc.output(ApprovalModelSettingsSchema),
     modelOptions: oc.output(z.array(ApprovalModelOptionSchema)),
     setModel: oc.input(ApprovalModelSaveInputSchema).output(ApprovalModelSettingsSchema),
@@ -1654,6 +1801,18 @@ export const appContract = {
   },
   /** Pages bots built for the caller in this Space. */
   pages: {
+    fromReply: oc
+      .input(
+        threadTarget
+          .safeExtend({
+            messageId: Id,
+            includeCharts: z.boolean(),
+            clientNonce: z.string().min(1).max(200),
+            memberGrant: Id.optional(),
+          })
+          .strict(),
+      )
+      .output(z.strictObject({ id: Id })),
     /** Pinned first, then most recently updated. */
     list: oc
       .input(
@@ -1677,6 +1836,10 @@ export const appContract = {
         }),
       )
       .output(PageDetailSchema),
+    versions: oc
+      .input(z.strictObject({ pageId: PageInputIdSchema, before: PageVersionSchema.optional() }))
+      .output(PageHistorySchema),
+    restoreVersion: oc.input(PageRestoreInputSchema).output(PageSummarySchema),
     getShare: oc.input(z.strictObject({ pageId: PageInputIdSchema })).output(PageShareStateSchema),
     setShare: oc.input(PageShareInputSchema).output(PageShareStateSchema),
     rename: oc
@@ -1791,3 +1954,11 @@ export const appContract = {
 };
 
 export type AppContract = typeof appContract;
+
+/** Public snapshots only contain projected text. Private question blocks never cross this boundary. */
+export type LiveSnapshot = {
+  floor: BotWorkbench;
+  messages: { id: string; botId: string; owner: boolean; at: string; text: string }[];
+  active: string[];
+  waiting: { botId: string; itemId?: string }[];
+};

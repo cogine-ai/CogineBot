@@ -1,4 +1,4 @@
-import type { MessageBlock } from "@rakazo/contracts";
+import type { MessageBlock, ThreadMessage } from "@rakazo/contracts";
 
 export const LEGACY_PAGE_CARD_FALLBACK =
   "Page saved. Open this chat in a newer version to view it.";
@@ -83,6 +83,35 @@ export function withoutLegacyPageCardFallbacks(
     );
   });
   return visible.length === blocks.length ? blocks : visible;
+}
+
+export type ReplyPageBlock =
+  | Pick<Extract<MessageBlock, { kind: "text" }>, "kind" | "text">
+  | Extract<MessageBlock, { kind: "chart" }>;
+
+/** The menu and the server copy exactly the same subset of a visible reply. */
+export function replyPageBlocks(
+  message: Pick<ThreadMessage, "id" | "role" | "blocks">,
+): ReplyPageBlock[] {
+  if (
+    message.role !== "bot" ||
+    message.id.startsWith("progress:") ||
+    message.id.startsWith("subagent:") ||
+    isPeerReceiptBlocks(message.blocks)
+  )
+    return [];
+  const blocks: ReplyPageBlock[] = [];
+  for (const block of message.blocks) {
+    if (
+      block.kind === "text" &&
+      !block.pageCardFallbackFor &&
+      !block.usageCheck &&
+      block.text.trim()
+    )
+      blocks.push({ kind: "text", text: block.text });
+    if (block.kind === "chart") blocks.push(block);
+  }
+  return blocks;
 }
 
 /** Drop peer-run activity/replies; optionally keep sent/received receipt rows. */

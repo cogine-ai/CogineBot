@@ -400,13 +400,19 @@ export async function addHoldingFromTool(
     /** T3 threads the Bot already started or continued for this item. */
     t3ThreadIds?: unknown;
     requestIds?: unknown;
+    /** Server-owned work pool card binding inherited from the active run. Never LLM-supplied. */
+    workPoolPoolId?: string | null;
+    workPoolItemId?: string | null;
   },
 ) {
   const title = input.title.trim();
   if (!title) return { error: "title is required." };
   if (title.length > TITLE_MAX) return { error: `title must be at most ${TITLE_MAX} characters.` };
   const notes = (input.notes ?? "").trim();
-  if (notes.length > NOTES_MAX) return { error: `notes must be at most ${NOTES_MAX} characters.` };
+  if (notes.length > NOTES_MAX)
+    return {
+      error: `notes must be at most ${NOTES_MAX} characters (received ${notes.length}, over by ${notes.length - NOTES_MAX}).`,
+    };
   const stageNote = input.stageNote?.replace(/\s+/gu, " ").trim() || null;
   if (stageNote && stageNote.length > HOLDING_STAGE_NOTE_MAX)
     return { error: `stageNote must be at most ${HOLDING_STAGE_NOTE_MAX} characters.` };
@@ -448,6 +454,12 @@ export async function addHoldingFromTool(
     planRequired: false,
     ownerMessageIds: input.ownerMessageIds ?? [],
     pullRequestUrl,
+    ...(input.workPoolPoolId && input.workPoolItemId
+      ? {
+          workPoolPoolId: input.workPoolPoolId,
+          workPoolItemId: input.workPoolItemId,
+        }
+      : {}),
   };
   const created =
     linked?.ids.length || input.requestIds !== undefined
@@ -476,9 +488,18 @@ export async function addHoldingFromTool(
     await deps.onNextWakeScheduled?.(row.id, nextWakeAt);
   }
 
+  const targetsOtherBot = Boolean(data.forBotId && data.forBotId !== input.botId);
+  const hasLinkedRequest = Array.isArray(input.requestIds) && input.requestIds.length > 0;
   return {
     item: mapScratchpadItem(row),
     summary: formatHoldingCommitment(row, now),
+    ...(targetsOtherBot && !hasLinkedRequest
+      ? {
+          teammateNotNotified: true as const,
+          notice:
+            'Saved on your own list only. This teammate was NOT notified or woken; call message_bot (intent: "request") in 1:1 chat or handoff_to_bot in group chat to assign work.',
+        }
+      : {}),
   };
 }
 
@@ -499,6 +520,8 @@ export async function updateHoldingFromTool(
     /** T3 threads the Bot already started or continued for this item. */
     t3ThreadIds?: unknown;
     requestIds?: unknown;
+    /** Active run calling holding_update; used to avoid resetting silent-wake streaks on self-rearms. */
+    activeRunId?: string;
   } & ScratchpadNotesEdit,
 ) {
   const rawId = input.id.trim();
@@ -540,7 +563,10 @@ export async function updateHoldingFromTool(
   const invalidEdit = checkNotesEdit(input);
   if (invalidEdit) return invalidEdit;
   if (input.notes !== undefined && input.notes.trim().length > NOTES_MAX) {
-    return { error: `notes must be at most ${NOTES_MAX} characters.` };
+    const trimmedLen = input.notes.trim().length;
+    return {
+      error: `notes must be at most ${NOTES_MAX} characters (received ${trimmedLen}, over by ${trimmedLen - NOTES_MAX}). Rewrite a shorter summary or trim older entries.`,
+    };
   }
   const stageNote = input.stageNote?.replace(/\s+/gu, " ").trim() || null;
   if (stageNote && stageNote.length > HOLDING_STAGE_NOTE_MAX)
@@ -581,7 +607,10 @@ export async function updateHoldingFromTool(
       const existing = await tx.scratchpadItem.findFirst({ where: scope });
       if (!existing) return { error: "Holding item not found." } as const;
       if (stageNote && existing.kind === "standing")
-        return { error: "Use a held item for an owner progress note." } as const;
+        return {
+          error:
+            'Use a held item for an owner progress note. The "standing" item tracks standing duties in notes/noteEdit and does not accept stageNote; omit stageNote when updating "standing", or call holding_add for a held item.',
+        } as const;
       const bindings = await ownT3Bindings(
         tx,
         { spaceId: input.spaceId, userId: input.userId, botId: input.botId },
@@ -625,10 +654,17 @@ export async function updateHoldingFromTool(
         data.notes = edited.notes;
       }
 
+      const fromOwnTimerWake = Boolean(
+        input.activeRunId &&
+          existing.wakeRunId === input.activeRunId &&
+          existing.wakeKey?.startsWith("timer:"),
+      );
+
       if ((input.status !== undefined && parking) || reopening || parsedNext?.clear) {
         data.nextWakeAt = null;
         data.cadenceMinutes = null;
         data.missedPlans = 0;
+        data.consecutiveSilentWakes = 0;
         data.attentionAt = null;
       }
       if (!parking && parsedNext) {
@@ -644,10 +680,17 @@ export async function updateHoldingFromTool(
         }
         if (parsedNext.hasTimer) {
           data.missedPlans = 0;
-          data.attentionAt = null;
+          if (!fromOwnTimerWake) {
+            data.consecutiveSilentWakes = 0;
+            data.attentionAt = null;
+          }
         }
       }
       if (input.pullRequestUrl !== undefined) data.pullRequestUrl = pullRequestUrl;
+      if (input.status !== undefined) {
+        data.workPoolAutoClosedAt = null;
+        if (nextStatus !== "done") data.closedOutcome = null;
+      }
 
       const [updated] = await tx.scratchpadItem.updateManyAndReturn({
         where: {
@@ -779,11 +822,13 @@ export async function closeHoldingFromTool(
         handoffBotName: recipient?.name ?? null,
         nextWakeAt: null,
         missedPlans: 0,
+        consecutiveSilentWakes: 0,
         attentionAt: null,
         wakeKey: null,
         wakeRunId: null,
         wakeAttempts: 0,
         handoffWakePrompt: null,
+        workPoolAutoClosedAt: null,
       },
     });
     if (transitioned.count === 0) {
@@ -815,6 +860,12 @@ export async function closeHoldingFromTool(
           handoffFromItemId: updated.id,
           handoffFromBotId: updated.botId,
           handoffInitiator: input.initiatedByOwner ? "owner" : "bot",
+          ...(updated.workPoolPoolId && updated.workPoolItemId
+            ? {
+                workPoolPoolId: updated.workPoolPoolId,
+                workPoolItemId: updated.workPoolItemId,
+              }
+            : {}),
         },
       });
       await tx.scratchpadItem.update({

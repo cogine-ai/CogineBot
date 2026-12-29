@@ -2,6 +2,7 @@ import { i18n } from "@lingui/core";
 import { t } from "@lingui/core/macro";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { useDelegatedApprovals } from "@rakazo/chat-ui/delegated-approvals";
+import { useReplyChain } from "@rakazo/chat-ui/reply-chain";
 import type {
   AgentSkillCatalogEntry,
   Bot,
@@ -50,6 +51,7 @@ import type {
   ComposerMention,
   MemoryCleanupObservation,
   PeerReceiptTarget,
+  SubagentSelection,
 } from "@rakazo/core";
 import {
   applyThreadClearReceipt,
@@ -58,6 +60,7 @@ import {
   createComputerHeartbeat,
   createGroupSettingsSave,
   cronFromPreset,
+  findSubagent,
   formatMessageTime,
   hasNewThreadWork,
   holdingProgress,
@@ -68,6 +71,7 @@ import {
   isRunTerminalEvent,
   isServerUnreachable,
   latestAnswerableAskMessageId,
+  nativeRoutineTriggerInputs,
   nestRosterByParent,
   observeMemoryCleanup,
   parseModelOptionKey,
@@ -75,6 +79,7 @@ import {
   peerReceiptReplyTimes,
   reconcileWebsiteLoginAnswer,
   reorderBotTo,
+  replyableSubagent,
   resolveComposerSendPlan,
   routineCronPresets,
   runThreadSubscription,
@@ -82,7 +87,9 @@ import {
   selectRunStatus,
   shouldResetHistoryAfterClear,
   speechFromBlocks,
+  subagentReplyIssue,
   threadClearCancelledRunIds,
+  USAGE_COMMAND,
   userVisibleMessages,
   withLiveStreamingProgress,
   withoutPeerReceipts,
@@ -108,6 +115,7 @@ import {
 } from "@rakazo/ui-web";
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Bell,
   Box,
@@ -118,10 +126,12 @@ import {
   Gauge,
   Layers,
   LayoutGrid,
+  ListTodo,
   LogOut,
   Maximize2,
   Menu,
   MessageSquare,
+  MessagesSquare,
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
@@ -142,6 +152,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -207,9 +218,10 @@ import {
 } from "../lib/computer-screen";
 import { publishComputerCommand } from "../lib/computer-workspace";
 import { conversationMessages } from "../lib/conversation-messages";
-import { desktopBridge } from "../lib/desktop";
+import { desktopBridge, windowChromeKind } from "../lib/desktop";
 import {
   calculateDesktopWorkspaceLayout,
+  MIN_CHAT_WIDTH,
   useDesktopWorkspaceLayout,
 } from "../lib/desktop-workspace-layout";
 import { useGroupPeerReplies } from "../lib/group-peer-replies";
@@ -275,6 +287,12 @@ import { useComposerDraft } from "../lib/use-composer-draft";
 import { useReplyAnnouncements } from "../lib/use-reply-announcements";
 import { useSidebarAnnouncements } from "../lib/use-sidebar-announcements";
 import { errorText } from "../lib/user-error";
+import {
+  BOOTSTRAP_RETRY_MS,
+  PANEL_POLL_ACTIVE_MS,
+  ROSTER_POLL_ACTIVE_MS,
+  scheduleAdaptivePoll,
+} from "../lib/visibility-poll";
 import { ActivityList } from "./ActivityList";
 import type { ContextMenuPosition } from "./BotContextMenu";
 import { GroupSettings, memberName } from "./GroupPanel";
@@ -291,7 +309,6 @@ import {
   RoutineListRow,
   routineNeedsOneShotArm,
 } from "./RoutineEditor";
-import { nativeRoutineTriggerInputs } from "./routine-native-events";
 import type { SettingsSection } from "./SettingsOverlay";
 import { SpaceSearchResults } from "./SpaceSearch";
 import { BotSettings, CreateBotForm } from "./shell/bot-panel";
@@ -313,6 +330,9 @@ import { HoldingProgressCard, useHoldingProgressView } from "./shell/holding-pro
 import { InlineSectionName } from "./shell/inline-section-name";
 import { FALLBACK_BOT_COLOR, previewMessageText } from "./shell/MessageView";
 import { OnHandPanel } from "./shell/on-hand";
+import type { AddRoutine } from "./shell/RoutineOfferCard";
+import type { SubagentDetails } from "./shell/SubagentCard";
+import { SubagentPanel } from "./shell/SubagentCard";
 import { SidebarSectionHeader } from "./shell/sidebar-section-header";
 import {
   collapsedRosterParentsStorageKey,
@@ -506,6 +526,9 @@ export function ShellPage() {
   const [peerSelection, setPeerConversation] = useState<
     (PeerReceiptTarget & { botId: string; scope: string }) | null
   >(null);
+  const [helperSelection, setHelperSelection] = useState<
+    (SubagentSelection & { activation: symbol }) | null
+  >(null);
   const peerTrigger = useRef<HTMLButtonElement | null>(null);
   const peerReadingPosition = useRef<{
     viewport: HTMLDivElement;
@@ -516,28 +539,45 @@ export function ShellPage() {
   const invalidatePeerReadingPosition = useCallback(() => {
     if (peerReadingPosition.current) peerReadingPosition.current.restore = false;
   }, []);
-  const closePeerConversation = useCallback(() => {
+  const closeConversationPanel = useCallback(() => {
     const trigger = peerTrigger.current;
+    setHelperSelection(null);
     setPeerConversation(null);
     requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
   }, []);
   const peerFullPageRef = useRef(false);
   const hadPeerFullPage = useRef(false);
-  const setPanel = useCallback((next: Panel | ((current: Panel) => Panel)) => {
-    setPeerConversation(null);
-    // A user navigation wins over a saved routine still waiting for its list.
-    pendingPanelRestore.current = null;
-    pendingExplicitPanel.current = panelStorageKeyRef.current === null;
-    setRestoredPanelKey(panelStorageKeyRef.current);
-    setRestoredOnHand(false);
-    setPanelState(next);
-    const currentSearch = panelSearch.current;
-    if (currentSearch.searchParams.has("routine")) {
-      const params = new URLSearchParams(currentSearch.searchParams);
-      params.delete("routine");
-      currentSearch.setSearchParams(params, { replace: true });
-    }
+  const [computerOpen, setComputerOpen] = useState(false);
+  const [showComputerChat, setShowComputerChat] = useState(false);
+  const chatColumn = useRef<HTMLElement>(null);
+  const revealChatPanel = useCallback(() => {
+    // A late panel update must not interrupt typing into the remote desktop.
+    if (
+      chatColumn.current?.hasAttribute("data-beside-computer") &&
+      document.activeElement?.tagName !== "IFRAME"
+    )
+      setComputerOpen(false);
   }, []);
+  const setPanel = useCallback(
+    (next: Panel | ((current: Panel) => Panel)) => {
+      if (next) revealChatPanel();
+      setHelperSelection(null);
+      setPeerConversation(null);
+      // A user navigation wins over a saved routine still waiting for its list.
+      pendingPanelRestore.current = null;
+      pendingExplicitPanel.current = panelStorageKeyRef.current === null;
+      setRestoredPanelKey(panelStorageKeyRef.current);
+      setRestoredOnHand(false);
+      setPanelState(next);
+      const currentSearch = panelSearch.current;
+      if (currentSearch.searchParams.has("routine")) {
+        const params = new URLSearchParams(currentSearch.searchParams);
+        params.delete("routine");
+        currentSearch.setSearchParams(params, { replace: true });
+      }
+    },
+    [revealChatPanel],
+  );
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [routinesBotId, setRoutinesBotId] = useState<string | null>(null);
   const [taughtSkills, setTaughtSkills] = useState<TaughtSkill[]>([]);
@@ -807,6 +847,7 @@ export function ShellPage() {
   }, [searchParams, setSearchParams]);
   const [messagingSurfaceEnabled, setMessagingSurfaceEnabled] = useState(false);
   const [messagingProviders, setMessagingProviders] = useState<string[]>([]);
+  const [linkedMessagingProviders, setLinkedMessagingProviders] = useState<string[]>([]);
   const [memoryProviderConfig, setMemoryProviderConfig] = useState<
     SpaceMemoryConfig | null | undefined
   >(undefined);
@@ -1013,7 +1054,6 @@ export function ShellPage() {
     spaceId: string | null;
     selection: number;
   } | null>(null);
-  const [computerOpen, setComputerOpen] = useState(false);
   const [takingComputerControl, setTakingComputerControl] = useState(false);
   const computerControlPending = useRef(false);
   const [computerBotId, setComputerBotId] = useState<string | undefined>();
@@ -1088,6 +1128,9 @@ export function ShellPage() {
         if (!cancelled) {
           setMessagingSurfaceEnabled(status.enabled);
           setMessagingProviders(status.providers);
+          setLinkedMessagingProviders(
+            Array.from(new Set((status.identities ?? []).map((identity) => identity.provider))),
+          );
         }
       })
       .catch(() => undefined);
@@ -1195,13 +1238,20 @@ export function ShellPage() {
   const botActivation = useMemo(() => Symbol(draftScopeKey ?? undefined), [draftScopeKey]);
   const [validatedTimelineActivation, setValidatedTimelineActivation] = useState<symbol>();
   const peerConversation = !panel && peerSelection?.scope === draftScopeKey ? peerSelection : null;
+  const selectedHelper =
+    !panel && !peerConversation && helperSelection?.activation === botActivation
+      ? helperSelection
+      : null;
   const responsiveOnHand = panel === "on-hand" && restoredOnHand;
-  const { layout, resizePanel, isDesktop, panelVisible, peerFullPage } = useDesktopWorkspaceLayout({
-    sidebarCollapsed: botsSidebarCollapsed,
-    panelOpen: Boolean(panel && (active || activeGroup || panel === "create")),
-    panelRequiresWideLayout: responsiveOnHand,
-    peerPanelOpen: Boolean(peerConversation),
-  });
+  const { layout, resizePanel, isDesktop, viewportWidth, panelVisible, peerFullPage } =
+    useDesktopWorkspaceLayout({
+      sidebarCollapsed: botsSidebarCollapsed,
+      panelOpen: Boolean(
+        selectedHelper || (panel && (active || activeGroup || panel === "create")),
+      ),
+      panelRequiresWideLayout: responsiveOnHand || !!selectedHelper,
+      peerPanelOpen: Boolean(peerConversation),
+    });
   peerFullPageRef.current = peerFullPage;
   const { draft: composerDraft, updateDraft: updateComposerDraft } =
     useComposerDraft(draftScopeKey);
@@ -1341,12 +1391,14 @@ export function ShellPage() {
       pending = false;
     }
     void load();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, 15_000);
+    const poll = scheduleAdaptivePoll({
+      activeMs: PANEL_POLL_ACTIVE_MS,
+      onTick: () => void load(),
+      refreshOnWakeIfStale: true,
+    });
     return () => {
       controller.abort();
-      window.clearInterval(timer);
+      poll.dispose();
     };
   }, [panelStorageKey, onHandBotId, onHandRevision]);
   function updateOnHand(item: ScratchpadItem | null, id: string) {
@@ -1362,6 +1414,20 @@ export function ShellPage() {
   }
   const activeTaughtSkills = taughtSkillsBotId === active?.id ? taughtSkills : [];
   const recordingSkill = activeTaughtSkills.find((skill) => skill.status === "recording") ?? null;
+  const canShowComputerChat =
+    computerOpen &&
+    !booting &&
+    !recordingSkill &&
+    !isMemberChat &&
+    viewportWidth >= 1024 &&
+    !!active &&
+    computerBot?.id === active.id;
+  const besideComputer = canShowComputerChat && showComputerChat;
+  const chatCovered = mobileSidebarOpen || peerFullPage || (computerOpen && !besideComputer);
+  const computerChatLabel = besideComputer ? t`Hide chat` : t`Show chat`;
+  useEffect(() => {
+    if (!computerOpen) setShowComputerChat(false);
+  }, [computerOpen]);
   const routeBotId = useRef<string | undefined>(botId);
   routeBotId.current = botId;
   const routeGroupId = useRef<string | undefined>(groupId);
@@ -1384,6 +1450,10 @@ export function ShellPage() {
     ]),
     settingsCurrentSpaceId,
   );
+  // Changing the Page binding must not restart the chat reader during a Space switch.
+  const observePageSave = useEffectEvent((event: ProductEvent) => {
+    pages.store.onPageSave(pages.session.dock.get().page?.id, event);
+  });
   const settingsOwner = useMemo(() => ({ key: settingsOwnerKey }), [settingsOwnerKey]);
   const voiceStatusRequest = useRef(0);
   const refreshSettingsVoiceStatus = useCallback(async () => {
@@ -1832,6 +1902,14 @@ export function ShellPage() {
             pendingBotOrderRef.current === null
           )
             setBotOrderStatus(null);
+        } else {
+          // A pending reorder owns only the order. The server requires the latest membership.
+          const position = new Map(botsRef.current.map((bot, index) => [bot.id, index]));
+          const next = [...list].sort(
+            (a, b) => (position.get(a.id) ?? position.size) - (position.get(b.id) ?? position.size),
+          );
+          setBots(next);
+          if (pendingBotOrderRef.current) pendingBotOrderRef.current = reorderableBotIds(next);
         }
         setBotSections(sections);
         setGroups(groupList);
@@ -1855,15 +1933,8 @@ export function ShellPage() {
           navigate("/onboarding", { replace: true });
           return;
         }
-        const currentGroupId = routeGroupId.current;
-        if (currentGroupId) {
-          if (!groupList.some((group) => group.id === currentGroupId)) {
-            navigate(firstThreadRoute(list, groupList) + pageSearch, { replace: true });
-          }
-          return;
-        }
-        const currentBotId = routeBotId.current;
-        if (!currentBotId || !list.some((bot) => bot.id === currentBotId)) {
+        if (inNewChatRef.current) return;
+        if (!hasThreadRoute(list, groupList, routeBotId.current, routeGroupId.current)) {
           navigate(firstThreadRoute(list, groupList) + pageSearch, { replace: true });
         }
       } finally {
@@ -2426,6 +2497,7 @@ export function ShellPage() {
     let bootstrapReady = false;
     let bootstrapBlocked = false;
     let fallbackRequested = false;
+    let poll: ReturnType<typeof scheduleAdaptivePoll> | undefined;
     const initialize = async () => {
       if (cancelled || bootstrapInFlight || bootstrapReady) return;
       bootstrapInFlight = true;
@@ -2436,12 +2508,48 @@ export function ShellPage() {
       const requestedSpaceId = selectedSpaceId();
       const requestedSessionGeneration = currentRpcSessionGeneration();
       const requestedSelectionGeneration = currentSpaceSelectionGeneration();
+      let retryAfterFinish = false;
       try {
-        const bootstrap = await takeInitialBootstrap(requestedBotId);
+        const bootstrap = await takeInitialBootstrap(requestedBotId, requestedGroupId);
         if (cancelled || selectedSpaceId() !== requestedSpaceId) return;
         if (bootstrap.me.userId !== userId) throw new Error(t`Could not load this chat.`);
+        const routeTargetChanged =
+          routeBotId.current !== requestedBotId || routeGroupId.current !== requestedGroupId;
+        if (routeTargetChanged) {
+          retryAfterFinish = true;
+          return;
+        }
+        const switchedSpace =
+          requestedSpaceId !== null &&
+          bootstrap.me.spaceId !== requestedSpaceId &&
+          Boolean(requestedBotId || requestedGroupId) &&
+          hasThreadRoute(bootstrap.bots, bootstrap.groups, requestedBotId, requestedGroupId);
+        const spaceHandoff = switchedSpace || (requestedSpaceId === null && fallbackRequested);
+        if (switchedSpace) {
+          if (!selectSpace(bootstrap.me.spaceId)) {
+            bootstrapBlocked = true;
+            setBootstrapLoad({
+              pending: false,
+              error: new Error(t`Could not load this chat.`),
+            });
+            return;
+          }
+          setVoiceStatus(null);
+        } else if (requestedSpaceId !== null && bootstrap.me.spaceId !== requestedSpaceId) {
+          bootstrapBlocked = true;
+          setBootstrapLoad({
+            pending: false,
+            error: new Error(t`Could not load this chat.`),
+          });
+          return;
+        }
+        if (spaceHandoff) {
+          botsRefreshEpoch.current += 1;
+          archivedBotsRefreshEpoch.current += 1;
+        }
         bootstrapReady = true;
         bootstrapBlocked = false;
+        poll?.reschedule();
         if (requestedSpaceId === null)
           rememberImplicitRpcSpace(
             bootstrap.me.spaceId,
@@ -2451,7 +2559,7 @@ export function ShellPage() {
         setBootstrapMe(bootstrap.me);
         setBootstrapLoad({ pending: false, error: null });
         // List refreshes and saves own newer roster data. Context can still recover.
-        if (appliedAtStart !== botsRefreshApplied.current) return;
+        if (!spaceHandoff && appliedAtStart !== botsRefreshApplied.current) return;
         const groupList = bootstrap.groups;
         setBots(bootstrap.bots);
         setBotSections(bootstrap.botSections);
@@ -2460,13 +2568,9 @@ export function ShellPage() {
         setGroups(groupList);
         setSpaces(bootstrap.spaces);
         setInitialBotsLoaded(true);
-        // A user can navigate while initialization is pending; never restore the old target.
-        if (
-          routeBotId.current !== requestedBotId ||
-          routeGroupId.current !== requestedGroupId ||
-          inNewChatRef.current
-        )
-          return;
+        void refreshHoldingSummaries();
+        // A user can enter new-chat mode while initialization is pending; keep that mode intact.
+        if (inNewChatRef.current) return;
         if (!requestedGroupId && bootstrap.thread) {
           bootstrappedThread.current = bootstrap.thread;
           commitSnapshot(bootstrap.thread);
@@ -2497,8 +2601,12 @@ export function ShellPage() {
           return;
         }
         const selectedBotId = bootstrap.thread?.botId ?? bootstrap.bots[0]?.id;
-        if (selectedBotId && selectedBotId !== requestedBotId) {
-          navigate(`/app/${selectedBotId}${pageSearch}`, { replace: true });
+        if (selectedBotId) {
+          if (selectedBotId !== requestedBotId) {
+            navigate(`/app/${selectedBotId}${pageSearch}`, { replace: true });
+          }
+        } else if (requestedBotId || groupList.length > 0) {
+          navigate(firstThreadRoute(bootstrap.bots, groupList) + pageSearch, { replace: true });
         }
       } catch (error) {
         if (cancelled || selectedSpaceId() !== requestedSpaceId) return;
@@ -2510,6 +2618,7 @@ export function ShellPage() {
         }
       } finally {
         bootstrapInFlight = false;
+        if (retryAfterFinish && !cancelled) void initialize();
       }
     };
     retryBootstrap.current = () => void initialize();
@@ -2526,21 +2635,23 @@ export function ShellPage() {
         }
       }, 50);
     };
-    window.addEventListener("focus", refreshVisibleBots);
-    document.addEventListener("visibilitychange", refreshVisibleBots);
     // Poll skips while a refresh is in flight; focus/visibility and event-driven
     // callers still bump botsRefreshEpoch so only the latest response applies.
-    const poll = window.setInterval(() => {
-      if (bootstrapInFlight || (bootstrapReady && botsRefreshInFlight.current > 0)) return;
-      refreshVisibleBots();
-    }, 3_000);
+    // Steady-state polling runs every 30s while active and backs off to 5m when
+    // unfocused or idle (paused completely while hidden) to prevent quota burn.
+    poll = scheduleAdaptivePoll({
+      activeMs: () => (bootstrapReady ? ROSTER_POLL_ACTIVE_MS : BOOTSTRAP_RETRY_MS),
+      onWake: refreshVisibleBots,
+      onTick: () => {
+        if (bootstrapInFlight || (bootstrapReady && botsRefreshInFlight.current > 0)) return;
+        refreshVisibleBots();
+      },
+    });
     return () => {
       cancelled = true;
       retryBootstrap.current = () => {};
       window.clearTimeout(refreshTimer);
-      window.clearInterval(poll);
-      window.removeEventListener("focus", refreshVisibleBots);
-      document.removeEventListener("visibilitychange", refreshVisibleBots);
+      poll?.dispose();
     };
   }, []);
 
@@ -2567,10 +2678,10 @@ export function ShellPage() {
   }, []);
 
   useEffect(() => {
-    void rpc.voice
-      .status()
-      .then(setVoiceStatus)
-      .catch(() => undefined);
+    void refreshSettingsVoiceStatus();
+  }, [refreshSettingsVoiceStatus]);
+
+  useEffect(() => {
     const unsubSpeech = speaker.subscribe((state) => {
       setSpeakingMessageId(state.status === "idle" ? null : (state.messageId ?? null));
     });
@@ -2792,6 +2903,7 @@ export function ShellPage() {
         if (!reader.ownsReader()) return;
         replyEventObserver.current(event);
         if (event.type === "thread.message.updated") refreshDelegatedApprovals.current();
+        observePageSave(event);
         if (event.type === "run.failed") refreshHoldingTimeline((revision) => revision + 1);
         if (
           event.type === "run.queued" ||
@@ -3000,13 +3112,13 @@ export function ShellPage() {
   ]);
 
   useLayoutEffect(() => {
-    if (peerConversation || !peerReadingPosition.current) return;
+    if (peerConversation || selectedHelper || !peerReadingPosition.current) return;
     const { viewport, top, scope, restore } = peerReadingPosition.current;
     peerReadingPosition.current = null;
     if (restore && viewport === messageScroll.current && scope === draftScopeKey) {
       viewport.scrollTop = top;
     }
-  }, [peerConversation, draftScopeKey]);
+  }, [peerConversation, selectedHelper, draftScopeKey]);
 
   useEffect(() => {
     const closed = hadPeerFullPage.current && !peerFullPage;
@@ -3077,6 +3189,11 @@ export function ShellPage() {
         pendingBotOrderRef.current = null;
         const settleAnnouncement = pendingBotOrderAnnouncement.current;
         pendingBotOrderAnnouncement.current = null;
+        if (botIds.length < 2) {
+          settleAnnouncement?.(false);
+          setBotOrderStatus(null);
+          continue;
+        }
         try {
           await rpc.bots.reorder({ botIds });
           settleAnnouncement?.(true);
@@ -3116,9 +3233,7 @@ export function ShellPage() {
       sidebarAnnouncements.start(current.find((bot) => bot.id === sourceId)?.name ?? sourceId);
       sidebarAnnouncements.target(current.find((bot) => bot.id === targetId)?.name ?? targetId);
       pendingBotOrderAnnouncement.current = sidebarAnnouncements.accept();
-      pendingBotOrderRef.current = next
-        .filter((bot) => bot.chatAccess?.kind !== "member")
-        .map((bot) => bot.id);
+      pendingBotOrderRef.current = reorderableBotIds(next);
       void flushBotOrder();
     },
     [
@@ -3818,8 +3933,9 @@ export function ShellPage() {
   const activeReplyTarget = replyTarget;
   const activeReplyQuote = replyTarget ? replyQuote : null;
   const clearReply = useCallback(() => {
+    if (replyTarget?.id.startsWith("subagent:")) setSendError(null);
     updateComposerDraft({ replyTarget: null, replyQuote: null });
-  }, [updateComposerDraft]);
+  }, [replyTarget, updateComposerDraft]);
   const currentRuns = activeThreadRuns(activeSnapshot);
   const answerableAskMessageId = latestAnswerableAskMessageId(activeSnapshot);
   const answerableApprovalMessageIds = useMemo(
@@ -4021,12 +4137,127 @@ export function ShellPage() {
     transcriptMessages,
     readDelegatedApprovals,
   );
+  const readReplyChain = useCallback(
+    (messageId: string, before: number | undefined, signal: AbortSignal) =>
+      rpc.threads.replyChain(
+        { ...(groupId ? { groupId } : { botId: transcriptBotId! }), messageId, before },
+        { signal },
+      ),
+    [groupId, transcriptBotId],
+  );
+  const chainScope =
+    draftScopeKey && activeSnapshot && session.data?.session.id
+      ? JSON.stringify([
+          draftScopeKey,
+          session.data.session.id,
+          currentSpaceSelectionGeneration(),
+          activeSnapshot.threadId,
+          activeSnapshot.clearGeneration,
+          activeSnapshot.memberGrant,
+        ])
+      : undefined;
+  const chain = useReplyChain(
+    chainScope,
+    activeSnapshot?.threadId,
+    activeSnapshot?.messages,
+    readReplyChain,
+  );
+  const chainReturn = useRef<{ scope: string; top: number } | undefined>(undefined);
+  const openReplyChain = useCallback(
+    (id: string) => {
+      if (!chainScope) return;
+      chainReturn.current = { scope: chainScope, top: messageScroll.current?.scrollTop ?? 0 };
+      chain.open(id);
+    },
+    [chainScope, chain.open],
+  );
+  useLayoutEffect(() => {
+    if (!chain.active) chainReturn.current = undefined;
+  }, [chain.active]);
   const displayMessages = useMemo(
     () =>
-      inGroup || showBotMessages
-        ? transcriptMessages
-        : withoutPeerReceipts(transcriptMessages, new Set(delegatedApprovals.keys())),
-    [delegatedApprovals, inGroup, showBotMessages, transcriptMessages],
+      chain.active
+        ? conversationMessages(chain.messages)
+        : inGroup || showBotMessages
+          ? transcriptMessages
+          : withoutPeerReceipts(transcriptMessages, new Set(delegatedApprovals.keys())),
+    [
+      chain.active,
+      chain.messages,
+      delegatedApprovals,
+      inGroup,
+      showBotMessages,
+      transcriptMessages,
+    ],
+  );
+  useLayoutEffect(() => {
+    if (
+      chain.active &&
+      scrollRequest &&
+      !chain.messages.some((m) => m.id === scrollRequest.messageId)
+    )
+      chain.close();
+  }, [chain.active, chain.messages, chain.close, scrollRequest]);
+  const activeHelper = selectedHelper ? findSubagent(displayMessages, selectedHelper) : undefined;
+  useLayoutEffect(() => {
+    if (helperSelection && !activeHelper) setHelperSelection(null);
+  }, [helperSelection, activeHelper]);
+  const prepareConversationPanel = useCallback(
+    (rememberScroll: boolean) => {
+      const viewport = messageScroll.current;
+      if (!selectedHelper && !peerConversation && viewport && draftScopeKey && rememberScroll) {
+        peerReadingPosition.current = {
+          viewport,
+          top: viewport.scrollTop,
+          scope: draftScopeKey,
+          restore: true,
+        };
+      }
+      revealChatPanel();
+      setPanel(null);
+    },
+    [selectedHelper, peerConversation, draftScopeKey, revealChatPanel, setPanel],
+  );
+  const subagentDetails = useMemo<SubagentDetails>(
+    () => ({
+      active: activeHelper,
+      inline: !panelVisible,
+      stop: async (target) => {
+        const current = () =>
+          (target.groupId
+            ? activeGroupId.current === target.groupId
+            : !activeGroupId.current && activeBotId.current === target.botId) &&
+          snapshotRef.current?.threadId === target.threadId &&
+          !snapshotRef.current.memberGrant;
+        if (!current()) return;
+        try {
+          await rpc.threads.stopSubagent(target);
+        } catch (error) {
+          if (current()) setSendError(errorText(error, t`Failed to stop`));
+        }
+      },
+      // The final message replaces the transient card and its DOM node.
+      trackTrigger: (button) => {
+        if (button) peerTrigger.current = button;
+      },
+      toggle: (selection) => {
+        if (!selection) {
+          closeConversationPanel();
+          return;
+        }
+        prepareConversationPanel(isDesktop);
+        setHelperSelection({ ...selection, activation: botActivation });
+      },
+    }),
+    [
+      activeHelper,
+      panelVisible,
+      t,
+      closeConversationPanel,
+      prepareConversationPanel,
+      isDesktop,
+      botActivation,
+    ],
   );
   useLayoutEffect(() => {
     refreshDelegatedApprovals.current = refreshDelegated;
@@ -4200,14 +4431,16 @@ export function ShellPage() {
       queued = true;
       void load();
     };
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, 15_000);
+    const poll = scheduleAdaptivePoll({
+      activeMs: PANEL_POLL_ACTIVE_MS,
+      onTick: () => void load(),
+      refreshOnWakeIfStale: true,
+    });
     return () => {
       refreshHoldingTimelinePage.current = null;
       controller.abort();
       cancelOlderHoldingRuns(scope);
-      window.clearInterval(timer);
+      poll.dispose();
     };
   }, [
     inGroup,
@@ -4376,11 +4609,13 @@ export function ShellPage() {
     (botId: string | undefined) => memberName(transcriptMembers, botId),
     [transcriptMembers],
   );
-  const replyTargetName = activeReplyTarget
-    ? activeReplyTarget.role === "user"
-      ? (activeReplyTarget.teammate ?? t`You`)
-      : (resolveTranscriptMemberName(activeReplyTarget.botId) ?? active?.name ?? t`Bot`)
-    : undefined;
+  const replyTargetName =
+    replyableSubagent(activeReplyTarget)?.name ??
+    (activeReplyTarget
+      ? activeReplyTarget.role === "user"
+        ? (activeReplyTarget.teammate ?? t`You`)
+        : (resolveTranscriptMemberName(activeReplyTarget.botId) ?? active?.name ?? t`Bot`)
+      : undefined);
   const composerMentionTargets = useMemo(
     () =>
       buildComposerMentionOptions({
@@ -4742,8 +4977,21 @@ export function ShellPage() {
       )
         return false;
       const submitted = readComposerDraft(originThreadKey);
-      if (submitted.version !== submittedVersion) return false;
+      if (submitted.version !== submittedVersion || (chain.active && !chain.target)) return false;
       const attachments = submitted.attachments;
+      const replyIssue = subagentReplyIssue(submitted.replyTarget, {
+        attachments: attachments.length,
+        mentions: mentions.length,
+        skill: Boolean(submitted.selectedSkill),
+      });
+      if (replyIssue) {
+        setSendError(
+          replyIssue === "subagent_text_only"
+            ? t`Reply to a subtask with plain text only.`
+            : t`This subtask is no longer accepting replies.`,
+        );
+        return false;
+      }
       const plan = resolveComposerSendPlan({
         text,
         mentions,
@@ -4772,10 +5020,13 @@ export function ShellPage() {
           ? pages.session.send(plan.trimmed, targetMessages, submitted.replyTarget?.id)
           : { text: plan.trimmed };
       const replyQuote = reroutedToGroup ? undefined : submitted.replyQuote;
+      const fromSkill =
+        submitted.selectedSkill && plan.trimmed === USAGE_COMMAND ? (true as const) : undefined;
       const attempt = composerSendAttempts.acquire(
         originThreadKey,
         composerSendSignature({
           text: plan.trimmed,
+          fromSkill,
           imageHandling: submitted.imageHandling,
           target:
             newChat && newChat.botIds.length > 1 && !reroutedToGroup
@@ -4785,12 +5036,15 @@ export function ShellPage() {
           routineIds: plan.routineIds,
           attachments,
           replyToMessageId: reroutedToGroup ? undefined : submitted.replyTarget?.id,
+          replyChainId: reroutedToGroup || submitted.replyTarget ? undefined : chain.anchor,
           replyQuote,
         }),
         {
           replyToMessageId: reroutedToGroup
             ? undefined
-            : (pageReply.replyToMessageId ?? submitted.replyTarget?.id),
+            : (pageReply.replyToMessageId ??
+              submitted.replyTarget?.id ??
+              (plan.trimmed === USAGE_COMMAND ? undefined : chain.target?.id)),
           fromPage: pageReply.replyToMessageId && !submitted.replyTarget?.id ? true : undefined,
           pageContext: pageReply.pageContext,
         },
@@ -4805,6 +5059,7 @@ export function ShellPage() {
         activeBotId.current === initialBotTarget;
       if (
         plan.shouldSend &&
+        (plan.trimmed !== USAGE_COMMAND || fromSkill || attachments.length || replyToMessageId) &&
         (groupTarget || botsRef.current.find((bot) => bot.id === botTarget)?.notifyOnFinish)
       ) {
         const permissionRequest = requestBrowserNotificationPermission();
@@ -4901,6 +5156,7 @@ export function ShellPage() {
             ...target,
             clientNonce: attempt.clientNonce,
             text: plan.trimmed || undefined,
+            fromSkill,
             mentions: plan.mentionPayload.length ? plan.mentionPayload : undefined,
             artifactIds: artifactIds.length ? artifactIds : undefined,
             imageHandling: submitted.imageHandling ?? "confirm",
@@ -4942,6 +5198,7 @@ export function ShellPage() {
             !Number.isSafeInteger(sent.seq) ||
             sent.seq < 0 ||
             (!("modelRequired" in sent && sent.modelRequired === true) &&
+              !("usageChecked" in sent && sent.usageChecked === true) &&
               !("runId" in sent && sent.runId && sent.taskId))
           ) {
             throw new Error(t`Send not confirmed. Your draft is kept.`);
@@ -5013,9 +5270,12 @@ export function ShellPage() {
       } catch (error) {
         if (isCurrentAttempt() && stillHere())
           setSendError(
-            isServerUnreachable(error)
-              ? t`Send not confirmed. Your draft is kept.`
-              : errorText(error, t`Failed to send message`),
+            (error as { data?: { reason?: unknown } } | null)?.data?.reason ===
+              "subagent_unavailable"
+              ? t`This subtask is no longer accepting replies.`
+              : isServerUnreachable(error)
+                ? t`Send not confirmed. Your draft is kept.`
+                : errorText(error, t`Failed to send message`),
           );
         return false;
       } finally {
@@ -5027,6 +5287,9 @@ export function ShellPage() {
     },
     [
       draftScopeKey,
+      chain.anchor,
+      chain.target,
+      chain.active,
       memberGrant,
       sharedChat,
       bootstrapMe?.spaceId,
@@ -5132,6 +5395,14 @@ export function ShellPage() {
     if (!id) return;
     await refreshThreadRef.current(id);
   }, []);
+  const imageMessageSent = useCallback(
+    (seq: number) => {
+      if (!draftScopeKey || draftScopeKeyRef.current !== draftScopeKey) return;
+      setSentMessageScroll({ scope: draftScopeKey, seq });
+      void refreshActiveThread().catch(() => undefined);
+    },
+    [draftScopeKey, refreshActiveThread],
+  );
   // Teach chrome needs skills applied before this resolves — refreshThread only
   // kicks skills.list off in the background, so Stop teaching would never mount
   // if that background call failed or lagged behind local recovery.
@@ -5145,10 +5416,16 @@ export function ShellPage() {
     setTaughtSkills(skills);
     setTaughtSkillsBotId(id);
   }, [privateGrant]);
-  const addSkillRoutine = useCallback(
-    (name: string, prompt: string) => {
+  const addChatRoutine = useCallback<AddRoutine>(
+    (name, prompt, offer) => {
+      if (routineSavePending.current) return;
       setPrivatePanel(snapshotRef.current?.memberGrant);
-      resetRoutineEditor(null, { ...emptyRoutineDraft(), name, prompt });
+      resetRoutineEditor(null, {
+        ...emptyRoutineDraft(),
+        name,
+        prompt,
+        ...(offer && { schedules: [offer.schedule], offerMessageId: offer.messageId }),
+      });
       setPanel("routine");
     },
     [resetRoutineEditor, setPanel],
@@ -5166,6 +5443,7 @@ export function ShellPage() {
   }, []);
 
   function openChatSettings(target: { botId: string } | { groupId: string }) {
+    revealChatPanel();
     const isBot = "botId" in target;
     const id = isBot ? target.botId : target.groupId;
     const destKey =
@@ -5191,6 +5469,13 @@ export function ShellPage() {
   function closeNewChat() {
     const params = new URLSearchParams(searchParams);
     params.delete("new-chat");
+    if (initialBotsLoaded && !hasThreadRoute(bots, groups, botId, groupId)) {
+      navigate(
+        { pathname: firstThreadRoute(bots, groups), search: params.toString() },
+        { replace: true },
+      );
+      return;
+    }
     setSearchParams(params);
   }
 
@@ -5617,11 +5902,14 @@ export function ShellPage() {
   useEffect(() => {
     if (!computerOpen) return;
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setComputerOpen(false);
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (besideComputer && chatColumn.current && event.composedPath().includes(chatColumn.current))
+        return;
+      setComputerOpen(false);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [computerOpen]);
+  }, [computerOpen, besideComputer]);
 
   useEffect(() => {
     const heartbeatBotId = computerBot?.id ?? active?.id;
@@ -5963,6 +6251,7 @@ export function ShellPage() {
 
   const compactSidebar = isDesktop && layout.sidebarCollapsed;
   const desktop = desktopBridge();
+  const reserveWindowButtons = windowChromeKind(desktop) === "darwin";
   const currentSpace = spaces.find((space) => space.id === bootstrapMe?.spaceId);
   const currentSpaceName = currentSpace?.name ?? t`My space`;
   const groupMembers = activeSnapshot?.members ?? activeGroup?.members ?? [];
@@ -6064,6 +6353,7 @@ export function ShellPage() {
       ) : null}
       <aside
         data-testid="bots-sidebar"
+        inert={computerOpen}
         data-collapsed={compactSidebar ? "true" : "false"}
         data-sidebar-compact={compactSidebar ? "true" : "false"}
         style={{ "--sidebar-width": `${layout.sidebarWidth}px` } as CSSProperties}
@@ -6667,7 +6957,11 @@ export function ShellPage() {
                               : null;
                           const memberChat =
                             item.kind === "bot" && item.chat.chatAccess?.kind === "member";
-                          const rosterLine = holdingLine ?? item.chat.preview ?? "";
+                          const rosterLine =
+                            holdingLine ??
+                            (item.kind === "bot" && item.chat.preview === USAGE_COMMAND
+                              ? t`Usage and performance`
+                              : (item.chat.preview ?? ""));
                           const summary =
                             item.kind === "bot" ? holdingSummaries[item.chat.id] : undefined;
                           return (
@@ -7211,12 +7505,19 @@ export function ShellPage() {
 
       {/* Keep the composer's z-index inside the chat so phone overlays like the side panel cover it. */}
       <main
-        aria-hidden={mobileSidebarOpen || peerFullPage || undefined}
-        inert={mobileSidebarOpen || peerFullPage}
-        style={peerFullPage ? { width: layout.panelWidth } : undefined}
+        ref={chatColumn}
+        data-beside-computer={besideComputer || undefined}
+        aria-hidden={chatCovered || undefined}
+        inert={chatCovered}
+        style={{
+          width: peerFullPage ? layout.panelWidth : undefined,
+          // The sidebar and panel can finish their width transitions on different frames.
+          minWidth: isDesktop && !peerFullPage ? MIN_CHAT_WIDTH : undefined,
+        }}
         className={cn(
           "@container/conversation isolate flex min-w-0 flex-1 flex-col bg-background",
           peerFullPage ? "pointer-events-none invisible absolute inset-y-0 end-0" : "relative",
+          besideComputer && "fixed inset-y-0 start-0 z-40 w-96 flex-none border-e border-border",
         )}
       >
         {slackEntryUnavailable ? (
@@ -7249,6 +7550,8 @@ export function ShellPage() {
             className={cn(
               "app-drag workspace-header flex items-center justify-between gap-3 px-3 md:ps-[22px] md:pe-4",
               inNewChat && "h-auto min-h-14 items-start py-3",
+              besideComputer && "border-b border-sidebar-border",
+              besideComputer && reserveWindowButtons && "md:ps-24",
             )}
           >
             {inNewChat ? (
@@ -7299,7 +7602,7 @@ export function ShellPage() {
                           !inGroup && active?.title ? "workspace-bot-title" : undefined
                         }
                         onClick={() => setPanel(inGroup ? "group-settings" : "settings")}
-                        className="app-no-drag flex min-w-0 items-center gap-3"
+                        className="app-no-drag flex min-w-7 items-center gap-3"
                       >
                         {inGroup ? (
                           <GroupAvatar members={groupMembers} size={28} />
@@ -7352,7 +7655,13 @@ export function ShellPage() {
                     ) : null}
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
+                <div
+                  className={
+                    besideComputer
+                      ? "hidden"
+                      : "flex shrink-0 items-center gap-1 @max-xl/conversation:gap-0.5 @max-xl/conversation:*:min-w-8 @max-xl/conversation:*:px-1.5"
+                  }
+                >
                   {active?.chatAccess?.kind === "member" ? (
                     <Button
                       className="app-no-drag"
@@ -7371,15 +7680,19 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-pressed:bg-accent aria-pressed:text-foreground"
                           variant="ghost"
                           size="sm"
+                          title={t`Bot messages`}
                           aria-pressed={showBotMessages}
                           onClick={() => {
                             const enabled = !showBotMessages;
-                            if (!enabled && peerConversation) closePeerConversation();
+                            if (!enabled && peerConversation) closeConversationPanel();
                             setShowBotMessages(enabled);
                             writeBotMessagesPreference(enabled);
                           }}
                         >
-                          <Trans>Bot messages</Trans>
+                          <MessagesSquare className="size-4 @xl/conversation:hidden" />
+                          <span className="@max-xl/conversation:sr-only">
+                            <Trans>Bot messages</Trans>
+                          </span>
                         </Button>
                       ) : null}
                       {!inGroup && active ? (
@@ -7387,13 +7700,17 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                           variant="ghost"
                           size="sm"
+                          title={t`On hand`}
                           aria-expanded={panel === "on-hand" && panelVisible}
                           onClick={() => {
                             setOnHandSelection(undefined);
                             setPanel(panel === "on-hand" && panelVisible ? null : "on-hand");
                           }}
                         >
-                          <Trans>On hand</Trans>
+                          <ListTodo className="size-4 @xl/conversation:hidden" />
+                          <span className="@max-xl/conversation:sr-only">
+                            <Trans>On hand</Trans>
+                          </span>
                           {onHandCount > 0 ? (
                             <span className="text-xs tabular-nums text-muted-foreground">
                               {onHandCount}
@@ -7406,12 +7723,14 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                           variant="ghost"
                           size="sm"
-                          aria-label={t`Pages`}
+                          title={t`Pages`}
                           aria-expanded={panel === "pages"}
                           onClick={() => setPanel(panel === "pages" ? null : "pages")}
                         >
                           <Layers className="size-4" />
-                          <Trans>Pages</Trans>
+                          <span className="@max-xl/conversation:sr-only">
+                            <Trans>Pages</Trans>
+                          </span>
                         </Button>
                       ) : null}
                     </>
@@ -7434,7 +7753,7 @@ export function ShellPage() {
                       className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                     >
                       <Monitor className="size-4" strokeWidth={1.6} />
-                      <span className="hidden md:inline">
+                      <span className="hidden md:@xl/conversation:inline">
                         <Trans>Computer</Trans>
                       </span>
                     </Button>
@@ -7514,7 +7833,8 @@ export function ShellPage() {
               </Button>
             </div>
           ) : !inNewChat &&
-            (threadDisconnected || (!active && currentThreadConnection?.status === "loading")) ? (
+            (threadDisconnected ||
+              (!active && !activeSnapshot && currentThreadConnection?.status === "loading")) ? (
             <div
               role="status"
               data-testid="connection-status"
@@ -7536,6 +7856,32 @@ export function ShellPage() {
               <Button variant="ghost" size="sm" onClick={retryCurrentThread}>
                 <Trans>Retry now</Trans>
               </Button>
+            </div>
+          ) : null}
+          {chain.active ? (
+            <div className="conversation-gutter flex h-10 shrink-0 items-center gap-2 border-b border-border text-sm">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t`Back to chat`}
+                title={t`Back to chat`}
+                onClick={chain.close}
+              >
+                <ArrowLeft className="size-4 rtl:rotate-180" />
+              </Button>
+              <span className="font-medium">
+                <Trans>Replies</Trans>
+              </span>
+              {chain.loading ? (
+                <span role="status" className="text-xs text-muted-foreground">
+                  <Trans>Loading…</Trans>
+                </span>
+              ) : null}
+              {chain.failed ? (
+                <Button size="sm" variant="outline" onClick={chain.retry}>
+                  <Trans>Retry now</Trans>
+                </Button>
+              ) : null}
             </div>
           ) : null}
           {inNewChat ? (
@@ -7560,11 +7906,19 @@ export function ShellPage() {
             </div>
           ) : (
             <Transcript
-              key={activeSnapshot?.threadId ?? cachedTranscript?.threadId}
+              key={chain.anchor ?? activeSnapshot?.threadId ?? cachedTranscript?.threadId}
+              initialScrollTop={
+                !chain.active && chainScope && chainReturn.current?.scope === chainScope
+                  ? chainReturn.current.top
+                  : undefined
+              }
               scrollRef={messageScroll}
-              paused={peerFullPage}
+              paused={peerFullPage || (computerOpen && !besideComputer)}
+              preserveFollowingOnPause={computerOpen && !peerFullPage}
               onScrollIntent={
-                peerConversation && !peerFullPage ? invalidatePeerReadingPosition : undefined
+                (peerConversation || selectedHelper) && !peerFullPage
+                  ? invalidatePeerReadingPosition
+                  : undefined
               }
               readOnly={Boolean(cachedTranscript)}
               loading={Boolean(
@@ -7579,27 +7933,33 @@ export function ShellPage() {
               }
               onSentMessageScrolled={clearSentMessageScroll}
               artifactTarget={transcriptArtifactTarget}
+              memberGrant={activeSnapshot?.memberGrant}
               messages={displayMessages}
               peerReplyTimes={peerReplyTimes}
               groupReplyTimes={inGroup ? groupReplyTimes : undefined}
               pageProjection={pageProjection}
               showToolActivity={showToolActivity}
               hasOlder={
-                activeSnapshot?.olderCursor != null ||
-                currentHoldingTimeline?.olderRunCursor != null
+                chain.active
+                  ? chain.hasOlder
+                  : activeSnapshot?.olderCursor != null ||
+                    currentHoldingTimeline?.olderRunCursor != null
               }
               loadingOlder={
-                loadingOlder ||
-                (loadingHoldingScope !== null && loadingHoldingScope === panelStorageKey)
+                chain.active
+                  ? chain.loadingOlder
+                  : loadingOlder ||
+                    (loadingHoldingScope !== null && loadingHoldingScope === panelStorageKey)
               }
               holdingItems={currentOnHand?.items}
-              holdingActivity={holdingActivity}
+              holdingActivity={chain.active ? undefined : holdingActivity}
               onOpenHolding={requestOnHand}
               answerableAskMessageId={answerableAskMessageId}
               answerableApprovalMessageIds={answerableApprovalMessageIds}
-              workingStatus={workingStatus}
+              workingStatus={chain.active ? undefined : workingStatus}
               quotaWaits={quotaWaits}
               onLoadOlder={async () => {
+                if (chain.active) return chain.loadOlder();
                 const [messages, runs] = await Promise.all([loadOlder(), loadOlderHoldingRuns()]);
                 return Boolean(messages || runs);
               }}
@@ -7609,6 +7969,7 @@ export function ShellPage() {
               delegatedApprovals={delegatedApprovals}
               onAnswerDelegated={answerDelegated}
               onReply={(message) => {
+                if (replyTarget?.id.startsWith("subagent:")) setSendError(null);
                 setReplyTarget(message);
                 setReplyQuote(null);
               }}
@@ -7618,31 +7979,25 @@ export function ShellPage() {
               }}
               onReact={reactToMessage}
               onJumpToMessage={jumpToReplyMessage}
+              onOpenReplyChain={chain.active || !chainScope ? undefined : openReplyChain}
+              subagentDetails={subagentDetails}
               selectedPeerReceiptId={peerConversation?.receiptId}
               onOpenPeerMessages={(peer, trigger) => {
                 const originBotId = peer.botId ?? active?.id;
                 if (!originBotId || !draftScopeKey) return;
                 if (peerConversation?.receiptId === peer.receiptId) {
-                  closePeerConversation();
+                  closeConversationPanel();
                   return;
                 }
-                const viewport = messageScroll.current;
-                if (!peerConversation && viewport) {
-                  peerReadingPosition.current = {
-                    viewport,
-                    top: viewport.scrollTop,
-                    scope: draftScopeKey,
-                    restore: true,
-                  };
-                }
                 peerTrigger.current = trigger;
-                setPanel(null);
+                prepareConversationPanel(true);
                 setPeerConversation({ ...peer, botId: originBotId, scope: draftScopeKey });
               }}
               memberName={resolveTranscriptMemberName}
               peerBot={resolveTranscriptBot}
               mentionTargets={composerMentionTargets}
               onRefresh={refreshActiveThread}
+              onImageEditSent={imageMessageSent}
               onBotChanged={refreshBots}
               onConnectionsChanged={connectionsChanged}
               modelConnected={
@@ -7650,7 +8005,12 @@ export function ShellPage() {
               }
               onConnectModel={() => openSettings("models")}
               onReviewMcp={(serverId) => openSettings("integrations", "sources", serverId)}
-              onAddRoutine={addSkillRoutine}
+              onManageWebsiteAccess={
+                currentSpace?.canManageCollaboration
+                  ? () => openSettings("confirmations")
+                  : undefined
+              }
+              onAddRoutine={addChatRoutine}
               canSpeakBot={canSpeakBot}
               speakingMessageId={speakingMessageId}
               onSpeak={speakMessage}
@@ -7695,8 +8055,24 @@ export function ShellPage() {
               }
               running={composerRunning}
               disconnected={threadDisconnected}
+              privateChatTarget={
+                !inNewChat &&
+                !inGroup &&
+                !peerFullPage &&
+                !cachedTranscript &&
+                active &&
+                active.chatAccess?.kind !== "member" &&
+                activeSnapshot?.botId === active.id &&
+                activeSnapshot.threadId &&
+                !activeSnapshot.memberGrant &&
+                !activeSnapshot.sharedChat
+                  ? { botId: active.id, threadId: activeSnapshot.threadId, name: active.name }
+                  : undefined
+              }
+              onScreenQuestionSent={imageMessageSent}
               disabled={
                 !draftScopeKey ||
+                (chain.active && !chain.target) ||
                 Boolean(recordingSkill) ||
                 (inNewChat && pendingChat.botIds.length === 0)
               }
@@ -7725,6 +8101,7 @@ export function ShellPage() {
               runErrorId={displayedRunErrorId}
               onAddKey={() => openSettings("models")}
               imageAdmissionMessages={activeSnapshot?.messages}
+              chainTargetId={chain.target?.id}
               imageSendRefusal={
                 imageSendRefusal?.draftKey === draftScopeKey &&
                 imageSendRefusal?.version === composerDraft.version
@@ -7796,10 +8173,32 @@ export function ShellPage() {
         layout={layout}
         onWidthChange={resizePanel}
         open={panelVisible}
-        animateWidth={!responsiveOnHand && !peerConversation && !peerReadingPosition.current}
+        covered={computerOpen}
+        animateWidth={
+          !responsiveOnHand && !peerConversation && !selectedHelper && !peerReadingPosition.current
+        }
         fullPage={peerFullPage}
-        panel={peerConversation ? "peer-messages" : panelVisible ? (panel ?? "closed") : "closed"}
+        panel={
+          peerConversation
+            ? "peer-messages"
+            : activeHelper && panelVisible
+              ? "subagent"
+              : panelVisible
+                ? (panel ?? "closed")
+                : "closed"
+        }
       >
+        {activeHelper && panelVisible && (
+          <SubagentPanel
+            key={JSON.stringify([
+              selectedHelper?.runId,
+              selectedHelper?.messageId,
+              activeHelper.agentId,
+            ])}
+            block={activeHelper}
+            onClose={closeConversationPanel}
+          />
+        )}
         {peerConversation ? (
           <PeerMessagesPanel
             botId={peerConversation.botId}
@@ -7823,7 +8222,7 @@ export function ShellPage() {
                   }
                 : undefined
             }
-            onClose={closePeerConversation}
+            onClose={closeConversationPanel}
           />
         ) : null}
         {panel === "t3-session" && t3Session?.scope === panelStorageKey && bootstrapMe ? (
@@ -7831,6 +8230,7 @@ export function ShellPage() {
             key={t3Session.openCount}
             session={t3Session.session}
             spaceId={bootstrapMe.spaceId}
+            onOpenComputer={openComputer}
             onClose={() => setPanel(null)}
           />
         ) : null}
@@ -8003,7 +8403,11 @@ export function ShellPage() {
                   {active &&
                   panel === "computer" &&
                   !computerOpen &&
-                  computerPanelNeedsMaintenance(computer?.state, booting) ? (
+                  computerPanelNeedsMaintenance(
+                    computer?.state,
+                    booting,
+                    Boolean(computerScreenError),
+                  ) ? (
                     <ComputerMaintenanceActions
                       key={privateGrant ?? active.id}
                       botId={active.id}
@@ -8273,6 +8677,7 @@ export function ShellPage() {
                     : `/api/v1/bots/${active.id}/github`
                 }
                 messageProviders={messagingProviders}
+                linkedMessagingProviders={linkedMessagingProviders}
                 installedSlack={routineSlackStatus}
                 onRetrySlack={() => {
                   setRoutineSlackResult(null);
@@ -8290,11 +8695,12 @@ export function ShellPage() {
                 onEnsureWebhook={async () => {
                   if (!routineSavePending.current) await ensureWebhookSecret(active.id);
                 }}
-                onSave={async () => {
+                onSave={async (watchUrl, webhookFilter) => {
                   if (routineSavePending.current) return;
                   const targetBotId = active.id;
                   const targetRoutine = editingRoutine;
                   if (targetRoutine && targetRoutine.botId !== targetBotId) return;
+                  const crons = routineDraft.schedules.map(cronFromPreset);
                   if (
                     !routineDraft.schedules.length &&
                     !routineDraft.webhookEnabled &&
@@ -8326,7 +8732,6 @@ export function ShellPage() {
                     ) {
                       await ensureWebhookSecret(targetBotId);
                     }
-                    const crons = routineDraft.schedules.map(cronFromPreset);
                     const intervalBased =
                       crons.length === 1 && routineDraft.schedules[0]?.freq === "Interval";
                     const timezone =
@@ -8370,7 +8775,8 @@ export function ShellPage() {
                         );
                       const intervalChanged =
                         targetRoutine.intervalBased !== undefined &&
-                        targetRoutine.intervalBased !== intervalBased;
+                        (previousSchedules.length === 1 &&
+                          previousSchedules[0]?.freq === "Interval") !== intervalBased;
                       let runAt: string | undefined;
                       if (armOneShot) {
                         const runTime = routineDraft.runAt;
@@ -8399,6 +8805,8 @@ export function ShellPage() {
                             ? undefined
                             : routineDraft.prompt || t`Check in.`,
                         crons: scheduleChanged ? crons : undefined,
+                        watchUrl:
+                          watchUrl === (targetRoutine.watchUrl ?? null) ? undefined : watchUrl,
                         intervalBased:
                           scheduleChanged || intervalChanged ? intervalBased : undefined,
                         active: armOneShot
@@ -8406,6 +8814,7 @@ export function ShellPage() {
                           : routineDraft.activeDirty && routineDraft.active !== latestRoutine.active
                             ? routineDraft.active
                             : undefined,
+                        webhookFilter,
                         webhookEnabled:
                           routineDraft.webhookEnabled === targetRoutine.webhookEnabled
                             ? undefined
@@ -8418,11 +8827,16 @@ export function ShellPage() {
                           routineDraft.messageProvider === targetRoutine.messageProvider
                             ? undefined
                             : routineDraft.messageProvider,
+                        deliverToMessaging:
+                          routineDraft.deliverToMessaging ===
+                          Boolean(targetRoutine.deliverToMessaging)
+                            ? undefined
+                            : routineDraft.deliverToMessaging,
                         startAt,
                         ...(runAt ? { runAt } : {}),
                       });
                     } else {
-                      saved = await rpc.routines.create({
+                      const createInput = {
                         ...(privateGrant && { memberGrant: privateGrant }),
                         botId: targetBotId,
                         ...modelPatch,
@@ -8430,15 +8844,22 @@ export function ShellPage() {
                         name: routineDraft.name || t`Routine`,
                         prompt: routineDraft.prompt || t`Check in.`,
                         crons,
+                        watchUrl: watchUrl ?? undefined,
                         intervalBased,
                         timezone,
                         startAt: startAt ?? undefined,
                         active: routineDraft.active,
                         notify: true,
+                        deliverToMessaging: routineDraft.deliverToMessaging,
                         webhookEnabled: routineDraft.webhookEnabled,
+                        webhookFilter,
                         githubEnabled: routineDraft.githubEnabled,
                         messageProvider: routineDraft.messageProvider,
-                      });
+                      };
+                      const { offerMessageId } = routineDraft;
+                      saved = offerMessageId
+                        ? await rpc.routines.createFromOffer({ ...createInput, offerMessageId })
+                        : await rpc.routines.create(createInput);
                     }
                     if (
                       routineSaveRequest.current === saveRequest &&
@@ -8495,11 +8916,7 @@ export function ShellPage() {
                   }
                 }}
                 onDelete={() => {
-                  if (editingRoutine) {
-                    setDeleteRoutineTarget(editingRoutine);
-                    return;
-                  }
-                  setPanel("computer");
+                  if (editingRoutine) setDeleteRoutineTarget(editingRoutine);
                 }}
               />
             ) : null}
@@ -8682,7 +9099,14 @@ export function ShellPage() {
             noun="group"
             onCancel={() => setDeleteGroupTarget(null)}
             onConfirm={async () => {
-              await rpc.groups.remove({ groupId: deleteGroupTarget.id });
+              if (deleteGroupTarget.archivedAt) {
+                await rpc.groups.removeArchived({
+                  groupId: deleteGroupTarget.id,
+                  expectedArchivedAt: deleteGroupTarget.archivedAt,
+                });
+              } else {
+                await rpc.groups.remove({ groupId: deleteGroupTarget.id });
+              }
               releaseDeletedPendingGroup(deleteGroupTarget.id);
               setDeleteGroupTarget(null);
               setPanel(null);
@@ -9056,7 +9480,11 @@ export function ShellPage() {
             onSandboxProviderChange={(sandboxProvider) =>
               setBootstrapMe((prev) => (prev ? { ...prev, sandboxProvider } : prev))
             }
-            messagingEnabled={messagingSurfaceEnabled || Boolean(slackOutcome)}
+            messagingEnabled={
+              messagingSurfaceEnabled ||
+              Boolean(slackOutcome) ||
+              bootstrapMe?.isDeploymentOwner === true
+            }
             slackOutcome={slackOutcome}
             integrationView={integrationView}
             integrationEntry={integrationEntry}
@@ -9077,6 +9505,18 @@ export function ShellPage() {
               setSettingsOpen(false);
               setSettingsSection("general");
               void refreshModelConnection().catch(() => undefined);
+              void rpc.messaging
+                .status()
+                .then((status) => {
+                  setMessagingSurfaceEnabled(status.enabled);
+                  setMessagingProviders(status.providers);
+                  setLinkedMessagingProviders(
+                    Array.from(
+                      new Set((status.identities ?? []).map((identity) => identity.provider)),
+                    ),
+                  );
+                })
+                .catch(() => undefined);
             }}
           />
         ) : null}
@@ -9099,7 +9539,10 @@ export function ShellPage() {
         <div className="fixed inset-0 z-30 bg-background">
           <div
             data-testid="computer-viewport"
-            className="fixed inset-x-0 top-0 flex flex-col bg-background"
+            className={cn(
+              "fixed end-0 top-0 flex flex-col bg-background",
+              besideComputer ? "start-96" : "start-0",
+            )}
             style={{
               height: computerViewport ? `${computerViewport.height}px` : "100dvh",
               top: computerViewport ? `${computerViewport.offsetTop}px` : undefined,
@@ -9107,9 +9550,26 @@ export function ShellPage() {
           >
             <div
               data-testid="computer-chrome"
-              className="flex items-center justify-between gap-4 border-b border-sidebar-border px-[18px] py-3.5"
+              className={cn(
+                "flex items-center justify-between gap-4 border-b border-sidebar-border px-[18px] py-3.5",
+                !besideComputer && reserveWindowButtons && "ps-24",
+              )}
             >
               <div className="flex min-w-0 flex-1 items-center gap-3">
+                {canShowComputerChat ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    title={computerChatLabel}
+                    aria-label={computerChatLabel}
+                    aria-pressed={besideComputer}
+                    className="text-fg2 aria-pressed:bg-accent aria-pressed:text-foreground"
+                    onClick={() => setShowComputerChat((shown) => !shown)}
+                  >
+                    <MessageSquare className="size-4" />
+                  </Button>
+                ) : null}
                 <BotAvatar
                   color={computerBot.color}
                   identity={computerBot.id}
@@ -9297,6 +9757,21 @@ export function ShellPage() {
 function privatePageSearch(params: URLSearchParams): string {
   const page = params.get(PAGE_PARAM);
   return page ? `?${new URLSearchParams({ [PAGE_PARAM]: page })}` : "";
+}
+
+function reorderableBotIds(bots: readonly Bot[]) {
+  return bots.filter((bot) => bot.chatAccess?.kind !== "member").map((bot) => bot.id);
+}
+
+function hasThreadRoute(
+  bots: readonly Pick<Bot, "id">[],
+  groups: readonly Pick<Group, "id">[],
+  botId: string | undefined,
+  groupId: string | undefined,
+): boolean {
+  return groupId
+    ? groups.some((group) => group.id === groupId)
+    : bots.some((bot) => bot.id === botId);
 }
 
 function firstThreadRoute(

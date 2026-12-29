@@ -1,9 +1,73 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { ReplyPreviewSchema } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
-import { replyAttachment, replyLabel, replyLineText, replyMetadata } from "./message-replies.js";
+import { subagentBlockFromPayload } from "./events.js";
+import {
+  replyAttachment,
+  replyableSubagent,
+  replyLabel,
+  replyLineText,
+  replyMetadata,
+  subagentReplyIssue,
+  subagentStopTarget,
+} from "./message-replies.js";
 
 describe("shared reply presentation", () => {
+  it("targets the exact live group helper for stop without enabling replies", () => {
+    const payload = {
+      agentId: "east",
+      status: "running",
+      stopGroupId: "group",
+      stopAttempt: 2,
+    };
+    const target = { botId: "bot", threadId: "thread", runId: "run" };
+    const card = { ...target, id: "subagent:east", blocks: [subagentBlockFromPayload(payload)] };
+    expect(subagentStopTarget(card)).toEqual({ ...target, groupId: "group", agentId: "east" });
+    expect(replyableSubagent(card)).toBeUndefined();
+    expect(subagentStopTarget({ ...card, id: "persisted" })).toBeUndefined();
+    for (const state of [{ stopAttempt: null }, { status: "stopped" }, { stopGroupId: "" }]) {
+      const block = subagentBlockFromPayload({ ...payload, ...state });
+      expect(subagentStopTarget({ ...card, blocks: [block] })).toBeUndefined();
+    }
+  });
+
+  it("only targets a matching live card and blocks mixed sends before routing", () => {
+    const payload = {
+      agentId: "east",
+      name: "East",
+      task: "Count",
+      status: "running",
+      replyAttempt: 3,
+    };
+    const card = { id: "subagent:east", blocks: [subagentBlockFromPayload(payload)] };
+    const text = { attachments: 0, mentions: 0, skill: false };
+    expect(replyableSubagent(card)?.name).toBe("East");
+    const target = { ...card, botId: "bot", threadId: "chat", runId: "run" };
+    expect(subagentStopTarget(target)).toEqual({
+      botId: "bot",
+      threadId: "chat",
+      runId: "run",
+      agentId: "east",
+    });
+    expect(subagentStopTarget({ ...target, runId: undefined })).toBeUndefined();
+    expect(subagentStopTarget({ ...target, id: "persisted" })).toBeUndefined();
+    const stopped = subagentBlockFromPayload({ ...payload, status: "stopped" });
+    expect(stopped.status).toBe("stopped");
+    expect(subagentStopTarget({ ...target, blocks: [stopped] })).toBeUndefined();
+    expect(subagentReplyIssue(card, text)).toBeUndefined();
+    for (const extra of [{ attachments: 1 }, { mentions: 1 }, { skill: true }]) {
+      expect(subagentReplyIssue(card, { ...text, ...extra })).toBe("subagent_text_only");
+    }
+    expect(subagentReplyIssue({ ...card, id: "subagent:west" }, text)).toBe("subagent_unavailable");
+    for (const state of [{ replyAttempt: null }, { status: "completed" }, { status: "failed" }]) {
+      const block = subagentBlockFromPayload({ ...payload, ...state });
+      expect(subagentReplyIssue({ ...card, blocks: [block] }, text)).toBe("subagent_unavailable");
+    }
+    expect(
+      subagentReplyIssue({ ...card, id: "persisted" }, { ...text, mentions: 2 }),
+    ).toBeUndefined();
+  });
+
   it("keeps selected quotes on one line and uses preview before local fallback", () => {
     expect(replyLineText("First\nSecond", "preview", "fallback")).toBe("First Second");
     expect(replyLineText(undefined, "First\nSecond", "fallback")).toBe("First");

@@ -92,14 +92,62 @@ export function teamBotWorkspaceDirectory(botId: string): string {
   return path.posix.join("bots", normalizeWorkspacePath(botId));
 }
 
+/**
+ * Extract and validate the relative path inside a Docker isolated project workspace
+ * (`project://...` or `/workspace/...`, including collapsed leading slashes like `//workspace/...`).
+ * Returns `null` when the input is not a project workspace path, and throws if the suffix escapes.
+ */
+export function normalizeProjectWorkspacePath(value: string): string | null {
+  if (value.startsWith("project://")) {
+    return normalizeWorkspacePath(value.slice("project://".length));
+  }
+  const portable = value.replace(/\\/g, "/").replace(/^\/+/, "/");
+  if (portable === "/workspace" || portable.startsWith("/workspace/")) {
+    return normalizeWorkspacePath(portable.slice("/workspace".length));
+  }
+  return null;
+}
+
+export function isDockerWorkspaceAliasPath(value: string): boolean {
+  if (value.startsWith("project://")) return false;
+  const portable = value.replace(/\\/g, "/").replace(/^\/+/, "/");
+  return portable === "/workspace" || portable.startsWith("/workspace/");
+}
+
+export function isProjectWorkspacePath(value: string): boolean {
+  return value.startsWith("project://") || isDockerWorkspaceAliasPath(value);
+}
+
+export function normalizeRequestedWorkspacePath(value: string): string {
+  if (value.startsWith("project://")) {
+    return `project://${stripLeadingDotSegments(value.slice("project://".length))}`;
+  }
+  return stripLeadingDotSegments(value);
+}
+
+function stripLeadingDotSegments(value: string): string {
+  let current = value;
+  while (current === "." || current.startsWith("./") || current.startsWith(".\\")) {
+    current = current === "." ? "" : current.slice(2);
+    while (current.startsWith("/") || current.startsWith("\\")) current = current.slice(1);
+  }
+  return current;
+}
+
 export function resolveBotWorkspacePath(
   scope: ComputerMode,
   botId: string,
   requestedPath: string,
 ): string {
-  if (scope !== "team" || requestedPath.startsWith("project://")) return requestedPath;
-  const explicitRootPath = stripVirtualWorkspaceRoot(requestedPath);
-  const normalized = normalizeWorkspacePath(explicitRootPath ?? requestedPath);
+  const normalizedRequest = normalizeRequestedWorkspacePath(requestedPath);
+  if (isProjectWorkspacePath(normalizedRequest)) {
+    // Validate traversal segments (e.g. `/workspace/../...` or `project://../...`) at the boundary.
+    normalizeProjectWorkspacePath(normalizedRequest);
+    return normalizedRequest;
+  }
+  if (scope !== "team") return normalizedRequest;
+  const explicitRootPath = stripVirtualWorkspaceRoot(normalizedRequest);
+  const normalized = normalizeWorkspacePath(explicitRootPath ?? normalizedRequest);
   if (explicitRootPath !== null || isTeamRootPath(normalized)) return normalized;
   return path.posix.join(teamBotWorkspaceDirectory(botId), normalized);
 }
@@ -157,8 +205,9 @@ export function displayBotWorkspacePath(
 }
 
 function isBotRelativeRequest(value: string): boolean {
-  if (stripVirtualWorkspaceRoot(value) !== null) return false;
-  return !isTeamRootPath(normalizeWorkspacePath(value));
+  const normalizedRequest = normalizeRequestedWorkspacePath(value);
+  if (stripVirtualWorkspaceRoot(normalizedRequest) !== null) return false;
+  return !isTeamRootPath(normalizeWorkspacePath(normalizedRequest));
 }
 
 function isTeamRootPath(value: string): boolean {

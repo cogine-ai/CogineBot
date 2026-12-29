@@ -93,27 +93,23 @@ export async function lockReachableBinding(
   return lockReachableWakeTarget(tx, binding);
 }
 
-/** The answer scope of the dispatch a work pool wake belongs to, carried onto each wake run. */
-async function workPoolRootScope(tx: Prisma.TransactionClient, binding: DeliveryBinding) {
+/** The answer scope and card identity of the dispatch a work pool wake belongs to. */
+async function workPoolRootContext(tx: Prisma.TransactionClient, binding: DeliveryBinding) {
   if (!binding.workPoolRunId) return null;
   const { spaceId, userId, botId, threadId } = binding;
-  const root = await runAsSystemInTransaction(
-    tx,
-    "read the work pool assignment scope for a T3 wake",
-    () =>
-      tx.run.findFirst({
-        where: {
-          id: binding.workPoolRunId!,
-          spaceId,
-          userId,
-          botId,
-          threadId,
-          origin: WORK_POOL_TRIGGER,
-        },
-        select: { workPoolScope: true },
-      }),
+  return runAsSystemInTransaction(tx, "read the work pool assignment scope for a T3 wake", () =>
+    tx.run.findFirst({
+      where: {
+        id: binding.workPoolRunId!,
+        spaceId,
+        userId,
+        botId,
+        threadId,
+        origin: WORK_POOL_TRIGGER,
+      },
+      select: { workPoolScope: true, workPoolPoolId: true, workPoolItemId: true },
+    }),
   );
-  return root?.workPoolScope ?? null;
 }
 
 /**
@@ -125,20 +121,25 @@ export async function createT3WakeRun(
   binding: DeliveryBinding,
   clientNonce: string,
   prompt: string,
+  serverRevision?: number | null,
 ): Promise<string | undefined> {
+  const rootContext = binding.workPoolRunId ? await workPoolRootContext(tx, binding) : null;
   return createOutboxWakeRun(tx, {
     ...binding,
     clientNonce,
     prompt,
     trigger: binding.workPoolRunId ? WORK_POOL_TRIGGER : "cloud_agent",
     peerRequestRunId: binding.requestRunId,
+    t3WakeServerRevision: serverRevision,
     ownerMessageIds: binding.ownerMessageIds,
     holdingId: binding.holdingId,
     ...(binding.workPoolRunId
       ? {
           origin: WORK_POOL_TRIGGER,
           workPoolSourceRunId: binding.workPoolRunId,
-          workPoolScope: await workPoolRootScope(tx, binding),
+          workPoolScope: rootContext?.workPoolScope ?? null,
+          workPoolPoolId: rootContext?.workPoolPoolId ?? null,
+          workPoolItemId: rootContext?.workPoolItemId ?? null,
         }
       : {}),
   });
@@ -248,6 +249,7 @@ export async function settleT3WakeDelivery(
             status: true,
             error: true,
             workPoolFinalText: true,
+            t3WakeServerRevision: true,
             completedAt: true,
             updatedAt: true,
             task: { select: { prompt: true } },
@@ -322,7 +324,13 @@ export async function settleT3WakeDelivery(
     const attempt = binding.wakeAttempts + 1;
     const nonce = t3WakeAttemptNonce(binding.id, key, attempt);
     const prompt = await redeliveryPrompt(tx, binding, key, carrier.task.prompt);
-    const wakeRunId = await createT3WakeRun(tx, binding, nonce, prompt);
+    const wakeRunId = await createT3WakeRun(
+      tx,
+      binding,
+      nonce,
+      prompt,
+      carrier.t3WakeServerRevision,
+    );
     const retry =
       wakeRunId ??
       (

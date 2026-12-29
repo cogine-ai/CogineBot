@@ -52,6 +52,7 @@ import {
   runFailureError,
   sanitizeRunErrorDetails,
   signupRequiresEmailVerification,
+  subagentBlockFromPayload,
   TAKEOVER_REMINDER_TEXT,
   type ThreadHistory,
   takeLiveMessage,
@@ -160,6 +161,13 @@ let pendingSpaceSelection: {
   sessionGeneration: number;
 } | null = null;
 const pendingSpaceSelectionListeners = new Set<() => void>();
+let recoveringSpaceGeneration: number | null = null;
+
+/** A destination is provisional during both a selection write and a recovery
+ * probe. Observe settlement through subscribeSpaceSelectionPending. */
+export function isSpaceSelectionSettled(): boolean {
+  return !isSpaceSelectionPending() && recoveringSpaceGeneration !== spaceSelectionGeneration;
+}
 
 export function isSpaceSelectionPending(): boolean {
   const pending = pendingSpaceSelection;
@@ -1169,6 +1177,9 @@ export async function rpc<T>(
       };
       if (
         unauthorized &&
+        // A view can refresh between clearing the session and clearing its Space.
+        // Without a bearer, a 401 says nothing about access to that Space.
+        requestHeaders.authorization &&
         requestSessionGeneration === currentSessionGeneration() &&
         requestApiBase === currentApiBase() &&
         requestApiGeneration === currentApiBaseGeneration() &&
@@ -1190,8 +1201,6 @@ export async function rpc<T>(
           apiGeneration: requestApiGeneration,
           spaceGeneration: requestSpaceGeneration + 1,
         };
-        cachedSpaceId = "";
-        bumpSpaceSelectionGeneration();
         const retrySameProc = SPACE_AUTH_RECOVERY_SAFE_PROCS.has(proc);
         // Share the original deadline/cancellation with recovery calls instead
         // of starting a second full timeout behind the first request.
@@ -1208,7 +1217,11 @@ export async function rpc<T>(
           skipSpaceAuthRecovery: true,
           [REJECTED_SESSION_DRAFT]: preparedDraft,
         };
+        cachedSpaceId = "";
+        recoveringSpaceGeneration = preparedDraft.spaceGeneration;
         try {
+          bumpSpaceSelectionGeneration();
+          publishSpaceSelectionPending();
           if (retrySameProc) {
             const result = await rpc<T>(proc, body, recoveryOptions);
             // A Space selected while the retry was in flight already owns both
@@ -1218,11 +1231,17 @@ export async function rpc<T>(
           }
           await rpc("spaces/list", {}, recoveryOptions);
         } catch (retryError) {
-          if (!selectedSpaceId()) {
+          // Sign-out can explicitly clear the selection while the probe is pending.
+          if (!selectedSpaceId() && spaceSelectionGeneration === preparedDraft.spaceGeneration) {
             cachedSpaceId = previousSpaceId;
             bumpSpaceSelectionGeneration();
           }
           throw retryError;
+        } finally {
+          if (recoveringSpaceGeneration === preparedDraft.spaceGeneration) {
+            recoveringSpaceGeneration = null;
+            publishSpaceSelectionPending();
+          }
         }
         if (!selectedSpaceId()) await clearStaleSpaceSelection();
         throw new Error(message);
@@ -1308,25 +1327,26 @@ export type MobileBot = Pick<
 
 export type MobileBotSection = BotSection;
 
-export type MobileMe = Pick<
-  Me,
-  | "canCreateTeamBots"
-  | "userId"
-  | "name"
-  | "email"
-  | "spaceId"
-  | "defaultProvider"
-  | "defaultModel"
-  | "defaultModelCredentialId"
-  | "defaultModelUnavailable"
-  | "thinkingDefaultsAvailable"
-  | "hostCredentialProvider"
-  | "hostCredentialSource"
-  | "needsModel"
-  | "avatarStyle"
-  | "isDeploymentOwner"
-  | "timezone"
->;
+export type MobileMe = Partial<Pick<Me, "ticketBoardEnabled" | "billingEnabled">> &
+  Pick<
+    Me,
+    | "canCreateTeamBots"
+    | "userId"
+    | "name"
+    | "email"
+    | "spaceId"
+    | "defaultProvider"
+    | "defaultModel"
+    | "defaultModelCredentialId"
+    | "defaultModelUnavailable"
+    | "thinkingDefaultsAvailable"
+    | "hostCredentialProvider"
+    | "hostCredentialSource"
+    | "needsModel"
+    | "avatarStyle"
+    | "isDeploymentOwner"
+    | "timezone"
+  >;
 
 export type MobileModel = ModelCatalogEntry;
 
@@ -1635,14 +1655,40 @@ export async function subscribeThread(
   signal: AbortSignal,
   onHeartbeat?: () => void,
 ) {
-  const selectionGeneration = currentSpaceSelectionGeneration();
   const context = await captureApiRequestContext();
+  return subscribeRpc(context, "threads/subscribe", { ...target, cursor }, signal, (event) => {
+    if (typeof event !== "object" || !event?.type) return;
+    // A heartbeat must never advance the conversation cursor.
+    if (event.type === "heartbeat") onHeartbeat?.();
+    else onEvent(event);
+  });
+}
+
+export function subscribeWorkbench(
+  context: ApiRequestContext,
+  invalidate: () => void,
+  signal: AbortSignal,
+) {
+  return subscribeRpc(context, "holdings/watchWorkbench", {}, signal, (event) => {
+    if (event === "refresh") invalidate();
+  });
+}
+
+async function subscribeRpc(
+  context: ApiRequestContext,
+  proc: "threads/subscribe" | "holdings/watchWorkbench",
+  input: object,
+  signal: AbortSignal,
+  receive: (event: ThreadEvent | string) => void,
+) {
   const current = () =>
+    context.isCurrent?.() !== false &&
     context.apiBase === currentApiBase() &&
+    context.apiGeneration === currentApiBaseGeneration() &&
     context.sessionGeneration === currentSessionGeneration() &&
-    selectionGeneration === currentSpaceSelectionGeneration();
+    context.spaceGeneration === currentSpaceSelectionGeneration();
   if (signal.aborted || !current()) return;
-  const res = await fetch(`${context.apiBase}/rpc/threads/subscribe`, {
+  const res = await fetch(`${context.apiBase}/rpc/${proc}`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -1651,7 +1697,7 @@ export async function subscribeThread(
       ...context.headers,
       [WEBSITE_LOGIN_CARD_HEADER]: "1",
     },
-    body: JSON.stringify({ json: { ...target, cursor } }),
+    body: JSON.stringify({ json: input }),
     signal,
   }).catch((error: unknown) => {
     if (current() && !signal.aborted && isServerUnreachable(error)) noteServerReachable(false);
@@ -1659,7 +1705,7 @@ export async function subscribeThread(
   });
   if (current()) noteServerReachable(!isUnreachableStatus(res.status));
   if (res.status === 401 || res.status === 403) return "denied" as const;
-  if (!res.ok || !res.body) throw new Error(`rpc threads/subscribe failed (${res.status})`);
+  if (!res.ok || !res.body) throw new Error(`rpc ${proc} failed (${res.status})`);
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -1682,7 +1728,7 @@ export async function subscribeThread(
     const { done, value } = read;
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    const chunks = buffer.split("\n\n");
+    const chunks = buffer.split(/\r?\n\r?\n/);
     buffer = chunks.pop() ?? "";
     for (const chunk of chunks) {
       if (signal.aborted || !current()) return;
@@ -1693,15 +1739,16 @@ export async function subscribeThread(
         .join("");
       if (!data || data === "[DONE]") continue;
       try {
-        const parsed = JSON.parse(data) as { json?: ThreadEvent & { code?: string } };
+        const { json } = JSON.parse(data) as { json?: (ThreadEvent & { code?: string }) | string };
         // oRPC may reject a grant after the HTTP response has started.
-        if (parsed.json?.code === "UNAUTHORIZED" || parsed.json?.code === "FORBIDDEN") {
+        if (
+          typeof json === "object" &&
+          (json?.code === "UNAUTHORIZED" || json?.code === "FORBIDDEN")
+        ) {
           void reader.cancel().catch(() => undefined);
           return "denied" as const;
         }
-        // Heartbeats prove liveness only; forwarding one would advance the caller's cursor.
-        if (parsed.json?.type === "heartbeat") onHeartbeat?.();
-        else if (parsed.json?.type) onEvent(parsed.json);
+        if (json) receive(json);
       } catch {
         // ignore keepalives and partial frames
       }
@@ -2096,23 +2143,13 @@ export function applyMobileThreadEvent(
   }
   if (event.type === "thread.subagent") {
     const agentId = String(event.payload?.agentId ?? event.id ?? "live");
-    const status = event.payload?.status;
     const streaming: MobileMessage = {
       id: `subagent:${agentId}`,
+      threadId: event.threadId ?? prev.threadId,
       role: "bot",
       ...(event.botId ? { botId: event.botId } : {}),
       ...(event.runId ? { runId: event.runId } : {}),
-      blocks: [
-        {
-          kind: "subagent",
-          agentId,
-          name: String(event.payload?.name ?? "subagent"),
-          task: String(event.payload?.task ?? ""),
-          status: status === "completed" || status === "failed" ? status : "running",
-          progress: event.payload?.progress ? String(event.payload.progress) : undefined,
-          result: event.payload?.result ? String(event.payload.result) : undefined,
-        },
-      ],
+      blocks: [subagentBlockFromPayload({ ...event.payload, agentId })],
     };
     return {
       ...prev,

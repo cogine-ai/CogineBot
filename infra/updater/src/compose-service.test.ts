@@ -43,11 +43,6 @@ describe("the production computer provider", () => {
 const interpolated = (name: string, fallback = "") => `\${${name}:-${fallback}}`;
 
 describe("the updater compose service", () => {
-  it("exists and runs the updater image", () => {
-    expect(updater).toBeDefined();
-    expect(updater.image).toMatch(/updater/);
-  });
-
   it("is opt-in because it grants root-equivalent Docker access", () => {
     expect(updater.profiles).toEqual(["updater"]);
   });
@@ -76,12 +71,8 @@ describe("the updater compose service", () => {
     const mount = (updater.volumes ?? []).find((volume) => volume.includes("RAKAZO_DEPLOY_DIR"));
     // biome-ignore lint/suspicious/noTemplateCurlyInString: this is the literal Compose expression
     const deployDir = "${RAKAZO_DEPLOY_DIR:-/srv/rakazo}";
-    const separatorIndex = mount?.indexOf("}:${") ?? -1;
-    const source = separatorIndex < 0 ? undefined : mount?.slice(0, separatorIndex + 1);
-    const destination = separatorIndex < 0 ? undefined : mount?.slice(separatorIndex + 2);
     expect(updater.environment?.RAKAZO_DEPLOY_DIR).toBe(deployDir);
     expect(mount).toBe(`${deployDir}:${deployDir}`);
-    expect(source).toBe(destination);
   });
 
   it("is not one of the services an update recreates", () => {

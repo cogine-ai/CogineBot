@@ -541,6 +541,75 @@ describe("recordHistoryCompactAttemptsExhausted", () => {
 });
 
 describe("compactHistory", () => {
+  function helperReply(seq: number): HarnessMessage {
+    return {
+      seq,
+      role: "user",
+      blocks: [
+        {
+          kind: "text",
+          text: "Only count the west region",
+          subagentReply: { agentId: "helper-1", name: "Private helper" },
+        },
+      ],
+    };
+  }
+
+  it.each([null, 3])(
+    "omits helper-only turns without breaking sequence coverage at cursor %s",
+    async (cursor) => {
+      const harness = compactionHarness({
+        deploymentModelKey: "openrouter-key",
+        historyCompactedUpToSeq: cursor,
+        messages: [
+          { seq: 0, role: "user", blocks: [{ kind: "text", text: "Count both" }] },
+          helperReply(1),
+          { seq: 2, role: "bot", blocks: [{ kind: "text", text: "Total: 42" }] },
+          helperReply(3),
+        ],
+      });
+      await compactHistory(harness.deps, "thread-1");
+      expect(harness.runtime.run.mock.calls[0]?.[0].prompt).toBe(
+        "user: Count both\n\nbot: Total: 42",
+      );
+      expect(harness.thread.historyCompactedUpToSeq).toBe(3);
+    },
+  );
+
+  it("keeps the physical cursor at the last covered row when a helper precedes the size cutoff", async () => {
+    const text = "a".repeat(MAX_TRANSCRIPT_CHARS - "user: ".length);
+    const harness = compactionHarness({
+      deploymentModelKey: "openrouter-key",
+      messages: [
+        { seq: 0, role: "user", blocks: [{ kind: "text", text }] },
+        helperReply(1),
+        { seq: 2, role: "bot", blocks: [{ kind: "text", text: "Next batch" }] },
+      ],
+    });
+    replyWithFullSummary(harness);
+    await compactHistory(harness.deps, "thread-1");
+    expect(harness.thread.historyCompactedUpToSeq).toBe(1);
+    await compactHistory(harness.deps, "thread-1");
+    expect(harness.runtime.run.mock.calls[1]?.[0].prompt).toContain("Next batch");
+    expect(harness.thread.historyCompactedUpToSeq).toBe(2);
+  });
+
+  it("advances a helper-only batch without rewriting memory or consuming model tokens", async () => {
+    const harness = compactionHarness({
+      deploymentModelKey: "openrouter-key",
+      historyCompactedUpToSeq: 49,
+      historyCompactionSummary: "Parent summary.",
+      messages: Array.from({ length: 50 }, (_, i) => helperReply(i + 50)),
+      nextMessageSeq: 200,
+    });
+    await compactHistory(harness.deps, "thread-1");
+    expect(harness.runtime.run).not.toHaveBeenCalled();
+    expect(harness.saveMemory).not.toHaveBeenCalled();
+    expect(harness.thread.historyCompactedUpToSeq).toBe(99);
+    expect(harness.thread.historyCompactionSummary).toBe("Parent summary.");
+    expect(harness.jobs.enqueue).toHaveBeenCalledOnce();
+  });
+
   it("summarizes the next batch, saves it through the provider, and advances the cursor", async () => {
     const harness = compactionHarness({ deploymentModelKey: "openrouter-key" });
 
@@ -1151,6 +1220,15 @@ describe("compactHistory", () => {
     expect(harness.saveMemory).not.toHaveBeenCalled();
   });
 
+  function replyWithFullSummary(harness: ReturnType<typeof compactionHarness>) {
+    harness.runtime.run.mockImplementationOnce(async function* () {
+      yield {
+        type: "done",
+        text: "The user provided a sequence of labeled records to review. Keep the original order and report any gaps before publishing.",
+      };
+    });
+  }
+
   it("caps an oversized transcript without advancing past unsummarized messages", async () => {
     const filler = "x".repeat(2_000);
     const harness = compactionHarness({
@@ -1161,6 +1239,7 @@ describe("compactHistory", () => {
         blocks: [{ kind: "text", text: `marker-${i} ${filler}` }],
       })),
     });
+    replyWithFullSummary(harness);
 
     await compactHistory(harness.deps, "thread-1");
 
@@ -1382,6 +1461,41 @@ describe("compactHistory", () => {
     expect(harness.prisma.thread.updateMany).not.toHaveBeenCalled();
   });
 
+  it.each(["Acknowledged.", "好的，已了解。"])(
+    "retries a long batch after %s without losing prior context",
+    async (acknowledgment) => {
+      const harness = compactionHarness({
+        deploymentModelKey: "openrouter-key",
+        historyCompactedUpToSeq: 0,
+        historyCompactionSummary: "Keep the original report private.",
+        messages: [
+          { seq: 0, role: "user", blocks: [{ kind: "text", text: "old" }] },
+          { seq: 1, role: "user", blocks: [{ kind: "text", text: "data ".repeat(1_000) }] },
+        ],
+      });
+      const replacement =
+        "报告仅供内部使用。用户补充了本周销售数据，尚未核对最终数字，待确认后再更新周报。";
+      harness.runtime.run
+        .mockImplementationOnce(async function* () {
+          yield { type: "done", text: `  ${acknowledgment}  ` };
+        })
+        .mockImplementationOnce(async function* () {
+          yield { type: "done", text: replacement };
+        });
+
+      await expect(compactHistory(harness.deps, "thread-1")).rejects.toThrow("too short");
+      expect(harness.thread.historyCompactedUpToSeq).toBe(0);
+      expect(harness.thread.historyCompactionSummary).toBe("Keep the original report private.");
+      expect(harness.prisma.thread.updateMany).not.toHaveBeenCalled();
+      expect(harness.saveMemory).not.toHaveBeenCalled();
+
+      await compactHistory(harness.deps, "thread-1");
+      expect(harness.thread.historyCompactedUpToSeq).toBe(1);
+      expect(harness.thread.historyCompactionSummary).toBe(replacement);
+      expect(harness.saveMemory).toHaveBeenCalledOnce();
+    },
+  );
+
   it("retries without persisting when the runtime reports a failure as text", async () => {
     const harness = compactionHarness({ deploymentModelKey: "openrouter-key" });
     harness.runtime.run.mockImplementation(async function* () {
@@ -1448,6 +1562,7 @@ describe("compactHistory", () => {
         blocks: [{ kind: "text", text: `marker-${i} ${filler}` }],
       })),
     });
+    replyWithFullSummary(harness);
 
     try {
       await compactHistory(harness.deps, "thread-1");
@@ -1612,5 +1727,84 @@ describe("compaction resolver denials", () => {
     await expect(compactHistory(harness.deps, "thread-1")).rejects.toBe(failure);
     expect(harness.thread).toEqual(original);
     expect(harness.runtime.run).not.toHaveBeenCalled();
+  });
+
+  it("omits confidential-turn bot replies even when the confidential inbound message ended the prior batch", async () => {
+    const harness = compactionHarness({
+      resolveModel: async () => ({
+        provider: "openrouter",
+        id: "fixture-model",
+        apiKey: "fake-owned-key",
+        modelCredentialId: "owned-credential",
+      }),
+    });
+    const baseFindMany = harness.deps.prisma.message.findMany as unknown as (
+      args?: unknown,
+    ) => Promise<unknown>;
+    Object.assign(harness.deps.prisma, {
+      run: {
+        findMany: vi.fn(async () => [
+          {
+            id: "run-prior-batch-conf",
+            sourceMessageId: "msg-prior-batch-conf",
+            receivedOutsideMessage: false,
+          },
+        ]),
+      },
+    });
+    harness.deps.prisma.message.findMany = vi.fn(async (args?: unknown) => {
+      const ids = (args as { where?: { id?: { in?: string[] } } } | undefined)?.where?.id?.in;
+      if (ids?.includes("msg-prior-batch-conf")) {
+        return [
+          {
+            id: "msg-prior-batch-conf",
+            blocks: [
+              {
+                kind: "bot_message_received",
+                fromBotId: "bot-a",
+                fromBotName: "Bot A",
+                text: "Prior batch secret 7777",
+                intent: "request",
+                confidential: true,
+              },
+            ],
+          },
+        ] as never;
+      }
+      const rows = (await baseFindMany(args)) as Array<{
+        id?: string;
+        runId?: string | null;
+        seq: number;
+        role: string;
+        blocks: unknown;
+      }>;
+      if (rows.length > 0) {
+        rows[0] = {
+          ...rows[0]!,
+          id: "msg-next-batch-reply",
+          role: "bot",
+          runId: "run-prior-batch-conf",
+          blocks: [
+            { kind: "text", text: "Confidential reply echoing secret 7777" },
+            {
+              kind: "ask",
+              askId: "ask-conf",
+              text: "Approve secret budget 7777?",
+              status: "answered",
+              answer: "yes",
+            },
+          ],
+        };
+      }
+      return rows;
+    }) as never;
+
+    await compactHistory(harness.deps, "thread-1");
+
+    const prompt = harness.runtime.run.mock.calls[0]![0].prompt as string;
+    expect(prompt).not.toContain("7777");
+    expect(prompt).not.toContain("Confidential reply echoing secret");
+    expect(prompt).not.toContain("Approve secret budget");
+    expect(prompt).toContain("confidential peer turn reply omitted from history");
   });
 });

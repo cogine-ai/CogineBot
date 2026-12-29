@@ -17,7 +17,7 @@ const deploymentOwner = { ...actor, isDeploymentOwner: true };
 
 function makeDeps(
   overrides: {
-    existing?: { id: string; secretId: string } | null;
+    existing?: { id: string; secretId: string; updatedAt?: Date } | null;
     upsertResult?: {
       provider: string;
       settings: Record<string, string>;
@@ -36,7 +36,13 @@ function makeDeps(
 ) {
   const secretCreate = vi.fn().mockResolvedValue({ id: "secret-new" });
   const secretDeleteMany = vi.fn().mockResolvedValue({ count: 1 });
-  const findUnique = vi.fn().mockResolvedValue(overrides.existing ?? null);
+  const findUnique = vi
+    .fn()
+    .mockResolvedValue(
+      overrides.existing
+        ? { updatedAt: new Date("2026-08-19T00:00:00.000Z"), ...overrides.existing }
+        : null,
+    );
   const upsert = vi.fn().mockResolvedValue(
     overrides.upsertResult ?? {
       id: "cfg-1",
@@ -381,6 +387,69 @@ describe("persistMemoryProviderConfig", () => {
   });
 });
 
+describe("memory provider write preconditions", () => {
+  const checked = "2026-10-22T00:00:00.000Z";
+  const replacement = {
+    id: "cfg-new",
+    secretId: "secret-next",
+    updatedAt: new Date("2026-10-22T00:00:00.001Z"),
+  };
+
+  it("does not replace another connection made while the provider probe was running", async () => {
+    const { deps, findUnique, secretCreate, upsert, secretDeleteMany } = makeDeps();
+    const input = { ...connectionInput("cloud"), expectedUpdatedAt: null };
+    await expect(
+      persistMemoryProviderConfig(
+        {
+          ...deps,
+          classifySettings: async (_, settings) => settings,
+          prepareConnection: async () => {
+            findUnique.mockResolvedValue(replacement);
+            return input;
+          },
+        },
+        actor,
+        input,
+      ),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(secretCreate).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+    expect(secretDeleteMany).not.toHaveBeenCalled();
+  });
+
+  it("rejects an old disconnect without touching the replacement or its secret", async () => {
+    const { deps, deleteConfig, secretDeleteMany } = makeDeps({ existing: replacement });
+    await expect(disconnectMemoryProvider(deps, actor, checked)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(deleteConfig).not.toHaveBeenCalled();
+    expect(secretDeleteMany).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the accepted scope revision inside every serializable retry", async () => {
+    const { deps, update, findUnique, transaction } = makeDeps({ existing: replacement });
+    findUnique.mockResolvedValueOnce({ ...replacement, updatedAt: new Date(checked) });
+    update.mockRejectedValueOnce({ code: "P2034" });
+    await expect(
+      updateMemoryProviderDefaultScope(deps, actor, "shared", checked),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(transaction).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts the reviewed configuration and rejects a vanished one", async () => {
+    const { deps, findUnique, deleteConfig } = makeDeps({ existing: replacement });
+    await expect(
+      disconnectMemoryProvider(deps, actor, replacement.updatedAt.toISOString()),
+    ).resolves.toEqual({ ok: true });
+    findUnique.mockResolvedValue(null);
+    await expect(disconnectMemoryProvider(deps, actor, checked)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(deleteConfig).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("disconnectMemoryProvider", () => {
   it("rejects non-owners before opening a transaction", async () => {
     const { deps, transaction, secretDeleteMany } = makeDeps({ spaceOwner: false });
@@ -437,7 +506,7 @@ describe("updateMemoryProviderDefaultScope", () => {
 
     expect(update).toHaveBeenCalledWith({
       where: { id: "cfg-1" },
-      data: { defaultMemoryScope: "shared" },
+      data: { defaultMemoryScope: "shared", updatedAt: expect.any(Date) },
     });
     expect(secretCreate).not.toHaveBeenCalled();
     expect(secretDeleteMany).not.toHaveBeenCalled();

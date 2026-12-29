@@ -2033,8 +2033,16 @@ describe("computer event reduction", () => {
     );
 
     expect(running).toMatchObject({ state: "running", screenAvailable: true });
-    expect(unknown).toMatchObject({ state: "running", screenAvailable: true });
     expect(unknown).toBe(running);
+  });
+
+  it("drops a booting screen when a boot recovery event reports a failure", () => {
+    expect(
+      reduceComputerStatus(
+        computer({ state: "booting", screenAvailable: true }),
+        event({ type: "computer.status", payload: { status: "error" } }),
+      ),
+    ).toMatchObject({ state: "error", screenAvailable: false });
   });
 
   it("grants user control without overwriting the lifecycle state", () => {
@@ -2191,11 +2199,13 @@ describe("computer event reduction", () => {
     expect(computerPanelNeedsScreen("suspended")).toBe(false);
   });
 
-  it("shows maintenance only for an errored computer that is not booting", () => {
+  it("shows maintenance for an errored computer or active screen error when not booting", () => {
     expect(computerPanelNeedsMaintenance("error", false)).toBe(true);
     expect(computerPanelNeedsMaintenance("stopped", false)).toBe(false);
     expect(computerPanelNeedsMaintenance("error", true)).toBe(false);
     expect(computerPanelNeedsMaintenance("running", false)).toBe(false);
+    expect(computerPanelNeedsMaintenance("running", false, true)).toBe(true);
+    expect(computerPanelNeedsMaintenance("running", true, true)).toBe(false);
     expect(computerPanelNeedsMaintenance(undefined, false)).toBe(false);
   });
 
@@ -2789,7 +2799,6 @@ describe("external memory cleanup uncertainty", () => {
     expect((next as ThreadSnapshot & { observedClearSeq?: number }).observedClearSeq).toBe(
       initial.cursor,
     );
-    expect(next.messages).toHaveLength(initial.messages.length);
     expect(next.messages).toMatchObject(initial.messages);
     expect(next.run).toEqual(initial.run);
     expect(reduceThreadSnapshot(next, update)).toBe(next);

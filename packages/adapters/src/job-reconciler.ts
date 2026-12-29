@@ -19,7 +19,7 @@ import { settlePeerDelivery } from "./collaboration-policy.js";
 import { scheduleComputerControlExpiry } from "./computer-control.js";
 import { MESSAGING_CLAIM_TTL_MS, MESSAGING_PENDING_STATUSES } from "./messaging-delivery.js";
 import { returnDeferredPeerOutcome } from "./peer-delegations.js";
-import { findRunRecoveryBlockers } from "./run-recovery.js";
+import { findQueuedThreadBlockers, findRunRecoveryBlockers } from "./run-recovery.js";
 import { reconcileStuckWork } from "./stuck-work.js";
 import { reconcileDisplacedWake } from "./t3-thread-binding.js";
 import { T3_WAKE_MAX_ATTEMPTS, t3WakeBindingId } from "./t3-thread-wake.js";
@@ -122,12 +122,16 @@ export function createJobReconciler(
     notifications?: NotificationProvider;
     leadership?: ReconciliationLeadership;
     reconcileComputerUpdates?: () => Promise<void>;
+    reconcileAbandonedBoots?: () => Promise<void>;
     reconcileComputerActiveLimits?: () => Promise<void>;
     reconcileGroupRunTeardowns?: () => Promise<void>;
     reconcileCloudAgents?: () => Promise<void>;
     reconcileT3Watches?: () => Promise<void>;
     reconcileHoldings?: () => Promise<void>;
+    reconcileHoldingPullRequests?: () => Promise<void>;
     reconcileSignalPools?: () => Promise<void>;
+    reconcilePrivateReminders?: () => Promise<void>;
+    reconcileUsageChecks?: () => Promise<void>;
     reconcileNativeEvents?: () => Promise<void>;
     auditRetentionDays?: number;
   },
@@ -236,8 +240,12 @@ export function createJobReconciler(
           deps.reconcileCloudAgents,
           deps.reconcileT3Watches,
           deps.reconcileHoldings,
+          deps.reconcileHoldingPullRequests,
           deps.reconcileSignalPools,
+          deps.reconcileUsageChecks,
+          deps.reconcilePrivateReminders,
           deps.reconcileComputerUpdates,
+          deps.reconcileAbandonedBoots,
           deps.reconcileNativeEvents,
           async () => {
             const now = Date.now();
@@ -308,6 +316,10 @@ export function createJobReconciler(
             startedAt: true,
             leaseFence: true,
             botId: true,
+            threadId: true,
+            trigger: true,
+            origin: true,
+            holdingId: true,
             bot: { select: { computerId: true } },
           },
         }),
@@ -330,7 +342,13 @@ export function createJobReconciler(
         }),
         deps.prisma.run.findMany({
           where: {
-            trigger: "messaging",
+            OR: [
+              { trigger: "messaging" },
+              {
+                trigger: "routine",
+                routine: { deliverToMessaging: true, groupScoped: false },
+              },
+            ],
             status: { in: ["completed", "failed"] },
             messagingMirroredAt: null,
           },
@@ -538,11 +556,14 @@ export function createJobReconciler(
       // A locked job whose worker died is never unlocked, so it is replaced: any lock
       // for a run whose lease expired, and for a queued run only a lock older than
       // a lease, since a live worker finishing a failed attempt still holds it.
-      const blockers = await findRunRecoveryBlockers(deps.prisma, runs, now);
+      const [blockers, threadBlockers] = await Promise.all([
+        findRunRecoveryBlockers(deps.prisma, runs, now),
+        findQueuedThreadBlockers(deps.prisma, runs, now),
+      ]);
       const abandonedQueuedLockAt = new Date(now.getTime() - ABANDONED_QUEUED_LOCK_MS);
       await publishAll([
         ...runs
-          .filter((run) => !blockers.has(run.id))
+          .filter((run) => !blockers.has(run.id) && !threadBlockers.has(run.id))
           .flatMap((run) => {
             if (run.status === "waiting_limit") {
               const state = runQuotaWaitStateSchema.safeParse(run.quotaWait).data;

@@ -26,6 +26,7 @@ const workPoolConfigSchema = z.strictObject({
       development: name.default(stageNames.development),
       review: name.default(stageNames.review),
       testing: name.default(stageNames.testing),
+      parallelVerify: name.optional(),
       decision: name.default(stageNames.decision),
       acceptance: name.default(stageNames.acceptance),
       done: name.default(stageNames.done),
@@ -40,6 +41,19 @@ const workPoolConfigSchema = z.strictObject({
       testing: name,
     })
     .optional(),
+  parallelVerifyRoles: z
+    .strictObject({
+      review: name,
+      testing: name,
+    })
+    .optional(),
+  parallelVerifyRoleBotIds: z
+    .strictObject({
+      review: name,
+      testing: name,
+    })
+    .optional(),
+  parallelVerifyMaxRounds: z.number().int().min(1).max(10).default(3),
   assignmentWakesEnabled: z.boolean().default(false),
   intervalSeconds: z.number().int().min(1).max(86_400).optional(),
   scanIntervalMinutes: z.number().int().min(1).max(60).optional(),
@@ -61,9 +75,21 @@ export function parseWorkPoolConfig(input: unknown): WorkPoolConfig {
   const config = parsed.data;
   if (config.stageField === config.ownerField)
     throw new Error("Work pool stage and owner fields must be different");
-  const stages = Object.values(config.stages);
+  const stages = Object.values(config.stages).filter((stage): stage is string => Boolean(stage));
   if (new Set(stages).size !== stages.length)
     throw new Error("Work pool stage names must be unique");
+  if (
+    config.parallelVerifyRoles &&
+    config.parallelVerifyRoles.review === config.parallelVerifyRoles.testing
+  ) {
+    throw new Error("Work pool parallelVerifyRoles review and testing bots must be different");
+  }
+  if (
+    config.parallelVerifyRoleBotIds &&
+    config.parallelVerifyRoleBotIds.review === config.parallelVerifyRoleBotIds.testing
+  ) {
+    throw new Error("Work pool parallelVerifyRoleBotIds review and testing bots must be different");
+  }
   const repositories = Object.entries(config.repositories);
   const normalized = repositories.map(([repo, path]) => [repo.toLowerCase(), path] as const);
   if (new Set(normalized.map(([repo]) => repo)).size !== repositories.length)

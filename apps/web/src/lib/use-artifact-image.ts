@@ -63,28 +63,43 @@ function acquireDownload(target: ArtifactTarget, artifactId: string) {
   };
 }
 
-export function useArtifactImage(
+export function useArtifactImageState(
   target: ArtifactTarget | undefined,
   artifactId: string,
   enabled = true,
-) {
+): { src: string | null; failed: boolean } {
   const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   const botId = target && "botId" in target ? target.botId : undefined;
   const groupId = target && "groupId" in target ? target.groupId : undefined;
   useEffect(() => {
     setSrc(null);
+    setFailed(false);
     if (!enabled || (!botId && !groupId)) return;
     let cancelled = false;
     const download = acquireDownload(botId ? { botId } : { groupId: groupId! }, artifactId);
     void download.promise
       .then((objectUrl) => {
-        if (!cancelled) setSrc(objectUrl);
+        if (!cancelled) {
+          setSrc(objectUrl);
+          setFailed(false);
+        }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
     return () => {
       cancelled = true;
       download.release();
     };
   }, [artifactId, botId, groupId, enabled]);
-  return src;
+  return { src, failed };
+}
+
+export function useArtifactImage(
+  target: ArtifactTarget | undefined,
+  artifactId: string,
+  enabled = true,
+) {
+  return useArtifactImageState(target, artifactId, enabled).src;
 }

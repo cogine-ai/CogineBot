@@ -1,6 +1,7 @@
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
-import { createModels, Type } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai";
 import { normalizeRunError } from "@rakazo/core";
+import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildPiChatGPTPlanModel,
@@ -52,10 +53,11 @@ const complete = {
 
 function sse(
   events: unknown[],
-  options: { chunkSize?: number; contentType?: string } = {},
+  options: { chunkSize?: number; contentType?: string; separator?: string } = {},
 ): Response {
+  const separator = options.separator ?? "\r\n\r\n";
   const bytes = new TextEncoder().encode(
-    events.map((event) => `data: ${JSON.stringify(event)}\r\n\r\n`).join(""),
+    events.map((event) => `data: ${JSON.stringify(event)}${separator}`).join(""),
   );
   let offset = 0;
   return new Response(
@@ -300,6 +302,56 @@ describe("ChatGPT plan request boundary", () => {
 });
 
 describe("ChatGPT plan stream completion", () => {
+  async function readStream(response: Response) {
+    const fetch = createChatGPTPlanFetch(async () => response, "fake-token");
+    const stream = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      body: JSON.stringify({ input: [] }),
+    });
+    return stream.text();
+  }
+
+  it.each(["\n\n", "\r\n\n", "\n\r\n", "\r\n\r\n"])(
+    "preserves large frames across every split of %j and drains subsequent frames",
+    async (separator) => {
+      const delta = { type: "response.output_text.delta", delta: "🎉".repeat(1024) };
+      const events = [delta, ...textEvents, complete];
+      const expected = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+      const length = new TextEncoder().encode(`data: ${JSON.stringify(delta)}`).length;
+      for (let split = 0; split <= separator.length; split++) {
+        const response = sse(events, { separator, chunkSize: length + split });
+        await expect(readStream(response)).resolves.toBe(expected);
+      }
+    },
+  );
+
+  it.each(["\n\n", "\r\n\n", "\n\r\n", "\r\n\r\n"])(
+    "limits individual UTF-8 frames excluding %j regardless of chunk boundaries",
+    async (separator) => {
+      const limit = 2 * 1024 * 1024;
+      const seed = { type: "response.output_text.delta", delta: "中🎉" };
+      const padding = limit - new TextEncoder().encode(`data: ${JSON.stringify(seed)}`).length;
+      for (const extra of [-1, 0, 1]) {
+        const event = { ...seed, delta: `${"x".repeat(padding + extra)}${seed.delta}` };
+        const expected = [event, complete]
+          .map((item) => `data: ${JSON.stringify(item)}\n\n`)
+          .join("");
+        for (const chunkSize of [16383, limit - 4, limit + 1, limit * 2]) {
+          const result = readStream(sse([event, complete], { separator, chunkSize }));
+          if (extra > 0) await expect(result).rejects.toThrow(/event is too large/);
+          else await expect(result).resolves.toBe(expected);
+        }
+      }
+    },
+  );
+
+  it("counts all fragments toward the event size limit", async () => {
+    const delta = { type: "response.output_text.delta", delta: "x".repeat(2 * 1024 * 1024) };
+    await expect(readStream(sse([delta, complete], { chunkSize: 16 * 1024 }))).rejects.toThrow(
+      /event is too large/,
+    );
+  });
+
   it("accepts SSE without a Content-Type but rejects malformed or non-SSE success", async () => {
     const noContentType = sse([...textEvents, complete]);
     noContentType.headers.delete("content-type");

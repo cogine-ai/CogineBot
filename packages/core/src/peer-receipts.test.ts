@@ -1,6 +1,11 @@
 import type { ThreadMessage } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
-import { peerConversations, peerMessagesFrom, peerReceiptReplyTimes } from "./peer-receipts.js";
+import {
+  peerConversations,
+  peerMessagesFrom,
+  peerReceiptReplyTimes,
+  peerReceiptStatus,
+} from "./peer-receipts.js";
 
 function message(id: string, createdAt: string, blocks: ThreadMessage["blocks"]): ThreadMessage {
   return { id, threadId: "t_1", seq: 1, role: "bot", blocks, createdAt };
@@ -13,6 +18,26 @@ const replyFromAnalyst = message("m_2", "2026-08-25T10:01:00.000Z", [
   { kind: "bot_message_received", fromBotId: "b_2", fromBotName: "Analyst", text: "done" },
 ]);
 const plainText = message("m_3", "2026-08-25T10:02:00.000Z", [{ kind: "text", text: "hello" }]);
+
+it("distinguishes a result from its delivery and preserves a policy stop", () => {
+  const sent = {
+    kind: "bot_message_sent",
+    toBotId: "b_2",
+    toBotName: "Analyst",
+    text: "Report",
+    intent: "result",
+    deliveryStatus: "completed",
+  } as const;
+  expect(peerReceiptStatus(sent)).toBe("completed");
+  expect(peerReceiptStatus({ ...sent, outcomeUnknown: true })).toBe("outcome_unknown");
+  expect(
+    peerReceiptStatus({ ...sent, outcomeUnknown: true, deliveryStatus: "policy_disabled" }),
+  ).toBe("policy_disabled");
+  expect(peerReceiptStatus({ ...sent, deliveryStatus: "waiting_peer" })).toBe("completed");
+  expect(peerReceiptStatus({ ...sent, intent: "request", deliveryStatus: "waiting_peer" })).toBe(
+    "waiting_peer",
+  );
+});
 
 describe("peer conversations", () => {
   const messages = [sentToAnalyst, replyFromAnalyst, plainText];
@@ -64,6 +89,32 @@ describe("peer conversations", () => {
       2,
     );
     expect(peerMessagesFrom([other], "origin")).toEqual([]);
+  });
+
+  it("preserves confidential markers on sent and received peer messages", () => {
+    const confidentialSent = message("c_1", "2026-08-25T10:03:00.000Z", [
+      {
+        kind: "bot_message_sent",
+        toBotId: "b_2",
+        toBotName: "Analyst",
+        text: "secret ask",
+        confidential: true,
+      },
+    ]);
+    const confidentialReply = message("c_2", "2026-08-25T10:04:00.000Z", [
+      {
+        kind: "bot_message_received",
+        fromBotId: "b_2",
+        fromBotName: "Analyst",
+        text: "secret reply",
+        confidential: true,
+      },
+    ]);
+    const items = peerConversations([sentToAnalyst, confidentialSent, confidentialReply])[0]!
+      .messages;
+    expect(items[0]).not.toHaveProperty("confidential");
+    expect(items[1]).toMatchObject({ direction: "sent", confidential: true });
+    expect(items[2]).toMatchObject({ direction: "received", confidential: true });
   });
 });
 

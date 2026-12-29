@@ -2,8 +2,27 @@ import type { JobPublisher, NotificationProvider } from "@rakazo/adapter-kit";
 import { holdingWakeJob, runContinueJob } from "@rakazo/adapter-kit";
 import { HOLDING_TRIGGER } from "@rakazo/contracts";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
+import {
+  clearEndedRunState,
+  hasActiveWorkPoolObservationGrant,
+  isWorkPoolItemTerminalInTransaction,
+} from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
-import { buildHoldingWakePrompt, decideHoldingWake, holdingWakeNonce } from "./holding-promise.js";
+import {
+  BILLING_BREAKER_WINDOW_MS,
+  BILLING_PAUSE_NOTICE_MARKER,
+  formatBillingPauseNotice,
+  hasRecentSpaceBillingExhaustion,
+  isBillingExhaustedError,
+} from "./bot-message-guardrails.js";
+import {
+  buildHoldingWakePrompt,
+  decideHoldingWake,
+  formatSilentWakePauseNotice,
+  holdingWakeNonce,
+  readMaxConsecutiveSilentWakes,
+  silentWakeMinCooldownMs,
+} from "./holding-promise.js";
 import {
   buildWakeRedeliveryPrompt,
   createOutboxWakeRun,
@@ -24,6 +43,8 @@ export type HoldingReconcilerDeps = {
   jobs: JobPublisher;
   events: Pick<ThreadEvents, "notify">;
   notifications?: Pick<NotificationProvider, "send">;
+  /** Max consecutive silent (no-message, no-side-effect) timer wakes for a held item before auto-pausing. */
+  maxConsecutiveSilentWakes?: number;
   /** Optional hook (wired in PR-6) to evaluate zero-model precheck and hourly wake budgets before timer wakes. */
   beforeTimerWake?: (input: {
     tx: Prisma.TransactionClient;
@@ -103,6 +124,55 @@ type ProcessOutcome = {
   };
 };
 
+const SILENT_WAKE_BOOKKEEPING_EFFECT_KINDS = [
+  "holding_update",
+  "holding_close",
+  "scratchpad_update",
+  "scratchpad_complete",
+] as const;
+
+function isSubstantiveCompletedEffect(effect: { kind: string; result: unknown }): boolean {
+  const result = effect.result;
+  if (result && typeof result === "object" && !Array.isArray(result)) {
+    const record = result as Record<string, unknown>;
+    if (typeof record.error === "string" && record.error.trim().length > 0) return false;
+    if (record.ok === false) return false;
+    if (effect.kind === "manage_computer" && record.action === "inspect") return false;
+  }
+  return true;
+}
+
+async function wasSilentTimerWakeRun(
+  tx: Prisma.TransactionClient,
+  input: { spaceId: string; threadId: string; runId: string },
+): Promise<boolean> {
+  const [emittedMessage, childRun, effects, t3Binding] = await Promise.all([
+    tx.message.findFirst({
+      where: { threadId: input.threadId, runId: input.runId },
+      select: { id: true },
+    }),
+    tx.run.findFirst({
+      where: { parentRunId: input.runId },
+      select: { id: true },
+    }),
+    tx.externalEffect.findMany({
+      where: {
+        spaceId: input.spaceId,
+        runId: input.runId,
+        status: "completed",
+        kind: { notIn: [...SILENT_WAKE_BOOKKEEPING_EFFECT_KINDS] },
+      },
+      select: { kind: true, result: true },
+    }),
+    tx.t3ThreadBinding.findFirst({
+      where: { spaceId: input.spaceId, requestRunId: input.runId },
+      select: { id: true },
+    }),
+  ]);
+  const hasSubstantiveEffect = effects.some(isSubstantiveCompletedEffect);
+  return !emittedMessage && !childRun && !hasSubstantiveEffect && !t3Binding;
+}
+
 /**
  * Evaluate and advance one holding item under a row lock.
  * Safe to invoke from both the `holding.wake` job handler and the 30-second reconciler.
@@ -133,6 +203,52 @@ export async function processHoldingWake(
     const decision = decideHoldingWake(holding, holding.bot.archivedAt !== null, now);
     if (decision.action === "none") return null;
 
+    if (
+      holding.status === "open" &&
+      holding.workPoolPoolId &&
+      holding.workPoolItemId &&
+      !hasActiveWorkPoolObservationGrant(holding.workPoolObservationGrant, now) &&
+      (await isWorkPoolItemTerminalInTransaction(tx, {
+        spaceId: holding.spaceId,
+        poolId: holding.workPoolPoolId,
+        itemId: holding.workPoolItemId,
+      }))
+    ) {
+      await tx.scratchpadItem.updateMany({
+        where: { id: holding.id, status: "open" },
+        data: {
+          status: "done",
+          closedOutcome: "work_pool_done",
+          nextWakeAt: null,
+          ...NO_WAKE_DELIVERY,
+          handoffWakePrompt: null,
+          missedPlans: 0,
+          consecutiveSilentWakes: 0,
+          attentionAt: null,
+          workPoolAutoClosedAt: now,
+        },
+      });
+      const queued = await tx.run.updateManyAndReturn({
+        where: { spaceId: holding.spaceId, holdingId: holding.id, status: "queued" },
+        data: {
+          status: "cancelled",
+          error: "work_pool_done",
+          completedAt: now,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+        },
+        select: { id: true, taskId: true, spaceId: true, userId: true },
+      });
+      if (queued.length) {
+        await clearEndedRunState(tx, queued);
+        await tx.task.updateMany({
+          where: { id: { in: queued.map((run) => run.taskId) } },
+          data: { status: "cancelled" },
+        });
+      }
+      return {};
+    }
+
     const targetThreadId = await resolveTargetThreadId(tx, holding);
     if (!targetThreadId) return null;
     const target = {
@@ -141,7 +257,15 @@ export async function processHoldingWake(
       botId: holding.botId,
       threadId: targetThreadId,
     };
-    const wakeRunMetadata = { trigger: HOLDING_TRIGGER };
+    const wakeRunMetadata = {
+      trigger: HOLDING_TRIGGER,
+      ...(holding.workPoolPoolId && holding.workPoolItemId
+        ? {
+            workPoolPoolId: holding.workPoolPoolId,
+            workPoolItemId: holding.workPoolItemId,
+          }
+        : {}),
+    };
 
     if (decision.action === "settle_delivery") {
       const wakeKey = holding.wakeKey!;
@@ -181,6 +305,7 @@ export async function processHoldingWake(
             where: { id: holding.wakeRunId },
             select: {
               status: true,
+              error: true,
               completedAt: true,
               updatedAt: true,
               task: { select: { prompt: true } },
@@ -189,6 +314,107 @@ export async function processHoldingWake(
         : null;
 
       if (!carrier || WAKE_DELIVERED_STATUSES.has(carrier.status)) {
+        if (
+          carrier?.status === "completed" &&
+          wakeKey.startsWith("timer:") &&
+          holding.kind !== "standing" &&
+          holding.wakeRunId
+        ) {
+          const silent = await wasSilentTimerWakeRun(tx, {
+            spaceId: holding.spaceId,
+            threadId: target.threadId,
+            runId: holding.wakeRunId,
+          });
+          if (!silent) {
+            await tx.scratchpadItem.update({
+              where: { id: holding.id },
+              data: {
+                ...NO_WAKE_DELIVERY,
+                consecutiveSilentWakes: 0,
+                updatedAt: holding.updatedAt,
+              },
+            });
+            return {};
+          }
+
+          const nextSilentStreak = holding.consecutiveSilentWakes + 1;
+          const maxSilentWakes = Math.max(
+            1,
+            deps.maxConsecutiveSilentWakes ?? readMaxConsecutiveSilentWakes(),
+          );
+          if (
+            nextSilentStreak >= maxSilentWakes &&
+            holding.status === "open" &&
+            holding.nextWakeAt !== null
+          ) {
+            const reachable = await lockReachableWakeTarget(tx, target);
+            const noticeText = formatSilentWakePauseNotice(holding.title, nextSilentStreak);
+            const noticeSeq = reachable
+              ? await postStallNoticeInTransaction(
+                  tx,
+                  target,
+                  noticeText,
+                  `holding-silent-pause:${holding.id}:${wakeKey}`,
+                )
+              : undefined;
+            await tx.scratchpadItem.update({
+              where: { id: holding.id },
+              data: {
+                ...NO_WAKE_DELIVERY,
+                nextWakeAt: null,
+                cadenceMinutes: null,
+                consecutiveSilentWakes: nextSilentStreak,
+                attentionAt: now,
+              },
+            });
+            getLogger().info("holding.silent_wake_paused", {
+              holdingId: holding.id,
+              botId: holding.botId,
+              spaceId: holding.spaceId,
+              consecutiveSilentWakes: nextSilentStreak,
+              maxSilentWakes,
+            });
+            return noticeSeq
+              ? {
+                  noticeSeq,
+                  stuckNotification: { ...target, botName: holding.bot.name, body: noticeText },
+                }
+              : {};
+          }
+
+          let backedOffWakeAt: Date | null = null;
+          if (holding.status === "open" && holding.nextWakeAt !== null) {
+            const minCooldownMs = silentWakeMinCooldownMs(nextSilentStreak);
+            if (minCooldownMs > 0) {
+              const floorWakeAt = new Date(now.getTime() + minCooldownMs);
+              if (holding.nextWakeAt.getTime() < floorWakeAt.getTime()) {
+                backedOffWakeAt = floorWakeAt;
+              }
+            }
+          }
+
+          await tx.scratchpadItem.update({
+            where: { id: holding.id },
+            data: {
+              ...NO_WAKE_DELIVERY,
+              consecutiveSilentWakes: nextSilentStreak,
+              ...(backedOffWakeAt ? { nextWakeAt: backedOffWakeAt } : {}),
+              updatedAt: holding.updatedAt,
+            },
+          });
+          if (backedOffWakeAt) {
+            getLogger().info("holding.silent_wake_backed_off", {
+              holdingId: holding.id,
+              botId: holding.botId,
+              spaceId: holding.spaceId,
+              consecutiveSilentWakes: nextSilentStreak,
+              nextWakeAt: backedOffWakeAt.toISOString(),
+            });
+            return { scheduleRetryAt: backedOffWakeAt };
+          }
+          return {};
+        }
+
         await tx.scratchpadItem.update({
           where: { id: holding.id },
           data: {
@@ -206,6 +432,37 @@ export async function processHoldingWake(
       if (!(await lockReachableWakeTarget(tx, target))) {
         await tx.scratchpadItem.update({ where: { id: holding.id }, data: NO_WAKE_DELIVERY });
         return {};
+      }
+
+      if (isBillingExhaustedError(carrier.error)) {
+        const noticeWindowStart = new Date(now.getTime() - BILLING_BREAKER_WINDOW_MS);
+        const recentBotMessages = await tx.message.findMany({
+          where: {
+            threadId: target.threadId,
+            role: "bot",
+            createdAt: { gte: noticeWindowStart },
+          },
+          orderBy: [{ createdAt: "desc" }],
+          take: 5,
+          select: { blocks: true },
+        });
+        const alreadyNoticed = recentBotMessages.some((row) =>
+          JSON.stringify(row.blocks).includes(BILLING_PAUSE_NOTICE_MARKER),
+        );
+        const noticeText = formatBillingPauseNotice(holding.title);
+        const noticeSeq = alreadyNoticed
+          ? undefined
+          : await postStallNoticeInTransaction(tx, target, noticeText);
+        await tx.scratchpadItem.update({
+          where: { id: holding.id },
+          data: { ...NO_WAKE_DELIVERY, attentionAt: now },
+        });
+        return noticeSeq
+          ? {
+              noticeSeq,
+              stuckNotification: { ...target, botName: holding.bot.name, body: noticeText },
+            }
+          : {};
       }
 
       if (holding.wakeAttempts >= WAKE_MAX_ATTEMPTS) {
@@ -275,6 +532,39 @@ export async function processHoldingWake(
     if (!(await lockReachableWakeTarget(tx, target))) return null;
 
     if (decision.action === "deliver_timer") {
+      if (await hasRecentSpaceBillingExhaustion(tx, holding.spaceId, now)) {
+        return { scheduleRetryAt: new Date(now.getTime() + BILLING_BREAKER_WINDOW_MS) };
+      }
+
+      const maxSilentWakes = Math.max(
+        1,
+        deps.maxConsecutiveSilentWakes ?? readMaxConsecutiveSilentWakes(),
+      );
+      if (holding.kind !== "standing" && holding.consecutiveSilentWakes >= maxSilentWakes) {
+        const noticeText = formatSilentWakePauseNotice(
+          holding.title,
+          holding.consecutiveSilentWakes,
+        );
+        const noticeSeq = await postStallNoticeInTransaction(
+          tx,
+          target,
+          noticeText,
+          `holding-silent-pause:${holding.id}:${decision.scheduledFor.toISOString()}`,
+        );
+        await tx.scratchpadItem.update({
+          where: { id: holding.id },
+          data: {
+            nextWakeAt: null,
+            cadenceMinutes: null,
+            attentionAt: now,
+          },
+        });
+        return {
+          noticeSeq,
+          stuckNotification: { ...target, botName: holding.bot.name, body: noticeText },
+        };
+      }
+
       let deferredNote: string | undefined;
       if (deps.beforeTimerWake) {
         const precheck = await deps.beforeTimerWake({
@@ -317,6 +607,8 @@ export async function processHoldingWake(
         wakeNote: holding.wakeNote,
         quietIfNothingNew: holding.quietIfNothingNew,
         budgetDeferredNote: deferredNote,
+        consecutiveSilentWakes: holding.consecutiveSilentWakes,
+        maxConsecutiveSilentWakes: maxSilentWakes,
         now,
         timeZone: owner?.timezone,
       });

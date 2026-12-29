@@ -133,6 +133,42 @@ describe("Docker sandbox", () => {
     ]);
   });
 
+  it("maps /workspace paths to isolated project files just like project:// URIs", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([{ path: "lab/diff.mjs", kind: "file", size: 5 }]))
+      .mockResolvedValueOnce(Response.json({ content: "aGVsbG8=" }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new DockerSandboxProvider("http://supervisor.test", "test-token");
+    const computer = {
+      id: "computer",
+      providerRef: "computer",
+      botId: "home",
+      kind: "docker",
+    } as const;
+    const entries = await provider.listFiles(computer, "/workspace", context);
+    expect(entries[0]?.path).toBe("project://lab/diff.mjs");
+    expect(
+      new TextDecoder().decode(
+        await provider.readFile(computer, "//workspace/lab/diff.mjs", context),
+      ),
+    ).toBe("hello");
+    await provider.writeFile(
+      computer,
+      { path: "/workspace/soak-anomalies.md", content: new TextEncoder().encode("log") },
+      context,
+    );
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "http://supervisor.test/computers/computer/project-files?path=&mode=list",
+      "http://supervisor.test/computers/computer/project-files?path=lab%2Fdiff.mjs&mode=read",
+      "http://supervisor.test/computers/computer/project-files",
+    ]);
+    await expect(provider.readFile(computer, "/workspace/../etc/passwd", context)).rejects.toThrow(
+      "Path escapes the computer workspace",
+    );
+  });
+
   it("rejects project file path traversal before reaching the supervisor", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);

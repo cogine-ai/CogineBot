@@ -36,12 +36,14 @@ import {
   createDockerStreamDemuxer,
   currentComputerScreens,
   DOCKER_BROWSER_ALIASES,
+  DOCKER_TERMINAL_ALIASES,
   demuxDockerStream,
   ensureScreenCommand,
   hasComputerIdentity,
   hasValidBearerToken,
   interactiveScreenCommand,
   isComputerControlUnavailable,
+  MAX_TYPING_CHUNK_CHARS,
   nextScreenIndex,
   normalizeWorkspaceRelative,
   parseObservation,
@@ -55,6 +57,7 @@ import {
   stopExtraScreenCommand,
   teardownReleasedScreen,
   withKeyedLock,
+  withKeyedLockWithTimeout,
 } from "./supervisor-logic.js";
 
 const token = resolveSupervisorToken(process.env);
@@ -282,6 +285,8 @@ describe("sandbox supervisor HTTP boundary", () => {
     const protectedRequests: Array<[string, string]> = [
       ["POST", "/computers"],
       ["GET", "/computers/id"],
+      ["GET", "/computers/id/health"],
+      ["POST", "/computers/id/reclaim"],
       ["POST", "/computers/id/exec"],
       ["POST", "/computers/id/observe"],
       ["POST", "/computers/id/actions"],
@@ -465,6 +470,25 @@ describe("sandbox supervisor input containment", () => {
     expect(containerActionStep({ kind: "launch", application: "xterm" }, ":3")).toEqual({
       argv: ["env", "DISPLAY=:3", "xterm"],
     });
+    for (const application of DOCKER_TERMINAL_ALIASES) {
+      expect(containerActionStep({ kind: "launch", application }, ":3")).toEqual({
+        argv: ["env", "DISPLAY=:3", "xterm"],
+      });
+      expect(
+        containerActionStep({ kind: "focus", application: ` ${application.toUpperCase()} ` }, ":3"),
+      ).toEqual({
+        argv: ["env", "DISPLAY=:3", "rakazo-focus-or-launch", "xterm"],
+      });
+    }
+    expect(
+      containerActionStep(
+        { kind: "focus", application: "org.gnome.Terminal" },
+        ":3",
+        browserProfilePathForScreen("writer"),
+      ),
+    ).toEqual({
+      argv: ["env", "DISPLAY=:3", "rakazo-focus-or-launch", "xterm"],
+    });
     expect(containerActionStep({ kind: "open", path: "https://example.com" }, ":3")).toEqual({
       argv: ["env", "DISPLAY=:3", "xdg-open", "https://example.com"],
     });
@@ -513,7 +537,10 @@ describe("sandbox supervisor input containment", () => {
       });
     }
     expect(containerActionStep({ kind: "launch", application: "XTerm" }, ":3")).toEqual({
-      argv: ["env", "DISPLAY=:3", "XTerm"],
+      argv: ["env", "DISPLAY=:3", "xterm"],
+    });
+    expect(containerActionStep({ kind: "launch", application: "CustomApp" }, ":3")).toEqual({
+      argv: ["env", "DISPLAY=:3", "CustomApp"],
     });
   });
 
@@ -681,6 +708,48 @@ describe("sandbox supervisor input containment", () => {
         5_000,
       ),
     ).toBe(15_000 + 10 * 5_000 + 5_000);
+    expect(computerControlTimeoutMs([{ kind: "clipboard", text: "a".repeat(1_000) }])).toBe(
+      15_000 + 1_000 * 20,
+    );
+  });
+
+  it("chunks long typing actions on code-point boundaries without breaking short inputs", () => {
+    const shortSteps = containerActionSteps([{ kind: "clipboard", text: "hello" }], ":2");
+    expect(shortSteps).toEqual([
+      { argv: ["env", "DISPLAY=:2", "xdotool", "type", "--clearmodifiers", "--", "hello"] },
+    ]);
+
+    // Put a 2-unit UTF-16 emoji right across the chunk boundary.
+    const text = `${"a".repeat(MAX_TYPING_CHUNK_CHARS - 1)}🚀${"b".repeat(MAX_TYPING_CHUNK_CHARS + 5)}`;
+    const steps = containerActionSteps(
+      [
+        { kind: "clipboard", text },
+        { kind: "key", key: "Return" },
+      ],
+      ":1",
+    );
+    expect(steps).toHaveLength(4);
+    const typed = steps
+      .slice(0, 3)
+      .map((step) => ("argv" in step ? (step.argv[6] ?? "") : ""))
+      .join("");
+    expect(typed).toBe(text);
+    for (const step of steps.slice(0, 3)) {
+      expect("argv" in step && step.argv.slice(0, 6)).toEqual([
+        "env",
+        "DISPLAY=:1",
+        "xdotool",
+        "type",
+        "--clearmodifiers",
+        "--",
+      ]);
+      expect("argv" in step && Array.from(step.argv[6] ?? "").length).toBeLessThanOrEqual(
+        MAX_TYPING_CHUNK_CHARS,
+      );
+    }
+    expect(steps[3]).toEqual({
+      argv: ["env", "DISPLAY=:1", "xdotool", "key", "--clearmodifiers", "Return"],
+    });
   });
 
   it("wraps sandbox commands in a process-tree timeout", () => {
@@ -715,13 +784,83 @@ describe("sandbox supervisor input containment", () => {
     expect(interactiveScreenCommand(false, "lease-old")).toContain("RAKAZO_CONTROL_RELEASED");
   });
 
+  it("proceeds unlocked via withKeyedLockWithTimeout when an earlier holder is wedged", async () => {
+    const locks = new Map<string, Promise<unknown>>();
+    let releaseFirst!: () => void;
+    const first = withKeyedLock(
+      locks,
+      "computer-1",
+      () =>
+        new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        }),
+    );
+
+    const timedOut = await withKeyedLockWithTimeout(locks, "computer-1", 20, async (acquired) => {
+      return acquired;
+    });
+    expect(timedOut).toBe(false);
+    // The original holder still owns its lock entry until it settles.
+    expect(locks.has("computer-1")).toBe(true);
+
+    releaseFirst();
+    await first;
+    expect(locks.has("computer-1")).toBe(false);
+
+    const acquiredAfter = await withKeyedLockWithTimeout(
+      locks,
+      "computer-1",
+      50,
+      async (acquired) => acquired,
+    );
+    expect(acquiredAfter).toBe(true);
+    expect(locks.has("computer-1")).toBe(false);
+  });
+
+  it("acquires via withKeyedLockWithTimeout when an earlier holder finishes before the deadline", async () => {
+    const locks = new Map<string, Promise<unknown>>();
+    const order: string[] = [];
+    let firstEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+    let releaseFirst!: () => void;
+    const first = withKeyedLock(
+      locks,
+      "computer-1",
+      () =>
+        new Promise<void>((resolve) => {
+          order.push("first-start");
+          releaseFirst = () => {
+            order.push("first-end");
+            resolve();
+          };
+          firstEntered();
+        }),
+    );
+
+    await entered;
+    const second = withKeyedLockWithTimeout(locks, "computer-1", 500, async (acquired) => {
+      order.push(`second-${acquired}`);
+      return acquired;
+    });
+    setTimeout(() => releaseFirst(), 15);
+    await expect(second).resolves.toBe(true);
+    await first;
+    expect(order).toEqual(["first-start", "first-end", "second-true"]);
+    expect(locks.has("computer-1")).toBe(false);
+  });
+
   it("assigns distinct screen indexes per Team bot and starts extra displays", () => {
     const assigned = new Map<string, ScreenAssignment>();
     expect(nextScreenIndex(assigned, "writer")).toBe(0);
     expect(nextScreenIndex(assigned, "researcher")).toBe(1);
     expect(nextScreenIndex(assigned, "writer")).toBe(0);
     expect(ensureScreenCommand(0, "writer", "view-token")).toContain("-display :1");
-    expect(ensureScreenCommand(0, "writer", "view-token")).toContain("seq 1 100");
+    expect(ensureScreenCommand(0, "writer", "view-token")).toContain("deadline=$((SECONDS + 10))");
+    expect(ensureScreenCommand(0, "writer", "view-token")).toContain(
+      "timeout -k 1 2 xdpyinfo -display :1",
+    );
     expect(ensureScreenCommand(1, "researcher", "view-token")).toContain("Xvfb :2");
     expect(ensureScreenCommand(1, "researcher", "view-token")).toContain("sockets/view-2-");
     expect(ensureScreenCommand(1, "researcher", "view-token")).toContain("0.0.0.0:6080");

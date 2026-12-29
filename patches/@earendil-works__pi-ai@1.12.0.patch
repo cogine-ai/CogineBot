@@ -1,0 +1,10 @@
+diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
+--- a/dist/api/bedrock-converse-stream.js
++++ b/dist/api/bedrock-converse-stream.js
+@@ -55,4 +55,6 @@
+         const config = {
+             profile: optionsProfile || getProviderEnvValue("AWS_PROFILE", options.env),
+             customUserAgent: bedrockUserAgent(options.identity),
++            // Keep SDK attempts within the caller's shared retry budget.
++            ...(options.maxRetries !== undefined ? { maxAttempts: options.maxRetries + 1 } : {}),
+         };

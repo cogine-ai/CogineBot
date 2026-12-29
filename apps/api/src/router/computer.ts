@@ -24,6 +24,7 @@ import {
   expireComputerControl,
   hasActiveComputerControl,
   isComputerScreenUnavailable,
+  isDockerWorkspaceAliasPath,
   isSandboxGoneError,
   isSandboxUnsafeStop,
   LocalAgentHomeStore,
@@ -33,6 +34,7 @@ import {
   provisionComputer,
   publishComputerPowerStatus,
   queueComputerUpdate,
+  refreshStaleBoot,
   releaseComputerExecutionLease,
   replaceComputer,
   requestClaimedComputerStop,
@@ -56,6 +58,7 @@ import {
   ATTACHMENT_MAX_BYTES,
   ComputerCommandSchema,
   foldComputerCommands,
+  MAX_COMPUTER_TEXT_FILE_BYTES,
 } from "@rakazo/contracts";
 import { COMPUTER_ACTIVE_RUN_STATUSES } from "@rakazo/core";
 import type { Computer, PrismaClient } from "@rakazo/db";
@@ -83,8 +86,6 @@ import type { RouterBindings } from "./context.js";
 import type { RouterDeps } from "./shared.js";
 import { computerContext, computerSuspensionClaim, mapComputerCheckpointError } from "./shared.js";
 
-const MAX_COMPUTER_TEXT_FILE_BYTES = 2 * 1024 * 1024;
-
 /** Each command writes a running and a done event, so this keeps about 100 commands. */
 const COMPUTER_COMMAND_HISTORY_EVENTS = 200;
 
@@ -97,7 +98,10 @@ async function computerStatus(
   let bot: Awaited<ReturnType<typeof computerBot>>;
   try {
     bot = await computerBot(deps, actor, { botId, memberGrant });
-    if (await expireStaleComputerControl(deps, bot.computer)) {
+    if (
+      (await expireStaleComputerControl(deps, bot.computer)) ||
+      (await refreshStaleBoot(deps, bot.computer))
+    ) {
       bot = await computerBot(deps, actor, { botId, memberGrant });
     }
   } catch (error) {
@@ -415,9 +419,14 @@ export function createComputerRoutes({
     cancelCleanup: authed.computer.cancelCleanup.handler(({ context, input }) =>
       cancelComputerCleanup(input, context, computerStorageDeps),
     ),
-    status: authed.computer.status.handler(async ({ context, input }) =>
-      computerStatus(deps, context.actor, input.botId, input.memberGrant),
-    ),
+    status: authed.computer.status.handler(async ({ context, input }) => {
+      try {
+        return await computerStatus(deps, context.actor, input.botId, input.memberGrant);
+      } catch (error) {
+        if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+        throw error;
+      }
+    }),
     boot: newWork.computer.boot.handler(async ({ context, input }) => {
       const bot = await computerBot(deps, context.actor, input);
       if (!bot.computer) throw new IsolationError();
@@ -943,7 +952,7 @@ export function createComputerRoutes({
       if (!computer.providerRef) return { ok: true as const };
       const sensitive = input.payload.sensitive === true;
       const skillId =
-        sensitive && typeof input.payload.skillId === "string" && input.payload.skillId
+        typeof input.payload.skillId === "string" && input.payload.skillId
           ? input.payload.skillId
           : undefined;
       const mapped = {
@@ -974,7 +983,11 @@ export function createComputerRoutes({
         ...(skillId ? { skillId } : {}),
       };
       const outcome = await taughtSkills.recordInput(context.actor, bot.id, mapped, computer);
-      if (outcome === "stale") return { ok: true as const };
+      if (outcome === "stale") {
+        if (skillId && !sensitive)
+          throw new ORPCError("CONFLICT", { message: "The teaching session changed" });
+        return { ok: true as const };
+      }
       if (outcome !== "recorded") {
         if (!(await touchInteractiveComputer(deps.prisma, bot.id, computer))) {
           throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
@@ -1012,6 +1025,11 @@ export function createComputerRoutes({
         const ref = toComputerRef(computer);
         await ensureComputerWorkspaceLayout(deps.sandbox, ref, computerMode, bot.id, ctx);
         entries = await deps.sandbox.listFiles(ref, storedPath, ctx);
+      } else if (computer.kind === "docker" && isDockerWorkspaceAliasPath(storedPath)) {
+        throw new ORPCError("NOT_FOUND", {
+          message:
+            "Project files under /workspace are only available while the computer is running.",
+        });
       } else {
         entries = await deps.home.list(computer.homeKey, storedPath, ctx);
       }
@@ -1043,6 +1061,11 @@ export function createComputerRoutes({
           maxBytes: MAX_COMPUTER_TEXT_FILE_BYTES,
         });
         content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } else if (bot.computer.kind === "docker" && isDockerWorkspaceAliasPath(storedPath)) {
+        throw new ORPCError("NOT_FOUND", {
+          message:
+            "Project files under /workspace are only available while the computer is running.",
+        });
       } else {
         try {
           content = await deps.home.readFile(bot.computer.homeKey, storedPath, ctx, {
@@ -1079,6 +1102,11 @@ export function createComputerRoutes({
           await keepComputerAwake(deps, computer.id);
           bytes = await deps.sandbox.readFile(toComputerRef(computer), storedPath, ctx, {
             maxBytes: ATTACHMENT_MAX_BYTES,
+          });
+        } else if (computer.kind === "docker" && isDockerWorkspaceAliasPath(storedPath)) {
+          throw new ORPCError("NOT_FOUND", {
+            message:
+              "Project files under /workspace are only available while the computer is running.",
           });
         } else if (deps.home instanceof LocalAgentHomeStore) {
           bytes = await deps.home.readFileBytes(computer.homeKey, storedPath, ATTACHMENT_MAX_BYTES);

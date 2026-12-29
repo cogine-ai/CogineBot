@@ -10,10 +10,12 @@ import {
   selectSpace,
 } from "./api";
 import { t } from "./i18n";
+import type { BotMoves } from "./inbox-organization";
+import { siblingBotMoves } from "./inbox-organization";
 
 export type InboxSpace = Pick<
   MobileSpace,
-  "id" | "name" | "isDefault" | "hasContent" | "canDelete" | "botSections"
+  "id" | "name" | "isDefault" | "hasContent" | "canRename" | "canDelete" | "botSections"
 > & {
   bots: (MobileBot | SpaceBot)[];
   groups: (MobileGroup | SpaceGroup)[];
@@ -23,6 +25,7 @@ export type InboxSpaceItem =
   | {
       type: "bot";
       bot: MobileBot | SpaceBot;
+      moves?: BotMoves;
       depth: number;
       hasChildren: boolean;
     }
@@ -74,7 +77,7 @@ export function spaceInboxItems(
       })),
     ];
     const items: InboxSpaceItem[] = [];
-    if (spaces.length > 1 || !space.isDefault || chats.length === 0) {
+    if (spaces.length > 1 || !space.isDefault || chats.length === 0 || space.canRename === true) {
       items.push({ type: "heading", key: space.id, title: space.name, space });
     }
     for (const group of groupBotsForSidebar(chats, space.botSections)) {
@@ -94,11 +97,16 @@ export function spaceInboxItems(
         });
       }
       if (collapsed) continue;
-      for (const row of nestRosterByParent(group.bots, collapsedParentIds)) {
+      const rows = nestRosterByParent(group.bots, collapsedParentIds);
+      const moves = siblingBotMoves(
+        rows.filter(({ item }) => item.type === "bot" && item.bot.chatAccess?.kind !== "member"),
+      );
+      for (const row of rows) {
         if (row.item.type === "bot") {
           items.push({
             type: "bot",
             bot: row.item.bot,
+            moves: moves.get(row.item.id),
             depth: row.depth,
             hasChildren: row.hasChildren,
           });

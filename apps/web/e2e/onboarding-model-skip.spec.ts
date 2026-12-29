@@ -75,11 +75,11 @@ for (const theme of ["light", "dark"] as const) {
       const panel = page.locator(".first-run-panel");
       const modelPanel = {
         frame: await elementStyle(panel),
-        fields: await Promise.all(
-          ["Provider", "Model", "Thinking"].map((name) =>
-            elementStyle(panel.getByRole("combobox", { name, exact: true })),
-          ),
-        ),
+        fields: await Promise.all([
+          elementStyle(panel.getByRole("combobox", { name: "Provider", exact: true })),
+          elementStyle(panel.getByRole("button", { name: "Model", exact: true })),
+          elementStyle(panel.getByRole("combobox", { name: "Thinking", exact: true })),
+        ]),
         key: await elementStyle(panel.getByLabel("API key", { exact: true })),
         skip: await elementStyle(skip),
       };

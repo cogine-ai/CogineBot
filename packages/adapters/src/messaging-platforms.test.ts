@@ -234,7 +234,7 @@ describe("messagingPlatformsFromEnv", () => {
       typing: false,
       files: true,
     });
-    expect(capabilities.lark).toEqual({ direct: true, groups: false, typing: false });
+    expect(capabilities.lark).toEqual({ direct: true, groups: true, typing: false });
   });
 });
 
@@ -313,7 +313,6 @@ describe("isMessagingEnabled", () => {
   });
 
   it("is disabled under vitest even with platforms configured", () => {
-    expect(process.env.VITEST).toBeTruthy();
     expect(isMessagingEnabled(messagingPlatformsFromEnv(fullEnv))).toBe(false);
   });
 

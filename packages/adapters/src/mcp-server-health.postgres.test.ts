@@ -51,6 +51,7 @@ postgres("MCP health observations", () => {
       });
       await recordMcpServerHealth(prisma, server, ok, at(40), true);
       await recordMcpServerHealth(prisma, server, error, at(20), true);
+      await recordMcpServerHealth(prisma, { ...server, secretId: "retired" }, error, at(55), true);
       await recordMcpServerHealth(prisma, { ...server, userId: "foreign" }, error, at(50), true);
       expect(await get()).toMatchObject({
         healthStatus: "ok",
@@ -123,6 +124,16 @@ postgres("MCP health observations", () => {
           true,
         );
         expect(mcpServerHealthDto(await get()).status).toBe("error");
+
+        const enabled = new McpConnector(prisma, {} as never, { stdioEnabled: true });
+        try {
+          await expect(enabled.check(provisioning, context)).resolves.toMatchObject({
+            status: "error",
+            message: "Plugin MCP servers require a remote endpoint",
+          });
+        } finally {
+          await enabled.close();
+        }
       } finally {
         await connector.close();
       }

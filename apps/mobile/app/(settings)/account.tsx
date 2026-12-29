@@ -15,8 +15,11 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AppMark } from "../../components/app-mark";
+import { ArchivedGroups } from "../../components/archived-groups";
+import { MenuPicker } from "../../components/menu-picker";
 import { NativeActionButton } from "../../components/native-action-button";
 import { NativeSegmentedControl } from "../../components/native-segmented-control";
+import { ServerUpdateSettings } from "../../components/server-update-settings";
 import {
   SettingsGroup,
   SettingsLabel,
@@ -55,14 +58,13 @@ import {
   openPromotedNotificationSettings,
   setLiveNotificationSettings,
 } from "../../lib/live-notifications";
-import { presentMessageActionSheet } from "../../lib/message-action-sheet";
 import {
   captureMobileScope,
   isMobileScopeCurrent,
   mobileScopeKey,
   subscribeMobileScope,
 } from "../../lib/mobile-scope";
-import { native, useResolvedAppearance, useThemedStyles } from "../../lib/native";
+import { native, useThemedStyles } from "../../lib/native";
 import { registerPushToken } from "../../lib/push";
 import {
   getCachedRemoteImagesEnabled,
@@ -75,22 +77,61 @@ import {
   subscribeResponseStreaming,
 } from "../../lib/response-streaming";
 import { continueWithSso } from "../../lib/sso";
-import type { AccountUiLocale } from "../../lib/ui-locale";
-import { ACCOUNT_UI_LOCALES, UI_LOCALE_LABELS } from "../../lib/ui-locale";
+import { setToolActivityEnabled, useToolActivity } from "../../lib/tool-activity-preference";
+import { ACCOUNT_UI_LOCALES, isUiLocale, UI_LOCALE_LABELS } from "../../lib/ui-locale";
 import { errorText } from "../../lib/user-error";
 
 /** Render account settings, including the entry point for voice configuration. */
 export default function Account() {
   const scope = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
-  return <AccountSettings key={scope} />;
+  const { t } = useI18n();
+  const [signingOutFrom, setSigningOutFrom] = useState<string | null>(null);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+
+  async function handleSignOut() {
+    if (signingOutFrom !== null) return;
+    setSigningOutFrom(scope);
+    setSignOutError(null);
+    try {
+      if (await signOut()) {
+        replaceWithSignIn();
+        return;
+      }
+    } catch (err) {
+      setSignOutError(errorText(err, t("Could not sign out")));
+    }
+    setSigningOutFrom(null);
+  }
+
+  // Clearing the session and the selected Space both invalidate the settings
+  // scope. Do not mount another set of account queries on the way out.
+  if (signingOutFrom !== null && signingOutFrom !== scope)
+    return <ActivityIndicator style={{ flex: 1 }} />;
+  return (
+    <AccountSettings
+      key={scope}
+      onSignOut={handleSignOut}
+      signingOut={signingOutFrom !== null}
+      signOutError={signOutError}
+    />
+  );
 }
 
-function AccountSettings() {
+function AccountSettings({
+  onSignOut,
+  signingOut,
+  signOutError,
+}: {
+  onSignOut: () => Promise<void>;
+  signingOut: boolean;
+  signOutError: string | null;
+}) {
   const { t, locale } = useI18n();
-  const colorScheme = useResolvedAppearance();
   const router = useRouter();
   const { focus } = useLocalSearchParams<{ focus?: string }>();
   const [me, setMe] = useState<MobileMe | null>(null);
+  const accountScope = captureMobileScope();
+  const settingsSpaceId = accountScope.spaceId ?? me?.spaceId;
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [security, setSecurity] = useState<AccountSecurity | null>(null);
   const canChangePassword = security?.hasPassword && security.passwordChangeEnabled !== false;
@@ -99,7 +140,8 @@ function AccountSettings() {
   const [deletePassword, setDeletePassword] = useState("");
   const [localeSaving, setLocaleSaving] = useState(false);
   const [localeError, setLocaleError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const [actionPending, setPending] = useState(false);
+  const pending = actionPending || signingOut;
   const deletionDisabled =
     pending ||
     (security?.hasPassword
@@ -111,7 +153,6 @@ function AccountSettings() {
   const [notificationsReady, setNotificationsReady] = useState(Platform.OS !== "android");
   const [notificationPending, setNotificationPending] = useState(false);
   const [notificationError, setNotificationError] = useState<string | null>(null);
-  const [signOutError, setSignOutError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [archivedBots, setArchivedBots] = useState<MobileBot[]>([]);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
@@ -121,6 +162,7 @@ function AccountSettings() {
     getCachedResponseStreamingEnabled,
     () => false,
   );
+  const showToolActivity = useToolActivity();
   const loadRemoteImages = useSyncExternalStore(
     subscribeRemoteImages,
     getCachedRemoteImagesEnabled,
@@ -143,11 +185,6 @@ function AccountSettings() {
       const next = await rpc<MobileMe>("me", {}, { requestContext });
       if (active && isMobileScopeCurrent(owner)) setMe(next);
     })().catch(() => undefined);
-    void rpc<UsageSummary>("usage/summary")
-      .then((summary) => {
-        if (active && isMobileScopeCurrent(owner)) setUsage(summary);
-      })
-      .catch(() => undefined);
     if (Platform.OS === "android") {
       void getLiveNotificationSettings()
         .then(setNotifications)
@@ -171,11 +208,33 @@ function AccountSettings() {
       usageDetail += `\n${t("Token totals missing for {missing} of {calls} model calls", { missing, calls })}`;
     }
   }
-  const usageBlock = <SettingsRow accessible title={t("Usage")} detail={usageDetail} />;
+  const usageBlock = (
+    <SettingsRow
+      accessible
+      title={t("Usage")}
+      detail={usageDetail}
+      accessibilityRole="button"
+      disabled={!settingsSpaceId}
+      chevron="right"
+      onPress={() => {
+        if (settingsSpaceId)
+          router.push({
+            pathname: "/usage",
+            params: { spaceId: settingsSpaceId, timezone: me?.timezone ?? "" },
+          });
+      }}
+    />
+  );
 
   useFocusEffect(
     useCallback(() => {
       let active = true;
+      const owner = captureMobileScope();
+      void rpc<UsageSummary>("usage/summary")
+        .then((summary) => {
+          if (active && isMobileScopeCurrent(owner)) setUsage(summary);
+        })
+        .catch(() => undefined);
       void rpc<MobileBot[]>("bots/listArchived")
         .then((bots) => {
           if (active) setArchivedBots(bots);
@@ -186,17 +245,6 @@ function AccountSettings() {
       };
     }, []),
   );
-
-  async function handleSignOut() {
-    setPending(true);
-    setSignOutError(null);
-    try {
-      if (await signOut()) replaceWithSignIn();
-    } catch (err) {
-      setSignOutError(errorText(err, t("Could not sign out")));
-      setPending(false);
-    }
-  }
 
   async function updateNotifications(next: LiveNotificationSettings) {
     const previous = notifications;
@@ -278,8 +326,8 @@ function AccountSettings() {
     }
   }
 
-  function applyLocale(code: AccountUiLocale) {
-    if (code === locale || localeSaving) return;
+  function applyLocale(code: string) {
+    if (!isUiLocale(code) || code === locale || localeSaving) return;
     setLocaleSaving(true);
     setLocaleError(null);
     void setUiLocale(code)
@@ -287,20 +335,6 @@ function AccountSettings() {
         setLocaleError(t("Could not change language"));
       })
       .finally(() => setLocaleSaving(false));
-  }
-
-  function openLanguagePicker() {
-    if (localeSaving) return;
-    presentMessageActionSheet({
-      title: t("Language"),
-      actions: ACCOUNT_UI_LOCALES.map((code) => ({
-        text: UI_LOCALE_LABELS[code],
-        onPress: () => applyLocale(code),
-      })),
-      colorScheme,
-      cancel: t("Cancel"),
-      more: t("More"),
-    });
   }
 
   async function handleDeletion(password: string, hasPassword = security?.hasPassword === true) {
@@ -341,6 +375,21 @@ function AccountSettings() {
             title={me?.name || t("Your account")}
           />
           {focus !== "usage" ? usageBlock : null}
+          {settingsSpaceId && me?.billingEnabled && !me.isDeploymentOwner ? (
+            <SettingsRow
+              title={t("Subscription")}
+              accessibilityRole="button"
+              chevron="right"
+              disabled={pending}
+              onPress={() => {
+                if (isMobileScopeCurrent(accountScope))
+                  router.push({
+                    pathname: "/billing",
+                    params: { spaceId: settingsSpaceId },
+                  });
+              }}
+            />
+          ) : null}
         </SettingsGroup>
 
         <AccountTimezone
@@ -392,17 +441,13 @@ function AccountSettings() {
         </View>
 
         <SettingsGroup>
-          <SettingsRow
-            accessibilityRole="button"
-            accessibilityLabel={t("Language")}
-            accessibilityValue={{ text: UI_LOCALE_LABELS[locale] }}
-            accessibilityState={{ disabled: localeSaving }}
-            chevron="right"
-            dimmed={localeSaving}
+          <MenuPicker
+            label={t("Language")}
+            choices={ACCOUNT_UI_LOCALES.map((key) => ({ key, label: UI_LOCALE_LABELS[key] }))}
+            value={locale}
+            onChange={applyLocale}
             disabled={localeSaving}
-            onPress={openLanguagePicker}
-            title={t("Language")}
-            value={UI_LOCALE_LABELS[locale]}
+            fullWidth
           />
           {localeError ? <Text style={styles.error}>{localeError}</Text> : null}
         </SettingsGroup>
@@ -462,9 +507,31 @@ function AccountSettings() {
             accessibilityRole="button"
             chevron="right"
             disabled={pending}
+            onPress={() => router.push("/approvals")}
+            title={t("Approvals and permissions")}
+          />
+          <SettingsRow
+            accessibilityRole="button"
+            chevron="right"
+            disabled={pending}
             onPress={() => router.push("/models")}
             title={t("Models")}
           />
+          {settingsSpaceId ? (
+            <SettingsRow
+              accessibilityRole="button"
+              chevron="right"
+              disabled={pending}
+              title={t("Semantic memory")}
+              onPress={() => {
+                if (isMobileScopeCurrent(accountScope))
+                  router.push({
+                    pathname: "/semantic-memory",
+                    params: { spaceId: settingsSpaceId },
+                  });
+              }}
+            />
+          ) : null}
           <SettingsRow
             accessibilityRole="button"
             chevron="right"
@@ -514,6 +581,13 @@ function AccountSettings() {
           ) : null}
           {advancedOpen ? (
             <SettingsSwitch
+              label={t("Show tool activity")}
+              value={showToolActivity}
+              onChange={setToolActivityEnabled}
+            />
+          ) : null}
+          {advancedOpen ? (
+            <SettingsSwitch
               label={loadRemoteImagesLabel}
               value={loadRemoteImages}
               onChange={(checked) => void setRemoteImagesPreference(checked ? "on" : "off")}
@@ -521,12 +595,14 @@ function AccountSettings() {
           ) : null}
         </SettingsGroup>
 
+        {advancedOpen && me?.isDeploymentOwner ? <ServerUpdateSettings disabled={pending} /> : null}
+
         <View style={styles.section}>
           <NativeActionButton
             disabled={pending}
             fill
             label={t("Sign out")}
-            onPress={() => void handleSignOut()}
+            onPress={() => void onSignOut()}
             prominence="secondary"
           />
           <SettingsGroup>
@@ -549,6 +625,8 @@ function AccountSettings() {
             />
           </SettingsGroup>
         ) : null}
+
+        {settingsSpaceId ? <ArchivedGroups spaceId={settingsSpaceId} /> : null}
 
         <View style={styles.about}>
           <AppMark />
@@ -575,7 +653,7 @@ function AccountSettings() {
             onPress={requestDeletion}
             title={t("Delete account")}
             trailing={
-              pending ? <ActivityIndicator color={mobileTokens().destructive} /> : undefined
+              actionPending ? <ActivityIndicator color={mobileTokens().destructive} /> : undefined
             }
           />
           {!deleteOpen && deleteError ? (

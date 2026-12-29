@@ -624,6 +624,33 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
         scope: "explicit-system",
       },
       {
+        model: "WorkPoolDecision",
+        table: "work_pool_decisions",
+        scope: "tenant",
+        tenantPredicate: local(),
+      },
+      {
+        model: "WorkPoolItemState",
+        table: "work_pool_item_states",
+        scope: "explicit-system",
+      },
+      {
+        model: "WorkPoolOwnerNotification",
+        table: "work_pool_owner_notifications",
+        scope: "tenant",
+        tenantPredicate: local(),
+      },
+      {
+        model: "WorkPoolVerificationRound",
+        table: "work_pool_verification_rounds",
+        scope: "explicit-system",
+      },
+      {
+        model: "WorkPoolRoleVerdict",
+        table: "work_pool_role_verdicts",
+        scope: "explicit-system",
+      },
+      {
         model: "NativeSlackEventInbox",
         table: "native_slack_event_inbox",
         scope: "explicit-system",

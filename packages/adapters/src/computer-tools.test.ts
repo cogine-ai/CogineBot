@@ -30,6 +30,28 @@ describe("computer tool bridge", () => {
     ]);
   });
 
+  it("normalizes key actions including text fallback and inline modifier combos", () => {
+    expect(
+      parseComputerActions([
+        { kind: "key", text: "CTRL+L" },
+        { kind: "key", text: "ENTER" },
+        { kind: "key", key: "ctrl+shift+Tab" },
+        { kind: "key", key: "ctrl++" },
+        { kind: "key", key: "+" },
+        { kind: "key", key: "Return" },
+      ]),
+    ).toEqual([
+      { kind: "key", key: "l", modifiers: ["ctrl"] },
+      { kind: "key", key: "ENTER" },
+      { kind: "key", key: "Tab", modifiers: ["ctrl", "shift"] },
+      { kind: "key", key: "+", modifiers: ["ctrl"] },
+      { kind: "key", key: "+" },
+      { kind: "key", key: "Return" },
+    ]);
+    expect(() => parseComputerActions([{ kind: "key" }])).toThrow(/requires a key/);
+    expect(() => parseComputerActions([{ kind: "key", key: "   " }])).toThrow(/requires a key/);
+  });
+
   it("keeps an optional URI on focus actions and rejects a missing application", () => {
     expect(
       parseComputerActions([

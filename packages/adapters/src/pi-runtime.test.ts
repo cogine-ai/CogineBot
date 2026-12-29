@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { BUILTIN_AGENT_TOOL_NAMES } from "./builtin-tools.js";
 import { describeToolActivity } from "./pi-runtime.js";
 
 describe("describeToolActivity", () => {
@@ -78,7 +79,23 @@ describe("describeToolActivity", () => {
     expect(line).not.toContain("user:");
   });
 
-  it("falls back to the tool name", () => {
-    expect(describeToolActivity("destination_write", undefined)).toBe("Using destination_write");
+  it("describes all builtins without falling back to internal names", () => {
+    for (const name of BUILTIN_AGENT_TOOL_NAMES) {
+      const label = describeToolActivity(name, {});
+      expect(label, name).not.toBe("Using a tool");
+      expect(label, name).not.toBe(`Using ${name}`);
+    }
+    expect(describeToolActivity("recall_memory", { query: "fixture" })).toBe("Searching memory");
+    expect(
+      describeToolActivity("use_tool", {
+        name: "suggest_routine",
+        arguments: { prompt: "fixture" },
+      }),
+    ).toBe("Drafting a routine");
   });
+
+  it.each(["destination_write", "__proto__", "constructor", "toString"])(
+    "does not echo unknown identifiers or arguments",
+    (name) => expect(describeToolActivity(name, { text: "fixture" })).toBe("Using a tool"),
+  );
 });

@@ -1,6 +1,10 @@
 import { useLingui } from "@lingui/react/macro";
 import { ORPCError } from "@orpc/client";
-import { ATTACHMENT_MAX_BYTES, ComputerStorageRecoverySchema } from "@rakazo/contracts";
+import {
+  ATTACHMENT_MAX_BYTES,
+  ComputerStorageRecoverySchema,
+  computerImageMimeType,
+} from "@rakazo/contracts";
 import { Button } from "@rakazo/ui-web";
 import { ArrowLeft, Download, File, Folder, Upload } from "lucide-react";
 import {
@@ -40,14 +44,6 @@ type Preview =
   | { path: string; kind: "image"; bytes: Uint8Array; mimeType: string };
 
 const FILES_REFRESH_MS = 3_000;
-
-const IMAGE_TYPES: Record<string, string> = {
-  gif: "image/gif",
-  jpeg: "image/jpeg",
-  jpg: "image/jpeg",
-  png: "image/png",
-  webp: "image/webp",
-};
 
 /** Browse the bot's workspace. Download works from the saved workspace while paused. Upload needs control. */
 export function FilesApp({
@@ -152,7 +148,7 @@ export function FilesApp({
     if (entry.kind === "dir") return load(entry.path);
     setError(null);
     try {
-      const mimeType = IMAGE_TYPES[extension(entry.path)];
+      const mimeType = computerImageMimeType(entry.path);
       if (mimeType) {
         const file = await rpc.computer.downloadFile({
           ...(memberGrant && { memberGrant }),
@@ -191,7 +187,7 @@ export function FilesApp({
       });
       downloadArtifactBytes(
         basename(target),
-        IMAGE_TYPES[extension(target)] ?? "application/octet-stream",
+        computerImageMimeType(target) ?? "application/octet-stream",
         decodeArtifactBase64(file.contentBase64),
       );
     } catch (cause) {
@@ -382,9 +378,4 @@ function ImagePreview({ preview }: { preview: Extract<Preview, { kind: "image" }
   return url ? (
     <img src={url} alt={basename(preview.path)} className="mx-auto max-h-full max-w-full p-3" />
   ) : null;
-}
-
-function extension(path: string) {
-  const name = basename(path);
-  return name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
 }

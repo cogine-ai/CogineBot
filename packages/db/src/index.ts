@@ -71,9 +71,11 @@ export * from "./model-defaults.js";
 export * from "./page-shares.js";
 export { lockPersonalSettings } from "./personal-settings.js";
 export * from "./plugin-installs.js";
+export * from "./private-owner-thread.js";
 export { readAloudForBot, readAloudSettings, updateReadAloud } from "./read-aloud.js";
 export * from "./readiness.js";
 export * from "./repos.js";
+export * from "./routine-offer.js";
 export {
   claimRoutineRetry,
   lockRoutineRetryThread,
@@ -120,6 +122,8 @@ export * from "./scripted-state-failure.js";
 export * from "./sessions.js";
 export * from "./space-members.js";
 export * from "./spaces.js";
+export * from "./subagent-replies.js";
+export * from "./t3-control.js";
 export * from "./team-memory.js";
 export * from "./thinking-defaults.js";
 export { loadThreadAttention } from "./thread-listing.js";
@@ -131,6 +135,10 @@ export {
 } from "./tracked-work.js";
 export * from "./transaction-retry.js";
 export * from "./usage.js";
+export * from "./usage-check.js";
 export * from "./voice-credentials.js";
 export * from "./voice-defaults.js";
 export * from "./work-pool-conclusion.js";
+export * from "./work-pool-decisions.js";
+export * from "./work-pool-item-state.js";
+export * from "./work-pool-owner-notifications.js";

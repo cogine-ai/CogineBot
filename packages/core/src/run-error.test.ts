@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isBillingExhaustedError,
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   MODEL_CONTEXT_TOO_SMALL_ERROR,
   MODEL_NETWORK_RETRY_EXHAUSTED_ERROR,
@@ -15,6 +16,26 @@ it("shows a computer startup failure with its diagnostic available in details", 
     "The computer is unavailable.\nCould not reach the sandbox supervisor: fetch failed";
   expect(normalizeRunError(details)).toEqual({ summary: "The computer is unavailable.", details });
 });
+
+it.each([
+  "Could not prepare Team Computer folders: OCI runtime exec failed: procReady not received",
+  "OCI runtime exec failed: exec failed: unable to start container process: resource temporarily unavailable",
+  "Computer cannot start new processes: thread limit exhausted (2043/2048).",
+  "The computer needs recovery before it can be started.",
+  "The computer did not start. Try again.",
+  "sandbox observation failed: 503 thread limit exhausted",
+  "Computer is busy.",
+])(
+  "classifies computer and sandbox failures honestly without blaming the model provider (%s)",
+  (details) => {
+    const normalized = normalizeRunError(details, (text) => `localized:${text}`);
+    expect(normalized).toEqual({
+      summary: "localized:The computer is unavailable.",
+      details,
+    });
+    expect(normalized.kind).toBeUndefined();
+  },
+);
 
 describe("context capacity failures", () => {
   it.each([
@@ -362,11 +383,33 @@ describe("run failure diagnostics", () => {
   });
 
   it("recognizes exhausted quota even when the response status is 429", () => {
-    expect(
-      normalizeRunError(
-        '429: {"error":{"type":"rate_limit_error","code":"insufficient_quota","message":"Insufficient quota"}}',
-      ).summary,
-    ).toBe("Your model provider reached its credit limit.");
+    const details =
+      '429: {"error":{"type":"rate_limit_error","code":"insufficient_quota","message":"Insufficient quota"}}';
+    expect(normalizeRunError(details)).toMatchObject({
+      summary: "Your model provider reached its credit limit.",
+      kind: "credit",
+    });
+    expect(isBillingExhaustedError(details)).toBe(true);
+  });
+
+  it("classifies 402 insufficient balance errors stably without request_id noise in the summary", () => {
+    const first =
+      '402: {"message":"Insufficient Balance (request_id: 2b34912f-4c22-4a22-9111-000000000001)","type":"insufficient_balance_error","param":null,"code":"insufficient_balance_error"}';
+    const second =
+      '402: {"message":"Insufficient Balance (request_id: 9f001122-4c22-4a22-9111-000000000099)","type":"insufficient_balance_error","param":null,"code":"insufficient_balance_error"}';
+    for (const details of [first, second, "402 Payment Required"]) {
+      const normalized = normalizeRunError(details);
+      expect(normalized.kind).toBe("credit");
+      expect(normalized.summary).toBe("Your model provider reached its credit limit.");
+      expect(normalized.summary).not.toContain("request_id");
+      expect(isBillingExhaustedError(details)).toBe(true);
+    }
+    expect(normalizeRunError('402: {"message":"Monthly spending limit exceeded"}').kind).toBe(
+      "spending",
+    );
+    expect(normalizeRunError('402: {"message":"Key limit exceeded (weekly)"}').kind).toBe("key");
+    expect(isBillingExhaustedError("503 Service Unavailable on port 4020")).toBe(false);
+    expect(isBillingExhaustedError("429: rate_limit_error: slow down")).toBe(false);
   });
 
   it.each([MISSING_TOOL_FINAL_RESPONSE_ERROR, ...stuckWorkStatusMessages()])(

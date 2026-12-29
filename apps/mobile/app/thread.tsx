@@ -1,5 +1,6 @@
 import type { MenuAction } from "@expo/ui/community/menu";
 import { useDelegatedApprovals } from "@rakazo/chat-ui/delegated-approvals";
+import { useReplyChain } from "@rakazo/chat-ui/reply-chain";
 import type {
   AgentSkillCatalogEntry,
   Connection,
@@ -10,29 +11,39 @@ import type {
   MessageReaction,
   ReadAloudEffective,
   Routine,
+  ThreadMessagePage,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
 import {
+  AgentSkillCatalogEntrySchema,
   DelegatedApprovalAction,
   IMAGE_INPUT_PREVIEW_DELAY_MS,
   imageInputRouteKey,
   isOwnThreadMessage,
 } from "@rakazo/contracts";
-import type { AnnouncementEvent, ComposerMention, SlashActionId, ThreadItem } from "@rakazo/core";
+import type {
+  AnnouncementEvent,
+  ComposerMention,
+  SlashActionId,
+  SubagentSelection,
+  ThreadItem,
+} from "@rakazo/core";
 import {
   abortableDelay,
+  answerableAskMessageIds,
   appendNewerThreadPage,
   applyThreadClearReceipt,
   attachmentLabels,
   attachmentsForThread,
   buildComposerMentionOptions,
+  findSubagent,
   formatMessageTime,
   forwardProbeAfterPage,
   groupVoiceChats,
   hasNewThreadWork,
   isPeerReceiptBlocks,
   isRunTerminalEvent,
-  latestAnswerableAskMessageId,
+  isToolAction,
   leaveThreadWindow,
   messageAttachmentLabels,
   newestPageCards,
@@ -44,13 +55,17 @@ import {
   reconcileThreadScrollState,
   reconcileWebsiteLoginAnswer,
   replyAttachment,
+  replyableSubagent,
   resolveComposerSendPlan,
   resolvePersonaColorDef,
   selectRunStatus,
   shouldResetHistoryAfterClear,
+  subagentReplyIssue,
   threadClearCancelledRunIds,
   threadWindowMessages,
   timeSeparatorIds,
+  toolActivityLabels,
+  USAGE_COMMAND,
   userVisibleMessages,
   withLiveStreamingProgress,
   withoutLegacyPageCardFallbacks,
@@ -65,6 +80,7 @@ import {
 import { useHeaderHeight } from "expo-router/react-navigation";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -96,11 +112,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AttachmentLabel } from "../components/attachment-label";
 import { BotAvatar } from "../components/bot-avatar";
 import { ComposerReplyPreview } from "../components/composer-reply-preview";
+import type { DocumentArtifactPreviewTarget } from "../components/document-artifact-preview";
+import { DocumentArtifactPreview } from "../components/document-artifact-preview";
 import { FailedSendBubble } from "../components/failed-send-bubble";
 import { GlassSurface } from "../components/glass-surface";
 import { ImageInputChoice } from "../components/image-input-choice";
-import type { MarkdownArtifactPreviewTarget } from "../components/markdown-artifact-preview";
-import { MarkdownArtifactPreview } from "../components/markdown-artifact-preview";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeSymbol } from "../components/native-symbol";
 import { PagePreviewViewport, usePagePreviewViewport } from "../components/pages/page-card";
@@ -117,6 +133,7 @@ import { ThreadComposer } from "../components/thread-composer";
 import { TimeSeparator } from "../components/time-separator";
 import { VoiceChatCard } from "../components/VoiceChatCard";
 import { WorkingIndicator } from "../components/WorkingIndicator";
+import { WorkProgress } from "../components/work-progress";
 import type {
   MobileBot,
   MobileGroup,
@@ -163,6 +180,7 @@ import { loadDeviceVoiceEnabled } from "../lib/device-voice";
 import { available as dictationAvailable } from "../lib/dictation";
 import { cancelFocusPrompt, focusPromptThreadActive } from "../lib/focus-prompt";
 import { dateLocaleForUi, t, useI18n } from "../lib/i18n";
+import { ImagePreviewContext } from "../lib/image-preview";
 import { integrationsCacheScope, isIntegrationsScopeCurrent } from "../lib/integrations-cache";
 import { KeyboardScrollBack } from "../lib/keyboard-scroll-back";
 import { saveLastBotId } from "../lib/last-bot";
@@ -190,7 +208,7 @@ import {
   threadSpaceSwitchResult,
 } from "../lib/notification-open";
 import { useChatOnScreen } from "../lib/page-card-detail";
-import { pageScopeKey, subscribePageScope, takePageReply } from "../lib/pages";
+import { notifyPageSave, pageScopeKey, subscribePageScope, takePageReply } from "../lib/pages";
 import type { PickedAttachment } from "../lib/pick-attachments";
 import { pickDocuments, pickFromLibrary, takePhoto } from "../lib/pick-attachments";
 import { threadRefreshDelayMs } from "../lib/refresh";
@@ -228,6 +246,7 @@ import { ThreadJumpAnchor } from "../lib/thread-jump";
 import type { ThreadScrollAction, ThreadScrollState } from "../lib/thread-scroll";
 import { ThreadScrollBehavior } from "../lib/thread-scroll";
 import { reconcileVisibleThreadSnapshot } from "../lib/thread-snapshot";
+import { useToolActivity } from "../lib/tool-activity-preference";
 import { prepareUnsentSends } from "../lib/unsent-sends";
 import { useMessageSpeechAvailable } from "../lib/use-message-speech";
 import { useReplyAnnouncements } from "../lib/use-reply-announcements";
@@ -238,6 +257,7 @@ import {
   probeProviderTranscribe,
   resolveVoiceCallPlan,
 } from "../lib/voice-call-entry";
+import { threadPeerReplies } from "../lib/work-progress";
 
 type PendingAttachment = PickedAttachment & { threadKey: string };
 
@@ -634,6 +654,7 @@ function Thread({
   profileScope: MobileScope | null;
 }) {
   const focused = useIsFocused();
+  const imagePreview = useContext(ImagePreviewContext);
   const colorScheme = useResolvedAppearance();
   const tokens = mobileTokens();
   const styles = useThemedStyles(createThreadHeaderStyles);
@@ -643,7 +664,7 @@ function Thread({
   const router = useRouter();
   const { width: windowWidth } = useWindowDimensions();
   const nativeHeaderHeight = useHeaderHeight();
-  const headerHeight = iosAtLeast(26) ? nativeHeaderHeight : 0;
+  const overlayHeight = iosAtLeast(26) ? nativeHeaderHeight : 0;
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const {
@@ -812,6 +833,7 @@ function Thread({
   const [showingSaved, setShowingSaved] = useState(false);
   const snapshotOrigin = useRef<SavedChatsScope | null>(null);
   const pendingSave = useRef<(() => void) | null>(null);
+  const showToolActivity = useToolActivity();
   const streamResponses = useSyncExternalStore(
     subscribeResponseStreaming,
     getCachedResponseStreamingEnabled,
@@ -898,7 +920,12 @@ function Thread({
     commitSnap(snapRef.current);
   }, [streamResponses]);
   const activeThreadId = useRef<string | undefined>(undefined);
-  const [agentSkills, setAgentSkills] = useState<AgentSkillCatalogEntry[]>([]);
+  const skillScope = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
+  const [skillCatalog, setSkillCatalog] = useState<{
+    scope: string;
+    entries: AgentSkillCatalogEntry[];
+  }>();
+  const agentSkills = skillCatalog?.scope === skillScope ? skillCatalog.entries : [];
   const [mentionBots, setMentionBots] = useState<MobileBot[]>([]);
   const [mentionConnectionsRevision, setMentionConnectionsRevision] = useState(0);
   // The call outlives renders, so its switch check reads the newest bot list from here.
@@ -937,15 +964,40 @@ function Thread({
     jumpScrollTarget.current ?? pinnedAroundRef.current?.messageId ?? threadKey;
   const previewViewport = usePagePreviewViewport(previewScope, previewWindowKey);
   const joinPinnedAfterLayout = useRef<number | null>(null);
-  const [markdownPreview, setMarkdownPreview] = useState<MarkdownArtifactPreviewTarget | null>(
-    null,
-  );
+  const [documentArtifactPreview, setDocumentArtifactPreview] =
+    useState<DocumentArtifactPreviewTarget | null>(null);
   const [dismissedChoiceQuestions, setDismissedChoiceQuestions] = useState<
     ReadonlyMap<string, ReadonlySet<string>>
   >(() => new Map());
-  const userMessages = useMemo(
-    () => userVisibleMessages(snap?.messages ?? [], { includePeerReceipts: true }),
-    [snap?.messages],
+  const readChain = useCallback(
+    (messageId: string, before: number | undefined, signal: AbortSignal) =>
+      rpc<ThreadMessagePage>(
+        "threads/replyChain",
+        { ...(groupId ? { groupId } : { botId }), messageId, before },
+        { signal },
+      ),
+    [botId, groupId],
+  );
+  const chainScope =
+    !readOnly && snap && (groupId ? snap.groupId === groupId : snap.botId === botId)
+      ? JSON.stringify([previewScope, snap.threadId, snap.memberGrant, snap.observedClearSeq])
+      : undefined;
+  const chain = useReplyChain(chainScope, snap?.threadId, snap?.messages, readChain);
+  const liveOffset = useRef(0);
+  const returningToChat = useRef(false);
+  const userMessages = useMemo<MobileMessage[]>(
+    () =>
+      chain.active
+        ? chain.messages
+        : userVisibleMessages(snap?.messages ?? [], { includePeerReceipts: true }),
+    [snap?.messages, chain.active, chain.messages],
+  );
+  const peerReplies = useMemo(
+    () =>
+      botId && !groupId && snap?.threadId
+        ? threadPeerReplies(botId, snap.threadId, userMessages)
+        : undefined,
+    [botId, groupId, snap?.threadId, userMessages],
   );
   const reactionView = useMemo(
     () =>
@@ -957,11 +1009,21 @@ function Thread({
             const blocks = applyLocalChoiceDismissals(message.blocks, dismissed);
             return blocks === message.blocks ? message : { ...message, blocks: [...blocks] };
           })
-          .filter((message) => hasVisibleMessagePresentation(message.blocks)),
+          .filter((message) =>
+            hasVisibleMessagePresentation(
+              message.blocks,
+              showToolActivity && message.role === "bot",
+            ),
+          ),
       ),
-    [dismissedChoiceQuestions, userMessages],
+    [dismissedChoiceQuestions, showToolActivity, userMessages],
   );
   const visibleMessages = reactionView.visibleMessages;
+  const [selectedHelper, setSelectedHelper] = useState<SubagentSelection | null>(null);
+  const activeHelper = selectedHelper ? findSubagent(visibleMessages, selectedHelper) : undefined;
+  useEffect(() => {
+    if (selectedHelper && !activeHelper) setSelectedHelper(null);
+  }, [selectedHelper, activeHelper]);
   const readDelegatedApprovals = useCallback(
     (dispatchMessageIds: string[], signal: AbortSignal) =>
       rpc<DelegatedApproval[]>(
@@ -1076,12 +1138,12 @@ function Thread({
           pageContext: page?.pageContext,
           replyToMessageId: plan.rerouteGroupId
             ? undefined
-            : (page?.replyToMessageId ?? replyTarget?.id),
+            : (page?.replyToMessageId ?? replyTarget?.id ?? chain.target?.id),
           mentions: plan.mentionPayload,
         }),
       );
     },
-    [botId, groupId, previewScope, replyTarget?.id, snap?.messages],
+    [botId, groupId, previewScope, replyTarget?.id, snap?.messages, chain.target?.id],
   );
   const pageCards = useMemo(() => newestPageCards(snap?.messages ?? []), [snap?.messages]);
   const composerEmptied = useCallback(() => {
@@ -1188,6 +1250,8 @@ function Thread({
   const currentBot = botId ? mentionBots.find((bot) => bot.id === botId) : undefined;
   const memberChat = Boolean(snap?.memberGrant || currentBot?.chatAccess?.kind === "member");
   const canManageBot = !memberChat && Boolean(botId && (currentBot || snap?.botId === botId));
+  const showWork = !!botId && !groupId && !readOnly && canManageBot && !!snap && !showingSaved;
+  const headerHeight = showWork ? 0 : overlayHeight;
   const displayName = currentBot?.name ?? name;
   const composerPrompt = displayName ? t("Message {name}", { name: displayName }) : t("Message…");
   const notificationThreadId = snap?.threadId ?? requestedThreadId ?? currentBot?.threadId;
@@ -1199,24 +1263,26 @@ function Thread({
     ? snap?.members?.find((member) => member.botId === workStatus?.run.botId)
     : currentBot;
   const workLabel = workStatus
-    ? {
-        queued: t("Queued"),
-        working: t("Working…"),
-        replying: t("Replying…"),
-        model: t("Waiting for the model"),
-        thinking: t("Thinking"),
-        shell: t("Running a command"),
-        read_file: t("Reading a file"),
-        write_file: t("Writing a file"),
-        list_files: t("Listing files"),
-        file: t("Working with a file"),
-        subagent: t("Delegating to a subagent"),
-        history: t("Searching chat history"),
-        web_search: t("Searching the web"),
-        browser: t("Browsing the web"),
-        computer: t("Using the computer"),
-        tool: t("Using a tool"),
-      }[workStatus.kind]
+    ? isToolAction(workStatus.kind)
+      ? t(toolActivityLabels[workStatus.kind])
+      : {
+          queued: t("Queued"),
+          working: t("Working…"),
+          replying: t("Replying…"),
+          model: t("Waiting for the model"),
+          thinking: t("Thinking"),
+          shell: t("Running a command"),
+          read_file: t("Reading a file"),
+          write_file: t("Writing a file"),
+          list_files: t("Listing files"),
+          file: t("Working with a file"),
+          subagent: t("Delegating to a subagent"),
+          history: t("Searching chat history"),
+          web_search: t("Searching the web"),
+          browser: t("Browsing the web"),
+          computer: t("Using the computer"),
+          tool: t("Using a tool"),
+        }[workStatus.kind]
     : undefined;
   const quotaWaits = (snap?.activeRuns ?? (snap?.run ? [snap.run] : [])).flatMap((run) => {
     if (run.status !== "waiting_limit" || !run.quotaWaitUntil) return [];
@@ -1355,11 +1421,22 @@ function Thread({
 
   useEffect(() => speakFinishedReply(), [speakFinishedReply]);
 
+  // Profile edits and package activation can change slash commands while this thread stays mounted.
   useEffect(() => {
-    void rpc<AgentSkillCatalogEntry[]>("agentSkills/list")
-      .then(setAgentSkills)
-      .catch(() => setAgentSkills([]));
-  }, []);
+    if (!focused || readOnly || memberChat) return;
+    const controller = new AbortController();
+    void rpc("agentSkills/list", {}, { signal: controller.signal })
+      .then((value) => {
+        if (controller.signal.aborted || skillScope !== mobileScopeKey()) return;
+        setSkillCatalog({
+          scope: skillScope,
+          entries: AgentSkillCatalogEntrySchema.array().parse(value),
+        });
+      })
+      // A failed refresh is not evidence that the selected command was removed.
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [focused, readOnly, skillScope, memberChat]);
 
   useEffect(() => {
     publishThreadScrollState(scrollBehavior.current.state());
@@ -1499,7 +1576,7 @@ function Thread({
               />
             ) : null}
             <Text numberOfLines={1} style={styles.title}>
-              {displayName || t("Thread")}
+              {chain.active ? t("Replies") : displayName || t("Thread")}
             </Text>
           </GlassSurface>
         </Pressable>
@@ -1557,12 +1634,23 @@ function Thread({
             />
           </Pressable>
         ),
-      ...(readOnly
-        ? trailingHeaderOptions(t("Restore"), () => void restoreConversation(), restoring)
-        : {}),
+      ...(chain.active
+        ? trailingHeaderOptions(t("Done"), () => {
+            if (jumpScrollTarget.current || pinnedAroundRef.current) {
+              jumpAnchor.current.resumeAfterReplies(pinnedScrollMetrics.current.offset);
+            } else {
+              returningToChat.current = true;
+            }
+            chain.close();
+          })
+        : readOnly
+          ? trailingHeaderOptions(t("Restore"), () => void restoreConversation(), restoring)
+          : {}),
     });
   }, [
     openBotProfile,
+    chain.active,
+    chain.close,
     readOnly,
     restoring,
     botId,
@@ -1873,7 +1961,9 @@ function Thread({
     };
     const generation = ++refreshGeneration.current;
     const next = await rpc<MobileSnapshot>("threads/get", {
-      ...(targetGroupId ? { groupId: targetGroupId } : { botId: targetBotId! }),
+      ...(targetGroupId
+        ? { groupId: targetGroupId }
+        : { botId: targetBotId!, includeWaitingQuestions: true }),
       includeRunActivity: true,
     });
     if (
@@ -1937,6 +2027,7 @@ function Thread({
     if (!scope || !isIntegrationsScopeCurrent(scope)) return;
     const snap = await rpc<MobileSnapshot>("threads/get", {
       ...threadTarget,
+      ...(!target.groupId && { includeWaitingQuestions: true }),
       includeRunActivity: true,
     });
     // The epoch check drops a jump that raced a conversation clear (or a bot switch); the
@@ -2236,7 +2327,7 @@ function Thread({
       // Pending search jumps load the around-page separately; avoid replacing it with latest.
       const next = messageId
         ? await rpc<MobileSnapshot>("threads/get", {
-            ...(groupId ? { groupId } : { botId: botId! }),
+            ...(groupId ? { groupId } : { botId: botId!, includeWaitingQuestions: true }),
             includeRunActivity: true,
           }).catch((err: unknown) => {
             setError(errorText(err));
@@ -2287,6 +2378,7 @@ function Thread({
                   ))
               )
                 return;
+              if (botId && !groupId) notifyPageSave(botId, event);
               replyEventObserver.current(event);
               if (event.type === "thread.message.updated") refreshDelegatedApprovals.current();
               cursor = Math.max(cursor, event.seq ?? -1);
@@ -2543,7 +2635,7 @@ function Thread({
   }
 
   async function send() {
-    if (readOnly) return;
+    if (readOnly || (chain.active && !chain.target)) return;
     const initialBotTarget = botId;
     const initialGroupTarget = groupId;
     if ((!initialBotTarget && !initialGroupTarget) || sending || preparingSend.current) return;
@@ -2554,6 +2646,20 @@ function Thread({
     if (!submitted) return;
     const submittedPage = replyPage.current;
     const attachments = attachmentsForThread(pendingAttachments, originThreadKey);
+    const replyIssue = subagentReplyIssue(replyTarget, {
+      attachments: attachments.length,
+      mentions: submitted.mentions.length,
+      skill: Boolean(submitted.skill),
+    });
+    if (replyIssue) {
+      Alert.alert(
+        t("Failed to send message"),
+        replyIssue === "subagent_text_only"
+          ? t("Reply to a subtask with plain text only.")
+          : t("This subtask is no longer accepting replies."),
+      );
+      return;
+    }
     const plan = resolveComposerSendPlan({
       text: submitted.promptText,
       mentions: submitted.mentions,
@@ -2561,7 +2667,7 @@ function Thread({
     });
     if (plan.isNoOp) return;
     const typedSwitch =
-      initialBotTarget && attachments.length === 0
+      initialBotTarget && attachments.length === 0 && !replyableSubagent(replyTarget)
         ? findSwitchTarget(plan.trimmed, mentionBotsRef.current)
         : undefined;
     if (typedSwitch && typedSwitch.id !== initialBotTarget) {
@@ -2606,15 +2712,18 @@ function Thread({
         ? pageReply(plan.trimmed, targetMessages, submittedPage.page, replyTarget?.id)
         : { text: plan.trimmed };
     const pageCard = targetMessages.find((message) => message.id === fromPage.replyToMessageId);
+    const reply =
+      replyTarget ?? (reroutedToGroup || plan.trimmed === USAGE_COMMAND ? undefined : chain.target);
     let attempt: SendAttempt;
     try {
       attempt = feedback.sendAttempt({
         ...(!groupTarget && botTarget === botId && grant && { memberGrant: grant }),
         originThreadKey: originThreadKey!,
+        fromSkill: submitted.skill && plan.trimmed === USAGE_COMMAND ? true : undefined,
         displayText: fromPage.text === plan.trimmed ? submitted.promptText : fromPage.text,
         replyPreview: pageCard
           ? previewMessageText(pageCard)
-          : (replyQuote ?? (replyTarget ? previewMessageText(replyTarget) : null)),
+          : (replyQuote ?? (reply ? previewMessageText(reply) : null)),
         initialBotTarget,
         botTarget,
         groupTarget,
@@ -2622,7 +2731,7 @@ function Thread({
         plan,
         attachments,
         imageHandling: submitted.imageHandling ?? "confirm",
-        replyTargetId: pageCard?.id ?? replyTarget?.id,
+        replyTargetId: pageCard?.id ?? reply?.id,
         replyQuote: pageCard ? null : replyQuote,
         fromPage: pageCard ? true : undefined,
         pageContext: fromPage.pageContext,
@@ -2640,10 +2749,14 @@ function Thread({
     setReplyTarget(null);
     setReplyQuote(null);
     setAttachmentNotice(null);
+    scrollAfterSend();
+    await deliver(attempt);
+  }
+
+  function scrollAfterSend() {
     if (jumpScrollTarget.current || pinnedAroundRef.current) showLatest();
     performScroll(scrollBehavior.current.jumpToLatest());
     publishThreadScrollState(scrollBehavior.current.state());
-    await deliver(attempt);
   }
 
   async function deliver(attempt: SendAttempt, force = false) {
@@ -2971,7 +3084,7 @@ function Thread({
     );
   }
 
-  const answerableAskMessageId = latestAnswerableAskMessageId(snap);
+  const answerableIds = useMemo(() => answerableAskMessageIds(snap), [snap]);
   const modelPolicyRefusal =
     error === "platform_model_forbidden" ||
     feedback.unsentSends.some((attempt) => attempt.error === "platform_model_forbidden");
@@ -3151,16 +3264,24 @@ function Thread({
   // Group calls in reading order, then reverse for the inverted list.
   const liveItems = useMemo(() => groupVoiceChats(visibleMessages).reverse(), [visibleMessages]);
   const messagesById = useMemo(
-    () => new Map((snap?.messages ?? []).map((message) => [message.id, message])),
-    [snap?.messages],
+    () =>
+      new Map(
+        (chain.active ? chain.messages : (snap?.messages ?? [])).map((message) => [
+          message.id,
+          message,
+        ]),
+      ),
+    [snap?.messages, chain.active, chain.messages],
   );
   const pinnedTarget = pinnedAroundRef.current;
-  const showPinnedPage = Boolean(
-    jumpScrollTarget.current ||
-      (pinnedTarget &&
-        ((pinnedTarget.botId && pinnedTarget.botId === botId) ||
-          (pinnedTarget.groupId && pinnedTarget.groupId === groupId))),
-  );
+  const showPinnedPage =
+    !chain.active &&
+    Boolean(
+      jumpScrollTarget.current ||
+        (pinnedTarget &&
+          ((pinnedTarget.botId && pinnedTarget.botId === botId) ||
+            (pinnedTarget.groupId && pinnedTarget.groupId === groupId))),
+    );
   const pinnedNewerCursor = showPinnedPage ? (pinnedTarget?.newerCursor ?? null) : null;
 
   function performScroll(action: ThreadScrollAction) {
@@ -3254,6 +3375,19 @@ function Thread({
 
   // Event actions read the latest committed screen state without invalidating settled rows.
   const currentRowActions: MessageRowActions = {
+    stopSubagent: async (target) => {
+      const current = () =>
+        !readOnly &&
+        isCurrentTarget(target.groupId ? undefined : target.botId, target.groupId) &&
+        snapRef.current?.threadId === target.threadId &&
+        !snapRef.current.memberGrant;
+      if (!current()) return;
+      try {
+        await rpc("threads/stopSubagent", target);
+      } catch (err) {
+        if (current()) Alert.alert(t("Failed to stop work"), errorText(err, t("Try again.")));
+      }
+    },
     reply: (message) => {
       setReplyTarget(message);
       setReplyQuote(null);
@@ -3265,13 +3399,29 @@ function Thread({
     answer: answerMessage,
     openBot,
     openComputer,
-    previewMarkdown: setMarkdownPreview,
-    previewImage: (target) =>
+    previewDocumentArtifact: setDocumentArtifactPreview,
+    previewImage: ({ messageId, marks, ...target }) => {
+      const previewKey = newClientNonce();
+      const origin = activeThreadKey.current;
+      if (imagePreview)
+        imagePreview.current = {
+          key: previewKey,
+          artifactId: target.artifactId,
+          marks,
+          messageId: readOnly || showingSaved || memberChat ? undefined : messageId,
+          onSent: () => {
+            if (activeThreadKey.current !== origin || !isCurrentTarget(botId, groupId)) return;
+            scrollAfterSend();
+            void refresh().catch(() => undefined);
+          },
+        };
       router.push({
         pathname: "/image",
-        params: { ...target, ...(groupId ? { groupId } : { botId }) },
-      }),
+        params: { ...target, ...(groupId ? { groupId } : { botId }), previewKey },
+      });
+    },
     jump: (messageId) => {
+      chain.close();
       void applyMessageJump({ botId, groupId, messageId }).catch(() => undefined);
     },
     dismissChoice: (messageId, question) => {
@@ -3305,6 +3455,7 @@ function Thread({
   const rowActions = useMemo<MessageRowActions>(
     () => ({
       reply: (message) => rowActionsRef.current.reply(message),
+      stopSubagent: (target) => rowActionsRef.current.stopSubagent(target),
       quote: (message) => rowActionsRef.current.quote(message),
       select: (text) => rowActionsRef.current.select(text),
       speak: (message) => rowActionsRef.current.speak(message),
@@ -3317,13 +3468,14 @@ function Thread({
         rowActionsRef.current.answer(message, answer, username, login),
       openBot: (id, name) => rowActionsRef.current.openBot(id, name),
       openComputer: (id, name) => rowActionsRef.current.openComputer(id, name),
-      previewMarkdown: (target) => rowActionsRef.current.previewMarkdown(target),
+      previewDocumentArtifact: (target) => rowActionsRef.current.previewDocumentArtifact(target),
       previewImage: (target) => rowActionsRef.current.previewImage(target),
       jump: (id) => rowActionsRef.current.jump(id),
+      openChain: chain.active ? undefined : chain.open,
       dismissChoice: (id, question) => rowActionsRef.current.dismissChoice(id, question),
       layout: (id, y, index) => rowActionsRef.current.layout(id, y, index),
     }),
-    [reactionGrant],
+    [reactionGrant, chain.active, chain.open],
   );
 
   const renderMessageRow = useCallback(
@@ -3358,12 +3510,16 @@ function Thread({
           : mentionBots.find(({ id }) => id === message.botId);
       return (
         <MessageRow
+          showToolActivity={showToolActivity && message.role === "bot"}
           pageCards={pageCards}
+          helperExpanded={!!activeHelper && message.blocks.includes(activeHelper)}
+          onSelectHelper={setSelectedHelper}
           key={message.id}
           message={message}
           artifactDescriptions={storedArtifactDescriptions}
           actions={rowActions}
           botId={botId}
+          memberGrant={snap?.memberGrant}
           bubbleBotId={botId ?? snap?.members?.[0]?.botId ?? ""}
           groupId={groupId}
           botName={
@@ -3374,7 +3530,7 @@ function Thread({
           readOnly={readOnly}
           onCall={onCall}
           canSpeak={canSpeak(speaker?.voiceId)}
-          canAnswer={!readOnly && message.id === answerableAskMessageId}
+          canAnswer={!readOnly && answerableIds.has(message.id)}
           modelConnected={
             modelConnection?.scope === modelScope ? modelConnection.connected : undefined
           }
@@ -3385,6 +3541,7 @@ function Thread({
           replyAuthor={replyAuthor}
           replyFallbackText={parent ? previewMessageText(parent) : undefined}
           messageReactions={messageReactions}
+          repliedBlocks={peerReplies?.byMessage.get(message.id)}
           activityBotId={activityBotId}
           activityColor={activityBot?.color}
           activityStatus={activityStatus}
@@ -3397,7 +3554,11 @@ function Thread({
     },
     [
       pageCards,
+      showToolActivity,
+      activeHelper,
       messagesById,
+      peerReplies,
+      snap?.memberGrant,
       snap?.members,
       snap?.activeRuns,
       snap?.run,
@@ -3416,7 +3577,7 @@ function Thread({
       readOnly,
       onCall,
       canSpeak,
-      answerableAskMessageId,
+      answerableIds,
       delegatedApprovals,
       answerDelegated,
       highlightedMessageId,
@@ -3485,22 +3646,22 @@ function Thread({
     </>
   );
 
-  const loadEarlierControl =
-    snap?.olderCursor != null ? (
-      <Pressable
-        disabled={loadingOlder}
-        onPress={() => void loadOlderMessages()}
-        style={{
-          alignSelf: "center",
-          paddingHorizontal: 12,
-          paddingVertical: 10,
-        }}
-      >
-        <Text style={{ color: tokens.mutedForeground, fontSize: 13 }}>
-          {loadingOlder ? t("Loading…") : t("Load earlier messages")}
-        </Text>
-      </Pressable>
-    ) : null;
+  const olderBusy = chain.active ? chain.loadingOlder : loadingOlder;
+  const loadEarlierControl = (chain.active ? chain.hasOlder : snap?.olderCursor != null) ? (
+    <Pressable
+      disabled={olderBusy}
+      onPress={() => void (chain.active ? chain.loadOlder() : loadOlderMessages())}
+      style={{
+        alignSelf: "center",
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+      }}
+    >
+      <Text style={{ color: tokens.mutedForeground, fontSize: 13 }}>
+        {olderBusy ? t("Loading…") : t("Load earlier messages")}
+      </Text>
+    </Pressable>
+  ) : null;
 
   const failedSendBubbles = feedback.unsentSends.map((attempt) => {
     const targetBot = attempt.imageInputBotId ?? attempt.payload.botTarget;
@@ -3533,6 +3694,11 @@ function Thread({
       keyboardVerticalOffset={Platform.OS === "android" ? nativeHeaderHeight : 0}
       style={{ flex: 1, backgroundColor: tokens.background, paddingHorizontal: 20 }}
     >
+      {showWork ? (
+        <View style={{ paddingTop: overlayHeight }}>
+          <WorkProgress key={botId} botId={botId} peers={peerReplies} />
+        </View>
+      ) : null}
       {error && error !== "platform_model_forbidden" ? (
         <Text style={{ color: tokens.mutedForeground, marginTop: headerHeight + 28 }}>
           {showingSaved ? t("Couldn't refresh — showing the last loaded messages.") : error}
@@ -3571,7 +3737,7 @@ function Thread({
               }}
               onContentSizeChange={(_, height) => {
                 pinnedScrollMetrics.current.content = height;
-                const jumpOffset = jumpAnchor.current.align(headerHeight + 24);
+                const jumpOffset = jumpAnchor.current.onContentLayout(headerHeight + 24);
                 if (jumpOffset != null) scrollPinnedTo(jumpOffset);
                 const armedAt = joinPinnedAfterLayout.current;
                 if (armedAt != null && height !== armedAt) {
@@ -3625,7 +3791,20 @@ function Thread({
           </PagePreviewViewport.Provider>
         ) : (
           <FlatList
-            key={threadKey}
+            key={chain.anchor ?? threadKey}
+            ListEmptyComponent={
+              chain.failed ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={chain.retry}
+                  style={{ padding: 16, alignSelf: "center" }}
+                >
+                  <Text style={{ color: tokens.foreground }}>{t("Retry")}</Text>
+                </Pressable>
+              ) : chain.loading ? (
+                <ActivityIndicator />
+              ) : null
+            }
             ref={scroll}
             data={liveItems}
             inverted
@@ -3642,6 +3821,8 @@ function Thread({
               userDragging.current = true;
             }}
             onScroll={(event) => {
+              if (!chain.active && !returningToChat.current)
+                liveOffset.current = event.nativeEvent.contentOffset.y;
               if (liveScrollBack.current.onScroll(event.nativeEvent) && Platform.OS === "ios")
                 Keyboard.dismiss();
               if (userDragging.current) updateUserScroll(event);
@@ -3666,6 +3847,11 @@ function Thread({
                         pinnedAroundRef.current.groupId === groupId))) ||
                   expandedHistoryThread.current === snap?.threadId,
               );
+              if (!chain.active && returningToChat.current) {
+                returningToChat.current = false;
+                scroll.current?.scrollToOffset({ offset: liveOffset.current, animated: false });
+                return;
+              }
               performScroll(scrollBehavior.current.onContentChanged(blocked, latestMessageId));
               publishThreadScrollState(scrollBehavior.current.state());
             }}
@@ -3673,7 +3859,7 @@ function Thread({
             ListHeaderComponent={
               <>
                 {failedSendBubbles}
-                {workingFooter}
+                {chain.active ? null : workingFooter}
               </>
             }
             renderItem={renderItem}
@@ -3772,9 +3958,10 @@ function Thread({
           >
             <ComposerReplyPreview
               author={
-                replyTarget.role === "user"
+                replyableSubagent(replyTarget)?.name ??
+                (replyTarget.role === "user"
                   ? (replyTarget.teammate ?? t("You"))
-                  : (memberName(snap?.members, replyTarget.botId) ?? displayName ?? t("Bot"))
+                  : (memberName(snap?.members, replyTarget.botId) ?? displayName ?? t("Bot")))
               }
               quote={replyQuote}
               text={previewMessageText(replyTarget)}
@@ -3886,7 +4073,15 @@ function Thread({
           onDraftChange={saveDraftText}
           key={threadKey}
           ref={composerRef}
-          agentSkills={snap?.memberGrant ? [] : agentSkills}
+          agentSkills={memberChat ? [] : agentSkills}
+          allowUsageCheck={Boolean(
+            botId &&
+              !groupId &&
+              snap?.botId === botId &&
+              !snap.memberGrant &&
+              !snap.sharedChat &&
+              !readOnly,
+          )}
           composerMentionTargets={snap?.memberGrant ? [] : composerMentionTargets}
           composerPrompt={composerPrompt}
           replyTargetId={replyTarget?.id}
@@ -3895,7 +4090,7 @@ function Thread({
           botId={botId}
           onCall={onCall}
           working={working}
-          sending={sending}
+          sending={sending || (chain.active && !chain.target)}
           styles={styles}
           attachActions={attachActions}
           attachFrom={attachFrom}
@@ -3952,11 +4147,16 @@ function Thread({
         </View>
       </Modal>
       <SelectTextSheet text={selectableText} onClose={() => setSelectableText(null)} />
-      {markdownPreview && artifactTarget ? (
-        <MarkdownArtifactPreview
+      {documentArtifactPreview && artifactTarget ? (
+        <DocumentArtifactPreview
+          key={JSON.stringify([
+            threadKey,
+            documentArtifactPreview.artifactId,
+            documentArtifactPreview.mimeType,
+          ])}
           threadTarget={artifactTarget}
-          target={markdownPreview}
-          onClose={() => setMarkdownPreview(null)}
+          target={documentArtifactPreview}
+          onClose={() => setDocumentArtifactPreview(null)}
         />
       ) : null}
       {quoteTarget ? (
@@ -3975,6 +4175,8 @@ function Thread({
 }
 
 function previewMessageText(message: MobileMessage): string {
+  const helper = replyableSubagent(message);
+  if (helper) return helper.task || helper.name;
   const blocks = withoutLegacyPageCardFallbacks(message.blocks);
   const text = blocks
     .flatMap((block) => {

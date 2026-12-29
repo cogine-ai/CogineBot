@@ -514,6 +514,7 @@ export function createCloudT3Verifier(deps: {
           let sent: { ok: boolean; preDispatch?: boolean } | undefined;
           try {
             sent = await deps.controller.send(controlBinding, fixPrompt, signal, {
+              retryUpdatedAt: claimed.updatedAt,
               recordOwnerSteering: false,
               enforceApprovalPolicy: true,
             });
@@ -595,10 +596,21 @@ function inferProjectRootFromActivity(
   commands: readonly string[],
 ): string | undefined {
   for (const raw of [...fileChanges, ...commands]) {
-    const match = /(\/home\/rakazo\/(?:T3-Starter|t3-projects\/[a-zA-Z0-9._-]+))/.exec(raw);
-    if (match?.[1]) return match[1];
-    const relMatch = /(home\/rakazo\/(?:T3-Starter|t3-projects\/[a-zA-Z0-9._-]+))/.exec(raw);
-    if (relMatch?.[1]) return `/${relMatch[1]}`;
+    const match =
+      /(\/home\/rakazo\/(?:T3-Starter|t3-projects\/[a-zA-Z0-9._-]+|\.rakazo-t3\/scratch\/[a-zA-Z0-9._-]+))/.exec(
+        raw,
+      );
+    if (match?.[1] && !match[1].split("/").some((segment) => segment === "." || segment === ".."))
+      return match[1];
+    const relMatch =
+      /(home\/rakazo\/(?:T3-Starter|t3-projects\/[a-zA-Z0-9._-]+|\.rakazo-t3\/scratch\/[a-zA-Z0-9._-]+))/.exec(
+        raw,
+      );
+    if (
+      relMatch?.[1] &&
+      !relMatch[1].split("/").some((segment) => segment === "." || segment === "..")
+    )
+      return `/${relMatch[1]}`;
   }
   return undefined;
 }

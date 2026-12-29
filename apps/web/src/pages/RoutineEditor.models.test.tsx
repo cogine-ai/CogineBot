@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
+vi.mock("./model-picker", () => import("./model-picker-test"));
 vi.mock("../lib/rpc", () => ({ rpc: { models: { credentials: vi.fn(), list: vi.fn() } } }));
 vi.mock("@lingui/react/macro", () => ({
   Trans: ({ children }: { children: ReactNode }) => children,
@@ -32,6 +33,23 @@ vi.mock("@rakazo/ui-web", () => {
       <button type="button" {...props} />
     ),
     Input: (props: ComponentProps<"input">) => <input {...props} />,
+    Switch: ({
+      checked,
+      onCheckedChange,
+      ...props
+    }: Omit<ComponentProps<"input">, "onChange" | "type"> & {
+      checked?: boolean;
+      onCheckedChange?: (checked: boolean) => void;
+    }) => (
+      <input
+        type="checkbox"
+        role="switch"
+        aria-checked={Boolean(checked)}
+        checked={Boolean(checked)}
+        onChange={(event) => onCheckedChange?.(event.target.checked)}
+        {...props}
+      />
+    ),
     Textarea: (props: ComponentProps<"textarea">) => <textarea {...props} />,
     NativeSelect: (props: ComponentProps<"select">) => <select {...props} />,
     NativeSelectOption: (props: ComponentProps<"option">) => <option {...props} />,
@@ -123,4 +141,94 @@ it("captures a connection revision in the routine draft and clears it when inher
   await pick("");
   expect(draft).toMatchObject({ modelKey: "", modelDirty: true });
   expect(draft.modelRevision).toBeUndefined();
+});
+
+it("shows the linked chat delivery switch only when a chat is connected on non-group routines", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.mocked(rpc.models.credentials).mockResolvedValue([]);
+  vi.mocked(rpc.models.list).mockResolvedValue([]);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  cleanups.push(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+  let draft = emptyRoutineDraft();
+  const renderWith = (linkedMessagingProviders: string[], groupScoped = false) =>
+    root.render(
+      <RoutineEditor
+        draft={draft}
+        onChange={(next) => {
+          draft = next;
+          renderWith(linkedMessagingProviders, groupScoped);
+        }}
+        editing={
+          groupScoped
+            ? {
+                id: "rt-group",
+                botId: "bot-1",
+                name: "Group check",
+                prompt: "Check",
+                crons: ["0 * * * *"],
+                timezone: "UTC",
+                active: true,
+                notify: true,
+                deliverToMessaging: false,
+                webhookEnabled: false,
+                githubEnabled: false,
+                messageProvider: null,
+                modelProvider: null,
+                modelId: null,
+                thinkingLevel: null,
+                lastRunAt: null,
+                nextRunAt: null,
+                groupScoped: true,
+                createdAt: "2026-12-28T00:00:00.000Z",
+              }
+            : null
+        }
+        timezone="UTC"
+        webhook={{ path: "/test", secret: null, configured: false }}
+        githubPath="/test"
+        messageProviders={[]}
+        linkedMessagingProviders={linkedMessagingProviders}
+        connectionsRevision={0}
+        scopeKey="space-a"
+        onOpenApplications={() => undefined}
+        saving={false}
+        running={false}
+        error={null}
+        onBack={() => undefined}
+        onClose={() => undefined}
+        onSave={() => undefined}
+        onTestRun={() => undefined}
+        onDelete={() => undefined}
+        onEnsureWebhook={async () => undefined}
+      />,
+    );
+
+  await act(async () => {
+    renderWith([]);
+    await Promise.resolve();
+  });
+  expect(container.querySelector('input[role="switch"]')).toBeNull();
+
+  await act(async () => {
+    renderWith(["lark"]);
+    await Promise.resolve();
+  });
+  expect(container.textContent).toContain("Send replies to Feishu");
+  const toggle = container.querySelector<HTMLInputElement>('input[role="switch"]');
+  expect(toggle?.checked).toBe(false);
+  await act(async () => {
+    toggle!.click();
+  });
+  expect(draft.deliverToMessaging).toBe(true);
+
+  await act(async () => {
+    renderWith(["lark"], true);
+    await Promise.resolve();
+  });
+  expect(container.querySelector('input[role="switch"]')).toBeNull();
 });

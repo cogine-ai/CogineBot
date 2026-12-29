@@ -5,11 +5,11 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Integrations from "../app/(settings)/integrations";
-import McpSettings from "../app/(settings)/mcp";
 import { ConnectorIcon } from "../components/connector-icon";
 
 const state = vi.hoisted(() => ({
   rpc: vi.fn(),
+  push: vi.fn(),
   read: vi.fn(),
   write: vi.fn(),
   current: true,
@@ -25,10 +25,12 @@ const state = vi.hoisted(() => ({
   },
   lastBot: "",
   importEpoch: 0,
-  scopeChanged: undefined as (() => void) | undefined,
+  recovering: false,
+  pendingListeners: new Set<() => void>(),
+  scopeListeners: new Set<() => void>(),
 }));
 vi.mock("expo-router", () => ({
-  router: { push: vi.fn() },
+  router: { push: state.push },
   useLocalSearchParams: () => state.params,
   Stack: { Screen: () => null },
   useFocusEffect: (callback: () => undefined | (() => void)) => {
@@ -38,6 +40,11 @@ vi.mock("expo-router", () => ({
   },
 }));
 vi.mock("./api", () => ({
+  isSpaceSelectionSettled: () => !state.recovering,
+  subscribeSpaceSelectionPending: (notify: () => void) => {
+    state.pendingListeners.add(notify);
+    return () => state.pendingListeners.delete(notify);
+  },
   rpc: state.rpc,
   captureApiRequestContext: async () => ({
     apiBase: "https://example.test",
@@ -49,9 +56,9 @@ vi.mock("./mobile-scope", () => ({
   captureMobileScope: () => ({ epoch: state.importEpoch, spaceId: "space-a" }),
   isMobileScopeCurrent: (scope: { epoch: number }) => scope.epoch === state.importEpoch,
   subscribeMobileScope: (changed: () => void) => {
-    state.scopeChanged = changed;
+    state.scopeListeners.add(changed);
     return () => {
-      state.scopeChanged = undefined;
+      state.scopeListeners.delete(changed);
     };
   },
 }));
@@ -204,6 +211,8 @@ vi.mock("react-native", () => {
   };
 });
 
+const noSlack = { available: false, workspaces: [] };
+
 const item = {
   connectorId: "test",
   slug: "example",
@@ -232,12 +241,15 @@ beforeEach(() => {
   state.lastBot = "";
   state.focused = true;
   state.importEpoch = 0;
-  state.scopeChanged = undefined;
+  state.scopeListeners.clear();
+  state.pendingListeners.clear();
+  state.recovering = false;
   state.scope.mockReset().mockResolvedValue({ userId: "user-a", spaceId: "space-a" });
   state.persisted.mockReset().mockResolvedValue(null);
   state.read.mockReset().mockReturnValue(null);
   state.write.mockReset();
   state.alert.mockReset();
+  state.push.mockReset();
   const pending = new Promise<(typeof item)[]>((resolve, reject) => {
     resolveCatalog = resolve;
     rejectCatalog = reject;
@@ -247,7 +259,13 @@ beforeEach(() => {
     .mockImplementation((proc: string) =>
       proc === "connections/catalog"
         ? pending
-        : Promise.resolve(proc === "connections/list" ? [account] : []),
+        : Promise.resolve(
+            proc === "connections/list"
+              ? [account]
+              : proc === "messaging/installations/list"
+                ? noSlack
+                : [],
+          ),
     );
   container = document.createElement("div");
   document.body.append(container);
@@ -257,6 +275,11 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
 });
+function changeScope(increment = 1) {
+  state.importEpoch += increment;
+  for (const listener of state.scopeListeners) listener();
+}
+
 async function render(node: ReactNode = <Integrations />) {
   await act(async () => root.render(node));
 }
@@ -408,11 +431,10 @@ it("keeps cached rows after a refresh failure and offers Retry", async () => {
     (button) => button.textContent === "Retry",
   );
   expect(retry).toBeDefined();
-  state.rpc.mockImplementation((proc: string) =>
-    Promise.resolve(
-      proc === "connections/catalog" ? [item] : proc === "connections/list" ? [account] : [],
-    ),
-  );
+  state.rpc.mockImplementation(async (proc: string) => {
+    if (proc === "messaging/installations/list") return noSlack;
+    return proc === "connections/catalog" ? [item] : proc === "connections/list" ? [account] : [];
+  });
   await act(async () => retry?.click());
   expect(container.textContent).not.toContain("Retry");
 });
@@ -585,14 +607,144 @@ it("paints persisted cached rows while identity is pending or offline", async ()
   expect(container.textContent).toContain("Retry");
 });
 
-it("retries the Slack management link in the verified Space", async () => {
+const slackWorkspace = {
+  id: "workspace-one",
+  botId: "bot-one",
+  workspaceName: "Harbor Studio",
+  installerName: "Installer",
+  status: "active",
+  revision: 1,
+};
+
+function serveSlack(list: () => unknown) {
+  const original = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation(async (proc: string) =>
+    proc === "messaging/installations/list" ? list() : original(proc),
+  );
+}
+
+it("searches Slack workspaces by name without extra reads or caching installations", async () => {
+  serveSlack(() => ({ available: true, workspaces: [slackWorkspace] }));
+  await render();
+  await act(async () => resolveCatalog([item]));
+  expect(container.textContent).toContain("Slack workspaces");
+  expect(container.textContent).not.toContain("Harbor Studio");
+  await fillSource("Search apps", "  HArBor ");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  expect(container.textContent).toMatch(/All appsConnected.*Slack workspaces.*Harbor Studio/);
+  await press("Harbor Studio");
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/slack-workspaces",
+    params: { spaceId: "space-a", installationId: "workspace-one" },
+  });
+  expect(state.rpc.mock.calls.filter(([proc]) => proc.startsWith("messaging/"))).toHaveLength(1);
+  expect(state.write).toHaveBeenCalledWith(expect.anything(), {
+    catalog: [item],
+    connections: [account],
+  });
+  await fillSource("Search apps", "");
+  expect(container.textContent).not.toContain("Harbor Studio");
+});
+
+it("filters the Slack shortcut and does not report an empty search alongside it", async () => {
+  serveSlack(() => ({ available: true, workspaces: [] }));
+  await render();
+  await act(async () => resolveCatalog([item]));
+  await fillSource("Search apps", "Example");
+  expect(container.textContent).toContain("Example app");
+  expect(container.textContent).not.toContain("Slack workspaces");
+  await fillSource("Search apps", "  sLack ");
+  expect(container.textContent).toContain("Slack workspaces");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await press("Connected");
+  expect(container.textContent).not.toContain("Slack workspaces");
+  expect(container.textContent).toContain("No apps match your search.");
+});
+
+it("limits connected Slack results to active installations in the verified Space", async () => {
+  serveSlack(() => ({
+    available: true,
+    workspaces: [
+      slackWorkspace,
+      { ...slackWorkspace, id: "paused", workspaceName: "Harbor Press", status: "paused" },
+    ],
+  }));
+  await render();
+  await act(async () => resolveCatalog([item]));
+  await fillSource("Search apps", "harbor");
+  expect(container.textContent).toContain("Harbor Press");
+  await press("Connected");
+  expect(container.textContent).toContain("Harbor Studio");
+  expect(container.textContent).not.toContain("Harbor Press");
+  await act(async () => changeScope());
+  expect(container.textContent).not.toContain("Harbor Studio");
+  expect(state.push).not.toHaveBeenCalled();
+});
+
+it("hides Slack management in an account-only flow", async () => {
+  state.params = { accountOnly: "1" };
+  serveSlack(() => ({ available: true, workspaces: [slackWorkspace] }));
+  await render();
+  await act(async () => resolveCatalog([item]));
+  expect(container.textContent).not.toContain("Slack workspaces");
+  await fillSource("Search apps", "Harbor");
+  expect(container.textContent).not.toContain("Harbor Studio");
+  expect(container.textContent).toContain("No apps match your search.");
+  expect(state.rpc.mock.calls.some(([proc]) => proc === "messaging/installations/list")).toBe(
+    false,
+  );
+});
+
+it("does not flash an empty Slack result during discovery or accept a late reply from another Space", async () => {
+  const pending = importDeferred<unknown>();
+  serveSlack(() => pending.promise);
+  await render();
+  await act(async () => resolveCatalog([item]));
+  await fillSource("Search apps", "Harbor");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await act(async () => changeScope());
+  await act(async () => pending.resolve({ available: true, workspaces: [slackWorkspace] }));
+  expect(container.textContent).not.toContain("Harbor Studio");
+  expect(container.textContent).toContain("No apps match your search.");
+});
+
+it("keeps the Slack search during a failed read and only opens results in a settled Space", async () => {
+  let available = false;
+  serveSlack(() => {
+    if (!available) throw new Error("Offline");
+    return { available, workspaces: [slackWorkspace] };
+  });
+  await render();
+  await act(async () => resolveCatalog([item]));
+  await fillSource("Search apps", "Harbor");
+  expect(container.textContent).toContain("Couldn't load messaging settings");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  available = true;
+  await press("Retry");
+  expect(container.textContent).not.toContain("Couldn't load messaging settings");
+  state.recovering = true;
+  await press("Harbor Studio");
+  expect(state.push).not.toHaveBeenCalled();
+});
+
+it("keeps disabled Slack installations manageable without calling them connected", async () => {
+  serveSlack(() => ({ available: false, workspaces: [slackWorkspace] }));
+  await render();
+  await act(async () => resolveCatalog([item]));
+  await fillSource("Search apps", "Harbor");
+  expect(container.textContent).toContain("Harbor Studio");
+  await press("Connected");
+  expect(container.textContent).not.toContain("Harbor Studio");
+  expect(container.textContent).toContain("No apps match your search.");
+});
+
+it("opens native Slack settings for the verified Space after retrying a failed read", async () => {
   let reads = 0;
   state.rpc.mockImplementation(async (proc: string) => {
     if (proc !== "messaging/installations/list") return [];
     if (++reads === 1) throw new Error("temporary fixture failure");
     return {
       available: true,
-      managementUrl: "https://example.test/sign-in?next=fixture",
       workspaces: [],
     };
   });
@@ -601,7 +753,12 @@ it("retries the Slack management link in the verified Space", async () => {
   expect(container.textContent).not.toContain("Manage Slack messaging in browser");
   await press("Retry");
   expect(reads).toBe(2);
-  expect(container.textContent).toContain("Manage Slack messaging in browser");
+  expect(container.textContent).not.toContain("Manage Slack messaging in browser");
+  await press("Slack workspaces");
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/slack-workspaces",
+    params: { spaceId: "space-a" },
+  });
   expect(container.textContent).not.toContain("Couldn't load messaging settings");
 });
 
@@ -802,11 +959,12 @@ it("ignores an old focus identity error after the new focus succeeds", async () 
   state.focused = false;
   await render();
   state.scope.mockResolvedValue({ userId: "user-a", spaceId: "space-b" });
-  state.rpc.mockImplementation((proc: string) =>
-    Promise.resolve(
-      proc === "connections/catalog" ? [{ ...item, name: "New space app", connected: false }] : [],
-    ),
-  );
+  state.rpc.mockImplementation(async (proc: string) => {
+    if (proc === "messaging/installations/list") return noSlack;
+    return proc === "connections/catalog"
+      ? [{ ...item, name: "New space app", connected: false }]
+      : [];
+  });
   state.focused = true;
   await render();
   expect(container.textContent).toContain("New space appAdd");
@@ -816,246 +974,158 @@ it("ignores an old focus identity error after the new focus succeeds", async () 
   expect(container.textContent).toContain("New space appAdd");
 });
 
-it("retries MCP server identity after an initial failure instead of leaving Reload inert", async () => {
-  state.scope.mockRejectedValueOnce(new Error("Unavailable"));
-  state.rpc.mockResolvedValue([]);
-  await render(<McpSettings />);
-  expect(container.textContent).toContain("Unavailable");
-  state.scope.mockResolvedValue({ userId: "user-a", spaceId: "space-a" });
-  state.rpc.mockResolvedValue([
-    { id: "server-a", name: "Fixture", revision: 2, allowAllTools: false, allowedTools: [] },
-  ]);
-  await act(async () =>
-    [...container.querySelectorAll("button")]
-      .find((button) => button.textContent === "Reload settings")
-      ?.click(),
-  );
-  expect(state.scope).toHaveBeenCalledTimes(2);
-  expect(container.textContent).toContain("Fixture");
-  expect(container.textContent).not.toContain("Unavailable");
-});
-
-it.each([false, true])(
-  "opens the requested MCP server without granting tools after a first-load failure: %s",
-  async (firstLoadFails) => {
-    state.params = { serverId: "server-target" };
-    if (firstLoadFails) state.scope.mockRejectedValueOnce(new Error("Unavailable"));
-    state.rpc.mockResolvedValue([
-      { id: "server-other", name: "Other", revision: 1, allowAllTools: true, allowedTools: [] },
-      {
-        id: "server-target",
-        name: "Imported",
-        revision: 2,
-        allowAllTools: false,
-        allowedTools: [],
-      },
-    ]);
-    await render(<McpSettings />);
-    if (firstLoadFails) {
-      expect(container.textContent).toContain("Unavailable");
-      await press("Reload settings");
-    }
-    expect(
-      container.querySelector<HTMLSelectElement>('select[aria-label="MCP server"]')?.value,
-    ).toBe("server-target");
-    expect(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Share all tools with this space"]',
-      )?.checked,
-    ).toBe(false);
-    expect(state.rpc.mock.calls.map(([procedure]) => procedure)).toEqual(["mcp/servers/list"]);
-  },
-);
-
-it("keeps the selected MCP server visible while saving the exact reviewed revision", async () => {
-  const server = {
-    id: "server-a",
-    name: "Fixture",
-    revision: 2,
-    allowAllTools: false,
-    allowedTools: [],
-    verbatimResults: false,
-  };
-  let finish!: (value: unknown) => void;
-  state.rpc.mockImplementation((proc: string) =>
-    proc === "mcp/servers/setTools"
-      ? new Promise((resolve) => {
-          finish = resolve;
-        })
-      : Promise.resolve([server]),
-  );
-  await render(<McpSettings />);
-  await act(async () => {
-    const picker = container.querySelector("select")!;
-    picker.value = "server-a";
-    picker.dispatchEvent(new Event("change", { bubbles: true }));
+it("shows a matching Executor settings shortcut only after the current owner check", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  expect(container.textContent).not.toContain("Server integrations");
+  expect(state.rpc.mock.calls.some(([path]) => path === "integrationSetup/get")).toBe(false);
+  state.rpc.mockResolvedValueOnce({ canConfigure: true });
+  await fillSource("Search apps", "  eXecUtOr ");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await press("ExecutorServer integrations");
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/integration-setup",
+    params: { provider: "executor" },
   });
-  await act(async () =>
-    [...container.querySelectorAll("button")]
-      .find((button) => button.textContent === "Save tool access")
-      ?.click(),
-  );
-  expect(state.rpc).toHaveBeenCalledWith("mcp/servers/setTools", {
-    id: "server-a",
-    revision: 2,
-    allowAllTools: false,
-    allowedTools: [],
-    verbatimResults: false,
-  });
-  expect(container.textContent).toContain("Fixture");
-  expect(container.textContent).not.toContain("No MCP servers yet.");
-  await act(async () => finish({ ...server, revision: 3 }));
-  expect(container.textContent).toContain("Tool access saved.");
-});
-
-async function selectMcpServer(id = "server-a") {
-  await act(async () => {
-    const picker = container.querySelector<HTMLSelectElement>('select[aria-label="MCP server"]')!;
-    picker.value = id;
-    picker.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-}
-
-it.each([false, true])(
-  "edits the native whole-result preference from %s only on explicit Save without changing tool access",
-  async (verbatimResults) => {
-    const server = {
-      id: "server-a",
-      name: "Fixture",
-      revision: 2,
-      allowAllTools: false,
-      allowedTools: ["lookup"],
-      verbatimResults,
-    };
-    state.rpc.mockImplementation((procedure: string) =>
-      Promise.resolve(
-        procedure === "mcp/servers/setTools"
-          ? { ...server, revision: 3, verbatimResults: !verbatimResults }
-          : [server],
-      ),
-    );
-    await render(<McpSettings />);
-    await selectMcpServer();
-    const preference = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Keep tool results whole"]',
-    )!;
-    expect(preference.checked).toBe(verbatimResults);
-    await act(async () => preference.click());
-    expect(
-      state.rpc.mock.calls.filter(([procedure]) => procedure === "mcp/servers/setTools"),
-    ).toHaveLength(0);
-    expect(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Share all tools with this space"]',
-      )?.checked,
-    ).toBe(false);
-    await press("Save tool access");
-    expect(state.rpc).toHaveBeenCalledWith("mcp/servers/setTools", {
-      id: server.id,
-      revision: 2,
-      allowAllTools: false,
-      allowedTools: ["lookup"],
-      verbatimResults: !verbatimResults,
-    });
-    expect(container.textContent).toContain("Tool access saved.");
-    expect(
-      container.querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-        ?.checked,
-    ).toBe(!verbatimResults);
-  },
-);
-
-it("discards a native whole-result draft when its editor is closed", async () => {
-  const server = {
-    id: "server-a",
-    name: "Fixture",
-    revision: 2,
-    allowAllTools: false,
-    allowedTools: [],
-    verbatimResults: true,
-  };
-  state.rpc.mockResolvedValue([server]);
-  await render(<McpSettings />);
-  await selectMcpServer();
-  await act(async () =>
-    container
-      .querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-      ?.click(),
-  );
-  await selectMcpServer("");
-  expect(container.querySelector('input[aria-label="Keep tool results whole"]')).toBeNull();
-  await selectMcpServer();
   expect(
-    container.querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-      ?.checked,
-  ).toBe(true);
-  expect(
-    state.rpc.mock.calls.filter(([procedure]) => procedure === "mcp/servers/setTools"),
-  ).toHaveLength(0);
-});
-
-it("keeps the native whole-result draft when its reviewed revision is rejected", async () => {
-  const server = {
-    id: "server-a",
-    name: "Fixture",
-    revision: 2,
-    allowAllTools: false,
-    allowedTools: [],
-    verbatimResults: true,
-  };
-  state.rpc.mockImplementation((procedure: string) =>
-    procedure === "mcp/servers/setTools"
-      ? Promise.reject(new Error("Server changed; reload settings"))
-      : Promise.resolve([server]),
-  );
-  await render(<McpSettings />);
-  await selectMcpServer();
-  await act(async () =>
-    container
-      .querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-      ?.click(),
-  );
-  await press("Save tool access");
-  expect(container.textContent).toContain("Server changed; reload settings");
-  expect(container.textContent).not.toContain("Tool access saved.");
-  expect(
-    container.querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-      ?.checked,
+    state.rpc.mock.calls.some(
+      ([path]) => path === "integrationSetup/save" || path === "mcp/servers/create",
+    ),
   ).toBe(false);
+  await press("Connected");
+  expect(container.textContent).not.toContain("Server integrations");
 });
 
-it("ignores a late native preference save response after the actor scope changes", async () => {
-  const server = {
-    id: "server-a",
-    name: "Fixture",
-    revision: 2,
-    allowAllTools: false,
-    allowedTools: [],
-    verbatimResults: false,
-  };
-  let finish!: (value: unknown) => void;
-  state.rpc.mockImplementation((procedure: string) =>
-    procedure === "mcp/servers/setTools"
-      ? new Promise((resolve) => {
-          finish = resolve;
-        })
-      : Promise.resolve([server]),
+it.each([false, null, "true"])(
+  "does not offer server settings without explicit permission (%j)",
+  async (canConfigure) => {
+    await render();
+    await act(async () => resolveCatalog([item]));
+    state.rpc.mockResolvedValueOnce({ canConfigure });
+    await fillSource("Search apps", "Executor");
+    expect(container.textContent).not.toContain("Server integrations");
+    expect(container.textContent).toContain("No apps match your search.");
+  },
+);
+
+it("fails closed on a failed permission check and keeps ordinary results available", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockRejectedValueOnce(new Error("internal diagnostic"));
+  await fillSource("Search apps", "Executor");
+  expect(container.textContent).not.toContain("internal diagnostic");
+  expect(container.textContent).not.toContain("Server integrations");
+  await fillSource("Search apps", "Example");
+  expect(container.textContent).toContain("Example app");
+});
+
+it("does not offer setup to an account-only flow", async () => {
+  state.params = { accountOnly: "1" };
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockResolvedValueOnce({ canConfigure: true });
+  await fillSource("Search apps", "Executor");
+  expect(container.textContent).not.toContain("Server integrations");
+});
+
+it("rechecks a matching search after space recovery without requiring a blur or a new query", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockResolvedValueOnce({ canConfigure: false });
+  await fillSource("Search apps", "exec");
+  expect(container.textContent).toContain("No apps match your search.");
+
+  const current = importDeferred<{ canConfigure: boolean }>();
+  state.rpc.mockReturnValueOnce(current.promise);
+  await act(async () => {
+    changeScope();
+  });
+  expect(container.textContent).not.toContain("Server integrations");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await fillSource("Search apps", "executor");
+  await act(async () => current.resolve({ canConfigure: true }));
+  const checks = state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get");
+  expect(checks.map(([, , options]) => !!options.skipSpaceAuthRecovery)).toEqual([false, true]);
+  await press("ExecutorServer integrations");
+  expect(state.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: "/integration-setup",
+    params: { provider: "executor" },
+  });
+});
+
+it("removes a previous owner shortcut until the current scope grants access", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockResolvedValueOnce({ canConfigure: true });
+  await fillSource("Search apps", "executor");
+  expect(container.textContent).toContain("Server integrations");
+
+  const current = importDeferred<{ canConfigure: boolean }>();
+  state.rpc.mockReturnValueOnce(current.promise);
+  await act(async () => {
+    changeScope();
+  });
+  expect(container.textContent).not.toContain("Server integrations");
+  await act(async () => current.resolve({ canConfigure: false }));
+  expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(2);
+  expect(container.textContent).toContain("No apps match your search.");
+  expect(state.push).not.toHaveBeenCalled();
+
+  await fillSource("Search apps", "Example");
+  await act(async () => {
+    changeScope();
+  });
+  expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(2);
+});
+
+it("does not offer Executor or query the provisional Space while recovery is pending", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  state.rpc.mockResolvedValue({ canConfigure: true });
+  await fillSource("Search apps", "exec");
+  expect(container.textContent).toContain("Server integrations");
+  state.recovering = true;
+  await act(async () => {
+    changeScope();
+  });
+  expect(container.textContent).not.toContain("Server integrations");
+  expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(1);
+  state.recovering = false;
+  await act(async () => {
+    for (const notify of state.pendingListeners) notify();
+  });
+  expect(container.textContent).toContain("Server integrations");
+  expect(state.rpc.mock.calls.filter(([path]) => path === "integrationSetup/get")).toHaveLength(2);
+});
+
+it("ignores an owner result that arrives after the scope changed", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  let grant!: (v: { canConfigure: boolean }) => void;
+  state.rpc.mockReturnValueOnce(
+    new Promise((resolve) => {
+      grant = resolve;
+    }),
   );
-  await render(<McpSettings />);
-  await selectMcpServer();
-  await act(async () =>
-    container
-      .querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-      ?.click(),
-  );
-  await press("Save tool access");
-  state.current = false;
-  await act(async () => finish({ ...server, revision: 3, verbatimResults: false }));
-  expect(container.textContent).not.toContain("Tool access saved.");
-  expect(
-    container.querySelector<HTMLInputElement>('input[aria-label="Keep tool results whole"]')
-      ?.checked,
-  ).toBe(true);
+  await fillSource("Search apps", "exec");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await act(async () => {
+    changeScope();
+    grant({ canConfigure: true });
+  });
+  expect(container.textContent).not.toContain("Server integrations");
+  expect(state.push).not.toHaveBeenCalled();
+});
+
+it("opens MCP management from the app list and its search without installing a tool source", async () => {
+  await render();
+  await act(async () => resolveCatalog([item]));
+  expect(container.textContent).toContain("MCP servers");
+  await fillSource("Search apps", "mcp");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await press("MCP servers");
+  expect(state.push).toHaveBeenCalledWith("/(settings)/mcp");
+  expect(state.rpc.mock.calls.some(([name]) => name === "capabilities/install")).toBe(false);
 });
 
 it("a Native route hint selects the exact live Native app without starting account authorization", async () => {
@@ -1239,8 +1309,7 @@ it("closes the reviewed native credential on an actor or Space epoch change", as
   await beginImport();
   await press("Preview");
   await act(async () => {
-    state.importEpoch += 2;
-    state.scopeChanged?.();
+    changeScope(2);
   });
   await act(async () => wait.resolve(importPreview));
   expect(container.querySelector('[data-testid="openapi-import-review"]')).toBeNull();
@@ -1313,7 +1382,7 @@ it("hides Ready for an invalid native preview while retaining rejection diagnost
 const manualSourceKinds = ["mcp", "graphql", "executor", "treg"] as const;
 type ManualSourceKind = (typeof manualSourceKinds)[number];
 const manualSourceEntries = {
-  mcp: { label: "Add MCP server", url: "https://example.com/mcp", credential: "Bearer token" },
+  mcp: { label: "Add MCP tool source", url: "https://example.com/mcp", credential: "Bearer token" },
   graphql: { label: "Add GraphQL", url: "https://example.com/graphql", credential: "Bearer token" },
   executor: {
     label: "Add Executor",
@@ -1464,8 +1533,7 @@ it.each(["kind", "actor-space"])(
     await press("Verify and add");
     if (boundary === "actor-space")
       await act(async () => {
-        state.importEpoch += 2;
-        state.scopeChanged?.();
+        changeScope(2);
       });
     await openManualSource("graphql", "Next draft");
     await fillSource("Bearer token", "next-secret");
@@ -1482,30 +1550,6 @@ it.each(["kind", "actor-space"])(
     expect(state.rpc.mock.calls.filter(([proc]) => proc === "capabilities/list")).toHaveLength(1);
   },
 );
-
-it("shows unknown MCP credential status without claiming saved credentials or OAuth access", async () => {
-  state.rpc.mockResolvedValue([
-    {
-      id: "server-a",
-      name: "Fixture",
-      revision: 2,
-      allowAllTools: false,
-      allowedTools: [],
-      oauthStatus: "unknown",
-      hasSecret: true,
-    },
-  ]);
-  await render(<McpSettings />);
-  await act(async () => {
-    const picker = container.querySelector("select")!;
-    picker.value = "server-a";
-    picker.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  expect(container.textContent).toContain("Connection status unavailable.");
-  expect(container.textContent).not.toContain("Credential saved");
-  expect(container.textContent).not.toContain("No OAuth connection");
-  expect(state.rpc.mock.calls.filter((call) => call[0] === "mcp/oauth/begin")).toHaveLength(0);
-});
 
 it("saves a GitHub working repository and warns if access is removed", async () => {
   const data = {

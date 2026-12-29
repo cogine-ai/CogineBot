@@ -1,0 +1,51 @@
+name: Main CI
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      upload_artifacts:
+        description: Upload generated screenshots and diagnostics
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  admit:
+    name: Wait for a validation slot
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      actions: read
+      contents: read
+    concurrency:
+      group: repository-ci-admission
+      queue: max
+      cancel-in-progress: false
+    outputs:
+      slot: ${{ steps.select.outputs.slot }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-slot.mjs
+          sparse-checkout-cone-mode: false
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-slot.mjs
+
+  validate:
+    needs: admit
+    if: "!cancelled() && (github.ref != 'refs/heads/main' || needs.admit.result == 'success')"
+    uses: ./.github/workflows/repository-ci.yml
+    with:
+      slot: ${{ needs.admit.outputs.slot }}
+      upload_artifacts: ${{ inputs.upload_artifacts || false }}
+    secrets:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}

@@ -374,14 +374,44 @@ describePostgres("MCP OAuth save recovery (PostgreSQL)", () => {
               code_challenge_methods_supported: ["S256"],
             }),
       );
-      const started = await runAsTenant(f.context, () =>
-        broker.begin({
-          ...f.context,
-          serverId: f.server.id,
-          redirectUri: "https://app.example.test/callback",
-        }),
+      const begin = () =>
+        runAsTenant(f.context, () =>
+          broker.begin({
+            ...f.context,
+            mobile: true,
+            serverId: f.server.id,
+            redirectUri: "https://app.example.test/mcp/oauth/callback",
+          }),
+        );
+      const started = await begin();
+      const abandoned = await begin();
+      if (
+        started.status !== "authorization_required" ||
+        abandoned.status !== "authorization_required"
+      )
+        throw new Error("Expected authorization");
+      expect(started.sessionId).toMatch(/^stdio-mobile-/);
+      expect(new URL(started.authorizationUrl).searchParams.get("state")).toBe(started.sessionId);
+      // A cancellation must match both the actor and the exact pending attempt.
+      for (const actor of [
+        { ...f.context, userId: randomUUID() },
+        { ...f.context, spaceId: randomUUID() },
+      ]) {
+        await runAsTenant(actor, () => broker.cancel({ ...actor, sessionId: started.sessionId }));
+      }
+      await runAsTenant(f.context, () =>
+        broker.cancel({ ...f.context, sessionId: abandoned.sessionId }),
       );
-      if (started.status !== "authorization_required") throw new Error("Expected authorization");
+      await expect(
+        runAsTenant(f.context, () =>
+          broker.complete({
+            ...f.context,
+            sessionId: abandoned.sessionId,
+            state: abandoned.sessionId,
+            code: "not-used",
+          }),
+        ),
+      ).rejects.toThrow("invalid or expired");
       const complete = () =>
         runAsTenant(f.context, () =>
           broker.complete({

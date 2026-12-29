@@ -1,8 +1,9 @@
 import { useLingui } from "@lingui/react/macro";
 import type { ReplyPreview, ThreadMessage } from "@rakazo/contracts";
 import { formatTimeSeparator, isPeerReceiptBlocks, replyLabel } from "@rakazo/core";
+import { Button } from "@rakazo/ui-web";
 import { cn } from "@rakazo/ui-web/lib/utils";
-import { X } from "lucide-react";
+import { MessagesSquare, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ArtifactTarget } from "../../lib/artifact-open";
 import { useArtifactImage } from "../../lib/use-artifact-image";
@@ -152,6 +153,7 @@ export function ReplyLine({
   target,
   author,
   onJump,
+  onOpenReplyChain,
   className = "mb-1",
 }: {
   message: ThreadMessage;
@@ -160,10 +162,22 @@ export function ReplyLine({
   target?: ArtifactTarget;
   author: string;
   onJump?: (id: string) => void;
+  onOpenReplyChain?: (id: string) => void;
 }) {
   const { t } = useLingui();
   // Peer receipts use internal reply links for routing; their bodies belong in the peer view.
   if (isPeerReceiptBlocks(message.blocks)) return null;
+  const block = message.blocks[0];
+  if (message.role === "user" && block?.kind === "text" && block.subagentReply)
+    return (
+      <div
+        data-testid="subagent-reply"
+        className={cn("max-w-full truncate text-xs text-muted-foreground", className)}
+        dir="auto"
+      >
+        ↪ {block.subagentReply.name}
+      </div>
+    );
   if (!message.replyToMessageId && message.replyQuote == null) return null;
   const unavailable = message.replyPreview === null || !message.replyToMessageId;
   if (unavailable)
@@ -182,27 +196,39 @@ export function ReplyLine({
   );
   const excerpt = text.replace(/\s+/gu, " ").slice(0, 120);
   return (
-    <button
-      type="button"
-      data-testid="reply-parent-preview"
-      disabled={!onJump}
-      aria-label={t`Jump to replied message: ${excerpt}`}
-      onClick={() => {
-        if (message.replyToMessageId) onJump?.(message.replyToMessageId);
-      }}
-      className={cn(
-        "flex max-w-full items-center gap-1 text-start text-xs text-muted-foreground hover:text-foreground",
-        className,
-      )}
-      dir="auto"
-    >
-      <span aria-hidden="true">↩ </span>
-      {attachment?.kind === "image" && target ? (
-        <ReplyThumbnail attachment={attachment} target={target} lazy />
+    <div className={cn("flex max-w-full items-center gap-1", className)}>
+      <button
+        type="button"
+        data-testid="reply-parent-preview"
+        disabled={!onJump}
+        aria-label={t`Jump to replied message: ${excerpt}`}
+        onClick={() => {
+          if (message.replyToMessageId) onJump?.(message.replyToMessageId);
+        }}
+        className="flex min-w-0 items-center gap-1 text-start text-xs text-muted-foreground hover:text-foreground"
+        dir="auto"
+      >
+        <span aria-hidden="true">↩ </span>
+        {attachment?.kind === "image" && target ? (
+          <ReplyThumbnail attachment={attachment} target={target} lazy />
+        ) : null}
+        <span className="min-w-0 truncate">
+          {author}: {text}
+        </span>
+      </button>
+      {onOpenReplyChain ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={t`View replies`}
+          title={t`View replies`}
+          className="shrink-0 rounded-full text-muted-foreground"
+          onClick={() => onOpenReplyChain(message.id)}
+        >
+          <MessagesSquare aria-hidden="true" className="size-3.5" />
+        </Button>
       ) : null}
-      <span className="min-w-0 truncate">
-        {author}: {text}
-      </span>
-    </button>
+    </div>
   );
 }

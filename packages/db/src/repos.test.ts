@@ -38,13 +38,27 @@ const baseBot = {
   memoryScope: null as string | null,
   createdAt: new Date("2026-08-19T00:00:00.000Z"),
   updatedAt: new Date("2026-08-19T00:00:00.000Z"),
-  thread: { id: "thread-1", unread: false, messages: [], runs: [] },
+  thread: { id: "thread-1", unread: false },
   runs: [],
   computer: null,
 };
 
+function rosterQuery(messages: unknown[] = [], runs: unknown[] = []) {
+  return vi.fn(async (sql: TemplateStringsArray) => {
+    const text = sql.join("?");
+    if (text.includes("FROM messages")) return messages;
+    if (text.includes("FROM runs")) return runs;
+    return [];
+  });
+}
+
+function previewQuery(messages: object[]) {
+  return rosterQuery(messages.map((message) => ({ threadId: baseBot.thread.id, ...message })));
+}
+
 function reposFor(memoryScope: string | null) {
   const prisma = {
+    $queryRaw: rosterQuery(),
     bot: {
       findMany: vi.fn(async ({ where }) => (where.sharedChat ? [] : [{ ...baseBot, memoryScope }])),
     },
@@ -59,7 +73,9 @@ describe("createRepos.listBots", () => {
   it("drops the private preview if its grant changes while resolving message visibility", async () => {
     let grant = "first";
     const prisma = {
-      $queryRaw: async () => [],
+      $queryRaw: previewQuery([
+        { seq: 1, runId: "run", blocks: [{ kind: "text", text: "Private preview" }] },
+      ]),
       spaceMember: {
         findUnique: async () => ({ role: "member" }),
         findFirst: async () => ({ id: "other" }),
@@ -77,9 +93,6 @@ describe("createRepos.listBots", () => {
             memberBotId: baseBot.id,
             memberGrant: grant,
             teamReaders: [],
-            messages: [
-              { seq: 1, runId: "run", blocks: [{ kind: "text", text: "Private preview" }] },
-            ],
           },
         ],
       },
@@ -114,42 +127,26 @@ describe("createRepos.listBots", () => {
     ).toBe("approval-current");
   });
   it("surfaces a failed foreground run and clears the signal after recovery", async () => {
-    const findMany = vi.fn(async () => [
-      {
-        ...baseBot,
-        thread: { ...baseBot.thread, runs: [{ id: "run-failed", status: "failed" }] },
-      },
-    ]);
-    const repos = createRepos({ bot: { findMany } } as unknown as PrismaClient);
-
+    const runs = [{ threadId: baseBot.thread.id, id: "run-failed", status: "failed" }];
+    const $queryRaw = rosterQuery([], runs);
+    const repos = createRepos({
+      bot: { findMany: async () => [baseBot] },
+      $queryRaw,
+    } as unknown as PrismaClient);
     const failed = await repos.listBots(actor);
     expect(failed[0]).toMatchObject({ status: "idle", runErrorId: "run-failed" });
 
-    findMany.mockResolvedValueOnce([
-      {
-        ...baseBot,
-        thread: { ...baseBot.thread, runs: [{ id: "run-recovered", status: "completed" }] },
-      },
-    ]);
+    runs[0] = { threadId: baseBot.thread.id, id: "run-recovered", status: "completed" };
     const recovered = await repos.listBots(actor);
     expect(recovered[0]).toMatchObject({ status: "idle", runErrorId: null });
 
-    expect(findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        include: expect.objectContaining({
-          thread: expect.objectContaining({
-            include: expect.objectContaining({
-              runs: expect.objectContaining({
-                where: { trigger: { notIn: [...THREAD_HIDDEN_RUN_TRIGGERS] } },
-                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-                take: 1,
-                select: { id: true, status: true },
-              }),
-            }),
-          }),
-        }),
-      }),
+    expect($queryRaw).toHaveBeenCalledWith(
+      expect.any(Array),
+      [baseBot.thread.id],
+      [...THREAD_HIDDEN_RUN_TRIGGERS],
     );
+    const query = $queryRaw.mock.calls.find(([sql]) => sql.join("").includes("FROM runs"));
+    expect(query?.[0].join("?")).toContain('ORDER BY "createdAt" DESC, id DESC LIMIT 1');
   });
 
   it("passes memoryScope through as null when unset", async () => {
@@ -164,27 +161,42 @@ describe("createRepos.listBots", () => {
     ]);
   });
 
-  it("classifies initial preview runs once across bots, including non-peer results", async () => {
+  it("loads one bounded preview window per owned bot and classifies their runs together", async () => {
+    const ids = ["one", "two"];
     const prisma = {
       bot: {
         findMany: vi.fn(async () =>
-          ["one", "two"].map((id) => ({
+          ids.map((id) => ({
             ...baseBot,
             id,
-            thread: {
-              ...baseBot.thread,
-              id: `thread-${id}`,
-              messages: [{ runId: `run-${id}`, blocks: [{ kind: "text", text: `Answer ${id}` }] }],
-            },
+            thread: { ...baseBot.thread, id: `thread-${id}` },
           })),
         ),
       },
+      $queryRaw: rosterQuery(
+        ids.map((id) => ({
+          threadId: `thread-${id}`,
+          runId: `run-${id}`,
+          seq: 1,
+          blocks: [{ kind: "text", text: `Answer ${id}` }],
+        })),
+      ),
       run: { findMany: vi.fn(async () => []) },
     };
 
     const bots = await createRepos(prisma as unknown as PrismaClient).listBots(actor);
 
     expect(bots.map((bot) => bot.preview)).toEqual(["Answer one", "Answer two"]);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(prisma.$queryRaw).toHaveBeenCalledWith(
+      expect.any(Array),
+      ["thread-one", "thread-two"],
+      16,
+    );
+    const messageQuery = prisma.$queryRaw.mock.calls.find(([sql]) =>
+      sql.join("").includes("FROM messages"),
+    );
+    expect(messageQuery?.[0].join("?")).toMatch(/LATERAL[\s\S]+ORDER BY seq DESC LIMIT \?/);
     expect(prisma.run.findMany).toHaveBeenCalledExactlyOnceWith({
       where: {
         id: { in: ["run-one", "run-two"] },
@@ -196,40 +208,31 @@ describe("createRepos.listBots", () => {
 
   it("includes a peer-run text reply that is visible in the conversation", async () => {
     const prisma = {
-      bot: {
-        findMany: vi.fn(async () => [
-          {
-            ...baseBot,
-            thread: {
-              ...baseBot.thread,
-              messages: [
-                {
-                  seq: 3,
-                  runId: "peer-run",
-                  blocks: [
-                    {
-                      kind: "bot_message_received",
-                      fromBotId: "bot-2",
-                      fromBotName: "Blue",
-                      text: "Receipt body",
-                    },
-                  ],
-                },
-                {
-                  seq: 2,
-                  runId: "peer-run",
-                  blocks: [{ kind: "text", text: "Blue found a quiet cafe nearby." }],
-                },
-                {
-                  seq: 1,
-                  runId: "user-run",
-                  blocks: [{ kind: "text", text: "Ask Blue for a place." }],
-                },
-              ],
+      $queryRaw: previewQuery([
+        {
+          seq: 3,
+          runId: "peer-run",
+          blocks: [
+            {
+              kind: "bot_message_received",
+              fromBotId: "bot-2",
+              fromBotName: "Blue",
+              text: "Receipt body",
             },
-          },
-        ]),
-      },
+          ],
+        },
+        {
+          seq: 2,
+          runId: "peer-run",
+          blocks: [{ kind: "text", text: "Blue found a quiet cafe nearby." }],
+        },
+        {
+          seq: 1,
+          runId: "user-run",
+          blocks: [{ kind: "text", text: "Ask Blue for a place." }],
+        },
+      ]),
+      bot: { findMany: vi.fn(async () => [baseBot]) },
       run: { findMany: vi.fn(async () => [{ id: "peer-run" }]) },
     };
     const bots = await createRepos(prisma as unknown as PrismaClient).listBots(actor);
@@ -238,23 +241,14 @@ describe("createRepos.listBots", () => {
 
   it("classifies unseen runs in older pages and retains negative results between pages", async () => {
     const prisma = {
-      bot: {
-        findMany: vi.fn(async () => [
-          {
-            ...baseBot,
-            thread: {
-              ...baseBot.thread,
-              messages: [
-                {
-                  seq: 30,
-                  runId: "peer-new",
-                  blocks: [{ kind: "steps", steps: [{ label: "New peer activity", count: 1 }] }],
-                },
-              ],
-            },
-          },
-        ]),
-      },
+      $queryRaw: previewQuery([
+        {
+          seq: 30,
+          runId: "peer-new",
+          blocks: [{ kind: "steps", steps: [{ label: "New peer activity", count: 1 }] }],
+        },
+      ]),
+      bot: { findMany: vi.fn(async () => [baseBot]) },
       run: {
         findMany: vi
           .fn()
@@ -298,36 +292,27 @@ describe("createRepos.listBots", () => {
   });
 
   it("keeps peer receipts and operational activity out of sidebar previews", async () => {
-    const findMany = vi.fn(async () => [
-      {
-        ...baseBot,
-        thread: {
-          ...baseBot.thread,
-          messages: [
+    const findMany = vi.fn(async () => [baseBot]);
+    const prisma = {
+      $queryRaw: previewQuery([
+        {
+          runId: "run-peer",
+          blocks: [{ kind: "steps", steps: [{ label: "Peer activity", count: 1 }] }],
+        },
+        {
+          runId: "run-peer",
+          blocks: [
             {
-              runId: "run-peer",
-              blocks: [{ kind: "steps", steps: [{ label: "Peer activity", count: 1 }] }],
+              kind: "bot_message_received",
+              fromBotId: "bot-2",
+              fromBotName: "Coder",
+              text: "Peer result",
             },
-            {
-              runId: "run-peer",
-              blocks: [
-                {
-                  kind: "bot_message_received",
-                  fromBotId: "bot-2",
-                  fromBotName: "Coder",
-                  text: "Peer result",
-                },
-              ],
-            },
-            { runId: "run-user", blocks: [{ kind: "text", text: "Visible answer" }] },
           ],
         },
-      },
-    ]);
-    const prisma = {
-      bot: {
-        findMany,
-      },
+        { runId: "run-user", blocks: [{ kind: "text", text: "Visible answer" }] },
+      ]),
+      bot: { findMany },
       run: {
         findMany: vi.fn(async () => [{ id: "run-peer" }]),
       },
@@ -339,11 +324,7 @@ describe("createRepos.listBots", () => {
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         include: expect.objectContaining({
-          thread: {
-            include: expect.objectContaining({
-              messages: { orderBy: { seq: "desc" }, take: 16 },
-            }),
-          },
+          thread: { select: { id: true, unread: true } },
         }),
       }),
     );
@@ -351,23 +332,14 @@ describe("createRepos.listBots", () => {
 
   it("skips peer activity when its receipt is outside the window", async () => {
     const prisma = {
-      bot: {
-        findMany: vi.fn(async () => [
-          {
-            ...baseBot,
-            thread: {
-              ...baseBot.thread,
-              messages: [
-                {
-                  runId: "run-peer",
-                  blocks: [{ kind: "steps", steps: [{ label: "Peer activity", count: 1 }] }],
-                },
-                { runId: "run-user", blocks: [{ kind: "text", text: "Visible answer" }] },
-              ],
-            },
-          },
-        ]),
-      },
+      $queryRaw: previewQuery([
+        {
+          runId: "run-peer",
+          blocks: [{ kind: "steps", steps: [{ label: "Peer activity", count: 1 }] }],
+        },
+        { runId: "run-user", blocks: [{ kind: "text", text: "Visible answer" }] },
+      ]),
+      bot: { findMany: vi.fn(async () => [baseBot]) },
       run: {
         findMany: vi.fn(async () => [{ id: "run-peer" }]),
       },
@@ -386,23 +358,14 @@ describe("createRepos.listBots", () => {
       { seq: 1, runId: "run-user", blocks: [{ kind: "text", text: "Older visible answer" }] },
     ]);
     const prisma = {
-      bot: {
-        findMany: vi.fn(async () => [
-          {
-            ...baseBot,
-            thread: {
-              ...baseBot.thread,
-              messages: [
-                {
-                  seq: 20,
-                  runId: "run-peer",
-                  blocks: [{ kind: "steps", steps: [{ label: "Peer activity", count: 1 }] }],
-                },
-              ],
-            },
-          },
-        ]),
-      },
+      $queryRaw: previewQuery([
+        {
+          seq: 20,
+          runId: "run-peer",
+          blocks: [{ kind: "steps", steps: [{ label: "Peer activity", count: 1 }] }],
+        },
+      ]),
+      bot: { findMany: vi.fn(async () => [baseBot]) },
       run: {
         findMany: vi.fn(async () => [{ id: "run-peer" }]),
       },
@@ -459,17 +422,8 @@ describe("createRepos.listBots", () => {
       return peerWindows[windowIndex] ?? [];
     });
     const prisma = {
-      bot: {
-        findMany: vi.fn(async () => [
-          {
-            ...baseBot,
-            thread: {
-              ...baseBot.thread,
-              messages: peerWindows[0],
-            },
-          },
-        ]),
-      },
+      $queryRaw: previewQuery(peerWindows[0]!),
+      bot: { findMany: vi.fn(async () => [baseBot]) },
       run: {
         findMany: vi.fn(async () => [{ id: "run-peer" }]),
       },
@@ -504,15 +458,20 @@ describe("createRepos.listSpaceBotsForSpaces", () => {
                 updatedAt: new Date("2026-08-20T00:00:00.000Z"),
                 parentBotId: null,
                 thread: {
+                  id: "thread-2",
                   unread: true,
-                  messages: [{ blocks: [{ kind: "text", text: "Waiting for a reply" }] }],
-                  runs: [{ id: "run-failed", status: "failed" }],
                 },
                 runs: [{ status: "running" }],
               },
             ],
     );
-    const repos = createRepos({ bot: { findMany } } as unknown as PrismaClient);
+    const repos = createRepos({
+      bot: { findMany },
+      $queryRaw: rosterQuery(
+        [{ threadId: "thread-2", blocks: [{ kind: "text", text: "Waiting for a reply" }] }],
+        [{ threadId: "thread-2", id: "run-failed", status: "failed" }],
+      ),
+    } as unknown as PrismaClient);
 
     await expect(repos.listSpaceBotsForSpaces(actor, ["ws-2"])).resolves.toEqual([
       {
@@ -546,11 +505,11 @@ describe("createRepos.listSpaceBotsForSpaces", () => {
 
 describe("createRepos.reorderBots", () => {
   function reorderRepos(ids: string[]) {
-    const update = vi.fn().mockResolvedValue({});
+    const update = vi.fn().mockResolvedValue(ids.length);
     const tx = {
+      $executeRaw: update,
       bot: {
         findMany: vi.fn().mockResolvedValue(ids.map((id) => ({ id }))),
-        update,
       },
     };
     const prisma = {
@@ -559,23 +518,34 @@ describe("createRepos.reorderBots", () => {
     return { repos: createRepos(prisma as unknown as PrismaClient), update };
   }
 
-  it("writes each owned bot's requested position", async () => {
+  it("writes only positions in a single scoped statement, leaving chat timestamps alone", async () => {
     const { repos, update } = reorderRepos(["bot-1", "bot-2"]);
-    await repos.reorderBots(actor, ["bot-2", "bot-1"]);
-    expect(update).toHaveBeenNthCalledWith(1, {
-      where: { id: "bot-2" },
-      data: { position: 0 },
-    });
-    expect(update).toHaveBeenNthCalledWith(2, {
-      where: { id: "bot-1" },
-      data: { position: 1 },
-    });
+    const ids = ["bot-2", "bot-1"];
+    await repos.reorderBots(actor, ids);
+    expect(update).toHaveBeenCalledOnce();
+    const [statement, ...values] = update.mock.calls[0]!;
+    const sql = statement.join("?").replace(/\s+/g, " ");
+    expect(sql).toContain("SET position =");
+    expect(sql).not.toContain("updatedAt");
+    expect(sql).toContain("WITH ORDINALITY");
+    expect(values).toEqual([ids, actor.spaceId, actor.userId]);
+  });
+
+  it("rolls back if a bot no longer belongs to the active roster", async () => {
+    const { repos, update } = reorderRepos(["bot-1", "bot-2"]);
+    update.mockResolvedValueOnce(1);
+    await expect(repos.reorderBots(actor, ["bot-2", "bot-1"])).rejects.toBeInstanceOf(
+      IsolationError,
+    );
   });
 
   it("rejects partial or foreign bot lists before writing", async () => {
     const { repos, update } = reorderRepos(["bot-1", "bot-2"]);
     await expect(repos.reorderBots(actor, ["bot-1"])).rejects.toBeInstanceOf(IsolationError);
     await expect(repos.reorderBots(actor, ["bot-1", "foreign"])).rejects.toBeInstanceOf(
+      IsolationError,
+    );
+    await expect(repos.reorderBots(actor, ["bot-1", "bot-1"])).rejects.toBeInstanceOf(
       IsolationError,
     );
     expect(update).not.toHaveBeenCalled();

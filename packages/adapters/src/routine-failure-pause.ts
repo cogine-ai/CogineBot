@@ -16,8 +16,14 @@ import { routineTimerNonce } from "./routine-coalescing.js";
 import { publishRoutineTiming } from "./routine-timing.js";
 
 const PAUSE_AFTER = 5;
+const BILLING_PAUSE_AFTER = 2;
 export const ROUTINE_MODEL_CONNECTION_FAILURE = "setup:model-connection";
 export const ROUTINE_MODEL_MISSING = "setup:model-missing";
+export const ROUTINE_BILLING_FAILURE = "provider:insufficient_balance";
+
+function pauseAfterForCause(cause: string): number {
+  return cause === ROUTINE_BILLING_FAILURE ? BILLING_PAUSE_AFTER : PAUSE_AFTER;
+}
 
 type RunScope = {
   id: string;
@@ -52,7 +58,7 @@ async function failingStreak(
   db: Pick<PrismaClient, "run" | "$queryRaw">,
   routine: FailureRoutine,
   sourceId: string,
-): Promise<string | null> {
+): Promise<{ reason: string; failedRuns: number } | null> {
   const prefix = routineTimerNonce(routine.id, "");
   const since = routine.failurePausedAt;
   const source = await db.run.findFirst({
@@ -98,20 +104,27 @@ async function failingStreak(
     LIMIT ${PAUSE_AFTER}
   `;
   const newest = rounds[0];
+  if (!newest?.cause || !newest.error) return null;
+  const failedRuns = pauseAfterForCause(newest.cause);
+  const window = rounds.slice(0, failedRuns);
   if (
-    rounds.length < PAUSE_AFTER ||
-    !newest?.cause ||
-    !newest.error ||
-    !rounds.every(
+    window.length < failedRuns ||
+    !window.every(
       (round) =>
         round.status === "failed" && round.retryAt === null && round.cause === newest.cause,
     )
   )
     return null;
   if (newest.cause === ROUTINE_MODEL_CONNECTION_FAILURE)
-    return "Check or reconnect the selected model in Settings.";
-  if (newest.cause === ROUTINE_MODEL_MISSING) return "Connect a model in Settings.";
-  return normalizeRunError(newest.error).summary;
+    return { reason: "Check or reconnect the selected model in Settings.", failedRuns };
+  if (newest.cause === ROUTINE_MODEL_MISSING)
+    return { reason: "Connect a model in Settings.", failedRuns };
+  if (newest.cause === ROUTINE_BILLING_FAILURE)
+    return {
+      reason: `${normalizeRunError(newest.error).summary} Top up your account or switch models in Settings.`,
+      failedRuns,
+    };
+  return { reason: normalizeRunError(newest.error).summary, failedRuns };
 }
 
 export async function pauseRoutineAfterRepeatedFailures(
@@ -138,8 +151,8 @@ export async function pauseRoutineAfterRepeatedFailures(
       await tx.$queryRaw`SELECT id FROM routines WHERE id = ${routine.id} FOR UPDATE`;
       const current = await tx.routine.findFirst({ where, select: routineSelect });
       if (!repeating(current)) return null;
-      const reason = await failingStreak(tx, current, source);
-      if (!reason) return null;
+      const streak = await failingStreak(tx, current, source);
+      if (!streak) return null;
       const updated = await tx.routine.updateMany({
         where,
         data: {
@@ -153,15 +166,20 @@ export async function pauseRoutineAfterRepeatedFailures(
           failurePausedAt: now ?? new Date(),
         },
       });
-      return updated.count === 1 ? { routine: current, reason } : null;
+      return updated.count === 1 ? { routine: current, ...streak } : null;
     });
-    if (paused) await tellRoutineOwner(deps, paused.routine, paused.reason);
+    if (paused) await tellRoutineOwner(deps, paused.routine, paused.reason, paused.failedRuns);
   } catch {
     getLogger().warn("routine.failure_pause_failed", { routineId: run.routineId });
   }
 }
 
-async function tellRoutineOwner(deps: FailurePauseDeps, routine: FailureRoutine, reason: string) {
+async function tellRoutineOwner(
+  deps: FailurePauseDeps,
+  routine: FailureRoutine,
+  reason: string,
+  failedRuns: number,
+) {
   const direct = await deps.prisma.thread.findFirst({
     where: {
       botId: routine.botId,
@@ -181,7 +199,7 @@ async function tellRoutineOwner(deps: FailurePauseDeps, routine: FailureRoutine,
       const blocks = [
         {
           kind: "text" as const,
-          text: `I paused “${name}” after ${PAUSE_AFTER} scheduled runs failed for the same reason. ${reason}\n\nAfter fixing it, resume in Routines or ask me in the original chat.`,
+          text: `I paused “${name}” after ${failedRuns} scheduled runs failed for the same reason. ${reason}\n\nAfter fixing it, resume in Routines or ask me in the original chat.`,
         },
       ];
       const message = await createThreadMessageInTransaction(tx, {

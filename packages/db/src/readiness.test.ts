@@ -33,6 +33,10 @@ function message(type: string, body: Buffer) {
   return Buffer.concat([Buffer.from(type), length, body]);
 }
 
+function acceptStartup(socket: Socket) {
+  socket.write(Buffer.concat([message("R", Buffer.alloc(4)), message("Z", Buffer.from("I"))]));
+}
+
 function success(socket: Socket) {
   socket.write(
     Buffer.concat([
@@ -112,9 +116,7 @@ async function wireServer(socketPath?: string) {
               message("E", Buffer.from("SFATAL\0C53300\0Msynthetic capacity rejection\0\0")),
             );
           } else if (startupMode === "ready" || startupMode === "strict") {
-            socket.write(
-              Buffer.concat([message("R", Buffer.alloc(4)), message("Z", Buffer.from("I"))]),
-            );
+            acceptStartup(socket);
           }
         } else if (packet[0] === "Q".charCodeAt(0)) {
           connection.queries.push(packet.subarray(5, -1).toString());
@@ -333,15 +335,23 @@ describe("database readiness resource bounds", () => {
   it("removes a timed out pending checkout without opening a second connection", async () => {
     const server = await wireServer();
     server.setStartupMode("stall");
+    server.setQueryMode("stall");
     const check = probe(server.url);
-    const outcomes = await Promise.allSettled([check.check(), check.check(), check.check()]);
+    const pending = Promise.allSettled([check.check(), check.check(), check.check()]);
+    // Start the active query after both waiters are queued. They must expire
+    // before that query releases the only connection.
+    await vi.waitFor(() => expect(server.connections[0]?.startup.user).toBe("probe"));
+    acceptStartup(server.connections[0]!.socket);
+    const outcomes = await pending;
     expect(outcomes.every((outcome) => outcome.status === "rejected")).toBe(true);
     await vi.waitFor(() =>
       expect(server.connections.every((connection) => connection.closed)).toBe(true),
     );
     expect(server.connections).toHaveLength(1);
     expect(server.maximumOpen).toBe(1);
+    expect(server.connections[0]!.queries).toEqual([READY_QUERY]);
     server.setStartupMode("ready");
+    server.setQueryMode("complete");
     await check.check();
     expect(server.connections).toHaveLength(2);
     expect(server.connections[1]!.queries).toEqual([READY_QUERY]);

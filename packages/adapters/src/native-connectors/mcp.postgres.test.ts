@@ -190,7 +190,8 @@ describePostgres("native MCP launch and refresh DB fences", () => {
         return auth(2);
       });
     const first = new NativeOAuthStore(a.prisma, secrets, configA, upstream),
-      second = new NativeOAuthStore(b.prisma, secrets, configB, upstream);
+      makeSecond = (db: typeof b.prisma) => new NativeOAuthStore(db, secrets, configB, upstream),
+      second = makeSecond(b.prisma);
     const started = await first.begin(config.id, context());
     const state = new URL(started.authorizationUrl).searchParams.get("state")!;
     const connected = async () => {
@@ -206,6 +207,7 @@ describePostgres("native MCP launch and refresh DB fences", () => {
       refresh,
       first,
       second,
+      makeSecond,
       config,
       started,
       state,
@@ -269,6 +271,46 @@ describePostgres("native MCP launch and refresh DB fences", () => {
     expect(two.auth.tokens.mcp?.oauth?.tokens?.refresh_token).toBe("synthetic-refresh-2");
     await f.upstream.close();
   });
+  it.each(["refresh", "disconnect"])(
+    "rechecks a grant after a concurrent %s removes its material during the read",
+    async (action) => {
+      const f = await fixture(),
+        live = await f.connected();
+      let intervened = false;
+      const observed = b.prisma.$extends({
+        query: {
+          secret: {
+            async findFirst({ args, query }) {
+              if (!intervened && args.where?.id === live.grant.secretId) {
+                intervened = true;
+                if (action === "refresh")
+                  await f.first.authorization(f.started.connectionId, context(), true);
+                else await f.first.disconnect(f.started.connectionId, context());
+              }
+              return query(args);
+            },
+          },
+        },
+      });
+      const reader = f.makeSecond(observed as unknown as typeof b.prisma);
+      try {
+        const outcome = reader.authorization(f.started.connectionId, context(), true);
+        if (action === "refresh") {
+          const next = await outcome;
+          expect(next.grant.tokenVersion).toBe(live.grant.tokenVersion + 1);
+          expect(next.grant.authGeneration).toBe(live.grant.authGeneration);
+          expect(next.auth.tokens.accessToken).toBe("synthetic-access-2");
+          expect(f.refresh).toHaveBeenCalledTimes(1);
+        } else {
+          await expect(outcome).rejects.toBeInstanceOf(Error);
+          expect(f.refresh).not.toHaveBeenCalled();
+        }
+        expect(intervened).toBe(true);
+      } finally {
+        await f.upstream.close();
+      }
+    },
+  );
   it("does not publish a DCR continuation after the exact pending connection is disconnected", async () => {
     const f = await fixture(),
       entered = deferred(),

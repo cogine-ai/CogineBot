@@ -8,7 +8,9 @@
       "types": "./src/index.ts",
       "development": "./src/index.ts",
       "default": "./src/index.ts"
-    }
+    },
+    "./plugin-installs": "./src/plugin-installs.ts",
+    "./scope": "./src/scope.ts"
   },
   "scripts": {
     "generate": "prisma generate",

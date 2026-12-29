@@ -10,7 +10,9 @@ export async function mobileBotPackageClient(scope: MobileScope, isMounted: () =
     isMounted() &&
     isMobileScopeCurrent(scope) &&
     currentReadySessionGeneration() === scope.sessionGeneration;
-  const assertCurrent = () => {
+  const assertCurrent = (signal?: AbortSignal) => {
+    // React Native's AbortSignal does not implement throwIfAborted.
+    if (signal?.aborted) throw signal.reason ?? new Error("Request canceled");
     if (!isCurrent()) throw new Error("This package editor is no longer current.");
   };
   assertCurrent();
@@ -37,15 +39,13 @@ export async function mobileBotPackageClient(scope: MobileScope, isMounted: () =
   return {
     isCurrent,
     async request<T>(procedure: string, input: unknown, signal?: AbortSignal): Promise<T> {
-      assertCurrent();
-      signal?.throwIfAborted();
+      assertCurrent(signal);
       const value = await rpc<T>(procedure, input, {
         requestContext,
         skipSpaceAuthRecovery: true,
         signal,
       });
-      assertCurrent();
-      signal?.throwIfAborted();
+      assertCurrent(signal);
       return value;
     },
   };

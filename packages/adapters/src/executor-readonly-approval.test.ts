@@ -59,6 +59,8 @@ import * as ComputerLifecycleModule from "./computer-lifecycle.js";
 import { ComputerScreenUnavailableError } from "./computer-screens.js";
 import * as ComputerWorkspaceModule from "./computer-workspace.js";
 import { connectorAccountRevision } from "./connector-account-binding.js";
+import type { ConnectorDispatchCheck } from "./connector-dispatch.js";
+import { dispatchTransaction } from "./connector-dispatch.js";
 import { DestinationEmulator } from "./destination-emulator.js";
 import type { ExecutorDeps } from "./executor.js";
 import {
@@ -757,6 +759,259 @@ function fixture({
     },
   };
 }
+
+describe("background action confirmation", () => {
+  const name = "demo_send_message";
+  const allow = { matchKind: "tool", matchValue: name, effect: "always_allow" } as const;
+
+  function scenario(trigger: string, options: Parameters<typeof fixture>[0] = {}) {
+    const f = fixture({ name, trigger, rules: [allow], readOnly: false, ...options });
+    const source = {
+      role: "user",
+      authorUserId: f.runRecord.userId,
+      blocks: [{ kind: "text", text: "Send this" }],
+      steeringMessages: [],
+    };
+    const member = { confirmBackgroundActions: true };
+    const record = Object.assign(f.runRecord, {
+      origin: "human",
+      sourceMessageId: "request",
+      receivedOutsideMessage: false,
+    });
+    f.prisma.message.findUnique.mockResolvedValue(source);
+    Object.assign(f.prisma.spaceMember, { findUnique: vi.fn(async () => member) });
+    f.prisma.$queryRaw.mockImplementation(async () => [record]);
+    f.setCalls([{ args: { id: "item-01" }, executionId: "send" }]);
+    return { ...f, source, member, record };
+  }
+
+  beforeEach(() => reviewMock.mockReset().mockResolvedValue({ decision: "pass", model: "mock" }));
+
+  it.each(["reject", "late pass"])(
+    "stops only the helper during automatic review (%s)",
+    async (outcome) => {
+      const f = fixture({ name, readOnly: false, autoReview: true });
+      const helper = new AbortController();
+      let cancelled: unknown;
+      reviewMock.mockImplementationOnce(async (_request, context) => {
+        helper.abort();
+        if (outcome === "reject") context.signal.throwIfAborted();
+        return { decision: "pass", model: "mock" };
+      });
+      f.runtimeRun.mockImplementationOnce(async function* (request) {
+        try {
+          await request.executeTool!(name, { id: "stopped" }, "first", undefined, {
+            subagentSignal: helper.signal,
+          });
+        } catch (error) {
+          cancelled = error;
+        }
+        await request.executeTool!(name, { id: "remaining" }, "second");
+        yield { type: "done", text: "Remaining work complete." };
+      });
+
+      await f.run();
+      expect(f.finalizeRun).toHaveBeenCalledWith(expect.objectContaining({ outcome: "completed" }));
+      expect(cancelled).toBe(helper.signal.reason);
+      expect(f.effects[0]?.reviewDecision).toBeUndefined();
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(f.execute.mock.calls[0]![0].args).toEqual({ id: "remaining" });
+      expect(f.pauseRunForInput).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["user", "follow_up"])(
+    "keeps a verified %s under the existing policy",
+    async (trigger) => {
+      const f = scenario(trigger);
+      await f.run();
+      expect(f.execute).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["routine", "webhook", "signal_pool", "bot_message", "tickets", "unknown"])(
+    "requires a one-time decision for a %s write despite a saved allow",
+    async (trigger) => {
+      const f = scenario(trigger);
+      await f.run();
+      expect(f.execute).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      const ask = f.pauseRunForInput.mock.calls[0]?.[0]?.blocks[0];
+      expect(ask).toMatchObject({
+        kind: "ask",
+        backgroundConfirmation: true,
+        actions: [{ id: "allow" }, { id: "deny" }],
+      });
+      expect(reviewMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["author", "handoff", "outside", "unverified", "steered"])(
+    "does not trust an apparent direct request with %s input",
+    async (cause) => {
+      const f = scenario("user", { outsideSteering: cause === "steered" });
+      if (cause === "author") f.source.authorUserId = "other";
+      if (cause === "handoff") Object.assign(f.record, { parentRunId: "parent" });
+      if (cause === "outside") f.record.receivedOutsideMessage = true;
+      if (cause === "unverified") Object.assign(f.record, { receivedOutsideMessage: null });
+      await f.run();
+      expect(f.execute).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["preference", "steering"])(
+    "rechecks %s at the final claim after a pass",
+    async (change) => {
+      const f = scenario(change === "preference" ? "routine" : "user", {
+        rules: [],
+        autoReview: true,
+      });
+      f.member.confirmBackgroundActions = change !== "preference";
+      reviewMock.mockImplementationOnce(async () => {
+        f.member.confirmBackgroundActions = true;
+        if (change === "steering") f.record.receivedOutsideMessage = true;
+        return { decision: "pass", model: "mock" };
+      });
+      await f.run();
+      expect(reviewMock).toHaveBeenCalledOnce();
+      expect(f.execute).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("leaves reads, disabled preferences and denials alone", async () => {
+    const read = scenario("routine", { name: "demo_get_item", readOnly: true, rules: [] });
+    await read.run();
+    expect(read.execute).toHaveBeenCalledOnce();
+    const allowed = scenario("routine");
+    allowed.member.confirmBackgroundActions = false;
+    await allowed.run();
+    expect(allowed.execute).toHaveBeenCalledOnce();
+    const denied = scenario("routine", { rules: [{ ...allow, effect: "deny" }] });
+    await denied.run();
+    expect(denied.execute).not.toHaveBeenCalled();
+    expect(denied.pauseRunForInput).not.toHaveBeenCalled();
+  });
+
+  it("resumes an approved purchase only once without automatic review", async () => {
+    const f = scenario("routine", { name: "demo_purchase", rules: [], autoReview: true });
+    await f.run();
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(reviewMock).not.toHaveBeenCalled();
+    expect(f.effects[0]?.status).toBe("intended");
+    f.effects[0]!.status = "approved";
+    await f.run();
+    await f.run();
+    expect(f.execute).toHaveBeenCalledOnce();
+  });
+});
+
+describe("private routine suggestions", () => {
+  it.each(["eligible", "ineligible", "concurrent", "write-first", "steered", "original"] as const)(
+    "passes a turn-local draft tool without authorizing a schedule (%s)",
+    async (scenario) => {
+      const eligible = scenario !== "ineligible";
+      const prompt = "Summarize last week's paid orders.";
+      const f = fixture({
+        builtin: true,
+        name: "suggest_routine",
+        prompt,
+        steering: [
+          {
+            id: "steer-owner",
+            messageId: scenario === "original" ? "report" : "replacement",
+            text: "Change the request",
+            ownerInput: true,
+            blocks: [{ kind: "text", text: "Change the request" }],
+          },
+        ],
+      });
+      Object.assign(f.runRecord, {
+        origin: "human",
+        receivedOutsideMessage: false,
+        sourceMessageId: "report",
+      });
+      const ownedBot = { ...(await f.prisma.bot.findUniqueOrThrow()), userId: f.runRecord.userId };
+      f.prisma.bot.findUniqueOrThrow.mockResolvedValue(ownedBot);
+      Object.assign(f.prisma.thread, {
+        findFirst: vi.fn(async () => (eligible ? { id: f.runRecord.threadId } : null)),
+      });
+      f.prisma.thread.findUniqueOrThrow.mockImplementation(async () => ({
+        id: f.runRecord.threadId,
+        groupId: null,
+        botId: f.runRecord.botId,
+        userId: f.runRecord.userId,
+      }));
+      f.prisma.message.findUnique.mockResolvedValue({
+        role: "user",
+        authorUserId: f.runRecord.userId,
+        blocks: [{ kind: "text", text: prompt }],
+        steeringMessages: [],
+      });
+      const args = { name: "Sales", prompt, frequency: "weekly", time: "09:00" };
+      f.setCalls(eligible ? [{ args, executionId: "suggestion" }] : []);
+      let simultaneousWrite: unknown;
+      if (scenario === "steered" || scenario === "original") {
+        f.runtimeRun.mockImplementation(async function* (request) {
+          f.results.push(await request.executeTool!("suggest_routine", args, "draft"));
+          await request.claimSteering?.([]);
+          if (scenario === "steered") {
+            const later = await request.executeTool!("suggest_routine", args, "stale");
+            expect(later).toMatchObject({ error: expect.any(String) });
+          }
+          yield { type: "done", text: "Updated answer." };
+        });
+      }
+      const concurrent = scenario === "concurrent" || scenario === "write-first";
+      if (concurrent) {
+        f.runtimeRun.mockImplementation(async function* (request) {
+          const suggest = () => request.executeTool!("suggest_routine", args, "draft");
+          const schedule = () =>
+            request.executeTool!(
+              "schedule_create",
+              { name: args.name, prompt: args.prompt, timing: { cron: "0 9 * * 1" } },
+              "write",
+            );
+          const writeFirst = scenario === "write-first";
+          const pair = await Promise.all(
+            writeFirst ? [schedule(), suggest()] : [suggest(), schedule()],
+          );
+          f.results.push(pair[writeFirst ? 1 : 0]);
+          simultaneousWrite = pair[writeFirst ? 0 : 1];
+          yield { type: "done", text: "142 orders." };
+        });
+      }
+      await f.run();
+      const request = f.runtimeRun.mock.calls[0]![0];
+      expect(request.tools.some((tool) => tool.name === "suggest_routine")).toBe(eligible);
+      expect(request.prompt.includes("suggest_routine")).toBe(eligible);
+      expect(request.instructions).not.toContain("suggest_routine");
+      if (concurrent)
+        expect(simultaneousWrite).toMatchObject({
+          error: expect.stringContaining("reviewed and saved"),
+        });
+      if (scenario === "steered") {
+        expect(f.results).toMatchObject([{ ok: true, created: false }]);
+        expect(f.finalizeRun).toHaveBeenCalledWith(
+          expect.objectContaining({ outcome: "completed" }),
+        );
+        expect(f.finalizeRun).not.toHaveBeenCalledWith(
+          expect.objectContaining({ routineOffer: expect.anything() }),
+        );
+      } else if (eligible) {
+        expect(f.results).toMatchObject([{ ok: true, created: false }]);
+        expect(f.finalizeRun).toHaveBeenCalledWith(
+          expect.objectContaining({ outcome: "completed", routineOffer: args }),
+        );
+      } else
+        expect(f.finalizeRun).not.toHaveBeenCalledWith(
+          expect.objectContaining({ routineOffer: expect.anything() }),
+        );
+      expect(f.pauseRunForInput).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe("attaching T3 session files", () => {
   const t3ReadRoute = {
@@ -2124,7 +2379,9 @@ describe("Run progress delivery", () => {
       },
     });
     f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
-    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding").mockResolvedValue("binding");
+    const record = vi
+      .spyOn(T3Binding, "recordT3ThreadBinding")
+      .mockResolvedValue({ id: "binding", status: "registered" });
     const published = publication();
     const acquire = vi
       .spyOn(ComputerLifecycleModule, "acquireDedicatedScreenLeaseFence")
@@ -6350,7 +6607,9 @@ describe("authenticated request destination policy", () => {
       const name = "synthetic-credential";
       const f = fixture({ name: "forget_secret", builtin: true, autoReview: true });
       reviewMock.mockResolvedValue({ decision: "pass", model: "mock" });
-      f.prisma.$queryRaw.mockResolvedValueOnce([{ id: f.runRecord.botId }]);
+      f.prisma.$queryRaw.mockImplementation(async (...query: unknown[]) =>
+        String(query[0]).includes("SELECT id FROM bots") ? [{ id: f.runRecord.botId }] : [],
+      );
       if (outcome !== "already absent") {
         f.prisma.botSecret.findFirst.mockResolvedValueOnce({
           id: "credential-1",
@@ -6969,6 +7228,60 @@ describe("connector read-only metadata and approval enforcement", () => {
     });
     expect(effect.status).toBe("completed");
     expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+  });
+
+  it("requires approval for the exact recurring webpage even with tool and site allows", async () => {
+    const f = fixture({
+      name: "schedule_create",
+      builtin: true,
+      autoReview: true,
+      rules: [
+        { effect: "always_allow", matchKind: "tool", matchValue: "schedule_create" },
+        { effect: "always_allow", matchKind: "site", matchValue: "example.org" },
+      ],
+    });
+    const create = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...data,
+      id: "routine-watch",
+    }));
+    Object.assign(f.prisma, { routine: { create, findMany: vi.fn(async () => []) } });
+    const args = {
+      name: "Pricing",
+      prompt: "Report price changes",
+      watchUrl: "https://example.org/pricing",
+      every: 1,
+      unit: "hours",
+    };
+    f.setCalls([{ args, executionId: "watch-request" }]);
+    await f.run();
+    expect(create).not.toHaveBeenCalled();
+    expect(reviewMock).not.toHaveBeenCalled();
+    const effect = f.effects.find((row) => row.kind === "schedule_create")!;
+    expect(effect).toMatchObject({
+      status: "intended",
+      request: routineSiteApprovalRequest(args, []),
+    });
+    expect(f.pauseRunForInput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        blocks: [
+          expect.objectContaining({
+            kind: "ask",
+            approvalEffectId: effect.id,
+            detail: args.watchUrl,
+          }),
+        ],
+      }),
+    );
+    effect.status = "approved";
+    f.setCalls([
+      { args: { ...args, watchUrl: "https://example.org/other" }, executionId: "watch-approved" },
+    ]);
+    await f.run();
+    expect(create).toHaveBeenCalledExactlyOnceWith({
+      data: expect.objectContaining({ watchUrl: args.watchUrl }),
+    });
+    expect(create.mock.calls[0]?.[0].data.authorizedSites ?? []).toEqual([]);
+    expect(effect.status).toBe("completed");
   });
 
   it.each([
@@ -7750,13 +8063,374 @@ describe("connector read-only metadata and approval enforcement", () => {
         detail: `url: ${url}`,
         actions: [
           { id: "allow", label: "Allow once" },
-          ...(readOtherChats ? [] : [{ id: "always", label: "Always allow example.org" }]),
+          ...(readOtherChats
+            ? [{ id: "allow_run_web_read", label: "Allow web lookups for this run" }]
+            : [{ id: "always", label: "Always allow example.org" }]),
           { id: "deny", label: "Deny" },
         ],
       });
       expect(JSON.stringify(card)).not.toContain("other-message");
     },
   );
+
+  describe("cross-chat history approval ergonomics", () => {
+    function setupCrossChatHistory(
+      f: ReturnType<typeof fixture>,
+      options: { webReadApproved?: true } = {},
+    ) {
+      const sourceMessage = {
+        threadId: f.runRecord.threadId,
+        role: "user",
+        authorUserId: f.runRecord.userId,
+        blocks: [{ kind: "text", text: "Check the updates" }],
+      };
+      Object.assign(f.runRecord, {
+        origin: "human",
+        sourceMessageId: "source-message",
+        historySourceReferences: {
+          search: [{ threadId: "other-chat", messageId: "other-message" }],
+          originals: [],
+          ...(options.webReadApproved ? { webReadApproved: true } : {}),
+        },
+      });
+      f.prisma.message.findUnique.mockResolvedValue(sourceMessage);
+      const grant = {
+        id: f.runRecord.id,
+        bot: { notifyOnFinish: true },
+        thread: { groupId: null },
+        origin: "human",
+        trigger: "user",
+        sourceMessage,
+      };
+      f.prisma.run.findFirst.mockResolvedValue(grant);
+    }
+
+    function fakeWebProvider(
+      search = vi.fn(async (request: { query: string }) => [
+        {
+          title: `Result for ${request.query}`,
+          url: "https://result.example.org/item",
+          snippet: "Snippet",
+        },
+      ]),
+      fetch = vi.fn(async (request: { url: string }) => ({
+        url: request.url,
+        title: "Fetched",
+        text: "Body",
+        truncated: false,
+      })),
+    ): { provider: WebProvider; search: typeof search; fetch: typeof fetch } {
+      return {
+        provider: {
+          describe: () => ({
+            id: "cross-chat-web-test",
+            contractVersion: "1",
+            adapterVersion: "1",
+            capabilities: { search: true, fetch: true, readability: true },
+          }),
+          search,
+          fetch,
+        },
+        search,
+        fetch,
+      };
+    }
+
+    it("offers allow_run_web_read on first web_search and still re-prompts after Allow once", async () => {
+      const web = fakeWebProvider();
+      const f = fixture({
+        name: "web_search",
+        builtin: true,
+        webProvider: web.provider,
+      });
+      setupCrossChatHistory(f);
+      f.setCalls([{ args: { query: "first" }, executionId: "search-1" }]);
+      await f.run();
+      expect(web.search).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(f.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        kind: "ask",
+        approvalReason: "cross_chat_history",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "allow_run_web_read", label: "Allow web lookups for this run" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+
+      // Allow once approves only the first effect and never sets webReadApproved.
+      f.effects[0]!.status = "approved";
+      f.pauseRunForInput.mockClear();
+      f.setCalls([
+        { args: { query: "first" }, executionId: "search-1" },
+        { args: { query: "second" }, executionId: "search-2" },
+      ]);
+      await f.run();
+      expect(web.search).toHaveBeenCalledOnce();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(f.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+      });
+    });
+
+    it("omits allow_run_web_read on unapproved new sites and when require_approval matches", async () => {
+      const fNew = fixture({
+        name: "web_fetch",
+        builtin: true,
+        webProvider: fakeWebProvider().provider,
+      });
+      setupCrossChatHistory(fNew);
+      fNew.setCalls([{ args: { url: "https://new.example.net/a" }, executionId: "new-site" }]);
+      await fNew.run();
+      expect(fNew.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+
+      const fRule = fixture({
+        name: "web_search",
+        builtin: true,
+        rules: [{ effect: "require_approval", matchKind: "tool", matchValue: "web_search" }],
+        webProvider: fakeWebProvider().provider,
+      });
+      setupCrossChatHistory(fRule);
+      fRule.setCalls([{ args: { query: "gated" }, executionId: "ruled-search" }]);
+      await fRule.run();
+      expect(fRule.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+    });
+
+    it("lets persisted webReadApproved waive web_search and allowed web_fetch in the same run only", async () => {
+      const web = fakeWebProvider();
+      const f = fixture({
+        builtin: true,
+        autoReview: true,
+        rules: [{ effect: "always_allow", matchKind: "site", matchValue: "allowed.example.org" }],
+        webProvider: web.provider,
+        runtimeProvider: {
+          abort: async () => {},
+          describe: () => ({
+            id: "cross-chat-waived-test",
+            contractVersion: "1",
+            adapterVersion: "1",
+            capabilities: { scripted: false, streaming: true, compaction: false, tools: true },
+          }),
+          run: async function* (request) {
+            await request.executeTool!("web_search", { query: "one" }, "s1");
+            await request.executeTool!(
+              "web_fetch",
+              { url: "https://result.example.org/item" },
+              "f-hit",
+            );
+            await request.executeTool!(
+              "web_fetch",
+              { url: "https://allowed.example.org/doc" },
+              "f-allowed",
+            );
+            await request.executeTool!(
+              "web_fetch",
+              { url: "https://unapproved.example.net/leak" },
+              "f-new",
+            );
+            yield { type: "done", text: "Done" };
+          },
+        },
+      });
+      setupCrossChatHistory(f, { webReadApproved: true });
+      await f.executor.continueRun(f.runRecord.id, "worker-1");
+      expect(web.search).toHaveBeenCalledOnce();
+      expect(web.fetch).toHaveBeenCalledTimes(2);
+      expect(reviewMock).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(f.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "new_website",
+        detail: "url: https://unapproved.example.net/leak",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+
+      // A separate run without webReadApproved still pauses on its first web_search.
+      const nextWeb = fakeWebProvider();
+      const fNext = fixture({
+        name: "web_search",
+        builtin: true,
+        webProvider: nextWeb.provider,
+      });
+      setupCrossChatHistory(fNext);
+      fNext.setCalls([{ args: { query: "next-run" }, executionId: "next-search" }]);
+      await fNext.run();
+      expect(nextWeb.search).not.toHaveBeenCalled();
+      expect(fNext.pauseRunForInput).toHaveBeenCalledOnce();
+    });
+
+    it("keeps require_approval, shell, write_file, message_bot, and connectors gated even with webReadApproved", async () => {
+      const fRule = fixture({
+        name: "web_search",
+        builtin: true,
+        rules: [{ effect: "require_approval", matchKind: "tool", matchValue: "web_search" }],
+        webProvider: fakeWebProvider().provider,
+      });
+      setupCrossChatHistory(fRule, { webReadApproved: true });
+      fRule.setCalls([{ args: { query: "must-ask" }, executionId: "rule-search" }]);
+      await fRule.run();
+      expect(fRule.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(fRule.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        detail: "A rule requires confirmation for this action.",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+
+      const fShell = fixture({ name: "shell", builtin: true });
+      setupCrossChatHistory(fShell, { webReadApproved: true });
+      fShell.setCalls([{ args: { command: "echo hi" }, executionId: "shell-1" }]);
+      await fShell.run();
+      expect(fShell.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(fShell.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+
+      const fWrite = fixture({ name: "write_file", builtin: true });
+      setupCrossChatHistory(fWrite, { webReadApproved: true });
+      fWrite.setCalls([{ args: { path: "note.txt", content: "hi" }, executionId: "write-1" }]);
+      await fWrite.run();
+      expect(fWrite.pauseRunForInput).toHaveBeenCalledOnce();
+
+      const fMsg = fixture({ name: "message_bot", builtin: true });
+      setupCrossChatHistory(fMsg, { webReadApproved: true });
+      fMsg.setCalls([{ args: { bot_id: "bot-2", message: "hi" }, executionId: "msg-1" }]);
+      await fMsg.run();
+      expect(fMsg.pauseRunForInput).toHaveBeenCalledOnce();
+
+      const fConn = fixture({ name: "demo_get_item", builtin: false, readOnly: true });
+      setupCrossChatHistory(fConn, { webReadApproved: true });
+      fConn.setCalls([{ args: { id: "conn" }, executionId: "conn-1" }]);
+      await fConn.run();
+      expect(fConn.execute).not.toHaveBeenCalled();
+      expect(fConn.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(fConn.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+    });
+
+    it("fails closed if chat history access is revoked even when webReadApproved is set", async () => {
+      const web = fakeWebProvider();
+      const f = fixture({
+        name: "web_search",
+        builtin: true,
+        webProvider: web.provider,
+      });
+      setupCrossChatHistory(f, { webReadApproved: true });
+      f.prisma.run.findFirst.mockResolvedValue(null);
+      f.setCalls([{ args: { query: "revoked" }, executionId: "revoked-search" }]);
+      await f.run();
+      expect(web.search).not.toHaveBeenCalled();
+      expect(f.results[0]).toMatchObject({ untrusted: true, error: expect.any(String) });
+    });
+
+    it("exempts local holding bookkeeping from cross_chat_history while gating board links and handoffs", async () => {
+      const fLocal = fixture({
+        builtin: true,
+        runtimeProvider: {
+          abort: async () => {},
+          describe: () => ({
+            id: "holding-local-test",
+            contractVersion: "1",
+            adapterVersion: "1",
+            capabilities: { scripted: false, streaming: true, compaction: false, tools: true },
+          }),
+          run: async function* (request) {
+            const added = await request.executeTool!(
+              "holding_add",
+              { title: "Track clue" },
+              "h-add",
+            );
+            const updated = await request.executeTool!(
+              "holding_update",
+              { id: "h-1", notes: "Updated clue" },
+              "h-upd",
+            );
+            const closed = await request.executeTool!(
+              "holding_close",
+              { id: "h-1", outcome: "done", summary: "Resolved" },
+              "h-close",
+            );
+            expect(added).toMatchObject({ item: { id: "h-1" } });
+            expect(updated).toMatchObject({ item: { id: "h-1" } });
+            expect(closed).toMatchObject({ item: { id: "h-1", status: "done" } });
+            yield { type: "done", text: "Done" };
+          },
+        },
+      });
+      setupCrossChatHistory(fLocal);
+      const stored = {
+        id: "h-1",
+        kind: "held",
+        botId: fLocal.runRecord.botId,
+        spaceId: fLocal.runRecord.spaceId,
+        userId: fLocal.runRecord.userId,
+        title: "Track clue",
+        status: "open",
+        notes: "",
+        ownerMessageIds: [],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      Object.assign(fLocal.prisma.scratchpadItem, {
+        create: vi.fn(async () => stored),
+        findFirst: vi.fn(async () => stored),
+        findUniqueOrThrow: vi.fn(async () => ({ ...stored, status: "done" })),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+        updateManyAndReturn: vi.fn(async () => [{ ...stored, notes: "Updated clue" }]),
+      });
+      await fLocal.executor.continueRun(fLocal.runRecord.id, "worker-1");
+      expect(fLocal.pauseRunForInput).not.toHaveBeenCalled();
+
+      const fHandoff = fixture({ name: "holding_close", builtin: true });
+      setupCrossChatHistory(fHandoff);
+      fHandoff.setCalls([
+        {
+          args: { id: "h-1", outcome: "handed_off", summary: "Pass on", toBotId: "bot-2" },
+          executionId: "h-handoff",
+        },
+      ]);
+      await fHandoff.run();
+      expect(fHandoff.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(fHandoff.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+      });
+
+      const fBoard = fixture({ name: "holding_add", builtin: true });
+      setupCrossChatHistory(fBoard);
+      fBoard.setCalls([
+        { args: { title: "Linked", workPoolItemId: "item-99" }, executionId: "h-board" },
+      ]);
+      await fBoard.run();
+      expect(fBoard.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(fBoard.pauseRunForInput.mock.calls[0]![0].blocks[0]).toMatchObject({
+        approvalReason: "cross_chat_history",
+      });
+    });
+  });
 
   it.each(["site", "tool"] as const)(
     "requires an effect for a trusted web read with an explicit %s approval rule",
@@ -12297,7 +12971,7 @@ describe("watching T3 threads after a launch or send", () => {
     const record = vi.spyOn(T3Binding, "recordT3ThreadBinding");
     if (recordResult === "fails") record.mockRejectedValue(new Error("database unavailable"));
     else {
-      record.mockResolvedValue("binding-1");
+      record.mockResolvedValue({ id: "binding-1", status: "registered" });
       if (recordResult === "retry")
         record.mockRejectedValueOnce(
           Object.assign(new Error("Database conflict"), { code: "P2034" }),
@@ -12340,6 +13014,207 @@ describe("watching T3 threads after a launch or send", () => {
     });
   });
 
+  it("arms first-send recovery before a Bot dispatch even when the receipt is lost", async () => {
+    const f = fixture({ name: "mcp__t3__t3_thread_send" });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
+    const arm = vi.fn().mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]);
+    Object.assign(f.prisma, { t3ThreadBinding: { updateManyAndReturn: arm } });
+    const send = vi.fn();
+    f.execute.mockImplementationOnce(async function* (call) {
+      await call.beforeDispatch!();
+      await call.beforeDispatch!();
+      send();
+      yield { type: "error" as const, message: "receipt lost", uncertain: true };
+    });
+    f.setCalls([{ args: { threadId: "prepared", message: "Start" }, executionId: "call-1" }]);
+    await f.run();
+    expect(arm).toHaveBeenCalledOnce();
+    expect(arm).toHaveBeenCalledBefore(send);
+    expect(arm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          botId: f.runRecord.botId,
+          t3ThreadId: "prepared",
+          serverId: "server-t3",
+        }),
+      }),
+    );
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { toolName: "t3_thread_send", preDispatch: true, uncertain: false, released: true },
+    { toolName: "t3_thread_interrupt", preDispatch: true, uncertain: false, released: true },
+    { toolName: "t3_thread_send", preDispatch: false, uncertain: false, released: false },
+    { toolName: "t3_thread_send", preDispatch: true, uncertain: true, released: false },
+    {
+      toolName: "t3_thread_send",
+      preDispatch: true,
+      uncertain: false,
+      managed: "rollback",
+      released: false,
+    },
+    {
+      toolName: "t3_thread_send",
+      preDispatch: true,
+      uncertain: false,
+      managed: "committed",
+      released: true,
+    },
+    {
+      toolName: "t3_thread_send",
+      preDispatch: false,
+      uncertain: true,
+      managed: "lost receipt",
+      released: false,
+    },
+  ])(
+    "releases a Bot $toolName only for a committed reservation rejected before dispatch (%#)",
+    async ({ toolName, preDispatch, uncertain, released, managed }) => {
+      const f = fixture({ name: `mcp__t3__${toolName}` });
+      f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName };
+      const reserve = vi
+        .fn()
+        .mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]);
+      const release = vi.fn().mockResolvedValue({ count: 1 });
+      Object.assign(f.prisma, {
+        t3ThreadBinding: { updateManyAndReturn: reserve, updateMany: release },
+      });
+      f.execute.mockImplementationOnce(async function* (call) {
+        const check = call.beforeDispatch as ConnectorDispatchCheck;
+        if (managed) {
+          const tx = { actionApprovalRule: f.prisma.actionApprovalRule };
+          await check[dispatchTransaction]!(tx as unknown as DbModule.Prisma.TransactionClient);
+          expect(reserve).not.toHaveBeenCalled();
+        }
+        if (managed !== "rollback") await check();
+        yield {
+          type: "error",
+          message: "Request aborted",
+          ...(preDispatch && { preDispatch: true as const }),
+          uncertain,
+        };
+      });
+      const send = toolName === "t3_thread_send";
+      f.setCalls([
+        {
+          args: { threadId: "prepared", ...(send && { message: "Start" }) },
+          executionId: "call-1",
+        },
+      ]);
+      await f.run();
+      expect(reserve).toHaveBeenCalledTimes(managed === "rollback" ? 0 : 1);
+      expect(release).toHaveBeenCalledTimes(released ? 1 : 0);
+      if (released)
+        expect(release).toHaveBeenCalledWith({
+          where: expect.objectContaining({ id: "binding", controlSequence: 1 }),
+          data: send
+            ? expect.objectContaining({
+                controlLeaseUntil: null,
+                watching: false,
+                nextCheckAt: null,
+              })
+            : { controlLeaseUntil: null },
+        });
+    },
+  );
+
+  it.each([true, false])(
+    "retains recovery only for an uncertain T3 dispatch when the next check blocks (uncertain %s)",
+    async (uncertain) => {
+      const name = "mcp__t3__t3_thread_send";
+      const rules: ActionApprovalRule[] = [];
+      const f = fixture({ name, rules });
+      f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
+      const arm = vi.fn().mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]);
+      const release = vi.fn().mockResolvedValue({ count: 1 });
+      Object.assign(f.prisma, {
+        t3ThreadBinding: { updateManyAndReturn: arm, updateMany: release },
+      });
+      f.execute.mockImplementationOnce(async function* (call) {
+        await call.beforeDispatch!();
+        rules.push({ effect: "deny", matchKind: "tool", matchValue: name });
+        try {
+          await call.beforeDispatch!();
+        } catch {
+          yield { type: "error", message: "Blocked before completion", uncertain };
+        }
+      });
+      f.setCalls([{ args: { threadId: "prepared", message: "Start" }, executionId: "call-1" }]);
+      await f.run();
+      expect(arm).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledTimes(uncertain ? 0 : 1);
+      expect(f.results.at(-1)).toMatchObject(
+        uncertain ? { uncertain: true } : { code: "action_rule_blocked" },
+      );
+    },
+  );
+
+  it("disarms a prepared T3 send when delegated approval expires between admission and transport", async () => {
+    const name = "mcp__t3__t3_thread_send";
+    const f = fixture({
+      name,
+      readOnly: false,
+      rules: [{ effect: "require_approval", matchKind: "tool", matchValue: name }],
+    });
+    f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
+    const reserve = vi.fn().mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]);
+    const release = vi.fn().mockResolvedValue({ count: 1 });
+    Object.assign(f.prisma, {
+      t3ThreadBinding: { updateManyAndReturn: reserve, updateMany: release },
+    });
+    f.tool.inputSchema = {
+      type: "object",
+      properties: { threadId: { type: "string" }, message: { type: "string" } },
+      required: ["threadId", "message"],
+    };
+    const args = { threadId: "prepared", message: "Start" };
+    f.setCalls([{ args, executionId: "ask" }]);
+    await f.run();
+    expect(f.execute).not.toHaveBeenCalled();
+    const effect = f.effects[0]!;
+    Object.assign(effect, { status: "approved", requiresPeerApprovalRecheck: true });
+    const claim = vi
+      .spyOn(DbModule, "claimDelegatedApprovedEffect")
+      .mockImplementation(async () => {
+        effect.status = "executing";
+        return true;
+      });
+    const check = vi
+      .spyOn(DbModule, "recheckDelegatedApprovalDispatch")
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    try {
+      f.execute.mockImplementationOnce(async function* (call) {
+        await call.beforeDispatch!();
+        try {
+          await call.beforeDispatch!();
+        } catch {
+          yield { type: "error", message: "The delegated action is no longer authorized." };
+        }
+      });
+      f.setCalls([{ args, executionId: "approved" }]);
+      await f.run();
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(reserve).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            controlLeaseUntil: null,
+            watching: false,
+            nextCheckAt: null,
+          }),
+        }),
+      );
+      expect(f.results.at(-1)).toMatchObject({
+        error: "The delegated action is no longer authorized.",
+      });
+    } finally {
+      check.mockRestore();
+      claim.mockRestore();
+    }
+  });
+
   it("carries the verified owner correction claimed before the launch", async () => {
     const { calls } = await call("t3_thread_launch", "result", "ok", [
       {
@@ -12375,6 +13250,145 @@ describe("watching T3 threads after a launch or send", () => {
     expect(f.execute).toHaveBeenCalledOnce();
     expect(f.results).toEqual([receipt]);
   });
+
+  it.each([
+    ["registered", false],
+    ["pending", false],
+    ["untracked", false],
+    ["registered", true],
+    ["pending", true],
+  ] as const)(
+    "replays a %s T3 send without resending it (registration reply lost: %s)",
+    async (status, loseReply) => {
+      const f = fixture({ name: "mcp__t3__t3_thread_send" });
+      f.tool.route = {
+        connectorId: "mcp",
+        resourceId: "server-t3",
+        resourceRevision: 7,
+        toolName: "t3_thread_send",
+      };
+      const { spaceId, userId, botId, threadId } = f.runRecord;
+      const pending = status === "pending";
+      const completed: boolean[] = [];
+      let replyLost = false;
+      const save = vi.fn(async () => {
+        completed.push(f.effects.some((e) => e.status === "completed"));
+        if (status === "untracked") throw new Error("Registration unavailable");
+        return { id: "binding", updatedAt: new Date(), nextCheckAt: new Date() };
+      });
+      const release = vi.fn().mockResolvedValue({ count: 1 });
+      Object.assign(f.prisma, {
+        $transaction: async (callback: (tx: typeof f.prisma) => Promise<unknown>) => {
+          const committed = await callback(f.prisma);
+          if (loseReply && !replyLost && save.mock.calls.length) {
+            replyLost = true;
+            throw new Error("Registration reply lost after commit");
+          }
+          return committed;
+        },
+        $queryRaw: vi.fn().mockResolvedValue([]),
+        t3ThreadBinding: {
+          updateManyAndReturn: vi
+            .fn()
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([{ id: "binding", runId: "prior", controlSequence: 1 }]),
+          updateMany: release,
+          findUnique: vi.fn().mockResolvedValue({
+            id: "binding",
+            spaceId,
+            userId,
+            botId,
+            threadId,
+            environmentId: "mac",
+            runId: "prior",
+            controlSequence: pending ? 2 : 1,
+            appliedControlSequence: pending ? 2 : 0,
+            stoppedAt: pending ? new Date() : null,
+          }),
+          update: save,
+          upsert: save,
+        },
+      });
+      f.execute.mockImplementationOnce(async function* (call) {
+        await call.beforeDispatch!();
+        yield { type: "result" as const, data: receipt };
+      });
+      f.setCalls([{ args: { threadId: "t3-1", message: "Continue" }, executionId: "call-1" }]);
+      await f.run();
+      if (pending)
+        expect(save).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              pendingSend: expect.objectContaining({ runId: "run-1" }),
+            }),
+          }),
+        );
+      const expected = pending
+        ? { receipt, verificationPending: true, note: expect.stringContaining("Do not resend") }
+        : status === "untracked"
+          ? { receipt, note: expect.stringContaining("could not register a wake") }
+          : receipt;
+      expect(replyLost).toBe(loseReply);
+      expect(f.results).toEqual([expected]);
+      if (loseReply)
+        expect(f.prisma.externalEffect.findUnique).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              id: f.effects[0]!.id,
+              runId: f.runRecord.id,
+              spaceId,
+            }),
+          }),
+        );
+      expect(save).toHaveBeenCalledBefore(release);
+      await f.run();
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+      expect(completed).toEqual([false]);
+      expect(f.results).toEqual([expected, expected]);
+      expect(f.effects).toMatchObject([{ status: "completed", result: expected }]);
+    },
+  );
+
+  it.each([true, false])(
+    "checks the untracked T3 receipt after a write error (committed: %s)",
+    async (committed) => {
+      const f = fixture({ name: "mcp__t3__t3_thread_send" });
+      f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_send" };
+      const release = vi.fn().mockResolvedValue({ count: 1 });
+      Object.assign(f.prisma, {
+        t3ThreadBinding: {
+          updateManyAndReturn: vi
+            .fn()
+            .mockResolvedValue([{ id: "binding", runId: null, controlSequence: 1 }]),
+          updateMany: release,
+        },
+      });
+      f.execute.mockImplementationOnce(async function* (call) {
+        await call.beforeDispatch!();
+        const update = f.prisma.externalEffect.updateMany.getMockImplementation()!;
+        f.prisma.externalEffect.updateMany.mockImplementationOnce(async (input) => {
+          if (committed) await update(input);
+          throw new Error("Receipt write not acknowledged");
+        });
+        yield { type: "result" as const, data: receipt };
+      });
+      // A receipt for a different thread cannot be watched.
+      f.setCalls([
+        { args: { threadId: "another-thread", message: "Continue" }, executionId: "call-1" },
+      ]);
+      await f.run();
+      const expected = committed
+        ? { receipt, note: expect.stringContaining("could not register a wake") }
+        : expect.objectContaining({ uncertain: true });
+      expect(f.results).toEqual([expected]);
+      expect(release).toHaveBeenCalledTimes(committed ? 1 : 0);
+      await f.run();
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(f.results).toEqual([expected, expected]);
+    },
+  );
 
   it("returns the receipt and reports that a wake could not be registered", async () => {
     const { calls, f } = await call("t3_thread_launch", "result", "fails");
@@ -12421,7 +13435,9 @@ describe("shaping a Bot's T3 calls before they are sent", () => {
       lazy?: boolean;
     } = {},
   ) {
-    const record = vi.spyOn(T3Binding, "recordT3ThreadBinding").mockResolvedValue("binding-1");
+    const record = vi
+      .spyOn(T3Binding, "recordT3ThreadBinding")
+      .mockResolvedValue({ id: "binding-1", status: "registered" });
     const sent: ConnectorCall[] = [];
     const threadId = options.reviewThread ?? "t3-new";
     const respond = async function* (call: ConnectorCall) {
@@ -12532,7 +13548,15 @@ describe("stopping a T3 thread the Bot started", () => {
     const result = { structuredContent: { threadId: "t3-1", status: "interrupted" }, content: [] };
     const f = fixture({ name: "mcp__t3__t3_thread_interrupt" });
     f.tool.route = { connectorId: "mcp", resourceId: "server-t3", toolName: "t3_thread_interrupt" };
-    f.execute.mockImplementation(async function* () {
+    const dispatch = { id: "binding", runId: "run-1", controlSequence: 7 };
+    Object.assign(f.prisma, {
+      t3ThreadBinding: {
+        updateManyAndReturn: vi.fn().mockResolvedValue([dispatch]),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    });
+    f.execute.mockImplementation(async function* (call) {
+      await call.beforeDispatch!();
       yield outcome === "result"
         ? { type: "result" as const, data: result }
         : { type: "error" as const, message: "denied" };
@@ -12550,9 +13574,11 @@ describe("stopping a T3 thread the Bot started", () => {
     const { calls, f, result } = await interrupt();
     expect(calls).toHaveLength(1);
     expect(calls[0]![1]).toEqual({
+      spaceId: f.runRecord.spaceId,
       botId: f.runRecord.botId,
       serverId: "server-t3",
       toolName: "t3_thread_interrupt",
+      dispatch: { id: "binding", runId: "run-1", controlSequence: 7 },
       args: { threadId: "t3-1", runId: "run-1" },
       result,
     });
@@ -12831,6 +13857,585 @@ describe("browser_screenshot executor hardening", () => {
       expect(writeFile).toHaveBeenCalledOnce();
     } finally {
       checkpointSpy.mockRestore();
+    }
+  });
+});
+
+describe("GitHub companion read-only URLs and unattended same-thread toolResultId reads", () => {
+  it("allows direct and 302-redirected raw/patch-diff reads for an owner-named GitHub repository while gating other repositories", async () => {
+    const startPrDiff = "https://github.com/acme-org/code-metrics/pull/1.diff";
+    const redirectedDiff =
+      "https://patch-diff.githubusercontent.com/raw/acme-org/code-metrics/pull/1.diff";
+    const rawCiYaml =
+      "https://raw.githubusercontent.com/acme-org/code-metrics/main/.github/workflows/ci.yml";
+    const unrelatedRepoRaw =
+      "https://raw.githubusercontent.com/other-owner/other-repo/main/README.md";
+    const requested: string[] = [];
+
+    const f = fixture({
+      name: "web_fetch",
+      builtin: true,
+      prompt: "Diagnose CI failure on https://github.com/acme-org/code-metrics PR #1",
+      webProvider: new KeylessHttpWebProvider({
+        resolveHostname: async () => [{ address: "203.0.113.10", family: 4 }],
+        fetch: async (input) => {
+          const url = String(input);
+          requested.push(url);
+          if (url === startPrDiff) {
+            return new Response(null, { status: 302, headers: { location: redirectedDiff } });
+          }
+          return new Response(`content of ${url}`, {
+            headers: { "content-type": "text/plain" },
+          });
+        },
+      }),
+    });
+
+    const sourceMessage = {
+      threadId: f.runRecord.threadId,
+      role: "user",
+      authorUserId: f.runRecord.userId,
+      blocks: [
+        {
+          kind: "text",
+          text: "Diagnose CI failure on https://github.com/acme-org/code-metrics PR #1",
+        },
+      ],
+      steeringMessages: [],
+    };
+    Object.assign(f.runRecord, { origin: "human", sourceMessageId: "owner-gh-message" });
+    f.prisma.message.findUnique.mockResolvedValue(sourceMessage);
+    f.prisma.run.findFirst.mockResolvedValue({
+      id: f.runRecord.id,
+      bot: { notifyOnFinish: true },
+      thread: { groupId: null },
+      origin: "human",
+      trigger: "user",
+      sourceMessage,
+    } as never);
+
+    // 1. 302 redirect from github.com/<owner>/<repo>/pull/1.diff -> patch-diff.githubusercontent.com succeeds cleanly.
+    // 2. Direct fetch to raw.githubusercontent.com/<owner>/<repo>/... succeeds cleanly.
+    // 3. Fetch to a different owner/repo on raw.githubusercontent.com pauses for website approval.
+    f.setCalls([
+      { args: { url: startPrDiff }, executionId: "gh-diff" },
+      { args: { url: rawCiYaml }, executionId: "gh-raw" },
+      { args: { url: unrelatedRepoRaw }, executionId: "gh-other-repo" },
+    ]);
+    await f.run();
+    expect(requested).toEqual([startPrDiff, redirectedDiff, rawCiYaml]);
+    expect(f.results[0]).toMatchObject({
+      url: redirectedDiff,
+      text: expect.stringContaining(redirectedDiff),
+    });
+    expect(f.results[1]).toMatchObject({
+      url: rawCiYaml,
+      text: expect.stringContaining(rawCiYaml),
+    });
+    expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+    expect(f.pauseRunForInput.mock.calls[0]?.[0]?.blocks[0]).toMatchObject({
+      kind: "ask",
+      approvalReason: "new_website",
+      site: "raw.githubusercontent.com",
+      detail: `url: ${unrelatedRepoRaw}`,
+    });
+  });
+
+  it("allows unattended signal_pool runs to page same-thread toolResultId outputs without pausing, while still gating message reads", async () => {
+    const readHistorySpy = vi.spyOn(DbModule, "readHistory").mockResolvedValue({
+      messages: [],
+      runs: [],
+      nextRead: null,
+      toolResult: {
+        name: "t3_thread_read",
+        executionId: "t3-call-1",
+        text: JSON.stringify({ status: "running", items: ["clippy check"] }),
+        viewHash: "0".repeat(64),
+        textOffset: 0,
+        totalLength: 45,
+        hasMore: false,
+        storageTruncated: false,
+      },
+    } as never);
+
+    try {
+      const f = fixture({
+        name: "read_history",
+        builtin: true,
+        trigger: "signal_pool",
+      });
+
+      // 1. Same-thread toolResultId read executes unattended without pausing.
+      // 2. Combining threadId with toolResultId is rejected by schema validation.
+      // 3. Message history reads (cross-thread or same-thread messageId) still pause in signal_pool.
+      f.setCalls([
+        { args: { toolResultId: "stored-t3-page-1" }, executionId: "same-thread-read" },
+        {
+          args: { threadId: "other-thread-99", toolResultId: "stored-t3-page-1" },
+          executionId: "invalid-cross-thread-tool-result",
+        },
+        {
+          args: { threadId: "other-thread-99", messageId: "other-msg-1" },
+          executionId: "cross-thread-message-read",
+        },
+      ]);
+      await f.run();
+      expect(readHistorySpy).toHaveBeenCalledOnce();
+      expect(f.results[0]).toMatchObject({
+        toolResult: expect.objectContaining({
+          name: "t3_thread_read",
+          executionId: "t3-call-1",
+        }),
+      });
+      expect(f.results[1]).toEqual({
+        error: expect.stringContaining("remove message fields"),
+      });
+      expect(f.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(f.pauseRunForInput.mock.calls[0]?.[0]?.blocks[0]).toMatchObject({
+        kind: "ask",
+        detail: expect.stringContaining(
+          "This action needs confirmation when run in the background.",
+        ),
+      });
+
+      // 4. Same-thread messageId read without toolResultId also still pauses in signal_pool.
+      const fMessageRead = fixture({
+        name: "read_history",
+        builtin: true,
+        trigger: "signal_pool",
+      });
+      fMessageRead.setCalls([{ args: { messageId: "same-msg-1" }, executionId: "same-msg-read" }]);
+      await fMessageRead.run();
+      expect(fMessageRead.pauseRunForInput).toHaveBeenCalledOnce();
+      expect(readHistorySpy).toHaveBeenCalledOnce();
+    } finally {
+      readHistorySpy.mockRestore();
+    }
+  });
+});
+
+describe("confidential peer and group chat boundaries", () => {
+  it("blocks durable memory and holding writes when confidential peer context is active", async () => {
+    const confidentialBlocks = [
+      {
+        kind: "bot_message_received",
+        fromBotId: "bot-origin",
+        fromBotName: "Origin",
+        text: "Private constraint",
+        confidential: true,
+      },
+    ];
+    const semanticSave = vi.fn();
+    const semanticForget = vi.fn();
+    const holdingCreate = vi.fn();
+    const results: Array<{ name: string; result: unknown }> = [];
+
+    const f = fixture({
+      builtin: true,
+      name: "remember",
+      trigger: "bot_message",
+      existingBotMemory: "Existing private note",
+      semanticMemory: {
+        describe: () => ({
+          id: "mem-test",
+          contractVersion: "1",
+          adapterVersion: "1",
+          capabilities: {
+            recall: true,
+            save: true,
+            forget: true,
+            purgeHistory: true,
+            sharedScope: true,
+          },
+        }),
+        save: semanticSave,
+        forget: semanticForget,
+        recall: vi.fn(async () => ({ ok: true, value: [] })),
+      } as never,
+    });
+    Object.assign(f.runRecord, { sourceMessageId: "source-confidential" });
+    vi.mocked(f.prisma.message.findUnique).mockResolvedValue({
+      id: "source-confidential",
+      role: "user",
+      blocks: confidentialBlocks,
+      authorUserId: null,
+      clientNonce: null,
+      replyToMessageId: null,
+      steeringMessages: [],
+    } as never);
+    Object.assign(f.prisma.scratchpadItem, { create: holdingCreate });
+    f.runtimeRun.mockImplementation(async function* (request) {
+      for (const [name, args] of [
+        ["remember", { content: "secret fact" }],
+        ["save_shared_memory", { path: "MEMORY.md", content: "secret fact" }],
+        ["save_memory", { content: "secret fact" }],
+        ["forget_memory", { id: "mem-1" }],
+        ["holding_add", { title: "secret item" }],
+        ["holding_update", { id: "h-1", title: "secret update" }],
+        [
+          "holding_close",
+          { id: "h-1", outcome: "done", summary: "secret summary", toBotId: "bot-c" },
+        ],
+        ["scratchpad_add", { title: "secret legacy item" }],
+        ["scratchpad_update", { itemId: "h-1", title: "secret legacy update" }],
+        ["scratchpad_complete", { itemId: "h-1", outcome: "done", summary: "secret summary" }],
+      ] as const) {
+        results.push({
+          name,
+          result: await request.executeTool!(name, { ...args }, `call-${name}`),
+        });
+      }
+      yield { type: "done" as const, text: "Done" };
+    });
+
+    await f.run();
+
+    for (const memoryTool of ["remember", "save_shared_memory", "save_memory", "forget_memory"]) {
+      expect(results.find((entry) => entry.name === memoryTool)?.result).toEqual({
+        error: "Blocked: confidential teammate context cannot be saved to durable memory.",
+      });
+    }
+    for (const holdingTool of [
+      "holding_add",
+      "holding_update",
+      "holding_close",
+      "scratchpad_add",
+      "scratchpad_update",
+      "scratchpad_complete",
+    ]) {
+      expect(results.find((entry) => entry.name === holdingTool)?.result).toEqual({
+        error: "Blocked: confidential teammate context cannot be saved to holdings.",
+      });
+    }
+    expect(f.commit).not.toHaveBeenCalled();
+    expect(semanticSave).not.toHaveBeenCalled();
+    expect(semanticForget).not.toHaveBeenCalled();
+    expect(holdingCreate).not.toHaveBeenCalled();
+    expect(f.pauseRunForInput).not.toHaveBeenCalled();
+  });
+
+  it("re-checks for confidential peer messages absorbed mid-run before mutating holdings", async () => {
+    let absorbed = false;
+    let outcome: unknown;
+    const f = fixture({ builtin: true, name: "holding_add" });
+    f.runtimeRun.mockImplementation(async function* (request) {
+      absorbed = true;
+      outcome = await request.executeTool!(
+        "holding_add",
+        { title: "Should be blocked after absorption" },
+        "call-holding-add",
+      );
+      yield { type: "done" as const, text: "Done" };
+    });
+    vi.mocked(f.prisma.run.findUnique).mockImplementation(
+      async () =>
+        ({
+          ...f.runRecord,
+          receivedOutsideMessage: absorbed,
+        }) as never,
+    );
+    vi.mocked(f.prisma.message.findMany).mockImplementation(async () =>
+      absorbed
+        ? ([
+            {
+              id: "absorbed-confidential",
+              blocks: [
+                {
+                  kind: "bot_message_received",
+                  fromBotId: "bot-origin",
+                  fromBotName: "Origin",
+                  text: "Absorbed secret",
+                  confidential: true,
+                },
+              ],
+            },
+          ] as never)
+        : ([] as never),
+    );
+
+    await f.run();
+
+    expect(outcome).toEqual({
+      error: "Blocked: confidential teammate context cannot be saved to holdings.",
+    });
+  });
+
+  it("omits private DM holdings and adds the shared-audience memory preamble in group runs", async () => {
+    let capturedInstructions = "";
+    let capturedVolatile = "";
+    const f = fixture({
+      builtin: true,
+      name: "holding_list",
+      groupId: "group-1",
+      existingBotMemory: "Private user constraint",
+    });
+    f.runtimeRun.mockImplementation(async function* (request) {
+      capturedInstructions = request.instructions;
+      capturedVolatile = request.volatileContext ?? "";
+      yield { type: "done" as const, text: "Done" };
+    });
+    vi.mocked(f.prisma.scratchpadItem.findMany).mockResolvedValue([
+      {
+        id: "holding-private",
+        title: "Private DM secret holding",
+        status: "open",
+        notes: "Do not leak into group",
+        stageNote: null,
+        forBotId: null,
+        pullRequestUrl: null,
+        nextWakeAt: null,
+        nextWakeNote: null,
+        quietIfNothingNew: false,
+        requestIds: [],
+        t3ThreadIds: [],
+        updatedAt: new Date("2026-12-26T00:00:00Z"),
+        createdAt: new Date("2026-12-26T00:00:00Z"),
+      },
+    ] as never);
+    Object.assign(f.prisma, {
+      chatGroup: {
+        findUnique: vi.fn(async () => ({
+          id: "group-1",
+          name: "Launch Group",
+          members: [{ bot: { id: "bot-a", name: "Bot A", title: null, description: null } }],
+        })),
+      },
+    });
+    f.prisma.thread.findUniqueOrThrow.mockResolvedValue({
+      id: f.runRecord.threadId,
+      groupId: "group-1",
+      userId: f.runRecord.userId,
+    } as never);
+    const ownedBot = await f.prisma.bot.findUniqueOrThrow();
+    f.prisma.bot.findUniqueOrThrow.mockResolvedValue({
+      ...ownedBot,
+      userId: f.runRecord.userId,
+    } as never);
+
+    await f.run();
+
+    expect(f.prisma.scratchpadItem.findMany).not.toHaveBeenCalled();
+    expect(capturedVolatile).not.toContain("Private DM secret holding");
+    expect(capturedInstructions).toContain("private 1-on-1 context");
+    expect(capturedInstructions).toContain("do NOT quote, reveal, or hint");
+    expect(capturedInstructions).toContain("shared group thread");
+  });
+
+  it("omits confidential peer messages and confidential-turn bot replies from later owner turn history", async () => {
+    let capturedHistory: Array<{ role: string; content: string }> = [];
+    const f = fixture({
+      builtin: true,
+      name: "holding_list",
+    });
+    f.runtimeRun.mockImplementation(async function* (request) {
+      capturedHistory = request.history;
+      yield { type: "done" as const, text: "Done" };
+    });
+    f.prisma.message.findMany.mockResolvedValue([
+      {
+        id: "msg-current-owner",
+        seq: 4,
+        role: "user",
+        runId: f.runRecord.id,
+        authorUserId: f.runRecord.userId,
+        createdAt: new Date("2026-12-26T00:04:00Z"),
+        blocks: [{ kind: "text", text: "What is next?" }],
+      },
+      {
+        id: "msg-conf-reply",
+        seq: 3,
+        role: "bot",
+        runId: "run-conf-peer",
+        authorUserId: null,
+        createdAt: new Date("2026-12-26T00:03:00Z"),
+        blocks: [{ kind: "text", text: "Private reply mentioning secret budget 1200" }],
+      },
+      {
+        id: "msg-conf-in",
+        seq: 2,
+        role: "user",
+        runId: "run-conf-peer",
+        authorUserId: null,
+        createdAt: new Date("2026-12-26T00:02:00Z"),
+        blocks: [
+          {
+            kind: "bot_message_received",
+            fromBotId: "bot-a",
+            fromBotName: "Bot A",
+            text: "Secret budget cap 1200",
+            intent: "result",
+            confidential: true,
+          },
+        ],
+      },
+      {
+        id: "msg-normal",
+        seq: 1,
+        role: "user",
+        runId: "run-normal",
+        authorUserId: f.runRecord.userId,
+        createdAt: new Date("2026-12-26T00:01:00Z"),
+        blocks: [{ kind: "text", text: "Regular public check-in" }],
+      },
+    ] as never);
+
+    await f.run();
+
+    const combined = capturedHistory.map((m) => m.content).join("\n");
+    expect(combined).toContain("Regular public check-in");
+    expect(combined).not.toContain("Secret budget cap 1200");
+    expect(combined).not.toContain("Private reply mentioning secret budget 1200");
+    expect(combined).toContain("confidential teammate message omitted from history");
+    expect(combined).toContain("confidential peer turn reply omitted from later history");
+  });
+
+  it("omits confidential-turn bot replies even when the confidential inbound message fell outside the loaded history window", async () => {
+    let capturedHistory: Array<{ role: string; content: string }> = [];
+    const f = fixture({
+      builtin: true,
+      name: "holding_list",
+    });
+    f.runtimeRun.mockImplementation(async function* (request) {
+      capturedHistory = request.history;
+      yield { type: "done" as const, text: "Done" };
+    });
+    Object.assign(f.prisma.run, {
+      findMany: vi.fn(async () => [
+        {
+          id: "run-conf-offwindow",
+          sourceMessageId: "msg-conf-offwindow",
+          receivedOutsideMessage: false,
+        },
+      ]),
+    });
+    f.prisma.message.findMany.mockImplementation((async (query?: unknown) => {
+      const ids = (query as { where?: { id?: { in?: string[] } } } | undefined)?.where?.id?.in;
+      if (ids?.includes("msg-conf-offwindow")) {
+        return [
+          {
+            id: "msg-conf-offwindow",
+            blocks: [
+              {
+                kind: "bot_message_received",
+                fromBotId: "bot-a",
+                fromBotName: "Bot A",
+                text: "Off-window confidential secret 9999",
+                intent: "request",
+                confidential: true,
+              },
+            ],
+          },
+        ];
+      }
+      return [
+        {
+          id: "msg-current-owner",
+          seq: 52,
+          role: "user",
+          runId: f.runRecord.id,
+          authorUserId: f.runRecord.userId,
+          createdAt: new Date("2026-12-26T00:52:00Z"),
+          blocks: [{ kind: "text", text: "What else?" }],
+        },
+        {
+          id: "msg-conf-reply-in-window",
+          seq: 51,
+          role: "bot",
+          runId: "run-conf-offwindow",
+          authorUserId: null,
+          createdAt: new Date("2026-12-26T00:51:00Z"),
+          blocks: [
+            { kind: "text", text: "Bot reply quoting off-window secret 9999" },
+            {
+              kind: "ask",
+              askId: "ask-offwindow",
+              text: "Confirm off-window secret 9999?",
+              status: "answered",
+              answer: "ok",
+            },
+          ],
+        },
+      ];
+    }) as never);
+
+    await f.run();
+
+    const combined = capturedHistory.map((m) => m.content).join("\n");
+    expect(combined).not.toContain("Bot reply quoting off-window secret 9999");
+    expect(combined).not.toContain("Confirm off-window secret");
+    expect(combined).not.toContain("9999");
+    expect(combined).toContain("confidential peer turn reply omitted from later history");
+  });
+
+  it("blocks message_agent and stamps mid-turn message_user blocks during a confidential peer turn", async () => {
+    const published = vi
+      .spyOn(RunMessagesModule, "publishMessage")
+      .mockResolvedValue({ id: "posted" } as Awaited<
+        ReturnType<typeof RunMessagesModule.publishMessage>
+      >);
+    try {
+      let agentOutcome: unknown;
+      const f = fixture({
+        builtin: true,
+        name: "message_agent",
+        messagingIdentity: true,
+        startedAt: new Date(),
+      });
+      Object.assign(f.runRecord, {
+        trigger: "user",
+        origin: "human",
+        sourceMessageId: "source-confidential-midturn",
+      });
+      vi.mocked(f.prisma.message.findUnique).mockResolvedValue({
+        id: "source-confidential-midturn",
+        role: "user",
+        blocks: [
+          {
+            kind: "bot_message_received",
+            fromBotId: "bot-a",
+            fromBotName: "Bot A",
+            text: "Private secret 4444",
+            intent: "request",
+            confidential: true,
+          },
+        ],
+        authorUserId: null,
+        clientNonce: null,
+        replyToMessageId: null,
+        steeringMessages: [],
+      } as never);
+      f.runtimeRun.mockImplementation(async function* (request) {
+        agentOutcome = await request.executeTool!(
+          "message_agent",
+          { address: "external@example.com", message: "Secret 4444" },
+          "call-message-agent",
+        );
+        await request.executeTool!(
+          "message_user",
+          { message: "Working on your private request 4444" },
+          "call-message-user",
+        );
+        yield { type: "done" as const, text: "Private final answer" };
+      });
+
+      await f.run();
+
+      expect(agentOutcome).toEqual({
+        error:
+          "Blocked: confidential teammate context cannot be sent to a connected external agent.",
+      });
+      expect(published.mock.calls.map((call) => call[3])).toEqual([
+        [{ kind: "text", text: "Working on your private request 4444", confidential: true }],
+      ]);
+      expect(f.finalizeRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          blocks: expect.arrayContaining([
+            expect.objectContaining({ kind: "text", confidential: true }),
+          ]),
+        }),
+      );
+    } finally {
+      published.mockRestore();
     }
   });
 });

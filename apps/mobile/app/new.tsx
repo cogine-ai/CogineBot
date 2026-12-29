@@ -11,10 +11,11 @@ import type { BotCreationReceipt } from "@rakazo/core";
 import { BotCreationError } from "@rakazo/core";
 import { Stack, useRouter } from "expo-router";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, ScrollView, Text, TextInput } from "react-native";
+import { ActivityIndicator, Alert, ScrollView, Text, TextInput } from "react-native";
 import { ComputerModePicker } from "../components/computer-mode-picker";
 import { MenuPicker } from "../components/menu-picker";
 import { NativeActionButton } from "../components/native-action-button";
+import { SettingsGroup, SettingsRow } from "../components/settings-group";
 import { cancelHeaderOptions } from "../components/sheet-header";
 import type { MobileBotCreation } from "../lib/bot-template-creation";
 import { mobileBotCreation } from "../lib/bot-template-creation";
@@ -53,7 +54,12 @@ function NewBotEditor({ scope }: { scope: MobileScope }) {
   const tokens = useMobileTokens();
   const router = useRouter();
   const [draft, setDraft] = useState(() => botTemplateDraft(null));
-  const live = useRef({ draft, version: 0, template: null as BotTemplateSelection | null });
+  const live = useRef({
+    draft,
+    initial: draft,
+    version: 0,
+    template: null as BotTemplateSelection | null,
+  });
   const [selection, setSelection] = useState<string | null>(null);
   const [client, setClient] = useState<MobileBotCreation | null>(null);
   const [initialization, setInitialization] = useState(0);
@@ -83,16 +89,40 @@ function NewBotEditor({ scope }: { scope: MobileScope }) {
     live.current = { ...live.current, draft: next, version: live.current.version + 1 };
     setDraft(next);
   }
-  function choose(templateId: string | null) {
+  function choose(templateId: string) {
+    const previous = live.current;
+    if (templateId === (previous.template?.templateId ?? "")) return;
     const template = templates.find((item) => item.templateId === templateId) ?? null;
-    const next = botTemplateDraft(template);
-    live.current = {
-      draft: next,
-      version: live.current.version + 1,
-      template: template ? { templateId: template.templateId, version: template.version } : null,
-    };
-    setSelection(template?.templateId ?? null);
-    setDraft(next);
+    if (templateId && !template) return;
+    function apply() {
+      if (closed.current || live.current !== previous || client?.creator.status() === "pending")
+        return;
+      const next = botTemplateDraft(template);
+      live.current = {
+        draft: next,
+        initial: next,
+        version: previous.version + 1,
+        template: template ? { templateId: template.templateId, version: template.version } : null,
+      };
+      setSelection(template?.templateId ?? null);
+      setDraft(next);
+    }
+    const { draft: current, initial } = previous;
+    if (
+      current.name !== initial.name ||
+      current.title !== initial.title ||
+      current.description !== initial.description ||
+      current.instructions !== initial.instructions ||
+      current.computerMode !== initial.computerMode ||
+      (current.audience ?? "everyone") !== (initial.audience ?? "everyone")
+    ) {
+      Alert.alert(t("Discard changes?"), undefined, [
+        { text: t("Cancel"), style: "cancel" },
+        { text: t("Discard changes"), style: "destructive", onPress: apply },
+      ]);
+    } else {
+      apply();
+    }
   }
   function close() {
     closed.current = true;
@@ -148,12 +178,15 @@ function NewBotEditor({ scope }: { scope: MobileScope }) {
     }
   }
   const confirmed = client?.creator.status() === "confirmed";
+  const importDisabled = !client || pending || client.creator.status() !== "idle";
   if (packageImport)
     return (
       <>
         <Stack.Screen options={cancelHeaderOptions(t("Cancel"), () => setPackageImport(false))} />
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
+          automaticallyAdjustKeyboardInsets
+          keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ padding: 24 }}
         >
@@ -188,27 +221,27 @@ function NewBotEditor({ scope }: { scope: MobileScope }) {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <NativeActionButton
-          label={t("Import bot")}
-          prominence="secondary"
-          disabled={!client || pending || client.creator.status() !== "idle"}
-          onPress={() => setPackageImport(true)}
-        />
-        <NativeActionButton
-          label={t("Blank bot")}
-          selected={selection === null}
-          prominence="quiet"
-          onPress={() => choose(null)}
-        />
-        {templates.map((template) => (
-          <NativeActionButton
-            key={template.templateId}
-            label={template.name}
-            selected={selection === template.templateId}
-            prominence="quiet"
-            onPress={() => choose(template.templateId)}
+        <SettingsGroup>
+          <MenuPicker
+            fullWidth
+            label={t("Template")}
+            choices={[
+              { key: "", label: t("Blank bot") },
+              ...templates.map((item) => ({ key: item.templateId, label: item.name })),
+            ]}
+            value={selection ?? ""}
+            disabled={pending}
+            onChange={choose}
           />
-        ))}
+          <SettingsRow
+            accessibilityRole="button"
+            title={t("Import bot")}
+            chevron="right"
+            disabled={importDisabled}
+            dimmed={importDisabled}
+            onPress={() => setPackageImport(true)}
+          />
+        </SettingsGroup>
         <Text style={{ color: tokens.mutedForeground, marginTop: 16, fontSize: 14 }}>
           {t("Name")}
         </Text>

@@ -1,7 +1,10 @@
 import type { PrismaClient } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { expect, it, vi } from "vitest";
-import { startWorkPoolAssignmentPolling } from "./work-pool-assignment-wakes.js";
+import {
+  assignmentVersionForCard,
+  startWorkPoolAssignmentPolling,
+} from "./work-pool-assignment-wakes.js";
 import { parseWorkPoolConfig } from "./work-pool-config.js";
 import { WorkPoolRequestError } from "./work-pool-provider.js";
 
@@ -133,4 +136,16 @@ it("logs leadership failures without copying raw error text", async () => {
     await stop?.();
     warn.mockRestore();
   }
+});
+
+it("normalizes assignment versions safely without colliding with the legacy sentinel", () => {
+  expect(assignmentVersionForCard({})).toBe("legacy");
+  expect(assignmentVersionForCard({ ownerVersion: "  " })).toBe("legacy");
+  expect(assignmentVersionForCard({ ownerVersion: "owner:2026-12-25T10:00:00Z" })).toBe(
+    "owner:2026-12-25T10:00:00Z",
+  );
+  expect(assignmentVersionForCard({ ownerVersion: "legacy" })).toMatch(/^sha256:[0-9a-f]{64}$/);
+  expect(assignmentVersionForCard({ ownerVersion: "x".repeat(300) })).toMatch(
+    /^sha256:[0-9a-f]{64}$/,
+  );
 });

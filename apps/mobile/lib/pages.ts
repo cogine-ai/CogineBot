@@ -1,5 +1,12 @@
-import type { PageDetail } from "@rakazo/contracts";
-import { isServerUnreachable } from "@rakazo/core";
+import type {
+  PageDetail,
+  PageHistory,
+  PageRestoreInput,
+  PageRoutineRef,
+  PageRoutineRun,
+} from "@rakazo/contracts";
+import { PageRoutinePreviewSchema } from "@rakazo/contracts";
+import { isPageSaveEvent, isServerUnreachable } from "@rakazo/core";
 import {
   captureApiRequestContext,
   currentApiBase,
@@ -219,6 +226,42 @@ async function pageRpc<T>(proc: string, body: unknown, isCurrent?: () => boolean
   return result;
 }
 
+export function createReplyPage(
+  input: {
+    botId?: string;
+    groupId?: string;
+    memberGrant?: string;
+    messageId: string;
+    includeCharts: boolean;
+    clientNonce: string;
+  },
+  current: () => boolean,
+) {
+  return pageRpc<{ id: string }>("pages/fromReply", input, current);
+}
+
+export async function previewPageRoutine(input: PageRoutineRef, current: () => boolean) {
+  const preview = await pageRpc("routines/previewPageRun", input, current);
+  return PageRoutinePreviewSchema.parse(preview);
+}
+
+export function runPageRoutine(input: PageRoutineRun, current: () => boolean) {
+  return pageRpc<{ runId: string }>("routines/runFromPage", input, current);
+}
+
+const pageSaveListeners = new Set<(botId: string) => void>();
+
+export function subscribePageSaves(listener: (botId: string) => void) {
+  pageSaveListeners.add(listener);
+  return () => {
+    pageSaveListeners.delete(listener);
+  };
+}
+
+export function notifyPageSave(botId: string, event: Parameters<typeof isPageSaveEvent>[0]) {
+  if (isPageSaveEvent(event)) for (const listener of pageSaveListeners) listener(botId);
+}
+
 // Module-level beside the read cache it governs: cards in any thread and the page screen share it.
 let lastOnScreen = 0;
 const onScreenListeners = new Set<() => void>();
@@ -276,6 +319,17 @@ function refreshLatestPage(pageId: string, previous: PageRead): Promise<PageDeta
 /** Saved card previews share immutable version reads without replacing the live Page. */
 export function getPageVersion(pageId: string, version: number): Promise<PageDetail> {
   return pageReads.get(pageReadKey(pageId, version))?.read ?? readPage(pageId, version);
+}
+
+export function getPageHistory(pageId: string, before: number | undefined, current: () => boolean) {
+  return pageRpc<PageHistory>("pages/versions", { pageId, before }, current);
+}
+
+export function restorePageVersion(input: PageRestoreInput, current: () => boolean) {
+  const scope = pageScopeKey();
+  return pageRpc("pages/restoreVersion", input, current).finally(() =>
+    clearPageReads(scope, input.pageId),
+  );
 }
 
 function readPage(pageId: string, version?: number): Promise<PageDetail> {

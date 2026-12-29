@@ -17,14 +17,16 @@ import { createWorkerSecretStore } from "./secret-store.js";
 loadRootEnv();
 
 import {
-  ChatSdkMessagingSurface,
   CodexCatalogCache,
+  canRunDynamicMessagingSurface,
+  createAbandonedBootRecovery,
   createBackgroundJobHandlers,
   createCloudAgentConnection,
   createCloudT3Verifier,
   createComputerActiveLimitRecovery,
   createConnectorStack,
   createGroupRunTeardownRecovery,
+  createHoldingPullRequestSignalReconciler,
   createHoldingTimerPrecheck,
   createJobReconciler,
   createMessagingContextLoader,
@@ -38,18 +40,21 @@ import {
   createT3SessionController,
   createT3ThreadReader,
   createTicketChangeNotifier,
+  createUsageCheckReconciler,
   createWebProvider,
   createWorkPoolTools,
+  DynamicMessagingSurface,
   databaseCapacityBackoffMs,
   drainRuns,
   ExpoPushProvider,
+  enqueueDuePrivateReminders,
   GitHubWorkPool,
   GraphileJobPublisher,
   InMemoryJobQueue,
   InstalledConnectorProvider,
   isComposioEnabled,
-  isMessagingSurfaceEnabled,
   isPipedreamEnabled,
+  LarkMessagingSettings,
   LocalAgentHomeStore,
   LocalArtifactStore,
   loadWorkPoolConfig,
@@ -109,7 +114,7 @@ async function main() {
   const poolMax = parsePositiveInteger(process.env.DB_POOL_MAX, 8);
   // Three queue listeners and reconciliation leadership hold connections. Leave
   // room for job queries and transactions instead of starting a stalled worker.
-  const minimumPoolSize = workPoolConfig?.config.assignmentWakesEnabled ? 7 : 6;
+  const minimumPoolSize = workPoolConfig ? 7 : 6;
   if (process.env.WAKEUP_DRIVER !== "memory" && poolMax < minimumPoolSize)
     throw new Error(`DB_POOL_MAX must be at least ${minimumPoolSize} for the Graphile worker`);
   // Prisma, queue publishing, the three queue listeners and reconciliation
@@ -199,14 +204,22 @@ async function main() {
     : undefined;
   // pollInboundMessages stays false (the default) here: this process
   // only ever sends outbound (messaging.deliver jobs). It must never poll
-  // Telegram — that would steal the single getUpdates slot away from the
+  // Telegram or open a Feishu/Lark WebSocket — that would compete with the
   // API process, which is the one with the inbound sink actually wired up.
-  const messagingPlatforms = messagingPlatformsFromEnv(messagingEnvFromProcess(process.env));
-  const messaging = isMessagingSurfaceEnabled(messagingPlatforms, {
+  const messagingEnv = messagingEnvFromProcess(process.env);
+  const messagingPlatforms = messagingPlatformsFromEnv(messagingEnv);
+  const larkMessagingSettings = new LarkMessagingSettings(prisma, secrets, {
+    envFallback: messagingEnv,
+  });
+  const messaging = canRunDynamicMessagingSurface({
     deploymentModelConfigured,
     openSignup: process.env.MESSAGING_OPEN_SIGNUP === "true",
   })
-    ? new ChatSdkMessagingSurface(messagingPlatforms)
+    ? new DynamicMessagingSurface({
+        staticPlatforms: messagingPlatforms,
+        larkSettings: larkMessagingSettings,
+        pollInboundMessages: false,
+      })
     : undefined;
   const integrationSettings = new IntegrationProviderSettings(
     prisma,
@@ -262,6 +275,7 @@ async function main() {
       provider: workPoolProvider,
       prisma,
       events,
+      notifications,
     });
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
@@ -377,7 +391,9 @@ async function main() {
       },
     );
   const holdingBeforeTimerWake = createHoldingTimerPrecheck();
+  const reconcileHoldingPullRequests = createHoldingPullRequestSignalReconciler({ prisma, jobs });
   const jobHandlers = createBackgroundJobHandlers({
+    reminderProvider: native,
     nativeEvents,
     executor,
     prisma,
@@ -400,6 +416,7 @@ async function main() {
     holdingBeforeTimerWake,
     t3Watch: {
       readThread: readT3Thread,
+      verifySend: t3SessionController.verifySend,
       pushHealthy: () => t3Push.healthy(),
       verifyCompletedCloudT3: createCloudT3Verifier({
         prisma,
@@ -435,11 +452,17 @@ async function main() {
         beforeTimerWake: holdingBeforeTimerWake,
       });
     },
+    reconcileHoldingPullRequests: async () => {
+      await reconcileHoldingPullRequests();
+    },
     reconcileSignalPools: async () => {
       await reconcilePendingSignals({ prisma, jobs });
     },
+    reconcileUsageChecks: createUsageCheckReconciler({ prisma, events }),
+    reconcilePrivateReminders: () => enqueueDuePrivateReminders(prisma, jobs),
     reconcileComputerUpdates: () =>
       reconcileComputerMaintenance({ prisma, sandbox, home, jobs, events }),
+    reconcileAbandonedBoots: createAbandonedBootRecovery({ prisma, events }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
     reconcileGroupRunTeardowns: createGroupRunTeardownRecovery({ prisma, sandbox }).reconcile,
     reconcileNativeEvents: () => nativeEvents.reconcile(),
@@ -534,6 +557,8 @@ async function main() {
       provider: workPoolProvider,
       prisma,
       jobs,
+      events,
+      notifications,
       leadership: createPostgresReconciliationLeadership(pool, { lockId: 2 }),
     });
   }

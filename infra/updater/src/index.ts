@@ -855,6 +855,7 @@ export function createUpdaterApp(
       const result = step.output.trimEnd().split("\n").at(-1);
       if (result === "rollback-writers=standard") return "standard" as const;
       if (result === "rollback-writers=shared-chat") return "shared-chat" as const;
+      if (result === "rollback-writers=t3-control") return "t3-control" as const;
       if (result === "rollback-writers=member-tools") return "member-tools" as const;
       step.ok = false;
       record.error = "Database writer requirements could not be verified.";

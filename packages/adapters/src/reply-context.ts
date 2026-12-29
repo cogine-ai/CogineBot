@@ -20,6 +20,7 @@ type QuotedMessage = {
 };
 type ReplyMessage = QuotedMessage & {
   authorUserId?: string | null;
+  clientNonce?: string | null;
   replyToMessageId?: string | null;
   replyQuote?: string | null;
   replyTo?: QuotedMessage | null;
@@ -161,6 +162,7 @@ export async function loadReplySource(
     select: {
       ...selection,
       authorUserId: true,
+      clientNonce: true,
       replyToMessageId: true,
       replyQuote: true,
       replyTo: { select: selection },

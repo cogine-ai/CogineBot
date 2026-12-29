@@ -332,6 +332,88 @@ describe("real Pi built-in discovery and execution", () => {
     },
   );
 
+  it("loads a small catalog once, keeps schemas stable and honors revocation", async () => {
+    const tool: ConnectorTool = {
+      name: "items.list",
+      description: "List items",
+      inputSchema: { type: "object", properties: {} },
+      route: { connectorId: "items", toolName: "list" },
+      readOnly: true,
+    };
+    const load = vi.fn(async () => [tool]);
+    const execute = vi.fn(async () => ({ ok: true }));
+    const definitions: string[] = [];
+    let available = true;
+    provider.stream.mockImplementation((_model: Model<Api>, context: TranscriptContext) => {
+      const tools = getCurrentTools(context.messages);
+      definitions.push(JSON.stringify(tools));
+      expect(tools.map((entry) => entry.name)).toEqual([FIND_TOOL, USE_TOOL]);
+      switch (definitions.length) {
+        case 1:
+          expect(load).not.toHaveBeenCalled();
+          return response([call("find", FIND_TOOL, { query: "items" })]);
+        case 2:
+          expect(payload(context, "find").tools[0].name).toBe(tool.name);
+          return response([call("read", USE_TOOL, { name: tool.name, arguments: {} })]);
+        case 3:
+          expect(payload(context, "read")).toEqual({ ok: true });
+          available = false;
+          return response([
+            call("again", FIND_TOOL, { names: [tool.name] }),
+            call("revoked", USE_TOOL, { name: tool.name, arguments: {} }),
+          ]);
+        default:
+          expect(payload(context, "again").tools).toEqual([]);
+          expect(result(context, "revoked").isError).toBe(true);
+          return response();
+      }
+    });
+    await consume(
+      request([], {
+        deferredConnectors: { load },
+        availableToolNames: async () => (available ? [tool.name] : []),
+        executeTool: execute,
+      }),
+    );
+    expect(new Set(definitions).size).toBe(1);
+    expect(load).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledOnce();
+    expect(execute.mock.calls[0]).toMatchObject([
+      tool.name,
+      {},
+      expect.any(String),
+      tool.route,
+      expect.anything(),
+    ]);
+  });
+
+  it("keeps builtin lookup available after a failed connector load without leaking errors", async () => {
+    const load = vi.fn(async () => {
+      throw new Error("private provider details");
+    });
+    const execute = vi.fn(async () => ({ ok: true }));
+    provider.stream
+      .mockImplementationOnce(() =>
+        response([
+          call("find", FIND_TOOL, { query: "external" }),
+          call("use", USE_TOOL, { name: "items.list", arguments: {} }),
+          call("local", FIND_TOOL, { names: ["ticket_create"] }),
+        ]),
+      )
+      .mockImplementationOnce((_model: Model<Api>, context: TranscriptContext) => {
+        expect(result(context, "find").isError).toBe(true);
+        expect(result(context, "use").isError).toBe(true);
+        expect(JSON.stringify(context.messages)).not.toContain("private provider details");
+        expect(payload(context, "local").tools[0].name).toBe("ticket_create");
+        return response();
+      });
+    await consume(
+      request([builtin("ticket_create")], { deferredConnectors: { load }, executeTool: execute }),
+    );
+    expect(load).toHaveBeenCalledOnce();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("keeps core schemas stable while discovering and executing the actual deferred tool", async () => {
     const contexts: TranscriptContext[] = [];
     const deferred = builtin("ticket_create");

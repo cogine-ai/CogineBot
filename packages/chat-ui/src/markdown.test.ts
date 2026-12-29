@@ -33,6 +33,14 @@ function linkHrefs(text: string) {
 }
 
 describe("linkifyExplicitUrls", () => {
+  it("ends native autolinks at CJK punctuation without touching explicit destinations", () => {
+    const url = "https://example.test/文档?q=中文";
+    const explicit = "https://example.test/甲，乙";
+    expect(linkHrefs(`看（${url}），另见https://example.test/next。和[链接](${explicit})`)).toEqual(
+      [encodeURI(url), "https://example.test/next", encodeURI(explicit)],
+    );
+  });
+
   it("links bare http(s) URLs and email addresses", () => {
     expect(
       linkHrefs("see http://example.test and https://example.com/a?b=1, or bob@example.com"),
@@ -54,6 +62,19 @@ describe("plainTextLinkParts", () => {
       .map((part) => part.value)
       .join("");
   }
+
+  it("keeps CJK prose outside user links without losing text or changing offsets", () => {
+    const first = "https://example.test/文档?q=中文";
+    const second = "https://example.test/a%EF%BC%8Cb";
+    const text = `查看（${first}），另见${second}。明天再看`;
+    expect(plainTextLinkParts(text)).toEqual([
+      { type: "text", value: "查看（" },
+      { type: "link", value: first, href: first },
+      { type: "text", value: "），另见" },
+      { type: "link", value: second, href: second },
+      { type: "text", value: "。明天再看" },
+    ]);
+  });
 
   it("links explicit urls and email addresses without interpreting markdown", () => {
     const text = "see http://example.test and https://example.com/a?b=1, or bob@example.com";

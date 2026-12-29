@@ -10,7 +10,7 @@ import * as ScreenOrientation from "expo-screen-orientation";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import type { ReactNode } from "react";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -34,7 +34,10 @@ import {
 import { loadAppearancePreference, mobileTokens } from "../lib/appearance";
 import { replaceWithSignIn } from "../lib/auth-routing";
 import { loadAvatarStyle } from "../lib/avatar-style";
+import { clearAbandonedDocumentExport } from "../lib/document-export";
 import { bootstrapI18n, useI18n } from "../lib/i18n";
+import type { ImagePreview } from "../lib/image-preview";
+import { ImagePreviewContext } from "../lib/image-preview";
 import { loadLinkFavicon } from "../lib/link-favicons";
 import {
   configureForegroundNotifications,
@@ -50,10 +53,13 @@ import {
 import { loadResponseStreamingPreference } from "../lib/response-streaming";
 import { clearSavedChats } from "../lib/saved-chats";
 import { registerSessionDiskCache } from "../lib/session";
+import { loadToolActivityPreference } from "../lib/tool-activity-preference";
 import { startUnsentSends } from "../lib/unsent-sends";
 
 configureForegroundNotifications();
 registerSessionDiskCache(clearSavedChats);
+clearAbandonedDocumentExport();
+registerSessionDiskCache(clearAbandonedDocumentExport);
 // Keep the splash up until the saved appearance applies, so the first frame isn't in the OS scheme.
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
@@ -72,6 +78,7 @@ function ChatContentProviders({
   children: ReactNode;
 }) {
   const { t } = useI18n();
+  const imagePreview = useRef<ImagePreview | null>(null);
   const endpoint = useSyncExternalStore(subscribeApiBase, currentApiBase, currentApiBase);
   const linkFavicons = useMemo<LinkFavicons>(
     () => ({ endpoint, load: (origin) => loadLinkFavicon(origin, endpoint), globe: <LinkGlobe /> }),
@@ -85,7 +92,9 @@ function ChatContentProviders({
       <RemoteImagesContext.Provider value={loadRemoteImages}>
         <LinkFaviconsContext.Provider value={linkFavicons}>
           <MermaidDiagramContext.Provider value={MermaidDiagram}>
-            {children}
+            <ImagePreviewContext.Provider value={imagePreview}>
+              {children}
+            </ImagePreviewContext.Provider>
           </MermaidDiagramContext.Provider>
         </LinkFaviconsContext.Provider>
       </RemoteImagesContext.Provider>
@@ -150,6 +159,7 @@ export default function Layout() {
         loadAppearancePreference().finally(() => setAppearanceReady(true)),
         loadResponseStreamingPreference(),
         loadRemoteImagesPreference(),
+        loadToolActivityPreference(),
         loadAvatarStyle(),
       ])
         .then(async () =>
@@ -269,9 +279,39 @@ export default function Layout() {
                     options={glassHeaderOptions(t("Chat settings"))}
                   />
                   <Stack.Screen name="bot-profile" options={glassHeaderOptions(t("Profile"))} />
+                  <Stack.Screen
+                    name="peer-chat"
+                    options={glassHeaderOptions(t("Collaboration chat"))}
+                  />
+                  <Stack.Screen name="workbench" options={glassHeaderOptions(t("Bot workbench"))} />
+                  <Stack.Screen
+                    name="collaboration-today"
+                    options={glassHeaderOptions(t("Today’s collaboration"))}
+                  />
+                  <Stack.Screen name="on-hand" options={glassHeaderOptions(t("On hand"))} />
+                  <Stack.Screen name="holding" options={glassHeaderOptions(t("Task details"))} />
+                  <Stack.Screen name="t3-session" options={glassHeaderOptions(t("T3 session"))} />
+                  <Stack.Screen name="board" options={glassHeaderOptions(t("Task board"))} />
+                  <Stack.Screen name="ticket" options={glassHeaderOptions(t("Ticket"))} />
                   <Stack.Screen name="thread" options={{ title: t("Thread") }} />
                   <Stack.Screen name="routine" options={glassHeaderOptions(t("Routine"))} />
+                  <Stack.Screen
+                    name="routine-edit"
+                    options={{
+                      title: t("Routine"),
+                      presentation: "modal",
+                      headerBackVisible: false,
+                    }}
+                  />
                   <Stack.Screen name="computer" options={{ title: t("Computer") }} />
+                  <Stack.Screen
+                    name="computer-activity"
+                    options={{ title: t("Computer activity") }}
+                  />
+                  <Stack.Screen
+                    name="taught-skill"
+                    options={glassHeaderOptions(t("Taught skill"))}
+                  />
                   <Stack.Screen
                     name="image"
                     options={{

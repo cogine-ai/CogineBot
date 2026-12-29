@@ -9,8 +9,7 @@ import { ConsoleLogger, convertEmojiPlaceholders, markdownToPlainText } from "ch
 import { createSendblueAdapter } from "chat-adapter-sendblue";
 import type { ClientOptions as SendblueClientOptions } from "sendblue";
 import type { MessagingPlatform } from "./chat-sdk-surface.js";
-import { LazyLarkAdapter } from "./lark/lazy-adapter.js";
-import { Domain } from "./lark/thread-id.js";
+import { buildLarkMessagingPlatform, envFallbackLarkConfig } from "./lark-messaging-settings.js";
 import {
   downloadMessagingAttachment,
   messagingAttachmentTimeRemaining,
@@ -40,6 +39,7 @@ export interface MessagingEnvironmentValues {
   larkVerificationToken?: string | undefined;
   larkEncryptKey?: string | undefined;
   larkDomain?: string | undefined;
+  larkMode?: string | undefined;
 }
 
 export function messagingEnvFromProcess(
@@ -67,6 +67,7 @@ export function messagingEnvFromProcess(
     larkVerificationToken: clean(env.LARK_VERIFICATION_TOKEN),
     larkEncryptKey: clean(env.LARK_ENCRYPT_KEY),
     larkDomain: clean(env.LARK_DOMAIN),
+    larkMode: clean(env.LARK_MODE),
   };
 }
 
@@ -292,30 +293,14 @@ export function messagingPlatformsFromEnv(
     });
   }
 
-  // App ID, secret, and verification token are all required: without the
-  // token the adapter accepts unsigned webhook posts. Encrypt key and
-  // domain are optional (event encryption / open.feishu.cn vs open.larksuite.com).
-  if (env.larkAppId && env.larkAppSecret && env.larkVerificationToken) {
-    platforms.push({
-      provider: "lark",
-      capabilities: { direct: true, groups: false, typing: false },
-      // Webhook-only: ws/long-connection incoming would consume events so
-      // the HTTP webhook at /api/v1/messaging/webhook/lark never sees them.
-      adapter: new LazyLarkAdapter({
-        ...(options.larkTransport ? { httpInstance: options.larkTransport } : {}),
-        appId: env.larkAppId,
-        appSecret: env.larkAppSecret,
-        verificationToken: env.larkVerificationToken,
-        // Explicit defaults prevent the adapter from rereading untrimmed process.env values.
-        encryptKey: env.larkEncryptKey ?? "",
-        domain: env.larkDomain?.toLowerCase() === "lark" ? Domain.Lark : Domain.Feishu,
+  const larkEnvConfig = envFallbackLarkConfig(env);
+  if (larkEnvConfig) {
+    platforms.push(
+      buildLarkMessagingPlatform(larkEnvConfig, {
+        pollInboundMessages: options.pollInboundMessages,
+        httpInstance: options.larkTransport,
       }),
-      classifyRejection: (error) => {
-        const code = asRecord(error)?.providerCode;
-        if (typeof code === "number" && [230001, 230002, 230013, 99991403, 99992355].includes(code))
-          return "rejected";
-      },
-    });
+    );
   }
 
   return platforms;
@@ -337,6 +322,15 @@ export function isMessagingSurfaceEnabled(
   options: { deploymentModelConfigured: boolean; openSignup: boolean },
 ): boolean {
   if (!isMessagingEnabled(platforms)) return false;
+  return options.openSignup ? options.deploymentModelConfigured : true;
+}
+
+/** Dynamic messaging surface can always boot outside Vitest so UI-configured channels hot-reload. */
+export function canRunDynamicMessagingSurface(options: {
+  deploymentModelConfigured: boolean;
+  openSignup: boolean;
+}): boolean {
+  if (isVitestRuntime()) return false;
   return options.openSignup ? options.deploymentModelConfigured : true;
 }
 

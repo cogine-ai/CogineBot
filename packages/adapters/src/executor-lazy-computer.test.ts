@@ -19,6 +19,8 @@ import { DaytonaSandboxEmulator } from "./daytona-emulator.js";
 import { ManagedSandboxEmulator } from "./e2b-emulator.js";
 import { createRunExecutor } from "./executor.js";
 import { ModelProviderRunError, TransientModelError } from "./model-output-recovery.js";
+import { routineTimerNonce } from "./routine-coalescing.js";
+import { ROUTINE_BILLING_FAILURE } from "./routine-failure-pause.js";
 
 const provisionComputer = vi.hoisted(() => vi.fn());
 
@@ -54,7 +56,8 @@ async function runRoutine(
     setupFailures?: number;
     onRunStarted?: () => void;
     modelId?: string;
-    trigger?: "user" | "bot_message";
+    trigger?: "user" | "bot_message" | "messaging";
+    clientNonce?: string;
     runtimeError?: Error;
     notifyOnFinish?: boolean;
     secrets?: string[];
@@ -99,6 +102,7 @@ async function runRoutine(
     status: options.resume?.checkpoint === null ? "waiting_takeover" : "queued",
     trigger: options.trigger ?? (options.resume?.pendingCard ? "user" : "routine"),
     routineId: options.resume?.pendingCard ? null : "routine-1",
+    clientNonce: options.clientNonce ?? null,
     retryOfRunId: null,
     leaseFence: options.resume ? 3 : 0,
     leaseOwner: null as string | null,
@@ -528,6 +532,51 @@ describe("run computer provisioning", () => {
     },
   );
 
+  it.each([
+    ["bot_message", () => new ComputerRecoveryRequiredError()],
+    ["bot_message", () => new SandboxUnavailableError()],
+    ["messaging", () => new ComputerRecoveryRequiredError()],
+    ["messaging", () => new SandboxUnavailableError()],
+  ] as const)(
+    "fails fast for %s triggers when computer start requires recovery or fails after opening model stream",
+    async (trigger, failure) => {
+      provisionComputer.mockRejectedValueOnce(failure());
+      const run = await runRoutine([{ name: "list_files", args: { path: "" } }], {
+        trigger,
+        onRunStarted: vi.fn(),
+      });
+      expect(run.runtimeRun).toHaveBeenCalledOnce();
+      expect(run.finalizeRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          outcome: "failed",
+          partialText: "I couldn't start the computer. Please try again when it's available.",
+        }),
+      );
+      expect(run.enqueue).not.toHaveBeenCalledWith(
+        expect.objectContaining({ name: "run.continue" }),
+      );
+    },
+  );
+
+  it("does not schedule futile routine retries when the computer needs recovery", async () => {
+    provisionComputer.mockRejectedValueOnce(new ComputerRecoveryRequiredError());
+    const f = await runRoutine([{ name: "read_file", args: { path: "report.txt" } }], {
+      onRunStarted: vi.fn(),
+    });
+    expect(f.runtimeRun).toHaveBeenCalledOnce();
+    expect(f.finalizeRun).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        outcome: "failed",
+        unstartedComputerToolId: "exec-0",
+        failureNotice:
+          "I couldn't run this routine because the computer needs recovery before it can be started.",
+      }),
+    );
+    expect(f.finalizeRun.mock.calls[0]?.[0]).not.toHaveProperty("retryRoutine", true);
+    expect(f.enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ name: "run.continue" }));
+    expect(f.enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ name: "routine.retry" }));
+  });
+
   it("preserves a provider start limit as safe computer retry advice", async () => {
     const failure = new SandboxRateLimitError({
       cause: new Error("private synthetic provider diagnosis"),
@@ -611,6 +660,27 @@ describe("run computer provisioning", () => {
       );
     },
   );
+
+  it.each([
+    new ModelProviderRunError(
+      '402: {"message":"Insufficient Balance (request_id: 2b34912f-4c22-4a22-9111-000000000001)","type":"insufficient_balance_error","code":"insufficient_balance_error"}',
+      true,
+    ),
+    new TransientModelError("402 Payment Required", false),
+  ])("skips routine retry and records a stable billing cause for 402 failures", async (error) => {
+    const f = await runRoutine([], {
+      runtimeError: error,
+      clientNonce: routineTimerNonce("routine-1", "2026-12-26T00:00:00.000Z"),
+    });
+    expect(f.finalizeRun).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        outcome: "failed",
+        routineFailureCause: ROUTINE_BILLING_FAILURE,
+      }),
+    );
+    expect(f.finalizeRun.mock.calls[0]?.[0]).not.toHaveProperty("retryRoutine", true);
+    expect(f.finalizeRun.mock.calls[0]?.[0]).not.toHaveProperty("failureNotice");
+  });
 
   describe("a failed one-off T3 check", () => {
     const outage = new TransientModelError("Provider unavailable", true);

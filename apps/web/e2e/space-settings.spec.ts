@@ -327,7 +327,6 @@ test("uses personal voice defaults for new playback and keeps Space and Bot choi
   ).toMatchObject({ status: "updated" });
   await page.unroute(statusRoute);
   await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
-  await expect(defaults.getByRole("alert")).toContainText("Settings changed elsewhere.");
   await expect(account).toHaveValue("voice:alloy-test");
   await expect(defaults.getByRole("alert")).toContainText("Settings changed elsewhere.");
   await account.selectOption({ label: "Scripted Ember" });

@@ -2,6 +2,7 @@ import type { ConnectedConnector, ConnectorTool, ToolBatch } from "@rakazo/adapt
 import type { MessageBlock } from "@rakazo/contracts";
 import { sharedPageUpdateApprovalTitle } from "@rakazo/contracts";
 import {
+  ALLOW_RUN_WEB_READ_ACTION,
   type ConnectorBatchActionNames,
   containsSecret,
   displayedBatchApprovalRuleNames,
@@ -17,8 +18,10 @@ import {
 import { normalizedHttpUrl, urlSite } from "@rakazo/core/egress";
 import { redactApprovalUrl, redactToolArgsForApproval } from "./auto-review.js";
 import { normalizedBatchActionName } from "./composio-batch.js";
+import { outgoingDraftForApproval } from "./outgoing-draft.js";
 
 const MAX_APPROVAL_SUMMARY_LENGTH = 500;
+export const RULE_APPROVAL_REASON = "A rule requires confirmation for this action.";
 export const MAX_FETCH_URL_LENGTH = 2_048;
 
 export type SharedPageApprovalSummary = { title: string; detail: string };
@@ -141,11 +144,13 @@ export function buildApprovalAskBlock(
     reviewReason?: string;
     allowSiteAlways?: boolean;
     allowToolAlways?: boolean;
+    allowRunWebRead?: boolean;
     routineSiteDetail?: string;
     batch?: ConnectorBatchActionNames;
     allowBatchAlways?: boolean;
     sharedPageUpdate?: SharedPageApprovalSummary;
     resolvedScope?: ResolvedApprovalScope;
+    draftRequest?: unknown;
   },
 ): Extract<MessageBlock, { kind: "ask" }> {
   if (toolName === "save_page" && options?.sharedPageUpdate) {
@@ -212,6 +217,40 @@ export function buildApprovalAskBlock(
     };
   }
   const reviewArgs = options?.resolvedScope ? redactToolArgsForApproval(args, secrets) : undefined;
+  if (
+    options?.draftRequest &&
+    options.resolvedScope &&
+    reviewArgs &&
+    options.batch?.complete !== false
+  ) {
+    const outgoing = outgoingDraftForApproval(
+      effectId,
+      options.draftRequest,
+      reviewArgs,
+      options.resolvedScope,
+      secrets,
+    );
+    if (outgoing)
+      return {
+        kind: "ask",
+        approvalEffectId: effectId,
+        reviewMode: "screen",
+        text: outgoing.service,
+        outgoingDraft: outgoing.draft,
+        ...(options.reviewReason &&
+          options.reviewReason !== RULE_APPROVAL_REASON && {
+            detail: truncate(
+              escapeApprovalBidi(redactSecrets(options.reviewReason, secrets)),
+              MAX_APPROVAL_DETAIL_LENGTH,
+            ),
+          }),
+        status: "pending",
+        actions: [
+          { id: "allow", label: "Approve" },
+          { id: "deny", label: "Deny" },
+        ],
+      };
+  }
   const approvalDetails =
     options?.resolvedScope && reviewArgs
       ? expandedApprovalDetail(reviewArgs, secrets, options.resolvedScope)
@@ -279,6 +318,14 @@ export function buildApprovalAskBlock(
           ]
         : [
             { id: "allow", label: "Allow once" },
+            ...(options?.allowRunWebRead
+              ? [
+                  {
+                    id: ALLOW_RUN_WEB_READ_ACTION,
+                    label: "Allow web lookups for this run",
+                  },
+                ]
+              : []),
             // Each new Bot is the owner's decision, so no standing allowance is offered.
             ...(alwaysLabel && !routineSiteApproval && toolName !== "spawn_bot"
               ? [{ id: "always", label: alwaysLabel }]
@@ -290,6 +337,7 @@ export function buildApprovalAskBlock(
 
 function describeApprovalAction(toolName: string, args: Record<string, unknown>): string {
   if (toolName === "generate_secret") return "saving a new credential";
+  if (toolName === "generate_image") return "generating an image";
   if (toolName === "destination.write") {
     const collection = args.collection ? String(args.collection) : "records";
     const title = args.title ? ` "${String(args.title)}"` : "";

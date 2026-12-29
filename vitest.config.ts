@@ -1,12 +1,14 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
+import { integrationPatterns } from "./packages/testkit/src/cli/integration-suites.ts";
 
-// CI separates shell integration work without changing the default local suite.
+// Avoid importing the entire server to register skipped integration suites offline.
+const offline = !process.env.VERIFY_DATABASE && !process.env.VERIFY_PROVIDERS;
 const lane = process.env.CI_TEST_LANE;
 if (lane && !["unit", "shell-deploy", "shell-other"].includes(lane)) {
   throw new Error(`Unknown CI_TEST_LANE: ${lane}`);
 }
-const deployTests = "packages/testkit/src/deploy-script.test.ts";
+const deployTests = "packages/testkit/src/deploy*-script.test.ts";
 const shellTests = [
   "packages/testkit/src/*-script.test.ts",
   "packages/testkit/src/backup-scripts.test.ts",
@@ -69,7 +71,11 @@ export default defineConfig({
               "apps/worker/src/**/*.test.ts",
               "apps/www/src/**/*.test.ts",
             ],
-    exclude: lane === "unit" ? shellTests : lane === "shell-other" ? [deployTests] : undefined,
+    exclude: [
+      ...configDefaults.exclude,
+      ...(offline ? integrationPatterns : []),
+      ...(lane === "unit" ? shellTests : lane === "shell-other" ? [deployTests] : []),
+    ],
     testTimeout: 30_000,
     hookTimeout: 60_000,
   },

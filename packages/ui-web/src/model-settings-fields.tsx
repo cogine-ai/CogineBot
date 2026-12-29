@@ -1,7 +1,9 @@
+import type { ImageGenerationProtocol } from "@rakazo/contracts";
 import { MAX_MODEL_CONTEXT_WINDOW, MAX_MODEL_MAX_TOKENS } from "@rakazo/contracts";
 import type { ModelSettingsFields as Fields } from "@rakazo/core";
 import { useId } from "react";
 import { Input } from "./components/ui/input.js";
+import { NativeSelect, NativeSelectOption } from "./components/ui/native-select.js";
 import { Switch } from "./components/ui/switch.js";
 
 type Limit = "contextWindow" | "maxTokens" | "maxImagesPerPrompt";
@@ -78,6 +80,7 @@ function NumberRow({
 export function ModelSettingsFields({
   fields,
   labels,
+  imageGenerationOptions,
   defaults,
   capabilities,
   disabled,
@@ -85,9 +88,17 @@ export function ModelSettingsFields({
   onChange,
   onCommit,
   onCapabilityChange,
+  onImageGenerationChange,
 }: {
   fields: Fields;
-  labels: Record<keyof Fields, string>;
+  labels: Record<Exclude<keyof Fields, "imageGeneration">, string> & {
+    imageGeneration?: string;
+  };
+  imageGenerationOptions?: {
+    off: string;
+    imagesApi: string;
+    chatCompletions: string;
+  };
   defaults: Partial<Record<Limit, number | null>>;
   capabilities: boolean;
   disabled: boolean;
@@ -95,7 +106,9 @@ export function ModelSettingsFields({
   onChange: (field: Limit, value: string) => void;
   onCommit: (field: Limit, value: string) => void;
   onCapabilityChange: (field: "images" | "reasoning", checked: boolean) => void;
+  onImageGenerationChange?: (value: "" | ImageGenerationProtocol) => void;
 }) {
+  const imageGenId = useId();
   const limits = [
     { name: "contextWindow", max: MAX_MODEL_CONTEXT_WINDOW },
     { name: "maxTokens", max: MAX_MODEL_MAX_TOKENS },
@@ -130,6 +143,33 @@ export function ModelSettingsFields({
             </div>
           ))
         : null}
+      {capabilities &&
+      onImageGenerationChange &&
+      labels.imageGeneration &&
+      imageGenerationOptions ? (
+        <div className={row}>
+          <label htmlFor={imageGenId} className="text-[15px]">
+            {labels.imageGeneration}
+          </label>
+          <NativeSelect
+            id={imageGenId}
+            aria-label={labels.imageGeneration}
+            value={fields.imageGeneration ?? ""}
+            disabled={disabled}
+            onChange={(event) =>
+              onImageGenerationChange(event.target.value as "" | ImageGenerationProtocol)
+            }
+          >
+            <NativeSelectOption value="">{imageGenerationOptions.off}</NativeSelectOption>
+            <NativeSelectOption value="images-api">
+              {imageGenerationOptions.imagesApi}
+            </NativeSelectOption>
+            <NativeSelectOption value="chat-completions">
+              {imageGenerationOptions.chatCompletions}
+            </NativeSelectOption>
+          </NativeSelect>
+        </div>
+      ) : null}
     </>
   );
 }

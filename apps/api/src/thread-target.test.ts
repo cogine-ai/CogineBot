@@ -1,7 +1,11 @@
 import type { SandboxProvider } from "@rakazo/adapter-kit";
 import type { Actor, MessageBlock } from "@rakazo/contracts";
 import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
-import { callClientNonce, THREAD_HIDDEN_RUN_TRIGGERS } from "@rakazo/core";
+import {
+  callClientNonce,
+  latestAnswerableAskMessageId,
+  THREAD_HIDDEN_RUN_TRIGGERS,
+} from "@rakazo/core";
 import type * as MessageQuoteModule from "@rakazo/core/message-quote";
 import type * as DbModule from "@rakazo/db";
 import type { PrismaClient } from "@rakazo/db";
@@ -377,7 +381,7 @@ describe("threadSnapshot", () => {
         }),
       }),
     );
-    expect(findFirstRun).toHaveBeenCalledWith(
+    expect(tx.run.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           botId: "bot-1",
@@ -396,66 +400,92 @@ describe("threadSnapshot", () => {
     expect(findManyEvents).not.toHaveBeenCalled();
   });
 
-  it("prefers a waiting peer ask over a concurrent user run", async () => {
-    const waitingPeer = {
-      id: "run-peer-waiting",
-      botId: "bot-1",
-      threadId: "thread-1",
-      taskId: "task-peer",
-      status: "waiting_input",
-      trigger: "bot_message",
-      modelProvider: null,
-      modelId: null,
-      error: null,
-      startedAt: new Date("2026-08-23T00:00:02.000Z"),
-      completedAt: null,
-      createdAt: new Date("2026-08-23T00:00:02.000Z"),
-    };
-    const olderUser = {
-      id: "run-user",
-      botId: "bot-1",
-      threadId: "thread-1",
-      taskId: "task-user",
-      status: "running",
-      trigger: "user",
-      modelProvider: null,
-      modelId: null,
-      error: null,
-      startedAt: new Date("2026-08-23T00:00:01.000Z"),
-      completedAt: null,
-      createdAt: new Date("2026-08-23T00:00:01.000Z"),
-    };
-    const snapshot = await threadSnapshot(
-      {
-        prisma: {
-          $transaction: vi.fn(async (callback: (client: unknown) => unknown) =>
-            callback({
-              $queryRaw: vi.fn().mockResolvedValue([{ id: "thread-1" }]),
-              message: { findMany: vi.fn().mockResolvedValue([]) },
-              event: {
-                findFirst: vi.fn().mockResolvedValue(null),
-                findMany: vi.fn().mockResolvedValue([]),
-              },
-              run: {
-                findFirst: botRunFindFirst([waitingPeer, olderUser]),
-                findMany: vi.fn().mockResolvedValue([]),
-              },
-            }),
-          ),
-        } as unknown as PrismaClient,
-      },
-      {
+  it.each(["waiting_input", "waiting_takeover"])(
+    "keeps the default Bot snapshot compatible and expands questions only on request (%s)",
+    async (status) => {
+      const waitingPeer = {
+        id: "run-peer-waiting",
+        botId: "bot-1",
+        threadId: "thread-1",
+        taskId: "task-peer",
+        status,
+        trigger: "bot_message",
+        modelProvider: null,
+        modelId: null,
+        error: null,
+        startedAt: new Date("2026-08-23T00:00:02.000Z"),
+        completedAt: null,
+        createdAt: new Date("2026-08-23T00:00:02.000Z"),
+      };
+      const earlier = {
+        ...waitingPeer,
+        id: "run-earlier",
+        status: "waiting_input",
+        trigger: "user",
+        createdAt: new Date("2026-08-23T00:00:01.000Z"),
+      };
+      const pool = { ...earlier, id: "run-pool", trigger: WORK_POOL_TRIGGER };
+      const olderUser = {
+        id: "run-user",
+        botId: "bot-1",
+        threadId: "thread-1",
+        taskId: "task-user",
+        status: "running",
+        trigger: "user",
+        modelProvider: null,
+        modelId: null,
+        error: null,
+        startedAt: new Date("2026-08-23T00:00:01.000Z"),
+        completedAt: null,
+        createdAt: new Date("2026-08-23T00:00:01.000Z"),
+      };
+      const prisma = {
+        $transaction: vi.fn(async (callback: (client: unknown) => unknown) =>
+          callback({
+            $queryRaw: vi.fn().mockResolvedValue([{ id: "thread-1" }]),
+            message: { findMany: vi.fn().mockResolvedValue([]) },
+            event: {
+              findFirst: vi.fn().mockResolvedValue(null),
+              findMany: vi.fn().mockResolvedValue([]),
+            },
+            run: {
+              findFirst: botRunFindFirst([waitingPeer, olderUser]),
+              findMany: vi.fn(async ({ where, take }) => {
+                if (where.trigger === WORK_POOL_TRIGGER) return [pool];
+                return where.status?.in?.includes("waiting_input")
+                  ? [waitingPeer, earlier, pool].slice(0, take)
+                  : [];
+              }),
+            },
+          }),
+        ),
+      } as unknown as PrismaClient;
+      const target = {
         kind: "bot",
         botId: "bot-1",
         threadId: "thread-1",
         bot: { computer: null },
-      } as ThreadTarget,
-    );
+      } as ThreadTarget;
+      const standard = await threadSnapshot({ prisma }, target);
+      expect(standard.activeRuns?.map((run) => run.id)).toEqual([waitingPeer.id, pool.id]);
+      const messages = [pool, waitingPeer, earlier].map((run) => ({
+        id: `ask-${run.id}`,
+        runId: run.id,
+        blocks: [{ kind: "ask", status: "pending" }],
+      }));
+      expect(latestAnswerableAskMessageId({ ...standard, messages })).toBe(
+        `ask-${status === "waiting_takeover" ? pool.id : waitingPeer.id}`,
+      );
 
-    expect(snapshot.run).toEqual(
-      expect.objectContaining({ id: "run-peer-waiting", status: "waiting_input" }),
-    );
-  });
+      const snapshot = await threadSnapshot({ prisma }, target, { includeWaitingQuestions: true });
+      expect(snapshot.run).toEqual(expect.objectContaining({ id: "run-peer-waiting", status }));
+      expect(snapshot.activeRuns?.map((run) => run.id)).toEqual([
+        waitingPeer.id,
+        earlier.id,
+        pool.id,
+      ]);
+    },
+  );
 
   it.each(["waiting_input", "running"])(
     "only exposes ticket runs waiting for input (%s)",
@@ -487,7 +517,9 @@ describe("threadSnapshot", () => {
                 },
                 run: {
                   findFirst: botRunFindFirst([waitingTicket]),
-                  findMany: vi.fn().mockResolvedValue([]),
+                  findMany: vi.fn(async ({ where }) =>
+                    where.status?.in?.includes(status) && !where.trigger ? [waitingTicket] : [],
+                  ),
                 },
               }),
             ),

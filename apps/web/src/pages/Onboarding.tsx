@@ -63,6 +63,7 @@ import { errorText } from "../lib/user-error";
 import { FirstRunPane, useFirstRunView } from "./first-run-panel";
 import { FirstRunT3 } from "./first-run-t3";
 import { ModelPicker } from "./model-picker";
+import { ProviderPicker } from "./provider-picker";
 
 const CUSTOM_MODEL_OPTION = "__rakazo_custom_model__";
 const DEFAULT_THINKING_LEVEL_OPTION = "__rakazo_default_thinking__";
@@ -288,10 +289,6 @@ export function OnboardingPage() {
     () => providers.map((entry) => ({ ...entry, id: entry.provider, label: providerLabel(entry) })),
     [providers],
   );
-  const modelItems = useMemo(
-    () => modelsForProvider.map((entry) => ({ value: entry.id, label: entry.label })),
-    [modelsForProvider],
-  );
   const thinkingLevelItems = useMemo(
     () => [
       {
@@ -302,14 +299,6 @@ export function OnboardingPage() {
     ],
     [catalogThinkingLevels, t],
   );
-  const probeModelItems = useMemo(
-    () => [
-      ...probeModels.map((id) => ({ value: id, label: id })),
-      { value: CUSTOM_MODEL_OPTION, label: otherModelLabel },
-    ],
-    [otherModelLabel, probeModels],
-  );
-
   function invalidatePreflight() {
     connectAttempt.current?.abort();
     preflightRevisionRef.current += 1;
@@ -727,9 +716,8 @@ export function OnboardingPage() {
                   <Trans>Provider</Trans>
                 </span>
                 <div className="first-run-model-control">
-                  <ModelPicker
+                  <ProviderPicker
                     options={providerItems}
-                    pickingProvider
                     label={t`Provider`}
                     value={provider}
                     disabled={connecting}
@@ -774,37 +762,21 @@ export function OnboardingPage() {
                         <Trans>Model</Trans>
                       </span>
                       {probeModels.length && !manualModelId ? (
-                        <Select
+                        <ModelPicker
+                          label={t`Models from server`}
+                          className="mt-2 w-full h-10 justify-between"
+                          models={[
+                            ...probeModels.map((id) => ({ id, label: id })),
+                            { id: CUSTOM_MODEL_OPTION, label: otherModelLabel, fixed: true },
+                          ]}
                           value={modelId}
                           disabled={connecting}
-                          onValueChange={(value) => {
-                            if (typeof value !== "string") return;
-                            const next = value;
+                          onChange={(next) => {
                             invalidatePreflight();
-                            if (next === CUSTOM_MODEL_OPTION) {
-                              setManualModelId(true);
-                              setModelId("");
-                            } else {
-                              setManualModelId(false);
-                              setModelId(next);
-                            }
+                            setManualModelId(next === CUSTOM_MODEL_OPTION);
+                            setModelId(next === CUSTOM_MODEL_OPTION ? "" : next);
                           }}
-                          items={probeModelItems}
-                        >
-                          <SelectTrigger aria-label={t`Models from server`} className="mt-2 w-full">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {probeModels.map((id) => (
-                              <SelectItem key={id} value={id}>
-                                {id}
-                              </SelectItem>
-                            ))}
-                            <SelectItem value={CUSTOM_MODEL_OPTION}>
-                              <Trans>Other model…</Trans>
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
+                        />
                       ) : (
                         <Input
                           value={modelId}
@@ -880,33 +852,20 @@ export function OnboardingPage() {
                       <span className="font-medium">
                         <Trans>Model</Trans>
                       </span>
-                      <Select
-                        value={
-                          modelsForProvider.some((entry) => entry.id === modelId) ? modelId : ""
-                        }
-                        onValueChange={(value) => {
-                          if (typeof value !== "string" || !value) return;
+                      <ModelPicker
+                        label={t`Model`}
+                        className="mt-2 w-full h-10 justify-between"
+                        value={modelId}
+                        models={modelsForProvider}
+                        disabled={connecting}
+                        onChange={(value) => {
                           explicitModelChoice.current = true;
-                          if (value === modelId) return;
                           cancelOAuthAttempt();
                           setModelId(value);
                           setThinkingLevel(null);
                           invalidatePreflight();
                         }}
-                        items={modelItems}
-                        disabled={connecting}
-                      >
-                        <SelectTrigger aria-label={t`Model`} className="mt-2 w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {modelsForProvider.map((entry) => (
-                            <SelectItem key={`${entry.provider}:${entry.id}`} value={entry.id}>
-                              {entry.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                      />
                       {unconfirmedDraft ? (
                         <p className="mt-2 text-sm text-muted-foreground" role="status">
                           <Trans>

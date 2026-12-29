@@ -383,7 +383,6 @@ describe("host-aware sandbox", () => {
     const host = new DesktopSandboxProvider();
     const sandbox = new HostAwareSandbox(isolated, host, async () => false);
     const computer = await sandbox.provision({ botId: "page", homePath: "/tmp/page" }, ctx);
-    expect(typeof sandbox.pageBrowser).toBe("function");
     await expect(
       sandbox.pageBrowser!(computer, { command: "snapshot" }, ctx),
     ).resolves.toMatchObject({

@@ -6,6 +6,10 @@ import { lockBotCreationIntro } from "./repos.js";
 import { hasPriorRunWork } from "./run-prior-work.js";
 import { IsolationError } from "./scope.js";
 import { withTransactionRetry } from "./transaction-retry.js";
+import {
+  hasActiveWorkPoolObservationGrant,
+  isWorkPoolItemTerminalInTransaction,
+} from "./work-pool-item-state.js";
 
 const RETRY_DELAY_MS = 12 * 60_000;
 const NEXT_RUN_WINDOW_MS = 30 * 60_000;
@@ -104,6 +108,9 @@ async function readRetryRoutine(
       nextRunAt: true,
       latestRunId: true,
       autoCompletedRunId: true,
+      workPoolPoolId: true,
+      workPoolItemId: true,
+      workPoolObservationGrant: true,
     },
   });
 }
@@ -244,17 +251,43 @@ async function retryDisposition(
   verifyNativeSource?: VerifyRoutineRetryNativeSource,
 ): Promise<"attempt" | "settle" | "discard"> {
   const routine = await readRetryRoutine(tx, target);
+  const effectiveNow = now ?? new Date();
+  if (
+    routine?.workPoolPoolId &&
+    routine.workPoolItemId &&
+    !hasActiveWorkPoolObservationGrant(routine.workPoolObservationGrant, effectiveNow) &&
+    (await isWorkPoolItemTerminalInTransaction(tx, {
+      spaceId: source.spaceId,
+      poolId: routine.workPoolPoolId,
+      itemId: routine.workPoolItemId,
+    }))
+  ) {
+    if (routine.active && source.routineId) {
+      await tx.routine.updateMany({
+        where: { id: source.routineId, active: true },
+        data: {
+          active: false,
+          nextRunAt: null,
+          latestRunId: null,
+          autoCompletedRunId: null,
+          workPoolAutoPausedAt: effectiveNow,
+        },
+      });
+    }
+    return "discard";
+  }
   const ownsRetry = routineOwnsRetry(routine, source.id, latestRunId);
   const mayRecheckStreak = Boolean(routine?.active && source.routineFailureCause);
   if (
     !routine ||
-    (!mayRecheckStreak && (!ownsRetry || !retryWindowOpen(routine, now ?? new Date()))) ||
+    (!mayRecheckStreak && (!ownsRetry || !retryWindowOpen(routine, effectiveNow))) ||
     !(await retryAuthorizationIsCurrent(tx, target, source, verifyNativeSource))
   )
     return "discard";
   // Authorization can wait on locks long enough to close the window. A newer
   // Run can supersede the retry without changing the completed timer result.
-  if (ownsRetry && retryWindowOpen(routine, now ?? new Date())) return "attempt";
+  const postAuthNow = now ?? new Date();
+  if (ownsRetry && retryWindowOpen(routine, postAuthNow)) return "attempt";
   return mayRecheckStreak ? "settle" : "discard";
 }
 
@@ -326,6 +359,8 @@ export async function claimRoutineRetry(
           modelId: true,
           modelCredentialId: true,
           thinkingLevel: true,
+          workPoolPoolId: true,
+          workPoolItemId: true,
           task: {
             select: {
               prompt: true,
@@ -376,6 +411,12 @@ export async function claimRoutineRetry(
           routineId: source.routineId,
           retryOfRunId: source.id,
           memberGrant: candidate.memberGrant,
+          ...(source.workPoolPoolId && source.workPoolItemId
+            ? {
+                workPoolPoolId: source.workPoolPoolId,
+                workPoolItemId: source.workPoolItemId,
+              }
+            : {}),
           ...(source.modelPinned
             ? {
                 modelPinned: true,

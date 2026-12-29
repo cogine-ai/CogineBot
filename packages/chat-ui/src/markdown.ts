@@ -1,4 +1,5 @@
 /// <reference path="./linkify-it.d.ts" />
+import { CJK_LINK_PUNCTUATION } from "@rakazo/core/search";
 import LinkifyIt from "linkify-it";
 import type { ReactNode } from "react";
 import { createContext, useContext, useEffect, useSyncExternalStore } from "react";
@@ -34,6 +35,217 @@ export function compactInlineCodeSpacing<T extends { type?: string }, K extends 
   }
 }
 
+// CJK symbols, fullwidth punctuation, and vertical/small forms that unambiguously
+// mark East Asian typography even when adjacent to Latin text (e.g. `**作者：**abc`).
+function isCjkFullwidthPunctuation(code: number): boolean {
+  return (
+    (code >= 0x3001 && code <= 0x303f) ||
+    (code >= 0xff01 && code <= 0xff0f) ||
+    (code >= 0xff1a && code <= 0xff20) ||
+    (code >= 0xff3b && code <= 0xff40) ||
+    (code >= 0xff5b && code <= 0xff65) ||
+    (code >= 0xfe30 && code <= 0xfe4f) ||
+    (code >= 0xfe50 && code <= 0xfe6b)
+  );
+}
+
+// Shared typographic marks treated as CJK delimiter context only when the outside
+// neighbor is CJK text, leaving Western typography under standard CommonMark rules.
+function isSharedCjkPunctuation(code: number): boolean {
+  return (
+    code === 0x2014 ||
+    code === 0x2018 ||
+    code === 0x2019 ||
+    code === 0x201c ||
+    code === 0x201d ||
+    code === 0x2026
+  );
+}
+
+const CJK_SCRIPT_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const UNICODE_WHITESPACE_CHAR = /\p{White_Space}/u;
+
+function isDelimiterWhitespace(code: number | null): boolean {
+  // Micromark encodes line endings, tabs, and spaces as negative virtual codes.
+  if (code === null || code < 0) return true;
+  if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c) {
+    return true;
+  }
+  return code === 0x3000 || UNICODE_WHITESPACE_CHAR.test(String.fromCodePoint(code));
+}
+
+function isCjkScriptCodePoint(code: number): boolean {
+  return code >= 0 && CJK_SCRIPT_CHAR.test(String.fromCodePoint(code));
+}
+
+function cjkDelimiterFlanking(
+  before: number | null,
+  after: number | null,
+): { open: boolean; close: boolean } {
+  if (isDelimiterWhitespace(before) || isDelimiterWhitespace(after)) {
+    return { open: false, close: false };
+  }
+  const open =
+    isCjkFullwidthPunctuation(after!) ||
+    (isSharedCjkPunctuation(after!) && isCjkScriptCodePoint(before!));
+  const close =
+    isCjkFullwidthPunctuation(before!) ||
+    (isSharedCjkPunctuation(before!) && isCjkScriptCodePoint(after!));
+  return { open, close };
+}
+
+type MicromarkToken = {
+  type?: string;
+  _open?: boolean;
+  _close?: boolean;
+};
+
+type MicromarkEvent = [string, MicromarkToken, unknown];
+type MicromarkState = (code: number | null) => MicromarkState | undefined;
+
+type MicromarkContext = {
+  previous: number | null;
+  events: MicromarkEvent[];
+  parser: {
+    constructs: {
+      text: Record<number, MicromarkConstruct | MicromarkConstruct[] | undefined>;
+    };
+  };
+};
+
+type MicromarkConstruct = {
+  name?: string;
+  tokenize: (
+    this: MicromarkContext,
+    effects: unknown,
+    ok: MicromarkState,
+    nok: MicromarkState,
+  ) => MicromarkState;
+  resolveAll?: (events: MicromarkEvent[], context: MicromarkContext) => MicromarkEvent[];
+};
+
+function findMicromarkConstruct(
+  context: MicromarkContext,
+  code: number,
+  targetName: "attention" | "strikethrough",
+): MicromarkConstruct | undefined {
+  const entry = context.parser.constructs.text[code];
+  const list = Array.isArray(entry) ? entry : entry ? [entry] : [];
+  return list.find((construct) => construct.name === targetName);
+}
+
+function wrapCjkMicromarkConstruct(
+  code: number,
+  targetName: "attention" | "strikethrough",
+  wrapperName: string,
+  tokenType: "attentionSequence" | "strikethroughSequenceTemporary",
+): MicromarkConstruct {
+  return {
+    name: wrapperName,
+    resolveAll(events, context) {
+      const base = findMicromarkConstruct(context, code, targetName);
+      return base?.resolveAll ? base.resolveAll(events, context) : events;
+    },
+    tokenize(effects, ok, nok) {
+      const base = findMicromarkConstruct(this, code, targetName);
+      if (!base) return nok;
+      const previous = this.previous;
+      return base.tokenize.call(
+        this,
+        effects,
+        (after) => {
+          const token = this.events.at(-1)?.[1];
+          if (token?.type === tokenType) {
+            const cjk = cjkDelimiterFlanking(previous, after);
+            if (cjk.open) token._open = true;
+            if (cjk.close) token._close = true;
+          }
+          return ok(after);
+        },
+        nok,
+      );
+    },
+  };
+}
+
+/**
+ * Remark plugin allowing `*`, `**`, and `~~` emphasis delimiters adjacent to
+ * CJK fullwidth punctuation (e.g. `**作者：**name`) without altering code spans,
+ * escapes, underscores, or standard CommonMark behavior.
+ */
+export function remarkCjkEmphasis(this: { data: () => object }) {
+  const data = this.data() as Record<string, unknown>;
+  let extensions = Array.isArray(data.micromarkExtensions) ? data.micromarkExtensions : undefined;
+  if (!extensions) {
+    extensions = [];
+    data.micromarkExtensions = extensions;
+  }
+  extensions.push({
+    text: {
+      42: wrapCjkMicromarkConstruct(42, "attention", "cjkAttention", "attentionSequence"),
+      126: wrapCjkMicromarkConstruct(
+        126,
+        "strikethrough",
+        "cjkStrikethrough",
+        "strikethroughSequenceTemporary",
+      ),
+    },
+  });
+}
+
+type DelimScanResult = { can_open: boolean; can_close: boolean; length: number };
+type InlineStateLike = {
+  src: string;
+  scanDelims: (start: number, canSplitWord: boolean) => DelimScanResult;
+};
+type InlineStateCtor = new (...args: never[]) => InlineStateLike;
+type MarkdownItInlineLike = {
+  inline: { State: InlineStateCtor };
+};
+
+function codePointBefore(src: string, index: number): number | null {
+  if (index <= 0) return null;
+  const low = src.charCodeAt(index - 1);
+  if (low >= 0xdc00 && low <= 0xdfff && index >= 2) {
+    const high = src.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) {
+      return 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00);
+    }
+  }
+  return low;
+}
+
+/**
+ * Enable the same CJK punctuation-adjacent `*`/`**`/`~~` flanking rule on a
+ * single markdown-it parser instance without mutating shared prototypes.
+ */
+export function enableCjkEmphasis<T extends MarkdownItInlineLike>(parser: T): T {
+  const BaseState = parser.inline.State;
+  const WrappedState = function CjkStateInline(...args: never[]) {
+    const state = new BaseState(...args);
+    const baseScanDelims = state.scanDelims.bind(state);
+    state.scanDelims = (start, canSplitWord) => {
+      const result = baseScanDelims(start, canSplitWord);
+      const marker = state.src.charCodeAt(start);
+      if (marker !== 0x2a && marker !== 0x7e) return result;
+      const before = codePointBefore(state.src, start);
+      const afterIndex = start + result.length;
+      const after =
+        afterIndex < state.src.length ? (state.src.codePointAt(afterIndex) ?? null) : null;
+      const cjk = cjkDelimiterFlanking(before, after);
+      if (!cjk.open && !cjk.close) return result;
+      return {
+        ...result,
+        can_open: result.can_open || cjk.open,
+        can_close: result.can_close || cjk.close,
+      };
+    };
+    return state;
+  } as unknown as InlineStateCtor;
+  parser.inline.State = WrappedState;
+  return parser;
+}
+
 const PAGE_REFERENCE_PATTERN = "page:([A-Za-z0-9_-]{1,64})";
 const PAGE_URL_PATTERN = new RegExp(`^${PAGE_REFERENCE_PATTERN}$`);
 
@@ -43,7 +255,7 @@ export function markdownPageId(href: string | undefined): string | undefined {
 
 type LinkifyRules = {
   set(options: { fuzzyLink: boolean }): unknown;
-  add(schema: string, definition: null): unknown;
+  add(schema: string, definition: null | { validate(text: string, pos: number): number }): unknown;
 };
 
 type LinkifyParser = {
@@ -51,20 +263,23 @@ type LinkifyParser = {
   linkify: LinkifyRules;
 };
 
-type ExplicitLinkMatch = {
-  index: number;
-  lastIndex: number;
-  url: string;
-};
-
-type ExplicitLinkify = LinkifyRules & {
-  match(text: string): ExplicitLinkMatch[] | null;
-};
+const standardUrls = new LinkifyIt();
+const urlBoundary = new RegExp(`[\\s<>${CJK_LINK_PUNCTUATION}]`);
 
 function applyExplicitLinkRules(linkify: LinkifyRules) {
   linkify.set({ fuzzyLink: false });
   linkify.add("ftp:", null);
   linkify.add("//", null);
+  // https: aliases http:. Validate the bounded text so balanced parentheses
+  // and trailing ASCII punctuation still follow linkify-it's rules.
+  linkify.add("http:", {
+    validate(text, pos) {
+      if (!text.startsWith("//", pos)) return 0;
+      const tail = text.slice(pos);
+      const end = tail.search(urlBoundary);
+      return standardUrls.testSchemaAt(end < 0 ? tail : tail.slice(0, end), "http:", 0);
+    },
+  });
 }
 
 /**
@@ -79,7 +294,12 @@ export function linkifyExplicitUrls<T extends LinkifyParser>(parser: T): T {
   return parser;
 }
 
-const plainTextLinkify: ExplicitLinkify = new LinkifyIt();
+const plainTextLinkify = new LinkifyIt();
+// Markdown-it already recognizes a scheme after CJK text in its inline rule.
+// Teach the plain-text scanner the same prefix without editing user text.
+plainTextLinkify.onCompile = function () {
+  this.re.src_ZPCc += "|[ぁ-ヿ㐀-鿿가-힣](?=https?://)";
+};
 applyExplicitLinkRules(plainTextLinkify);
 
 const protocolPattern = /^([a-z][a-z\d+.-]*):/i;

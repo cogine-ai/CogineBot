@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJobHandlers } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
-import type { Prisma, PrismaClient } from "@rakazo/db";
+import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { createDb } from "@rakazo/db";
+import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   acquireComputerExecutionLease,
   acquireDedicatedScreenLeaseFence,
   ComputerBusyError,
+  createAbandonedBootRecovery,
   holdComputerExecutionLeaseForTakeover,
+  refreshStaleBoot,
   releaseComputerExecutionLease,
   renewComputerExecutionLease,
   screenLeaseIdForRun,
@@ -133,6 +136,107 @@ describePostgres("computer execution ownership and recovery (PostgreSQL)", () =>
     prisma.computerExecutionLease.findUniqueOrThrow({
       where: { computerId_botId: { computerId, botId } },
     });
+
+  it.each(["team", "dedicated"] as const)(
+    "recovers one abandoned %s boot without discarding its provider",
+    async (mode) => {
+      const computer = await createComputer(bot, mode);
+      const abandoned = await prisma.computer.update({
+        where: { id: computer.id },
+        data: {
+          state: "booting",
+          providerRef: "existing-provider",
+          homeRevision: "existing-home",
+          screenUrl: "https://screen.example.test",
+          updatedAt: new Date(Date.now() - 600_000),
+        },
+      });
+      const append = vi.fn();
+      const deps = { prisma, events: { append } as unknown as ThreadEvents };
+      await createAbandonedBootRecovery(deps)();
+      await refreshStaleBoot(deps, abandoned);
+      expect(await prisma.computer.findUniqueOrThrow({ where: { id: computer.id } })).toMatchObject(
+        {
+          state: "error",
+          providerRef: "existing-provider",
+          homeRevision: "existing-home",
+          screenUrl: null,
+          restorePending: false,
+        },
+      );
+      expect(append).toHaveBeenCalledOnce();
+      expect(append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          threadId: bot.threadId,
+          type: "computer.status",
+          payload: { status: "error" },
+        }),
+      );
+    },
+  );
+
+  it.each(["expired", "absent"])(
+    "preserves the control lease for provider cleanup when the expiry is %s",
+    async (expiry) => {
+      const computer = await createComputer(bot, "team");
+      const old = new Date(Date.now() - 600_000);
+      const pending = await prisma.computer.update({
+        where: { id: computer.id },
+        data: {
+          state: "booting",
+          updatedAt: old,
+          providerRef: "pending-provider",
+          controlHolder: "none",
+          controlLeaseId: "pending-control",
+          controlLeaseExpiresAt: expiry === "expired" ? old : null,
+        },
+      });
+      const append = vi.fn();
+      const deps = { prisma, events: { append } as unknown as ThreadEvents };
+      await createAbandonedBootRecovery(deps)();
+      await refreshStaleBoot(deps, pending);
+      expect(await prisma.computer.findUniqueOrThrow({ where: { id: pending.id } })).toMatchObject({
+        state: "booting",
+        controlLeaseId: "pending-control",
+        updatedAt: old,
+      });
+      expect(append).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["fresh", "maintenance", "stopping", "run", "execution", "control"])(
+    "preserves a boot protected by %s",
+    async (guard) => {
+      const computer = await createComputer(bot, guard === "run" ? "dedicated" : "team");
+      const row = await prisma.computer.update({
+        where: { id: computer.id },
+        data: {
+          state: "booting",
+          updatedAt: guard === "fresh" ? new Date() : new Date(Date.now() - 600_000),
+          ...(guard === "maintenance" && { maintenanceId: "upgrade" }),
+          ...(guard === "stopping" && { stopRequestedAt: new Date() }),
+          ...(guard === "control" && {
+            controlHolder: "user",
+            controlLeaseId: "control",
+            controlLeaseExpiresAt: future(),
+          }),
+        },
+      });
+      if (guard === "execution") {
+        await prisma.computerExecutionLease.create({
+          data: { computerId: row.id, botId: bot.id, runId: "boot", expiresAt: future() },
+        });
+      }
+      if (guard === "run") {
+        await createRun(bot, { status: "running", leaseOwner: "worker", leaseExpiresAt: future() });
+      }
+      await refreshStaleBoot({ prisma }, row);
+      expect(await prisma.computer.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+        state: "booting",
+        updatedAt: row.updatedAt,
+      });
+    },
+  );
 
   it("keeps dedicated resource waits pristine until release and an explicit producer wake", async () => {
     const computer = await createComputer(bot, "dedicated");
@@ -639,4 +743,65 @@ describePostgres("computer execution ownership and recovery (PostgreSQL)", () =>
       ).toEqual(expect.arrayContaining([queued.id, sentinel.id]));
     },
   );
+
+  it("skips thread-blocked queued runs in RunWorkerHost scans and excludes them from delayed queue alerts", async () => {
+    const sink = createTestSink();
+    installLogger(createLogger({ service: "test", sinks: [sink] }));
+    const activePeer = await createRun(bot, {
+      status: "running",
+      trigger: "routine",
+      leaseOwner: "worker-peer",
+      leaseFence: 1,
+      leaseExpiresAt: future(),
+    });
+    const oldDueAt = new Date(Date.now() - 60_000);
+    const blockedRoutine = await createRun(bot, {
+      status: "queued",
+      trigger: "routine",
+      createdAt: oldDueAt,
+    });
+    const blockedHolding = await createRun(bot, {
+      status: "queued",
+      trigger: "holding",
+      createdAt: oldDueAt,
+    });
+    const sentinelBot = await createBot();
+    const sentinel = await createRun(sentinelBot, { status: "queued", trigger: "routine" });
+
+    const realtime = new InMemoryRealtimeFanout();
+    const host = new RunWorkerHost(prisma, realtime, new RunStarter(realtime), {
+      intervalMs: 80,
+      batchSize: 50,
+    });
+    const entered: string[] = [];
+    try {
+      await host.start({
+        "run.continue": async ({ runId }) => {
+          entered.push(runId);
+          await prisma.run.update({ where: { id: runId }, data: { status: "completed" } });
+        },
+      } as BackgroundJobHandlers);
+      await wait(() => {
+        expect(entered).toContain(sentinel.id);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(entered).not.toContain(blockedRoutine.id);
+      expect(entered).not.toContain(blockedHolding.id);
+      expect(sink.events.filter((event) => event.message === "run.queue_delayed")).toHaveLength(0);
+
+      // Once the active peer completes, both thread-serialized runs are discovered and executed.
+      await prisma.run.update({
+        where: { id: activePeer.id },
+        data: { status: "completed", leaseOwner: null, leaseExpiresAt: null },
+      });
+      await wait(() => {
+        expect(entered).toContain(blockedRoutine.id);
+        expect(entered).toContain(blockedHolding.id);
+      });
+    } finally {
+      await host.stop();
+      await realtime.close();
+      installLogger(createLogger({ service: "test", level: "off", sinks: [] }));
+    }
+  });
 });

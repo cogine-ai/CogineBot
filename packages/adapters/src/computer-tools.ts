@@ -48,11 +48,22 @@ export function parseComputerActions(value: unknown): ComputerAction[] {
       return [{ kind: "clipboard", text: String(action.text ?? "") }];
     }
     if (kind === "key") {
+      const rawKey =
+        typeof action.key === "string" && action.key.trim()
+          ? action.key.trim()
+          : typeof action.text === "string"
+            ? action.text.trim()
+            : "";
+      if (!rawKey) throw new Error("computer action key requires a key");
+      const explicitModifiers = Array.isArray(action.modifiers)
+        ? action.modifiers.map((item) => String(item).trim()).filter(Boolean)
+        : [];
+      const { key, modifiers } = parseKeySpec(rawKey, explicitModifiers);
       return [
         {
           kind: "key",
-          key: String(action.key ?? ""),
-          modifiers: Array.isArray(action.modifiers) ? action.modifiers.map(String) : undefined,
+          key,
+          ...(modifiers.length > 0 ? { modifiers } : {}),
         },
       ];
     }
@@ -238,6 +249,38 @@ function finiteCoordinate(value: unknown, name: string) {
     throw new Error(`computer action ${name} must be a non-negative coordinate`);
   }
   return number;
+}
+
+const INLINE_KEY_MODIFIERS = new Set(["ctrl", "control", "alt", "shift", "meta", "cmd", "super"]);
+
+function parseKeySpec(
+  rawKey: string,
+  explicitModifiers: string[],
+): { key: string; modifiers: string[] } {
+  const modifiers: string[] = [];
+  const seen = new Set<string>();
+  const addModifier = (mod: string) => {
+    const normalized = mod.toLowerCase();
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      modifiers.push(normalized);
+    }
+  };
+  for (const mod of explicitModifiers) addModifier(mod);
+
+  let remainder = rawKey;
+  while (remainder.includes("+") && remainder !== "+") {
+    const plusIdx = remainder.indexOf("+");
+    const head = remainder.slice(0, plusIdx).trim();
+    const tail = remainder.slice(plusIdx + 1).trim();
+    if (!head || !tail || !INLINE_KEY_MODIFIERS.has(head.toLowerCase())) break;
+    addModifier(head);
+    remainder = tail;
+  }
+
+  const key =
+    modifiers.length > 0 && /^[A-Z]$/.test(remainder) ? remainder.toLowerCase() : remainder;
+  return { key, modifiers };
 }
 
 function boundedNumber(value: unknown, min: number, max: number, fallback: number) {

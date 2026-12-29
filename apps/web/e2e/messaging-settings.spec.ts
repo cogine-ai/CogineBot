@@ -104,14 +104,15 @@ test("Korean messaging settings show linked chat apps, channels, and connections
   await expect(page.getByTestId("messaging-settings")).toBeVisible();
   await expect(page.getByText("iMessage · Slack · WhatsApp · Telegram · Feishu")).toBeVisible();
   await expect(page.getByText("iMessage · +15551230001")).toBeVisible();
-  await expect(page.getByText("→ Chief")).toBeVisible();
+  await expect(page.getByTestId("messaging-settings").getByText("Chief")).toBeVisible();
   await expect(page.getByRole("button", { name: "연결 해제" })).toBeVisible();
   await expect(page.getByText("Family")).toBeVisible();
   await expect(page.getByText("Dana's Assistant")).toBeVisible();
   await expect(page.getByRole("button", { name: "승인" })).toHaveCount(2);
 
   // Linking flow: pick a bot, request a code, read it back.
-  await page.getByLabel("연결할 Bot").selectOption({ index: 1 });
+  await page.getByLabel("연결할 Bot").click();
+  await page.getByRole("option", { name: "Chief", exact: true }).click();
   await page.getByRole("button", { name: "채팅 앱 연결" }).click();
   await expect(page.getByTestId("messaging-link-code")).toContainText(
     "채팅 앱에서 연결할 회선으로 ABCD-2345를 보내세요.",
