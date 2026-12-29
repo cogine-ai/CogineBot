@@ -171,9 +171,12 @@ function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
     );
 
   const filter = query.trim().toLowerCase().replace(/\s+/g, "_");
-  const visible = BUILTIN_TOOL_NAMES.filter((name) => name.includes(filter)).sort(
-    (a, b) => Number(initial.has(b)) - Number(initial.has(a)) || a.localeCompare(b),
-  );
+  const labelFilter = filter.replaceAll("_", "");
+  const visible = BUILTIN_TOOL_NAMES.filter(
+    (name) =>
+      name.includes(filter) ||
+      (labelFilter && t(name).toLowerCase().replace(/\s+/g, "").includes(labelFilter)),
+  ).sort((a, b) => Number(initial.has(b)) - Number(initial.has(a)) || a.localeCompare(b));
   return (
     <>
       <Stack.Screen
@@ -206,7 +209,8 @@ function ToolList({ spaceId, botId }: { spaceId: string; botId: string }) {
         }
         renderItem={({ item }) => (
           <SettingsSwitch
-            label={item}
+            label={t(item)}
+            detail={filter && item.includes(filter) && t(item) !== item ? item : undefined}
             value={changes.get(item) ?? !initial.has(item)}
             disabled={pending}
             onChange={(enabled) => {
