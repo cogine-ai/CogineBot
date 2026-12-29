@@ -1,3 +1,5 @@
+import type { SearchHit } from "@rakazo/contracts";
+
 // Bare links often touch the surrounding prose. Letters stay valid in paths and queries.
 export const CJK_LINK_PUNCTUATION = "，。！？；、（）【】《》〈〉「」『』“”‘’…";
 
@@ -68,6 +70,33 @@ export function snippetAroundMatch(text: string, query: string, maxLen = 120): s
   const prefix = start > 0 ? "…" : "";
   const suffix = end < text.length ? "…" : "";
   return `${prefix}${text.slice(start, end)}${suffix}`;
+}
+
+/**
+ * One row per hit. Link hits in the same message share a message id and differ
+ * by URL; keying only on the message id makes React warn about duplicate keys.
+ */
+export function searchHitListKey(hit: SearchHit): string {
+  return [
+    hit.kind,
+    hit.groupId ?? hit.botId ?? "",
+    hit.messageId ?? "",
+    hit.artifactId ?? "",
+    hit.routineId ?? "",
+    hit.url ?? "",
+  ].join("\u0000");
+}
+
+export function dedupeSearchHits(hits: readonly SearchHit[]): SearchHit[] {
+  const seen = new Set<string>();
+  const unique: SearchHit[] = [];
+  for (const hit of hits) {
+    const key = searchHitListKey(hit);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(hit);
+  }
+  return unique;
 }
 
 export type SearchThreadTarget =

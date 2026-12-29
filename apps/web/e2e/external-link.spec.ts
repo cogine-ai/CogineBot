@@ -31,6 +31,22 @@ test("opening a bot reply link asks before leaving the app", async ({ page }, te
   await expect(reply.locator("strong", { hasText: "下周" })).toBeVisible();
   await expect(reply).toContainText("）。下周继续。");
   await captureScreenshot(page, testInfo, "cjk-link-boundaries");
+
+  const duplicateKeys: string[] = [];
+  page.on("console", (message) => {
+    if (message.text().includes("two children with the same key"))
+      duplicateKeys.push(message.text());
+  });
+  const search = page.getByTestId("bots-sidebar").getByPlaceholder("Search", { exact: true });
+  await search.fill("docs.example.test");
+  const results = page.getByTestId("space-search-results");
+  for (const url of [destination, bare]) {
+    await expect(results.getByRole("button", { name: url, exact: true }).first()).toBeVisible();
+  }
+  await captureScreenshot(page, testInfo, "cjk-link-search");
+  await search.press("Escape");
+  await expect(results).toBeHidden();
+  expect(duplicateKeys).toEqual([]);
   await link.click();
 
   const dialog = page.getByRole("alertdialog", { name: "Open external link?" });
