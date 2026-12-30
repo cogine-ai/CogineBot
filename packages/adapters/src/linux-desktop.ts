@@ -184,6 +184,7 @@ export class LinuxDesktop {
         screen.token,
         command,
         expectedControl,
+        computer.controlGeneration,
       ),
       context,
     );
@@ -346,7 +347,10 @@ export class LinuxDesktop {
     context: AdapterContext,
     token = "",
   ) {
-    const screen = await this.ensure(computer, context, this.host, { expectedToken: token });
+    const screen = await this.ensure(computer, context, this.host, {
+      expectedToken: token,
+      generation: computer.controlGeneration,
+    });
     await this.runOnScreen(
       computer,
       screen,

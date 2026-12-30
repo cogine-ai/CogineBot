@@ -637,7 +637,11 @@ export class DockerSandboxProvider implements SandboxProvider {
     const res = await fetch(this.url(`/computers/${computer.id}/input`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
-      body: JSON.stringify({ input, leaseId: lease.leaseId }),
+      body: JSON.stringify({
+        input,
+        leaseId: lease.leaseId,
+        controlGeneration: computer.controlGeneration,
+      }),
       signal: context.signal,
     });
     if (!res.ok) {

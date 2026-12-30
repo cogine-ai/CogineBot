@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   type AdapterContext,
+  type ComputerRef,
   computerControlExpireJob,
   type JobPublisher,
   runContinueJob,
@@ -15,6 +16,20 @@ import { isSandboxGoneError } from "./e2b-sandbox.js";
 import { withAbort } from "./web-ssrf.js";
 
 export const DEFAULT_TAKEOVER_LEASE_MS = 15 * 60 * 1000;
+
+// Members rotate the whole screen. On a shared computer a new lease must
+// fence input without invalidating the other bots' screen URLs.
+export function advanceControlGeneration(memberGrant?: string) {
+  return memberGrant ? { screenGeneration: { increment: 1 } } : { controlFence: { increment: 1 } };
+}
+
+export function toControlRef(
+  computer: Parameters<typeof toComputerRef>[0] & { controlFence?: number },
+): ComputerRef {
+  const ref = toComputerRef(computer);
+  if (computer.scope !== "member") ref.controlGeneration = computer.controlFence;
+  return ref;
+}
 
 export function takeoverLeaseMs(): number {
   const raw = Number(process.env.COMPUTER_TAKEOVER_TTL_MS ?? DEFAULT_TAKEOVER_LEASE_MS);
@@ -211,7 +226,7 @@ export async function claimTeachingControl(
       controlHolder: "user",
       controlBotId: botId,
       controlLeaseId: leaseId,
-      ...(memberGrant && !retained && { screenGeneration: { increment: 1 } }),
+      ...(!retained && advanceControlGeneration(memberGrant)),
       controlLeaseExpiresAt: expiresAt,
     },
   });
@@ -261,7 +276,7 @@ export async function revokeScreenControl(
   opts?: { clearGoneRef?: boolean },
 ): Promise<void> {
   if (!computer.providerRef) return;
-  const ref = toComputerRef(computer);
+  const ref = toControlRef(computer);
   try {
     const provider = deps.sandbox && powerProvider(deps.sandbox, ref);
     if (deps.sandbox && !provider) throw new Error("The original computer provider is unavailable");
@@ -312,7 +327,10 @@ export async function expireComputerControl(
   leaseId: string,
   now = new Date(),
 ): Promise<boolean> {
-  const computer = await deps.prisma.computer.findUnique({ where: { id: computerId } });
+  const computer = await deps.prisma.computer.findUnique({
+    where: { id: computerId },
+    include: { memberThread: { select: { memberBotId: true } } },
+  });
   if (
     !computer ||
     computer.controlLeaseId !== leaseId ||
@@ -347,6 +365,8 @@ export async function expireComputerControl(
         traceId: "computer.control-expire",
         spaceId: computer.spaceId,
         userId: computer.userId,
+        // Withdrawal clears controlBotId, but the retained desktop still uses its bot's screen.
+        botId: computer.memberThread?.memberBotId ?? undefined,
         signal: new AbortController().signal,
       };
       try {

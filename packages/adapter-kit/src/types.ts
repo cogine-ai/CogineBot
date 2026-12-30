@@ -112,7 +112,7 @@ export interface ComputerRef {
   kind: SandboxKind;
   providerRef: string;
   providerAuthority?: string;
-  /** Monotonic private screen lease generation, including on revocation. */
+  /** Monotonic control lease generation, independent of screen URL publication. */
   controlGeneration?: number;
   /** True when the provider created an empty replacement rather than reconnecting existing state. */
   fresh?: boolean;

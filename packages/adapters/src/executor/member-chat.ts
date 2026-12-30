@@ -95,12 +95,10 @@ export async function executeMemberTurn(
         teamProfile: true,
         computer: { select: { kind: true } },
         taughtSkills: {
-          where: {
-            status: "saved",
-            OR: [{ memberThreadId: null }, { memberThreadId: threadId, userId }],
-          },
+          // A recording without a member thread belongs to the creator's personal chat.
+          where: { status: "saved", memberThreadId: threadId, userId },
           orderBy: { updatedAt: "desc" },
-          select: { name: true, goal: true, playbook: true, memberThreadId: true },
+          select: { name: true, goal: true, playbook: true },
         },
         userId: true,
         sharedChat: true,
@@ -432,9 +430,7 @@ export async function executeMemberTurn(
     });
   };
   const currentTurnImages = await loadCurrentTurnImages(deps, blocks, context, threadId, shared);
-  const savedSkills = (definition.taughtSkills ?? []).filter(
-    (skill) => !shared || !skill.memberThreadId,
-  );
+  const savedSkills = shared ? [] : (definition.taughtSkills ?? []);
   const instructions = userTurnInstructions({
     botInstructions: runIdentityInstruction(bot, "user", { includeProfile: true }),
     role: botRoleOf(bot.role),

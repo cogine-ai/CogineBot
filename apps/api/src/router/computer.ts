@@ -9,6 +9,7 @@ import {
 import type { ComputerExecutionLease } from "@rakazo/adapters";
 import {
   acquireComputerExecutionLease,
+  advanceControlGeneration,
   applyTeachingDesktopInput,
   assertCurrentComputerInput,
   ComputerBusyError,
@@ -56,6 +57,7 @@ import {
   stoppedComputerControl,
   takeoverLeaseMs,
   toComputerRef,
+  toControlRef,
   touchInteractiveComputer,
   touchRunningComputer,
 } from "@rakazo/adapters";
@@ -931,7 +933,7 @@ export function createComputerRoutes({
         data: {
           controlHolder: "user",
           controlLeaseId: leaseId,
-          ...(input.memberGrant && { screenGeneration: { increment: 1 } }),
+          ...advanceControlGeneration(input.memberGrant),
           controlLeaseExpiresAt: expiresAt,
           controlBotId: bot.id,
           controlRunId:
@@ -1021,7 +1023,7 @@ export function createComputerRoutes({
         computer,
       );
       if (outcome === "stale") {
-        if (skillId && !sensitive) {
+        if (skillId) {
           // Withdrawal also removes the recording. Only a current viewer can retry a conflict.
           if (input.memberGrant)
             await privateToolThread(deps.prisma, context.actor, bot.id, input.memberGrant);
@@ -1319,7 +1321,7 @@ export function createComputerRoutes({
         return { url: null };
       }
       const computer = bot.computer;
-      const ref = toComputerRef(computer);
+      const ref = toControlRef(computer);
       const provider = powerProvider(deps.sandbox, ref);
       if (!provider) return { url: null };
       const interactive =

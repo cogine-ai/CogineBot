@@ -31,7 +31,7 @@ describe("Docker sandbox", () => {
     vi.unstubAllEnvs();
   });
 
-  it("forwards the private control generation for screen grants and releases", async () => {
+  it("forwards the control generation for input, screen grants and releases", async () => {
     const modes: unknown[] = [];
     vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
       modes.push(JSON.parse(String(init.body)));
@@ -45,6 +45,12 @@ describe("Docker sandbox", () => {
       providerRef: "id",
       controlGeneration: 7,
     };
+    await provider.sendInput(
+      ref,
+      { kind: "scroll", direction: "down" },
+      { leaseId: "lease", holder: "user", fence: 0 },
+      context,
+    );
     await provider.connectScreen(
       ref,
       { view: "stream", interactive: true, controlToken: "lease" },
@@ -52,6 +58,7 @@ describe("Docker sandbox", () => {
     );
     await provider.setScreenControl(ref, false, context, "lease");
     expect(modes).toMatchObject([
+      { input: { kind: "scroll" }, leaseId: "lease", controlGeneration: 7 },
       { interactive: true, controlToken: "lease", controlGeneration: 7 },
       { interactive: false, controlToken: "lease", controlGeneration: 7 },
     ]);

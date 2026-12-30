@@ -2974,6 +2974,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             where: {
               botId: run.botId,
               spaceId: run.spaceId,
+              userId: run.userId,
               status: "saved",
               memberThreadId: null,
             },

@@ -134,7 +134,7 @@ async function fixture() {
     lease: string | undefined,
     screen = "a",
     signal?: AbortSignal,
-    controlLeaseId?: string,
+    control?: { leaseId: string; controlGeneration?: number },
   ) =>
     supervisorApp.request(`/computers/computer/${kind}`, {
       method: "POST",
@@ -151,7 +151,7 @@ async function fixture() {
         kind === "actions"
           ? { actions: [{ kind: "key", key: "a" }], observe: false }
           : kind === "input"
-            ? { input: { kind: "key", key: "a" }, leaseId: controlLeaseId }
+            ? { input: { kind: "key", key: "a" }, ...control }
             : kind === "browser"
               ? { command: "snapshot" }
               : {},
@@ -491,11 +491,13 @@ describe("screen retention through supervisor routes", () => {
     expect(f.commands).toHaveLength(after);
   });
 
-  it("drops prior control receipt when the container boot changes", async () => {
+  it("allows agent work on a new boot without first reopening the stream", async () => {
     const f = await fixture();
     await f.grant("control-a");
+    expect((await f.work("actions", undefined)).status).toBe(409);
     f.setBoot("boot-2");
     const start = f.commands.length;
+    expect((await f.work("actions", undefined)).status).toBe(200);
     expect((await f.watch()).status).toBe(200);
     expect(grants(f.commands.slice(start))).toEqual([]);
   });
@@ -524,9 +526,23 @@ describe("screen retention through supervisor routes", () => {
     expect(f.token()).toBe("control-a");
   });
 
+  it("accepts input before stream publication but rejects it after revocation", async () => {
+    const f = await fixture();
+    const input = (controlGeneration: number, leaseId: string) =>
+      f.work("input", undefined, "a", undefined, { leaseId, controlGeneration });
+    expect((await input(1, "first")).status).toBe(200);
+    expect((await f.revoke("first", "", 1)).status).toBe(200);
+    expect((await input(1, "first")).status).toBe(409);
+    expect((await input(2, "second")).status).toBe(200);
+    const keys = f.container.exec.mock.calls.filter(
+      ([{ Cmd }]) => Cmd[2] === "xdotool" && Cmd[3] === "key",
+    );
+    expect(keys).toHaveLength(2);
+  });
+
   it("only executes input belonging to the current takeover", async () => {
     const f = await fixture();
-    const input = (token: string) => f.work("input", undefined, "a", undefined, token);
+    const input = (leaseId: string) => f.work("input", undefined, "a", undefined, { leaseId });
     expect((await f.grant("control-a", "", 1)).status).toBe(200);
     expect((await input("control-a")).status).toBe(200);
     expect((await f.revoke("control-a", "", 1)).status).toBe(200);

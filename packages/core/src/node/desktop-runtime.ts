@@ -863,8 +863,20 @@ function controlGenerationCommand(
 }
 
 // Unbound actions require a free screen. Passive observations omit the check.
-function requireScreenControl(token?: string) {
-  return token === undefined ? [] : [`[ "$control_token" = ${shellQuote(token)} ] || exit 75`];
+function requireScreenControl(
+  token?: string,
+  generation?: number,
+  operation: "check" | "grant" = "check",
+) {
+  if (token === undefined) return [];
+  // Teaching can send a gesture before the stream is published. A versioned
+  // lease can use a free display, but never a released or replaced one.
+  if (token && generation !== undefined)
+    return [
+      `[ -z "$control_token" ] || [ "$control_token" = ${shellQuote(token)} ] || exit 75`,
+      ...controlGenerationCommand(generation, operation),
+    ];
+  return [`[ "$control_token" = ${shellQuote(token)} ] || exit 75`];
 }
 
 /** Run one finite operation only while its observed allocation still owns the display. */
@@ -876,6 +888,7 @@ export function desktopWorkCommand(
   viewToken: string,
   command: string,
   expectedControl?: string,
+  controlGeneration?: number,
 ) {
   screenPorts(index, env);
   if (!/^[A-Za-z0-9_-]+$/.test(viewToken)) throw new Error("invalid desktop view token");
@@ -885,7 +898,7 @@ export function desktopWorkCommand(
     `[ "$index" = ${shellQuote(String(index))} ] && [ "$view_token" = ${shellQuote(viewToken)} ] || exit 75`,
     'case "$state" in active|idle) ;; *) exit 75 ;; esac',
     ...(leaseId === undefined ? [] : [`[ "$current" = ${shellQuote(leaseId)} ] || exit 75`]),
-    ...requireScreenControl(expectedControl),
+    ...requireScreenControl(expectedControl, controlGeneration, "grant"),
     UNLOCK_REGISTRY,
     // The parent retains the lifecycle lock; background GUI children must not inherit it.
     `bash -eu -c ${shellQuote(command)} desktop-work 8>&- 9>&-`,
@@ -902,10 +915,10 @@ export function managedDesktopCommand(
 ) {
   return [
     ...registryLockCommand(screenId),
-    ...(control && "generation" in control
+    ...(control && control.expectedToken === undefined
       ? controlGenerationCommand(control.generation, "check")
       : []),
-    ...requireScreenControl(control?.expectedToken),
+    ...requireScreenControl(control?.expectedToken, control?.generation),
     ...acceptLeaseCommand(leaseId),
     'case "$state" in active|idle) ;; *) exit 75 ;; esac',
     'if [ -n "$control_token" ]; then [[ "$control_token" =~ ^[A-Za-z0-9_-]{1,128}$ ]] && [[ "$control_version" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || exit 75; fi',

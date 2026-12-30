@@ -1665,6 +1665,7 @@ app.post("/computers/:id/input", async (c) => {
     .object({
       input: computerInputSchema,
       leaseId: z.string().min(1).optional(),
+      controlGeneration: z.number().int().nonnegative().optional(),
     })
     .parse(await c.req.json());
   try {
@@ -2063,7 +2064,7 @@ function withComputerScreenLifecycle<T>(
 
 async function withManagedScreenWork<T>(
   c: Context<Env, "/computers/:id/*">,
-  access: "observe" | "agent" | { leaseId?: string },
+  access: "observe" | "agent" | { leaseId?: string; controlGeneration?: number },
   operation: (screen: Awaited<ReturnType<typeof ensureManagedScreen>>) => Promise<T>,
 ) {
   const signal = c.req.raw.signal;
@@ -2072,15 +2073,33 @@ async function withManagedScreenWork<T>(
     signal.throwIfAborted();
     const id = c.req.param("id");
     const botId = c.req.header("x-rakazo-bot-id");
-    const { container } = await managedContainer(id, botId, c.req.header("x-rakazo-space-id"));
     const screenId = c.req.header("x-rakazo-screen-id");
     const screen = await withComputerScreenLock(id, async () => {
+      const { container, info } = await managedContainer(
+        id,
+        botId,
+        c.req.header("x-rakazo-space-id"),
+        signal,
+      );
       const checkControl = (slot?: ScreenAssignment) => {
         if (access === "observe") return;
         const expected = access === "agent" ? undefined : access.leaseId;
+        // A teaching gesture can precede the stream. Only a live, versioned
+        // lease can use a free display, and a gesture never starts a stream.
+        if (access !== "agent" && expected && access.controlGeneration !== undefined) {
+          if (access.controlGeneration < (slot?.controlFloor ?? 0))
+            throw new ScreenControlReleasedError();
+          if (!slot?.controlToken) return;
+        }
         if (slot?.controlToken !== expected) throw new ScreenControlReleasedError();
       };
-      checkControl(computerScreens.get(id)?.get(screenId || botId || id));
+      const assigned = currentComputerScreens(
+        computerScreens,
+        computerScreenBoots,
+        id,
+        info.State?.StartedAt,
+      );
+      checkControl(assigned?.get(screenId || botId || id));
       const current = await ensureManagedScreen(
         id,
         container,
@@ -2091,6 +2110,8 @@ async function withManagedScreenWork<T>(
       // Setup may discover a container restart. Hold the lifecycle lock through dispatch.
       const slot = computerScreens.get(id)!.get(current.screenKey)!;
       checkControl(slot);
+      if (typeof access === "object" && access.leaseId && access.controlGeneration !== undefined)
+        slot.controlFloor = access.controlGeneration;
       slot.working = true;
       return { ...current, slot };
     });

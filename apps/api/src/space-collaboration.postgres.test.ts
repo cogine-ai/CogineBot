@@ -11,6 +11,7 @@ import {
 } from "@rakazo/adapter-kit";
 import {
   BoxSandboxProvider,
+  ComputerScreenUnavailableError,
   CreateOSSandboxProvider,
   createJobReconciler,
   DaytonaSandboxProvider,
@@ -19,6 +20,7 @@ import {
   expireComputerControl,
   LocalAgentHomeStore,
   localArtifactPath,
+  parseRecording,
   piSessionsRoot,
   piSessionUserRoot,
   provisionComputer,
@@ -1353,6 +1355,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(await use("routines/list", fresh)).toEqual([]);
     await use("computer/boot", fresh);
     await use("computer/takeover", fresh);
+    await use("computer/screenUrl", fresh);
     const controlled = await machine();
     const access = async (kind: "pause" | "resume") =>
       call("bots/changeAudience", {
@@ -1363,7 +1366,18 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       });
     await access("pause");
     expect(await machine()).toMatchObject({ memberCleanup: "stop", controlHolder: "none" });
-    await reconcilePrivateComputers();
+    const revoke = vi.spyOn(handles.sandbox, "setScreenControl");
+    try {
+      await reconcilePrivateComputers();
+      expect(revoke).toHaveBeenCalledWith(
+        expect.objectContaining({ providerRef: controlled.providerRef }),
+        false,
+        expect.objectContaining({ botId }),
+        controlled.controlLeaseId,
+      );
+    } finally {
+      revoke.mockRestore();
+    }
     expect(await machine()).toMatchObject({
       memberCleanup: null,
       controlLeaseId: null,
@@ -1804,6 +1818,80 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     },
   );
 
+  it("keeps a creator's personal playbook out of team turns through sharing and handover", async () => {
+    const { spaceId } = owner;
+    const cookie = await signup();
+    const { userId } = await call<Actor>("me", {}, cookie);
+    await addMember(userId, "member");
+    const { id: botId } = await call<Bot>("bots/create", { name: "Notes" }, cookie, spaceId);
+    const target = { botId, spaceId };
+    const { revision, audience } = await call<BotAudience>(
+      "bots/audience",
+      target,
+      cookie,
+      spaceId,
+    );
+    expect(audience).toBe("personal");
+    await handles.prisma.taughtSkill.create({
+      data: {
+        ...target,
+        userId,
+        status: "saved",
+        name: "Arrange labels",
+        goal: "My personal workflow",
+        playbook: { steps: ["Open my personal label sheet"] },
+      },
+    });
+    const runtime = vi.spyOn(handles.runtime, "run");
+    async function invoke(viewerCookie: string) {
+      const { memberGrant } = await call<ThreadSnapshot>(
+        "threads/get",
+        { botId },
+        viewerCookie,
+        spaceId,
+      );
+      const { runId } = await call<{ runId: string }>(
+        "threads/send",
+        { botId, memberGrant, text: "Run Arrange labels" },
+        viewerCookie,
+        spaceId,
+      );
+      await expectCompleted([runId]);
+      return runtime.mock.calls.find(([req]) => req.runId === runId)![0];
+    }
+    async function expectNoPersonalSkill() {
+      const request = await invoke(memberCookie);
+      expect(request.instructions).not.toContain("Arrange labels");
+      expect(request.prompt).not.toContain("Open my personal label sheet");
+    }
+    try {
+      expect((await invoke(cookie)).prompt).toContain("Open my personal label sheet");
+      await call(
+        "bots/changeAudience",
+        {
+          ...target,
+          revision,
+          change: { kind: "audience", audience: "everyone" },
+        },
+        cookie,
+        spaceId,
+      );
+      await expectNoPersonalSkill();
+      await call("spaces/removeMember", { spaceId, userId });
+      const next = await call<BotAudience>("bots/audience", target);
+      expect(next.maintainerId).toBe(owner.userId);
+      await expectNoPersonalSkill();
+      await call("bots/changeAudience", {
+        ...target,
+        revision: next.revision,
+        change: { kind: "mode", sharedChat: true },
+      });
+      await expectNoPersonalSkill();
+    } finally {
+      runtime.mockRestore();
+    }
+  });
+
   it("runs an explicitly requested private skill beyond the advertised catalog", async () => {
     const { spaceId, userId, openPrivate, runPrivateTurn } = await memberComputerFixture();
     const target = await openPrivate();
@@ -2145,6 +2233,24 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       expect(stale.status).toBe(409);
       expect(second).toBeTruthy();
       expect((await scroll(second!)).ok).toBe(true);
+      delivery.mockRejectedValueOnce(new ComputerScreenUnavailableError());
+      const rejected = await request(
+        "computer/input",
+        {
+          ...target,
+          kind: "clipboard",
+          payload: { sensitive: true, text: "sample", skillId: second },
+        },
+        cookie,
+        spaceId,
+      );
+      expect(rejected.status).toBe(409);
+      const gestures = async (id: string) => {
+        const skill = await handles.prisma.taughtSkill.findUniqueOrThrow({ where: { id } });
+        return parseRecording(skill.recording).events.filter((event) => event.kind !== "snapshot");
+      };
+      expect(await gestures(first)).toEqual([]);
+      expect(await gestures(second!)).toMatchObject([{ kind: "scroll", type: "up" }]);
     } finally {
       delivery.mockRestore();
       if (second) await stop(second);
@@ -2484,6 +2590,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const cookie = scope === "member" ? fixture.cookie : ownerCookie;
     const target = { botId, memberGrant: scope === "member" ? memberGrant : undefined };
     await call("computer/boot", target, cookie, spaceId);
+    const send = vi.spyOn(handles.sandbox, "sendInput");
     const enqueue = handles.jobs.enqueue.bind(handles.jobs);
     let intercepted = false;
     let skillId: string | undefined;
@@ -2529,6 +2636,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
           cookie,
           spaceId,
         );
+        expect(send.mock.calls[0]?.[0].controlGeneration).toBeGreaterThan(0);
         if (action === "failure") {
           const { id } = await fixture.machine();
           await handles.prisma.computer.update({
@@ -2550,6 +2658,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       }
     } finally {
       schedule.mockRestore();
+      send.mockRestore();
       if (skillId)
         await call("skills/stop", { skillId, memberGrant: target.memberGrant }, cookie, spaceId);
     }

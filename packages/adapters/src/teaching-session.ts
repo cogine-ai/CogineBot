@@ -31,6 +31,7 @@ import type { InteractiveComputerSnapshot } from "./computer-control.js";
 import {
   assertCurrentComputerInput,
   revokeScreenControl,
+  toControlRef,
   touchInteractiveComputer,
 } from "./computer-control.js";
 import { scheduleComputerSleep } from "./computer-idle.js";
@@ -623,7 +624,7 @@ export async function applyTeachingDesktopInput(
       ? computerInputForDomKey(desktop.key)
       : desktop;
   try {
-    await sandbox.sendInput(toComputerRef(computer), input, lease, context);
+    await sandbox.sendInput(toControlRef(computer), input, lease, context);
     return "applied";
   } catch (error) {
     if (error instanceof ComputerScreenUnavailableError) return "stale";
