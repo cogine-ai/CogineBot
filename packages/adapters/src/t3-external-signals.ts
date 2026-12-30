@@ -33,7 +33,8 @@ export const T3_EXTERNAL_DIGEST_MAX_CHARS = 250;
 export const T3_EXTERNAL_TITLE_MAX_CHARS = 80;
 export const T3_EXTERNAL_SCAN_LIMIT = 20;
 const T3_EXTERNAL_SCAN_TIMEOUT_MS = 5_000;
-const T3_EXTERNAL_MAX_COMPUTERS = 50;
+const T3_EXTERNAL_SCAN_PAGE_SIZE = 50;
+const T3_EXTERNAL_SCAN_MAX_PAGES = 100;
 
 const WAITING_EXTERNAL_STATUSES = new Set(["waiting_input", "waiting", "blocked"]);
 
@@ -300,22 +301,22 @@ export async function handleExternalT3PushObservation(
     return { enqueued: 0, skippedBound: 0 };
   }
 
-  // Hard mutual exclusion: any server that has ANY binding row for this threadId
-  // stays strictly on the Bot-managed cold-review/wake pipeline.
+  // Hard mutual exclusion: if ANY server on this trusted origin has ANY binding row
+  // for this threadId, the thread is Bot-managed and must never enter the external channel.
   const boundServerIds = await findBoundT3ServerIds(deps.prisma, target.serverIds, threadId);
-  const unboundServerIds = target.serverIds.filter((serverId) => !boundServerIds.has(serverId));
-  if (unboundServerIds.length === 0) {
+  if (boundServerIds.size > 0) {
     return { enqueued: 0, skippedBound: boundServerIds.size };
   }
 
   const servers = await runAsSystem("load enabled T3 MCP servers for external signals", () =>
     deps.prisma.mcpServer.findMany({
       where: {
-        id: { in: unboundServerIds },
+        id: { in: [...target.serverIds] },
         enabled: true,
         transport: { not: "stdio" },
         endpoint: { not: null },
       },
+      orderBy: [{ id: "asc" }],
       select: {
         id: true,
         spaceId: true,
@@ -327,26 +328,44 @@ export async function handleExternalT3PushObservation(
     }),
   );
 
-  let enqueued = 0;
-  for (const server of servers) {
+  const trustedServers = servers.filter((server) => {
     const origin = URL.parse(server.endpoint ?? "")?.origin;
-    if (!origin || origin !== trustedOrigin) continue;
-    const targetBot = await resolveT3ExternalTargetBot(deps.prisma, server);
-    if (!targetBot) continue;
-    if (targetBot.spaceId !== server.spaceId || targetBot.userId !== server.userId) continue;
-    const outcome = await enqueueExternalT3Signal(deps, {
-      targetBot,
-      serverId: server.id,
-      threadId,
-      observation,
-      environmentId: options.environmentId,
-      latestCommitTitle: options.latestCommitTitle,
-      debounceMs: options.debounceMs,
-      now,
-    });
-    if (outcome.enqueued) enqueued += 1;
+    return Boolean(origin && origin === trustedOrigin);
+  });
+  if (trustedServers.length === 0) {
+    return { enqueued: 0, skippedBound: 0 };
   }
-  return { enqueued, skippedBound: boundServerIds.size };
+
+  // Fail closed if multiple distinct (spaceId, userId) tenants share the same trusted origin:
+  // an origin-wide push event does not establish which tenant owns an unbound thread.
+  const tenantKeys = new Set(trustedServers.map((server) => `${server.spaceId}:${server.userId}`));
+  if (tenantKeys.size > 1) {
+    getLogger().warn("Skipping unbound T3 external push on multi-tenant shared origin", {
+      tenantCount: tenantKeys.size,
+    });
+    return { enqueued: 0, skippedBound: 0 };
+  }
+
+  // Single unambiguous owner on this trusted origin; route once even if duplicate registrations exist.
+  const primaryServer = trustedServers[0]!;
+  const targetBot = await resolveT3ExternalTargetBot(deps.prisma, primaryServer);
+  if (!targetBot) {
+    return { enqueued: 0, skippedBound: 0 };
+  }
+  if (targetBot.spaceId !== primaryServer.spaceId || targetBot.userId !== primaryServer.userId) {
+    return { enqueued: 0, skippedBound: 0 };
+  }
+  const outcome = await enqueueExternalT3Signal(deps, {
+    targetBot,
+    serverId: primaryServer.id,
+    threadId,
+    observation,
+    environmentId: options.environmentId,
+    latestCommitTitle: options.latestCommitTitle,
+    debounceMs: options.debounceMs,
+    now,
+  });
+  return { enqueued: outcome.enqueued ? 1 : 0, skippedBound: 0 };
 }
 
 async function listCloudThreadsOnce(
@@ -396,6 +415,8 @@ export async function scanCloudT3ExternalSessions(deps: {
   processReadyCutoff: Date;
   lookbackMs?: number;
   debounceMs?: number;
+  pageSize?: number;
+  maxPages?: number;
   now?: Date;
   signal?: AbortSignal;
 }): Promise<{ scannedComputers: number; enqueued: number; deduplicated: number }> {
@@ -408,169 +429,182 @@ export async function scanCloudT3ExternalSessions(deps: {
     deps.processReadyCutoff.getTime(),
   );
   const baseSignal = deps.signal ?? new AbortController().signal;
-
-  const bots = await runAsSystem("find running dedicated Cloud T3 computers", () =>
-    deps.prisma.bot.findMany({
-      where: {
-        archivedAt: null,
-        deletionPending: false,
-        computerSwitching: false,
-        computer: {
-          scope: "dedicated",
-          kind: "docker",
-          state: "running",
-          controlHolder: { not: "user" },
-          stopRequestedAt: null,
-          providerRef: { not: null },
-        },
-      },
-      orderBy: [{ id: "asc" }],
-      select: {
-        id: true,
-        spaceId: true,
-        userId: true,
-        teamAccessKey: true,
-        sharedChat: true,
-        computer: {
-          select: {
-            id: true,
-            kind: true,
-            scope: true,
-            homeKey: true,
-            userId: true,
-            spaceId: true,
-            controlHolder: true,
-            stopRequestedAt: true,
-            state: true,
-            providerRef: true,
-          },
-        },
-      },
-      take: T3_EXTERNAL_MAX_COMPUTERS,
-    }),
-  );
+  const pageSize = Math.max(1, deps.pageSize ?? T3_EXTERNAL_SCAN_PAGE_SIZE);
+  const maxPages = Math.max(1, deps.maxPages ?? T3_EXTERNAL_SCAN_MAX_PAGES);
 
   let scannedComputers = 0;
   let enqueued = 0;
   let deduplicated = 0;
+  let cursorBotId: string | undefined;
 
-  for (const bot of bots) {
+  for (let page = 0; page < maxPages; page += 1) {
     if (baseSignal.aborted) break;
-    if (bot.teamAccessKey && bot.sharedChat) continue;
-    const computer = bot.computer;
-    if (!computer?.providerRef) continue;
-    const serverId = cloudIdentity(bot.id, computer.id).id;
-    const adapterCtx: CloudContext = {
-      operationId: `t3-external-scan:${bot.id}:${now.getTime()}`,
-      traceId: `t3-external-scan:${bot.id}:${now.getTime()}`,
-      spaceId: bot.spaceId,
-      userId: bot.userId,
-      botId: bot.id,
-      signal: baseSignal,
-      [cloudComputer]: computer.id,
-      [cloudAccess]: "owner",
-    };
-    if (!eligibleCloudComputer(computer, adapterCtx)) continue;
-
-    try {
-      const server = await runAsSystem("verify Cloud T3 MCP registration", () =>
-        deps.prisma.mcpServer.findFirst({
-          where: {
-            id: serverId,
-            spaceId: bot.spaceId,
-            userId: bot.userId,
-            enabled: true,
-            endpoint: cloudEndpoint,
-            transport: "streamable_http",
-            secretId: null,
-            installId: null,
+    const bots = await runAsSystem("find running dedicated Cloud T3 computers", () =>
+      deps.prisma.bot.findMany({
+        where: {
+          archivedAt: null,
+          deletionPending: false,
+          computerSwitching: false,
+          NOT: [{ AND: [{ teamAccessKey: { not: null } }, { sharedChat: true }] }],
+          ...(cursorBotId ? { id: { gt: cursorBotId } } : {}),
+          computer: {
+            scope: "dedicated",
+            kind: "docker",
+            state: "running",
+            controlHolder: { not: "user" },
+            stopRequestedAt: null,
+            providerRef: { not: null },
           },
-          select: { id: true, slug: true, revision: true },
-        }),
-      );
-      if (!server) continue;
+        },
+        orderBy: [{ id: "asc" }],
+        select: {
+          id: true,
+          spaceId: true,
+          userId: true,
+          teamAccessKey: true,
+          sharedChat: true,
+          computer: {
+            select: {
+              id: true,
+              kind: true,
+              scope: true,
+              homeKey: true,
+              userId: true,
+              spaceId: true,
+              controlHolder: true,
+              stopRequestedAt: true,
+              state: true,
+              providerRef: true,
+            },
+          },
+        },
+        take: pageSize,
+      }),
+    );
 
-      const supported = await deps.sandbox.supportsCloudT3?.(baseSignal, {
-        id: computer.providerRef,
-        botId: bot.id,
+    if (bots.length === 0) break;
+
+    for (const bot of bots) {
+      if (baseSignal.aborted) break;
+      if (bot.teamAccessKey && bot.sharedChat) continue;
+      const computer = bot.computer;
+      if (!computer?.providerRef) continue;
+      const serverId = cloudIdentity(bot.id, computer.id).id;
+      const adapterCtx: CloudContext = {
+        operationId: `t3-external-scan:${bot.id}:${now.getTime()}`,
+        traceId: `t3-external-scan:${bot.id}:${now.getTime()}`,
         spaceId: bot.spaceId,
-      });
-      if (!supported) continue;
-
-      const payload = await listCloudThreadsOnce(
-        deps.connector,
-        server,
-        adapterCtx,
-        T3_EXTERNAL_SCAN_TIMEOUT_MS,
-      );
-      scannedComputers += 1;
-      const parsed = externalThreadListSchema.safeParse(payload);
-      if (!parsed.success || parsed.data.threads.length === 0) continue;
-
-      const existingBindings = await runAsSystem("load bound Cloud T3 thread IDs", () =>
-        deps.prisma.t3ThreadBinding.findMany({
-          where: { serverId: server.id },
-          select: { t3ThreadId: true },
-        }),
-      );
-      const boundThreadIds = new Set(existingBindings.map((row) => row.t3ThreadId));
-
-      for (const row of parsed.data.threads) {
-        if (row.deletedAt != null) continue;
-        const threadId = (row.threadId ?? row.id ?? "").trim();
-        if (!threadId || boundThreadIds.has(threadId)) continue;
-        const updatedAt = parseExternalTimestamp(row.updatedAt);
-        if (!updatedAt || updatedAt.getTime() < windowStartMs) continue;
-
-        const status = (row.status ?? "unknown").trim().toLowerCase() || "unknown";
-        const pending = row.pendingRuntimeRequest
-          ? {
-              id: row.pendingRuntimeRequest.id ?? null,
-              kind: row.pendingRuntimeRequest.kind ?? null,
-              blocking: row.pendingRuntimeRequest.blocking !== false,
-              userOnly: false,
-            }
-          : (row.pendingRequestCount ?? 0) > 0
-            ? { id: null, kind: "pending_request", blocking: true, userOnly: false }
-            : null;
-        const observation: T3Observation = {
-          source: "read",
-          ...(row.title ? { title: row.title } : {}),
-          status,
-          latestRunId: row.latestRunId ?? null,
-          activeRunId: row.activeRunId ?? null,
-          pending,
-          latestMessage:
-            row.latestVisibleMessage &&
-            row.latestVisibleMessage.role !== "user" &&
-            row.latestVisibleMessage.text
-              ? {
-                  role: row.latestVisibleMessage.role ?? "assistant",
-                  text: row.latestVisibleMessage.text,
-                }
-              : null,
-        };
-        if (!isT3ReportableExternalStatus(observation)) continue;
-
-        const outcome = await enqueueExternalT3Signal(deps, {
-          targetBot: { id: bot.id, spaceId: bot.spaceId, userId: bot.userId },
-          serverId: server.id,
-          threadId,
-          observation,
-          environmentId: row.environmentId ?? null,
-          latestCommitTitle: row.latestCommitTitle ?? null,
-          debounceMs: deps.debounceMs,
-          now,
-        });
-        if (outcome.enqueued) enqueued += 1;
-        if (outcome.deduplicated) deduplicated += 1;
-      }
-    } catch (error) {
-      getLogger().warn("Cloud T3 external session scan skipped a computer", {
+        userId: bot.userId,
         botId: bot.id,
-        reason: error instanceof Error ? error.message.slice(0, 160) : "unknown",
-      });
+        signal: baseSignal,
+        [cloudComputer]: computer.id,
+        [cloudAccess]: "owner",
+      };
+      if (!eligibleCloudComputer(computer, adapterCtx)) continue;
+
+      try {
+        const server = await runAsSystem("verify Cloud T3 MCP registration", () =>
+          deps.prisma.mcpServer.findFirst({
+            where: {
+              id: serverId,
+              spaceId: bot.spaceId,
+              userId: bot.userId,
+              enabled: true,
+              endpoint: cloudEndpoint,
+              transport: "streamable_http",
+              secretId: null,
+              installId: null,
+            },
+            select: { id: true, slug: true, revision: true },
+          }),
+        );
+        if (!server) continue;
+
+        const supported = await deps.sandbox.supportsCloudT3?.(baseSignal, {
+          id: computer.providerRef,
+          botId: bot.id,
+          spaceId: bot.spaceId,
+        });
+        if (!supported) continue;
+
+        const payload = await listCloudThreadsOnce(
+          deps.connector,
+          server,
+          adapterCtx,
+          T3_EXTERNAL_SCAN_TIMEOUT_MS,
+        );
+        scannedComputers += 1;
+        const parsed = externalThreadListSchema.safeParse(payload);
+        if (!parsed.success || parsed.data.threads.length === 0) continue;
+
+        const existingBindings = await runAsSystem("load bound Cloud T3 thread IDs", () =>
+          deps.prisma.t3ThreadBinding.findMany({
+            where: { serverId: server.id },
+            select: { t3ThreadId: true },
+          }),
+        );
+        const boundThreadIds = new Set(existingBindings.map((row) => row.t3ThreadId));
+
+        for (const row of parsed.data.threads) {
+          if (row.deletedAt != null) continue;
+          const threadId = (row.threadId ?? row.id ?? "").trim();
+          if (!threadId || boundThreadIds.has(threadId)) continue;
+          const updatedAt = parseExternalTimestamp(row.updatedAt);
+          if (!updatedAt || updatedAt.getTime() < windowStartMs) continue;
+
+          const status = (row.status ?? "unknown").trim().toLowerCase() || "unknown";
+          const pending = row.pendingRuntimeRequest
+            ? {
+                id: row.pendingRuntimeRequest.id ?? null,
+                kind: row.pendingRuntimeRequest.kind ?? null,
+                blocking: row.pendingRuntimeRequest.blocking !== false,
+                userOnly: false,
+              }
+            : (row.pendingRequestCount ?? 0) > 0
+              ? { id: null, kind: "pending_request", blocking: true, userOnly: false }
+              : null;
+          const observation: T3Observation = {
+            source: "read",
+            ...(row.title ? { title: row.title } : {}),
+            status,
+            latestRunId: row.latestRunId ?? null,
+            activeRunId: row.activeRunId ?? null,
+            pending,
+            latestMessage:
+              row.latestVisibleMessage &&
+              row.latestVisibleMessage.role !== "user" &&
+              row.latestVisibleMessage.text
+                ? {
+                    role: row.latestVisibleMessage.role ?? "assistant",
+                    text: row.latestVisibleMessage.text,
+                  }
+                : null,
+          };
+          if (!isT3ReportableExternalStatus(observation)) continue;
+
+          const outcome = await enqueueExternalT3Signal(deps, {
+            targetBot: { id: bot.id, spaceId: bot.spaceId, userId: bot.userId },
+            serverId: server.id,
+            threadId,
+            observation,
+            environmentId: row.environmentId ?? null,
+            latestCommitTitle: row.latestCommitTitle ?? null,
+            debounceMs: deps.debounceMs,
+            now,
+          });
+          if (outcome.enqueued) enqueued += 1;
+          if (outcome.deduplicated) deduplicated += 1;
+        }
+      } catch (error) {
+        getLogger().warn("Cloud T3 external session scan skipped a computer", {
+          botId: bot.id,
+          reason: error instanceof Error ? error.message.slice(0, 160) : "unknown",
+        });
+      }
     }
+
+    if (bots.length < pageSize) break;
+    cursorBotId = bots[bots.length - 1]!.id;
   }
 
   return { scannedComputers, enqueued, deduplicated };

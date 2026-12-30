@@ -173,34 +173,47 @@ function makeHarness(init: {
         );
         return found ? { id: found.id } : null;
       }),
-      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
-        return init.bots
-          .filter((bot) => {
-            if (where.spaceId && bot.spaceId !== where.spaceId) return false;
-            if (where.userId && bot.userId !== where.userId) return false;
-            if (where.archivedAt === null && (bot.archivedAt ?? null) !== null) return false;
-            if (where.deletionPending === false && bot.deletionPending === true) return false;
-            if (where.computerSwitching === false && bot.computerSwitching === true) return false;
-            if (where.id && typeof where.id === "object" && "in" in (where.id as object)) {
-              if (!(where.id as { in: string[] }).in.includes(bot.id)) return false;
-            }
-            if (where.computer) {
-              const c = bot.computer;
-              if (!c) return false;
-              if (c.state !== "running" || c.scope !== "dedicated" || c.kind !== "docker") {
-                return false;
+      findMany: vi.fn(
+        async ({ where, take }: { where: Record<string, unknown>; take?: number }) => {
+          const filtered = init.bots
+            .filter((bot) => {
+              if (where.spaceId && bot.spaceId !== where.spaceId) return false;
+              if (where.userId && bot.userId !== where.userId) return false;
+              if (where.archivedAt === null && (bot.archivedAt ?? null) !== null) return false;
+              if (where.deletionPending === false && bot.deletionPending === true) return false;
+              if (where.computerSwitching === false && bot.computerSwitching === true) return false;
+              if (where.NOT && bot.teamAccessKey && bot.sharedChat) return false;
+              if (where.id && typeof where.id === "object") {
+                if (
+                  "in" in (where.id as object) &&
+                  !(where.id as { in: string[] }).in.includes(bot.id)
+                ) {
+                  return false;
+                }
+                if ("gt" in (where.id as object) && !(bot.id > (where.id as { gt: string }).gt)) {
+                  return false;
+                }
               }
-            }
-            return true;
-          })
-          .map((bot) => ({
-            ...bot,
-            pinned: bot.pinned ?? false,
-            createdAt: bot.createdAt ?? new Date(Date.UTC(2026, 0, 1)),
-            teamAccessKey: bot.teamAccessKey ?? null,
-            sharedChat: bot.sharedChat ?? false,
-          }));
-      }),
+              if (where.computer) {
+                const c = bot.computer;
+                if (!c) return false;
+                if (c.state !== "running" || c.scope !== "dedicated" || c.kind !== "docker") {
+                  return false;
+                }
+              }
+              return true;
+            })
+            .sort((a, b) => a.id.localeCompare(b.id))
+            .map((bot) => ({
+              ...bot,
+              pinned: bot.pinned ?? false,
+              createdAt: bot.createdAt ?? new Date(Date.UTC(2026, 0, 1)),
+              teamAccessKey: bot.teamAccessKey ?? null,
+              sharedChat: bot.sharedChat ?? false,
+            }));
+          return typeof take === "number" ? filtered.slice(0, take) : filtered;
+        },
+      ),
     },
     mcpServer: {
       findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
@@ -649,11 +662,113 @@ describe("external T3 sessions -> signal-pool", () => {
       jobs: h.jobs,
       connector,
       sandbox,
-      mode: "full-access",
+      mode: undefined,
       processReadyCutoff: new Date("2026-12-30T10:05:00.000Z"),
       now: new Date("2026-12-30T10:11:00.000Z"),
     });
     expect(second).toEqual({ scannedComputers: 1, enqueued: 0, deduplicated: 1 });
     expect(h.signals).toHaveLength(1);
+  });
+
+  it("fails closed on origin-wide push events when multiple tenants share the trusted T3 origin", async () => {
+    const h = makeHarness({
+      bots: [
+        { id: "bot-a", spaceId: "space-a", userId: "user-a", name: "Chief" },
+        { id: "bot-b", spaceId: "space-b", userId: "user-b", name: "Chief" },
+      ],
+      servers: [
+        {
+          id: "srv-a",
+          spaceId: "space-a",
+          userId: "user-a",
+          endpoint: "https://t3.example.test/mcp",
+        },
+        {
+          id: "srv-b",
+          spaceId: "space-b",
+          userId: "user-b",
+          endpoint: "https://t3.example.test/mcp",
+        },
+      ],
+    });
+    const now = new Date("2026-12-30T10:10:00.000Z");
+    const result = await handleExternalT3PushObservation(
+      h,
+      { serverIds: ["srv-a", "srv-b"] },
+      "demo-ext-shared",
+      completedObs("shared"),
+      {
+        trustedOrigin: "https://t3.example.test",
+        isSnapshot: false,
+        updatedAt: now,
+        processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+        now,
+      },
+    );
+    expect(result).toEqual({ enqueued: 0, skippedBound: 0 });
+    expect(h.signals).toHaveLength(0);
+  });
+
+  it("paginates running Cloud T3 computers past pageSize without starving later bots", async () => {
+    const bots = ["bot-1", "bot-2", "bot-3"].map((id) => ({
+      id,
+      spaceId: `space-${id}`,
+      userId: `user-${id}`,
+      name: "Chief",
+      computer: {
+        id: `comp-${id}`,
+        kind: "docker",
+        scope: "dedicated",
+        homeKey: id,
+        userId: `user-${id}`,
+        spaceId: `space-${id}`,
+        controlHolder: "none",
+        stopRequestedAt: null,
+        state: "running",
+        providerRef: `ctr-${id}`,
+      },
+    }));
+    const servers = bots.map((bot) => ({
+      id: cloudIdentity(bot.id, String(bot.computer.id)).id,
+      spaceId: bot.spaceId,
+      userId: bot.userId,
+      endpoint: cloudEndpoint,
+      transport: "streamable_http",
+      enabled: true,
+    }));
+    const h = makeHarness({ bots, servers });
+    const connector = {
+      execute: vi.fn(async function* (call: { route?: { resourceId?: string } }) {
+        yield {
+          type: "result" as const,
+          data: {
+            threads: [
+              {
+                id: `demo-ext-${call.route?.resourceId}`,
+                title: "Paged session",
+                status: "completed",
+                latestRunId: "r-page",
+                activeRunId: null,
+                updatedAt: "2026-12-30T10:09:00.000Z",
+              },
+            ],
+          },
+        };
+      }),
+    };
+    const sandbox = { supportsCloudT3: vi.fn(async () => true) } as unknown as SandboxProvider;
+
+    const result = await scanCloudT3ExternalSessions({
+      prisma: h.prisma,
+      jobs: h.jobs,
+      connector,
+      sandbox,
+      mode: "",
+      pageSize: 1,
+      processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+      now: new Date("2026-12-30T10:10:00.000Z"),
+    });
+    expect(result).toEqual({ scannedComputers: 3, enqueued: 3, deduplicated: 0 });
+    expect(h.signals.map((s) => s.botId)).toEqual(["bot-1", "bot-2", "bot-3"]);
   });
 });

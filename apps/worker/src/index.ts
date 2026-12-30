@@ -447,19 +447,17 @@ async function main() {
     reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
     reconcileT3Watches: async () => {
       await reconcileT3ThreadWatches({ prisma, jobs });
-      if (cloudT3.mode) {
-        await scanCloudT3ExternalSessions({
-          prisma,
-          jobs,
-          connector: mcp,
-          sandbox,
-          mode: cloudT3.mode,
-          processReadyCutoff: t3ExternalReadyCutoff,
-          signal: shutdown.signal,
-        }).catch((error) => {
-          logger.warn("Cloud T3 external session reconciliation failed", error);
-        });
-      }
+      await scanCloudT3ExternalSessions({
+        prisma,
+        jobs,
+        connector: mcp,
+        sandbox,
+        mode: cloudT3.mode,
+        processReadyCutoff: t3ExternalReadyCutoff,
+        signal: shutdown.signal,
+      }).catch((error) => {
+        logger.warn("Cloud T3 external session reconciliation failed", error);
+      });
     },
     reconcileHoldings: async () => {
       await reconcileHoldings({
