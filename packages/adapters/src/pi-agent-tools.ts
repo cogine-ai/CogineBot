@@ -232,10 +232,12 @@ function recordMissingTool(host: ToolHost) {
   host.missingToolCalls = (host.missingToolCalls ?? 0) + 1;
 }
 
-export function missingToolGuard(host: ToolHost, tools: RuntimeTool[]) {
+export function missingToolGuard(host: ToolHost, tools: RuntimeTool[], failedRounds = 0) {
   const hasBridge = tools.some((tool) => tool.isToolBridge);
-  let failedRounds = 0;
   return {
+    get failedRounds() {
+      return failedRounds;
+    },
     missingToolError() {
       recordMissingTool(host);
       return hasBridge
@@ -770,14 +772,6 @@ function toAgentTool(
           details: { skipped: true },
         };
       }
-      host.queue.push({
-        type: "tool",
-        name: tool.name,
-        args,
-        executionId,
-        response: host.modelResponses,
-        ...(viaUseTool ? { viaUseTool: true } : {}),
-      });
       const startedAt = Date.now();
       let result: unknown;
       let failure: unknown;
@@ -792,6 +786,16 @@ function toAgentTool(
           ) => host.queue.push({ type: "tool_activity", executionId, activity })
         : undefined;
       try {
+        // PI's execution_start fires before lookup and validation, even for missing targets.
+        host.onToolStart?.(exposedName, args);
+        host.queue.push({
+          type: "tool",
+          name: tool.name,
+          args,
+          executionId,
+          response: host.modelResponses,
+          ...(viaUseTool ? { viaUseTool: true } : {}),
+        });
         result = await (async () => {
           if (
             host.request.executeTool &&
@@ -1271,6 +1275,17 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
         : undefined,
     },
     missingToolCalls: 0,
+    onToolStart(toolName) {
+      if (stopped.signal.aborted) return;
+      host.queue.push({
+        type: "subagent",
+        agentId,
+        name,
+        task,
+        status: "running",
+        progress: `using ${toolName}…`,
+      });
+    },
     abortHelper: () => nested.abort(),
     activeModel: {
       config: requestModel,
@@ -1488,16 +1503,6 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
       const tool = tools.find(({ name }) => name === event.toolName);
       if (!tool) return;
       tool.reportInvalidInput?.(event.toolCallId, event.args);
-      if (host.toolCallBudget.exceeded) return;
-      const toolName = "toolName" in event && event.toolName ? String(event.toolName) : "a tool";
-      host.queue.push({
-        type: "subagent",
-        agentId,
-        name,
-        task,
-        status: "running",
-        progress: `using ${toolName}…`,
-      });
     }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
       const delta = event.assistantMessageEvent.delta;
@@ -2065,6 +2070,7 @@ export interface ToolHost {
   subagentGate: { acquire(): Promise<void>; release(): void };
   toolCallBudget: ToolCallBudget;
   missingToolCalls?: number;
+  onToolStart?(name: string, args: Record<string, unknown>): void;
   /** Shared fallback uniqueness when the model omits toolCallId (nested hosts reuse this). */
   toolCallSeq: { value: number };
   abortTurn(): void;
@@ -2099,16 +2105,12 @@ function maybeAbortToolCallBudget(host: ToolHost) {
 
 function beginToolCall(host: ToolHost): boolean {
   const budget = host.toolCallBudget;
-  if (budget.limit <= 0) {
-    budget.count += 1;
-    return true;
-  }
   if (budget.exceeded) {
     maybeAbortToolCallBudget(host);
     return false;
   }
   budget.count += 1;
-  if (budget.count <= budget.limit) {
+  if (budget.limit <= 0 || budget.count <= budget.limit) {
     budget.inFlight += 1;
     return true;
   }

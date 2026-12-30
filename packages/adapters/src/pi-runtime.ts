@@ -613,7 +613,7 @@ export class PiAgentRuntime implements AgentRuntime {
           else modelActivities.delete(kind);
           queue.push({ type: "model_activity", kind, phase: active ? "start" : "end" });
         };
-        const missing = missingToolGuard(host, tools);
+        const missing = missingToolGuard(host, tools, restored?.missingToolRounds);
         agent = new Agent({
           missingToolError: missing.missingToolError,
           sessionId: conversationSessionId(request.threadId, request.botId),
@@ -721,6 +721,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 systemPrompt,
                 pendingToolCallId: null,
                 toolCallCount: host.toolCallBudget.count,
+                ...(missing.failedRounds ? { missingToolRounds: missing.failedRounds } : {}),
                 messages,
                 historyMessageIds: [...representedHistoryIds],
               }),
@@ -787,6 +788,10 @@ export class PiAgentRuntime implements AgentRuntime {
 
         let currentMessageStreamed = "";
         let toolActivityShowing = false;
+        host.onToolStart = (name, args) => {
+          toolActivityShowing = true;
+          queue.push({ type: "progress", text: describeToolActivity(name, args), activity: true });
+        };
         let silentToolContinuations = 0;
         let truncatedToolBatch = false;
         let joinedMessage = false;
@@ -848,14 +853,6 @@ export class PiAgentRuntime implements AgentRuntime {
             const tool = tools.find(({ name }) => name === event.toolName);
             if (!tool) return;
             tool.reportInvalidInput?.(event.toolCallId, event.args);
-            // Live activity feedback: without this the thread shows a bare
-            // "working…" for the whole tool call with nothing actionable.
-            toolActivityShowing = true;
-            queue.push({
-              type: "progress",
-              text: describeToolActivity(event.toolName, event.args),
-              activity: true,
-            });
           }
           if (event.type === "message_start" && event.message.role === "assistant") {
             host.modelResponses = (host.modelResponses ?? 0) + 1;

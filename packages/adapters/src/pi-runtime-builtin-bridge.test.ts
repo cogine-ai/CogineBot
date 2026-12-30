@@ -865,6 +865,110 @@ describe("real Pi built-in discovery and execution", () => {
     expect(events.some((e) => e.type === "tool")).toBe(false);
   });
 
+  it.each([undefined, 40])(
+    "does not dispatch a delayed write after a helper stops the turn (limit %s)",
+    async (limit) => {
+      const waiting = barrier();
+      const stopped = barrier();
+      let checks = 0;
+      let misses = 0;
+      provider.stream.mockImplementation((_model: Model<Api>, ctx: TranscriptContext) => {
+        if (getCurrentSystemPrompt(ctx.messages).includes('subagent named "Scout"')) {
+          return ++misses > 6 ? response() : response([call(`miss${misses}`, "unknown")]);
+        }
+        return ctx.messages.some((m) => m.role === "toolResult")
+          ? response()
+          : response([
+              call("delegate", "run_subagent", { name: "Scout", task: "Inspect." }),
+              call("write", "write_file", { path: "example.md", content: "fixture" }),
+            ]);
+      });
+      const executeTool = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(
+        async (name, args, _id, _route, observer) => {
+          if (name !== "run_subagent") return { ok: true };
+          await waiting.promise;
+          try {
+            return await observer!.runSubagent!(args);
+          } finally {
+            stopped.resolve();
+          }
+        },
+      );
+      const events = await consume(
+        request([builtin("run_subagent"), builtin("write_file")], {
+          toolCallBudget: limit ? { limit } : undefined,
+          availableToolNames: async () => {
+            if (++checks === 2) {
+              waiting.resolve();
+              await stopped.promise;
+            }
+            return ["run_subagent", "write_file"];
+          },
+          executeTool,
+        }),
+      );
+      expect(misses).toBe(6);
+      expect(events.at(-1)).toMatchObject({
+        type: "done",
+        text: expect.stringContaining("unavailable tools"),
+      });
+      expect(executeTool.mock.calls.map(([name]) => name)).toEqual(["run_subagent"]);
+      expect(events.some((e) => e.type === "progress" && e.text.includes("example.md"))).toBe(
+        false,
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "continues the missing-tool streak after restoring a completed step (wrapped %s)",
+    async (wrapped) => {
+      const steps: string[] = [];
+      let count = 0;
+      provider.stream.mockImplementation(() => {
+        const id = `miss${++count}`;
+        if (count > 6) return response();
+        return response([
+          wrapped ? call(id, USE_TOOL, { name: "absent", arguments: {} }) : call(id, "absent"),
+        ]);
+      });
+      const input = request([builtin("holding_list")], {
+        onCompletedStep: async (blob) => {
+          steps.push(blob);
+        },
+      });
+      await consume(input);
+      expect(steps).toHaveLength(5);
+      count = 5;
+      const resumed = await consume({ ...input, turnCheckpoint: steps[4] });
+      expect(count).toBe(6);
+      expect(resumed.at(-1)).toMatchObject({
+        type: "done",
+        text: expect.stringContaining("unavailable tools"),
+      });
+    },
+  );
+
+  it("keeps a missing bridge target out of execution progress", async () => {
+    const executeTool = vi.fn(async () => ({ ok: true }));
+    provider.stream
+      .mockImplementationOnce(() =>
+        response([
+          call("miss", USE_TOOL, {
+            name: "write_file",
+            arguments: { path: "example.md", content: "fixture" },
+          }),
+        ]),
+      )
+      .mockImplementationOnce((_model, ctx: TranscriptContext) => {
+        expect(result(ctx, "miss").isError).toBe(true);
+        return response();
+      });
+    const events = await consume(request([builtin("holding_list")], { executeTool }));
+    expect(executeTool).not.toHaveBeenCalled();
+    expect(events.filter((e) => e.type === "progress")).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: "done", text: "Done." });
+  });
+
   it("counts missing-only batches once and resets after a valid lookup", async () => {
     let turn = 0;
     provider.stream.mockImplementation(() => {
