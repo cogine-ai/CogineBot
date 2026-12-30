@@ -266,3 +266,45 @@ it.each([
     window.localStorage.removeItem(storageKey);
   },
 );
+
+it("navigates to /sign-up?verify=email when restricted signup requires mailbox verification", async () => {
+  vi.mocked(fetchAuthCapabilities).mockResolvedValue({ ...capabilities, passwordAuth: true });
+  vi.mocked(authClient.signUp.email).mockResolvedValue({
+    data: { token: null, user: { id: "pending-user", email: "pending@example.test" } },
+    error: null,
+  } as never);
+  let latestPath = "";
+  const { Route, Routes, useLocation } = await import("react-router-dom");
+  function LocationProbe() {
+    const loc = useLocation();
+    latestPath = `${loc.pathname}${loc.search}${loc.hash}`;
+    return null;
+  }
+  await act(async () =>
+    root.render(
+      <MemoryRouter initialEntries={["/sign-up"]}>
+        <LocationProbe />
+        <Routes>
+          <Route path="/sign-up" element={<AuthPage mode="up" />} />
+        </Routes>
+      </MemoryRouter>,
+    ),
+  );
+  for (const [name, value] of [
+    ["email", "pending@example.test"],
+    ["password", "fixture-password-123"],
+  ]) {
+    const input = host.querySelector(`input[name="${name}"]`)!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  await act(async () => {
+    host
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(latestPath).toBe("/sign-up?verify=email");
+  expect(host.textContent).toMatch(/check your email|verify/i);
+});
