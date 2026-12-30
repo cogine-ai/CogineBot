@@ -59,7 +59,6 @@ const webTimings = new Map([
   ["group-member-settings", 180],
   ["peer-messages", 180],
   ["choice-card", 150],
-  ["composer-send-failure", 150],
   ["onboarding-conversation", 150],
   ["bot-templates", 120],
   ["group-chat-creation", 120],

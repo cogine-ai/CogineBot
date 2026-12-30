@@ -1,12 +1,33 @@
 // @vitest-environment jsdom
-import type { AppBootstrap, Bot, ProductEvent, ThreadSnapshot } from "@rakazo/contracts";
+import type {
+  AppBootstrap,
+  Bot,
+  ComputerStatus,
+  ProductEvent,
+  ThreadSnapshot,
+} from "@rakazo/contracts";
 import type { ReactNode } from "react";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearComposerDrafts } from "../lib/composer-draft";
+import {
+  clearComposerDrafts,
+  makeComposerDraftKey,
+  writeComposerDraft,
+} from "../lib/composer-draft";
+import {
+  discardRejectedComposerDraft,
+  observeRejectedComposerSession,
+  rememberVerifiedComposerRecoveryTarget,
+  restoreRejectedComposerDraft,
+} from "../lib/composer-rejected-draft";
+import { currentSpaceSelectionGeneration } from "../lib/rpc";
+
+const authMock = vi.hoisted(() => ({
+  signOut: vi.fn(async () => ({ data: { success: true }, error: null })),
+}));
 
 vi.mock("@lingui/react/macro", () => {
   const t = (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
@@ -44,7 +65,7 @@ vi.mock("better-auth/react", () => {
   };
   const auth = {
     useSession: () => session,
-    signOut: vi.fn(),
+    signOut: authMock.signOut,
   };
   return {
     createAuthClient: () => auth,
@@ -262,6 +283,8 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
     act(() => root.unmount());
     container.remove();
     clearComposerDrafts();
+    discardRejectedComposerDraft();
+    authMock.signOut.mockReset().mockResolvedValue({ data: { success: true }, error: null });
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -269,14 +292,19 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
   function installFetch(handlers: {
     bootstrap?: () => AppBootstrap;
     bootstrapResponse?: (attempt: number) => Response | Promise<Response>;
+    meResponse?: () => Response | Promise<Response>;
     spacesListResponse?: () => Response | Promise<Response>;
     subscribe?: (attempt: number, body: Record<string, unknown>) => Response | Promise<Response>;
     send?: (body: Record<string, unknown>) => Response | Promise<Response>;
     clear?: (body: Record<string, unknown>) => Response | Promise<Response>;
     threadGet?: (body: Record<string, unknown>) => ThreadSnapshot | Promise<ThreadSnapshot>;
+    routineTestRun?: (body: Record<string, unknown>) => Response | Promise<Response>;
+    artifactCreate?: (body: Record<string, unknown>) => Response | Promise<Response>;
+    computerStatus?: (body: Record<string, unknown>) => Response | Promise<Response>;
   }) {
     let subscribeAttempts = 0;
     let bootstrapAttempts = 0;
+    let computerStatusCalls = 0;
     const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const path = new URL(url, "http://localhost").pathname;
@@ -295,7 +323,36 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
         if (handlers.bootstrapResponse) return handlers.bootstrapResponse(bootstrapAttempts);
         return jsonResp(boot);
       }
-      if (path === "/rpc/me") return jsonResp(boot.me);
+      if (path === "/rpc/me") {
+        if (handlers.meResponse) return handlers.meResponse();
+        return jsonResp(boot.me);
+      }
+      if (path === "/rpc/artifacts/create") {
+        const body = await readBodyJson(input, init);
+        return handlers.artifactCreate
+          ? handlers.artifactCreate(body)
+          : jsonResp({
+              id: "art-1",
+              name: String(body.name ?? "file.png"),
+              mimeType: String(body.mimeType ?? "image/png"),
+              sizeBytes: 3,
+              createdAt: STAMP,
+            });
+      }
+      if (path === "/rpc/routines/testRun") {
+        const body = await readBodyJson(input, init);
+        return handlers.routineTestRun ? handlers.routineTestRun(body) : jsonResp({ ok: true });
+      }
+      if (path === "/rpc/computer/status") {
+        computerStatusCalls += 1;
+        const body = await readBodyJson(input, init);
+        return handlers.computerStatus
+          ? handlers.computerStatus(body)
+          : jsonResp(boot.thread?.computer ?? null);
+      }
+      if (path === "/rpc/computer/screenUrl") {
+        return jsonResp({ url: null });
+      }
       if (path === "/rpc/threads/get") {
         const body = await readBodyJson(input, init);
         return jsonResp(
@@ -364,6 +421,7 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
       fetchMock: fn,
       getSubscribeAttempts: () => subscribeAttempts,
       getBootstrapAttempts: () => bootstrapAttempts,
+      getComputerStatusCalls: () => computerStatusCalls,
     };
   }
 
@@ -841,6 +899,8 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
   });
 
   it("stops automatic bootstrap retries on a non-recoverable 403 permission error until explicit Retry now", async () => {
+    vi.useFakeTimers();
+    const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     let forbidBootstrap = true;
     const { getBootstrapAttempts } = installFetch({
       bootstrapResponse: () => {
@@ -888,26 +948,37 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
       },
     });
 
-    mountShell();
-    await flush(12);
-    expect(container.textContent).toContain("Could not load chats");
-    const attemptsBeforeWait = getBootstrapAttempts();
-    expect(attemptsBeforeWait).toBe(1);
+    try {
+      mountShell();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(container.textContent).toContain("Could not load chats");
+      const attemptsBeforeWait = getBootstrapAttempts();
+      expect(attemptsBeforeWait).toBe(1);
 
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 1100));
-    });
-    expect(getBootstrapAttempts()).toBe(attemptsBeforeWait);
+      // Advance well past BOOTSTRAP_RETRY_MS (3,000 ms) with an active focused window;
+      // a non-recoverable error must NOT trigger automatic timer retries.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(getBootstrapAttempts()).toBe(attemptsBeforeWait);
 
-    forbidBootstrap = false;
-    const retryBtn = [...container.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Retry",
-    );
-    expect(retryBtn).toBeDefined();
-    await act(async () => retryBtn!.click());
-    await flush(12);
-    expect(getBootstrapAttempts()).toBeGreaterThan(attemptsBeforeWait);
-    expect(container.textContent).toContain("Hello from Chief");
+      forbidBootstrap = false;
+      const retryBtn = [...container.querySelectorAll("button")].find(
+        (b) => b.textContent?.trim() === "Retry",
+      );
+      expect(retryBtn).toBeDefined();
+      await act(async () => retryBtn!.click());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(getBootstrapAttempts()).toBeGreaterThan(attemptsBeforeWait);
+      expect(container.textContent).toContain("Hello from Chief");
+    } finally {
+      hasFocusSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("retries initial bootstrap on its timer even while the fallback roster request is hanging", async () => {
@@ -975,5 +1046,285 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
     releaseFallback();
     hasFocusSpy.mockRestore();
     vi.useRealTimers();
+  });
+
+  it("retires the acknowledged clientNonce on deliveredImageHandling mismatch so resending as file uses a fresh nonce", async () => {
+    const sentNonces: string[] = [];
+    installFetch({
+      send: (body) => {
+        sentNonces.push(String(body.clientNonce ?? ""));
+        if (sentNonces.length === 1) {
+          return jsonResp({
+            messageId: "msg-img-1",
+            seq: 2,
+            runId: "run-img-1",
+            taskId: "task-img-1",
+            eventSeq: 150,
+            deliveredImageHandling: "image",
+          });
+        }
+        return jsonResp({
+          messageId: "msg-file-2",
+          seq: 3,
+          runId: "run-file-2",
+          taskId: "task-file-2",
+          eventSeq: 151,
+        });
+      },
+    });
+
+    const draftKey = makeComposerDraftKey({
+      userId: "user-1",
+      spaceId: "space-1",
+      targetKind: "bot",
+      targetId: "chief",
+    });
+    const imageFile = new File(["png-bytes"], "diagram.png", { type: "image/png" });
+    writeComposerDraft(draftKey, {
+      text: "Send this as a file",
+      imageHandling: "file",
+      attachments: [{ id: "att-img-1", threadKey: draftKey, file: imageFile }],
+    });
+
+    mountShell();
+    await flush(12);
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[name="chat-message"]');
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      textarea!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await flush(12);
+    expect(sentNonces).toHaveLength(1);
+    expect(sentNonces[0]).toBeTruthy();
+
+    // Resend the preserved draft as a file; the previously acknowledged nonce must be retired.
+    await act(async () => {
+      textarea!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await flush(12);
+    expect(sentNonces).toHaveLength(2);
+    expect(sentNonces[1]).not.toBe(sentNonces[0]);
+  });
+
+  it("retries only unfinished routines after a partial multi-routine failure without re-running completed ones", async () => {
+    const routineCalls: Record<string, number> = { "routine-a": 0, "routine-b": 0 };
+    installFetch({
+      bootstrap: () => ({
+        ...makeBootstrap(),
+        routines: [
+          {
+            id: "routine-a",
+            botId: "chief",
+            name: "Alpha",
+            prompt: "Run alpha",
+            crons: [],
+            timezone: "UTC",
+            active: true,
+            notify: false,
+            webhookEnabled: false,
+            githubEnabled: false,
+            messageProvider: null,
+            modelProvider: null,
+            modelId: null,
+            thinkingLevel: null,
+            lastRunAt: null,
+            nextRunAt: null,
+            createdAt: STAMP,
+          },
+          {
+            id: "routine-b",
+            botId: "chief",
+            name: "Beta",
+            prompt: "Run beta",
+            crons: [],
+            timezone: "UTC",
+            active: true,
+            notify: false,
+            webhookEnabled: false,
+            githubEnabled: false,
+            messageProvider: null,
+            modelProvider: null,
+            modelId: null,
+            thinkingLevel: null,
+            lastRunAt: null,
+            nextRunAt: null,
+            createdAt: STAMP,
+          },
+        ],
+      }),
+      routineTestRun: (body) => {
+        const id = String(body.routineId ?? "");
+        routineCalls[id] = (routineCalls[id] ?? 0) + 1;
+        if (id === "routine-b" && routineCalls[id] === 1) {
+          return new Response(
+            JSON.stringify({
+              json: {
+                defined: false,
+                code: "INTERNAL_SERVER_ERROR",
+                status: 500,
+                message: "Temp fail",
+              },
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        return jsonResp({ ok: true });
+      },
+    });
+
+    const draftKey = makeComposerDraftKey({
+      userId: "user-1",
+      spaceId: "space-1",
+      targetKind: "bot",
+      targetId: "chief",
+    });
+    writeComposerDraft(draftKey, {
+      text: "",
+      selectedMentions: [
+        { kind: "routine", id: "routine-a", name: "Alpha" },
+        { kind: "routine", id: "routine-b", name: "Beta" },
+      ],
+    });
+
+    mountShell();
+    await flush(12);
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[name="chat-message"]');
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      textarea!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await flush(12);
+    expect(routineCalls["routine-a"]).toBe(1);
+    expect(routineCalls["routine-b"]).toBe(1);
+
+    // Retrying must only re-dispatch the unfinished routine-b, never routine-a again.
+    await act(async () => {
+      textarea!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await flush(12);
+    expect(routineCalls["routine-a"]).toBe(1);
+    expect(routineCalls["routine-b"]).toBe(2);
+  });
+
+  it("cancels the prepared private composer draft when sign-out recovery fails with an error response", async () => {
+    const recoveryTarget = {
+      apiOrigin: window.location.origin,
+      userId: "user-1",
+      sessionId: "session-1",
+      spaceId: "space-1",
+      selectionId: null,
+      selectionGeneration: currentSpaceSelectionGeneration(),
+      targetKind: "bot" as const,
+      targetId: "chief",
+      threadId: "thread-chief",
+    };
+    const draftKey = makeComposerDraftKey(recoveryTarget);
+    writeComposerDraft(draftKey, { text: "PRIVATE_DRAFT_MUST_NOT_LEAK" });
+    rememberVerifiedComposerRecoveryTarget(recoveryTarget, draftKey, false);
+
+    authMock.signOut.mockResolvedValueOnce({
+      data: null,
+      error: { message: "Sign out failed" },
+    } as never);
+
+    const unauthorized = () =>
+      new Response(
+        JSON.stringify({
+          json: { defined: true, code: "UNAUTHORIZED", status: 401, message: "Session expired" },
+        }),
+        { status: 401, headers: { "content-type": "application/json" } },
+      );
+
+    installFetch({
+      bootstrapResponse: unauthorized,
+      meResponse: unauthorized,
+      spacesListResponse: unauthorized,
+    });
+
+    mountShell();
+    await flush(12);
+
+    const signInBtn = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Sign in",
+    );
+    expect(signInBtn).toBeDefined();
+    await act(async () => signInBtn!.click());
+    await flush(10);
+    expect(authMock.signOut).toHaveBeenCalledTimes(1);
+
+    // Clear the ordinary draft (simulating an unrelated later anonymous transition + fresh sign-in).
+    clearComposerDrafts();
+    observeRejectedComposerSession("anonymous", undefined, undefined, window.location.origin);
+    observeRejectedComposerSession("authenticated", "user-1", "session-2", window.location.origin);
+
+    const nextTarget = { ...recoveryTarget, sessionId: "session-2" };
+    const restored = restoreRejectedComposerDraft(
+      nextTarget,
+      makeComposerDraftKey(nextTarget),
+      true,
+      () => true,
+    );
+    expect(restored).toBe(false);
+  });
+
+  it("rechecks computer status immediately when a computer.status SSE event flags workspaceSaveChanged", async () => {
+    let activeStream: ReturnType<typeof sseResponse> | null = null;
+    const runningComputer: ComputerStatus = {
+      botId: "chief",
+      mode: "dedicated",
+      kind: "docker",
+      state: "running",
+      controlHolder: "user",
+      controlBotId: "chief",
+      takeoverRequested: false,
+      screenAvailable: true,
+      screenWidth: 1280,
+      screenHeight: 720,
+      homeRevision: "rev-1",
+      busyBotName: null,
+      canUpdate: false,
+      terminalAvailable: true,
+    };
+    const { getComputerStatusCalls } = installFetch({
+      bootstrap: () => makeBootstrap({ computer: runningComputer }),
+      threadGet: () => makeSnapshot({ computer: runningComputer }),
+      subscribe: () => {
+        activeStream = sseResponse();
+        openStreams.push(activeStream);
+        return activeStream.response;
+      },
+      computerStatus: () => jsonResp(runningComputer),
+    });
+
+    mountShell();
+    await flush(12);
+    const computerBtn = container.querySelector<HTMLButtonElement>(
+      'button[title="Agent computer"]',
+    );
+    expect(computerBtn).not.toBeNull();
+    await act(async () => computerBtn!.click());
+    await flush(12);
+    expect(activeStream).not.toBeNull();
+    const callsBefore = getComputerStatusCalls();
+
+    await act(async () => {
+      activeStream!.emit({
+        id: "evt-computer-save-150",
+        spaceId: "space-1",
+        threadId: "thread-chief",
+        botId: "chief",
+        seq: 150,
+        type: "computer.status",
+        createdAt: STAMP,
+        payload: {
+          status: "running",
+          workspaceSaveChanged: true,
+        },
+      });
+    });
+    await flush(12);
+    expect(getComputerStatusCalls()).toBeGreaterThan(callsBefore);
   });
 });
