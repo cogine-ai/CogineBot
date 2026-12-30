@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { appContract } from "./index.js";
 import {
   PAGE_TITLE_MAX_LENGTH,
+  PageCommentInputSchema,
+  PageCommentStateSchema,
   PageSummarySchema,
   PageTextContextSchema,
   PageTitleSchema,
@@ -118,4 +120,49 @@ it("rejects owner URLs with invalid schemes, URL metadata or ungenerated slugs",
   ]) {
     expect(parsePageShareUrl(invalid), invalid).toBeNull();
   }
+});
+
+describe("private page comments", () => {
+  const entry = {
+    pageId: "page",
+    version: 3,
+    section: "",
+    text: "  測試  ",
+    comment: " Label\nthis ",
+  };
+
+  it("accepts a bounded passage and a note without any caller-supplied identity", () => {
+    expect(PageCommentInputSchema.parse(entry)).toEqual({
+      ...entry,
+      text: "測試",
+      comment: "Label\nthis",
+    });
+    for (const changes of [
+      { pageId: "" },
+      { version: 0 },
+      { version: 1.3 },
+      { userId: "other" },
+      { resolved: true },
+      { text: " " },
+      { text: "x".repeat(1201) },
+      { section: "x".repeat(101) },
+      { comment: "\t" },
+      { comment: "x".repeat(801) },
+      { comment: "a\u0000b" },
+      { text: "a\uD800" },
+    ])
+      expect(PageCommentInputSchema.safeParse({ ...entry, ...changes }).success).toBe(false);
+  });
+
+  it("requires a specific version, comment and target state", () => {
+    const state = { pageId: "page", version: 1, id: "note", resolved: false };
+    expect(PageCommentStateSchema.parse(state)).toEqual(state);
+    for (const changes of [
+      { id: "" },
+      { version: undefined },
+      { resolved: "true" },
+      { comment: "edit" },
+    ])
+      expect(PageCommentStateSchema.safeParse({ ...state, ...changes }).success).toBe(false);
+  });
 });

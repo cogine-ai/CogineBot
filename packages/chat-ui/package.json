@@ -21,6 +21,7 @@
     "./read-aloud": "./src/read-aloud.ts",
     "./reply-chain": "./src/reply-chain.ts",
     "./history-sources": "./src/history-sources.ts",
+    "./page-comments": "./src/page-comments.ts",
     "./image-edits": "./src/image-edits.ts",
     "./question-context": "./src/question-context.ts",
     "./delegated-approvals": "./src/delegated-approvals.ts"

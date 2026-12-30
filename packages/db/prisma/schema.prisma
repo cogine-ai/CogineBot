@@ -2934,6 +2934,8 @@ model PageVersion {
   /// The source compiled for the viewer when it was saved, so reads never run the compiler.
   code      String
   createdAt DateTime @default(now())
+  /// Owner-only annotations, separate from the immutable source and rendered output.
+  privateComments Json @default("[]")
 
   @@unique([pageId, version])
   @@map("page_versions")
