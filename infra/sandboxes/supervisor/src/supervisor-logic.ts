@@ -322,7 +322,6 @@ export interface ScreenAssignment {
   controlled?: boolean;
   controlToken?: string;
   controlVersion?: number;
-  controlFloor?: number;
   working?: boolean;
   lastOpenTabs?: number;
 }

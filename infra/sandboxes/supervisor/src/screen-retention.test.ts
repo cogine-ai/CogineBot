@@ -368,6 +368,28 @@ describe("screen retention through supervisor routes", () => {
     expect(f.token()).toBe("control-c");
   });
 
+  it.each(["screen removal", "container restart"])(
+    "keeps a retired control generation closed across %s",
+    async (reset) => {
+      const f = await fixture();
+      expect((await f.grant("first", "", 1)).status).toBe(200);
+      expect((await f.revoke("first", "", 1)).status).toBe(200);
+      if (reset === "screen removal") {
+        expect((await f.release("a", "", true)).status).toBe(200);
+      } else {
+        f.setBoot("boot-2");
+        expect((await f.work("actions", undefined)).status).toBe(200);
+      }
+      const start = f.commands.length;
+      const old = { leaseId: "first", controlGeneration: 1 };
+      expect((await f.work("input", undefined, "a", undefined, old)).status).toBe(409);
+      expect((await f.grant("first", "", 1)).status).toBe(400);
+      expect(f.commands).toHaveLength(start);
+      expect((await f.grant("next", "", 2)).status).toBe(200);
+      expect(f.token()).toBe("next");
+    },
+  );
+
   it("does not restore before revocation and never clears a replacement token on old revoke", async () => {
     const f = await fixture();
     await f.grant("control-a");

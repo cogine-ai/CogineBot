@@ -148,6 +148,9 @@ const teamScreenLimit = resolveTeamScreenLimit();
 // IPs, so computer control must use a published loopback port instead.
 const controlViaLoopback = process.env.SANDBOX_CONTROL_VIA_LOOPBACK === "true";
 const computerScreens = new Map<string, Map<string, ScreenAssignment>>();
+// A computer has one human control lease. Its generation survives display
+// recycling and container restarts, and ends with the container itself.
+const computerControlFloors = new Map<string, number>();
 const computerScreenLifecycleLocks = new Map<string, Promise<unknown>>();
 // Container start time each screen registry was built under; see currentComputerScreens.
 const computerScreenBoots = new Map<string, string>();
@@ -377,11 +380,13 @@ app.post("/computers", async (c) => {
         try {
           if (existing) {
             await withComputerScreenLock(existing.id, async () => {
-              if (replaceForDns) {
-                // Docker must refuse if this stopped computer started after inspection.
-                await existing.remove();
-              } else {
-                await existing.remove({ force: true }).catch(() => undefined);
+              try {
+                // Docker must refuse DNS replacement if the computer started after inspection.
+                if (replaceForDns) await existing.remove();
+                else await existing.remove({ force: true });
+                computerControlFloors.delete(existing.id);
+              } catch (error) {
+                if (replaceForDns) throw error;
               }
               clearComputerScreenRegistry(computerScreens, computerScreenBoots, existing.id);
               clearCachedComputerMetrics(existing.id);
@@ -1488,14 +1493,16 @@ app.post("/computers/:id/screen-mode", async (c) => {
         // Reject delayed grants before setup can change a replacement screen.
         const generation = body.controlGeneration;
         const existing = computerScreens.get(id)?.get(screenId || botId || id);
-        const floor = existing?.controlFloor;
-        if (
-          body.interactive &&
-          floor !== undefined &&
-          (generation === undefined || generation < floor)
-        ) {
-          throw new ScreenControlReleasedError();
-        }
+        if (body.interactive) requireControlGeneration(id, generation);
+        // Close a revoked generation even when the display has already stopped.
+        if (generation !== undefined && (body.interactive || body.revokeControl !== false))
+          computerControlFloors.set(
+            id,
+            Math.max(
+              computerControlFloors.get(id) ?? 0,
+              body.interactive ? generation : generation + 1,
+            ),
+          );
         const screen = await ensureManagedScreen(
           id,
           container,
@@ -1509,13 +1516,6 @@ app.post("/computers/:id/screen-mode", async (c) => {
         if (body.interactive || body.revokeControl !== false) {
           const assigned = computerScreens.get(id)!;
           const slot = assigned.get(screen.screenKey)!;
-          // A revoke closes its generation even if the grant is still in flight.
-          if (generation !== undefined) {
-            slot.controlFloor = Math.max(
-              slot.controlFloor ?? 0,
-              body.interactive ? generation : generation + 1,
-            );
-          }
           // A refresh borrows the existing transport. Only the installer can roll it back.
           if (body.interactive && slot.controlToken === body.controlToken) return screen;
           const changesCurrentControl =
@@ -1658,6 +1658,12 @@ class ScreenControlReleasedError extends Error {
   constructor() {
     super("The screen control lease has ended");
   }
+}
+
+function requireControlGeneration(id: string, generation: number | undefined) {
+  const floor = computerControlFloors.get(id);
+  if (floor !== undefined && (generation === undefined || generation < floor))
+    throw new ScreenControlReleasedError();
 }
 
 app.post("/computers/:id/input", async (c) => {
@@ -1854,6 +1860,7 @@ app.delete("/computers/:id", async (c) => {
           );
         }
         await container.remove({ force: true });
+        computerControlFloors.delete(id);
         clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
         clearCachedComputerMetrics(id);
       });
@@ -2087,8 +2094,7 @@ async function withManagedScreenWork<T>(
         // A teaching gesture can precede the stream. Only a live, versioned
         // lease can use a free display, and a gesture never starts a stream.
         if (access !== "agent" && expected && access.controlGeneration !== undefined) {
-          if (access.controlGeneration < (slot?.controlFloor ?? 0))
-            throw new ScreenControlReleasedError();
+          requireControlGeneration(id, access.controlGeneration);
           if (!slot?.controlToken) return;
         }
         if (slot?.controlToken !== expected) throw new ScreenControlReleasedError();
@@ -2111,7 +2117,7 @@ async function withManagedScreenWork<T>(
       const slot = computerScreens.get(id)!.get(current.screenKey)!;
       checkControl(slot);
       if (typeof access === "object" && access.leaseId && access.controlGeneration !== undefined)
-        slot.controlFloor = access.controlGeneration;
+        computerControlFloors.set(id, access.controlGeneration);
       slot.working = true;
       return { ...current, slot };
     });
