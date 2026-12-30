@@ -4,9 +4,10 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { PrismaClient } from "@rakazo/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { T3ShellStreamDeps } from "./t3-shell-stream.js";
-import { startT3ShellStream, type T3ShellTarget } from "./t3-shell-stream.js";
+import type { T3ExternalThreadMeta, T3ShellStreamDeps, T3ShellTarget } from "./t3-shell-stream.js";
+import { listT3ShellTargets, startT3ShellStream } from "./t3-shell-stream.js";
 import type { T3Observation } from "./t3-thread-wake.js";
 
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -85,7 +86,7 @@ describe("T3 push stream", () => {
 
   async function setup(
     script: (send: (items: unknown[]) => void, request: Record<string, unknown>, n: number) => void,
-    options: Pick<T3ShellStreamDeps, "readModelContext"> & {
+    options: Pick<T3ShellStreamDeps, "readModelContext" | "onExternalThread"> & {
       mode?: number;
       catalogOnly?: boolean;
       catalogOrigin?: string | null;
@@ -150,6 +151,7 @@ describe("T3 push stream", () => {
             },
           }),
       ...(options.readModelContext ? { readModelContext: options.readModelContext } : {}),
+      ...(options.onExternalThread ? { onExternalThread: options.onExternalThread } : {}),
     });
     return { seen, upgrades, requests, origin };
   }
@@ -354,5 +356,88 @@ describe("T3 push stream", () => {
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(t.upgrades).toHaveLength(0);
     expect(stream?.healthy()).toBe(false);
+  });
+
+  it("delivers unbound threads strictly to onExternalThread with snapshot metadata while keeping watched threads on onThread", async () => {
+    const externalSeen: Array<{
+      serverIds: string[];
+      threadId: string;
+      status: string;
+      meta: T3ExternalThreadMeta;
+    }> = [];
+    const t = await setup(
+      (send) => {
+        send([
+          {
+            kind: "snapshot",
+            snapshot: {
+              snapshotSequence: 10,
+              threads: [
+                thread("t-a"),
+                thread("t-ext-snap", {
+                  status: "completed",
+                  activeRunId: null,
+                  updatedAt: "2026-12-30T10:05:00.000Z",
+                }),
+              ],
+            },
+          },
+          { kind: "synchronized" },
+          {
+            kind: "thread.updated",
+            sequence: 11,
+            location: "active",
+            thread: thread("t-ext-live", {
+              status: "completed",
+              activeRunId: null,
+              latestCommitTitle: "fix: demo commit",
+            }),
+          },
+        ]);
+      },
+      {
+        onExternalThread: async (target, threadId, observation, meta) => {
+          externalSeen.push({
+            serverIds: target.serverIds,
+            threadId,
+            status: observation.status,
+            meta,
+          });
+        },
+      },
+    );
+    await vi.waitFor(() => {
+      expect(t.seen).toHaveLength(1);
+      expect(externalSeen).toHaveLength(2);
+    });
+    expect(t.seen.map((entry) => entry.threadId)).toEqual(["t-a"]);
+    expect(externalSeen[0]).toMatchObject({
+      serverIds: ["s1"],
+      threadId: "t-ext-snap",
+      status: "completed",
+      meta: { isSnapshot: true },
+    });
+    expect(externalSeen[1]).toMatchObject({
+      serverIds: ["s1"],
+      threadId: "t-ext-live",
+      status: "completed",
+      meta: { isSnapshot: false, latestCommitTitle: "fix: demo commit" },
+    });
+  });
+
+  it("includes enabled trusted-origin MCP servers in listT3ShellTargets even without bot bindings", async () => {
+    const prisma = {
+      t3ThreadBinding: { findMany: vi.fn(async () => []) },
+      mcpServer: {
+        findMany: vi.fn(async () => [
+          { id: "srv-trusted", endpoint: "https://t3.example.test/mcp" },
+          { id: "srv-other", endpoint: "https://other.example.test/mcp" },
+        ]),
+      },
+    } as unknown as PrismaClient;
+    const targets = await listT3ShellTargets(prisma, "https://t3.example.test");
+    expect(targets).toEqual([
+      { origin: "https://t3.example.test", serverIds: ["srv-trusted"], threadIds: [] },
+    ]);
   });
 });

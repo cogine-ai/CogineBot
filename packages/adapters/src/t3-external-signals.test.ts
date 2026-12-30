@@ -1,0 +1,639 @@
+import type { BackgroundJob, ConnectorTool, SandboxProvider } from "@rakazo/adapter-kit";
+import { signalPoolDrainJobKey } from "@rakazo/adapter-kit";
+import type { PrismaClient } from "@rakazo/db";
+import { describe, expect, it, vi } from "vitest";
+import { cloudEndpoint, cloudIdentity } from "./cloud-t3-mcp.js";
+import { processSignalPoolDrain } from "./signal-pool.js";
+import {
+  buildExternalT3SignalDedupeKey,
+  buildExternalT3SignalSummary,
+  handleExternalT3PushObservation,
+  resolveT3ExternalTargetBot,
+  scanCloudT3ExternalSessions,
+  T3_EXTERNAL_DIGEST_MAX_CHARS,
+  T3_EXTERNAL_SIGNAL_DEBOUNCE_MS,
+} from "./t3-external-signals.js";
+import type { T3Observation } from "./t3-thread-wake.js";
+
+type StoredSignal = {
+  id: string;
+  spaceId: string;
+  userId: string;
+  botId: string;
+  source: string;
+  dedupeKey: string;
+  trusted: boolean;
+  title: string;
+  summary: string;
+  url: string | null;
+  sender: string | null;
+  metadata: unknown;
+  status: string;
+  batchId: string | null;
+  processedAt: Date | null;
+  createdAt: Date;
+};
+
+type FakeBot = {
+  id: string;
+  spaceId: string;
+  userId: string;
+  name: string;
+  pinned?: boolean;
+  archivedAt?: Date | null;
+  deletionPending?: boolean;
+  computerSwitching?: boolean;
+  teamAccessKey?: string | null;
+  sharedChat?: boolean;
+  createdAt?: Date;
+  computer?: Record<string, unknown> | null;
+};
+
+type FakeServer = {
+  id: string;
+  spaceId: string;
+  userId: string;
+  endpoint: string | null;
+  transport?: string;
+  enabled?: boolean;
+  secretId?: string | null;
+  installId?: string | null;
+  botScope?: string;
+  assignments?: Array<{ botId: string }>;
+};
+
+function makeHarness(init: {
+  bots: FakeBot[];
+  servers: FakeServer[];
+  bindings?: Array<{ serverId: string; t3ThreadId: string; watching?: boolean }>;
+}) {
+  const signals: StoredSignal[] = [];
+  const runs: Array<{
+    id: string;
+    spaceId: string;
+    botId: string;
+    threadId: string;
+    userId: string;
+    trigger: string;
+    clientNonce: string;
+    prompt: string;
+    createdAt: Date;
+  }> = [];
+  const queuedByKey = new Map<string, BackgroundJob>();
+  const jobs = {
+    enqueue: vi.fn(async (job: BackgroundJob) => {
+      const key = job.replaceKey ?? `${job.name}:${Math.random()}`;
+      if (job.keepExisting && queuedByKey.has(key)) return;
+      queuedByKey.set(key, job);
+    }),
+  };
+
+  let nextSignalId = 1;
+  const botSignal = {
+    createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+      let count = 0;
+      for (const row of data) {
+        const dup = signals.some(
+          (item) =>
+            item.botId === row.botId &&
+            item.source === row.source &&
+            item.dedupeKey === row.dedupeKey,
+        );
+        if (dup) continue;
+        signals.push({
+          id: `sig-${nextSignalId++}`,
+          spaceId: String(row.spaceId),
+          userId: String(row.userId),
+          botId: String(row.botId),
+          source: String(row.source),
+          dedupeKey: String(row.dedupeKey),
+          trusted: Boolean(row.trusted),
+          title: String(row.title),
+          summary: String(row.summary),
+          url: (row.url as string | null) ?? null,
+          sender: (row.sender as string | null) ?? null,
+          metadata: row.metadata ?? {},
+          status: String(row.status ?? "pending"),
+          batchId: null,
+          processedAt: null,
+          createdAt: new Date(Date.UTC(2026, 11, 30, 10, 0, nextSignalId)),
+        });
+        count += 1;
+      }
+      return { count };
+    }),
+    findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+      const row = signals.find(
+        (item) =>
+          item.botId === where.botId &&
+          item.spaceId === where.spaceId &&
+          item.userId === where.userId &&
+          item.status === where.status,
+      );
+      return row ? { id: row.id } : null;
+    }),
+    findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+      return signals.filter((item) => {
+        if (where.status && item.status !== where.status) return false;
+        if (where.id && typeof where.id === "object" && "in" in (where.id as object)) {
+          return (where.id as { in: string[] }).in.includes(item.id);
+        }
+        return true;
+      });
+    }),
+    updateMany: vi.fn(
+      async ({ where, data }: { where: Record<string, unknown>; data: Partial<StoredSignal> }) => {
+        let count = 0;
+        for (const item of signals) {
+          if (where.status && item.status !== where.status) continue;
+          if (where.id && typeof where.id === "object" && "in" in (where.id as object)) {
+            if (!(where.id as { in: string[] }).in.includes(item.id)) continue;
+          }
+          if (data.status !== undefined) item.status = data.status;
+          if (data.batchId !== undefined) item.batchId = data.batchId;
+          if (data.processedAt !== undefined) item.processedAt = data.processedAt;
+          count += 1;
+        }
+        return { count };
+      },
+    ),
+  };
+
+  const bindings = init.bindings ?? [];
+  const prisma = {
+    botSignal,
+    bot: {
+      findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        const found = init.bots.find(
+          (bot) =>
+            bot.id === where.id &&
+            bot.spaceId === where.spaceId &&
+            bot.userId === where.userId &&
+            (where.archivedAt === undefined || (bot.archivedAt ?? null) === where.archivedAt),
+        );
+        return found ? { id: found.id } : null;
+      }),
+      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        return init.bots
+          .filter((bot) => {
+            if (where.spaceId && bot.spaceId !== where.spaceId) return false;
+            if (where.userId && bot.userId !== where.userId) return false;
+            if (where.archivedAt === null && (bot.archivedAt ?? null) !== null) return false;
+            if (where.deletionPending === false && bot.deletionPending === true) return false;
+            if (where.computerSwitching === false && bot.computerSwitching === true) return false;
+            if (where.id && typeof where.id === "object" && "in" in (where.id as object)) {
+              if (!(where.id as { in: string[] }).in.includes(bot.id)) return false;
+            }
+            if (where.computer) {
+              const c = bot.computer;
+              if (!c) return false;
+              if (c.state !== "running" || c.scope !== "dedicated" || c.kind !== "docker") {
+                return false;
+              }
+            }
+            return true;
+          })
+          .map((bot) => ({
+            ...bot,
+            pinned: bot.pinned ?? false,
+            createdAt: bot.createdAt ?? new Date(Date.UTC(2026, 0, 1)),
+            teamAccessKey: bot.teamAccessKey ?? null,
+            sharedChat: bot.sharedChat ?? false,
+          }));
+      }),
+    },
+    mcpServer: {
+      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        return init.servers
+          .filter((server) => {
+            if (where.id && typeof where.id === "object" && "in" in (where.id as object)) {
+              if (!(where.id as { in: string[] }).in.includes(server.id)) return false;
+            }
+            if (where.enabled === true && server.enabled === false) return false;
+            if (where.endpoint && typeof where.endpoint === "object") {
+              if (!server.endpoint) return false;
+            }
+            if (server.transport === "stdio") return false;
+            return true;
+          })
+          .map((server) => ({
+            ...server,
+            botScope: server.botScope ?? "all",
+            assignments: server.assignments ?? [],
+          }));
+      }),
+      findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        const found = init.servers.find(
+          (server) =>
+            server.id === where.id &&
+            server.spaceId === where.spaceId &&
+            server.userId === where.userId &&
+            server.enabled !== false &&
+            server.endpoint === where.endpoint &&
+            (server.transport ?? "streamable_http") === where.transport &&
+            (server.secretId ?? null) === null &&
+            (server.installId ?? null) === null,
+        );
+        return found ? { id: found.id } : null;
+      }),
+    },
+    t3ThreadBinding: {
+      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+        return bindings
+          .filter((binding) => {
+            if (typeof where.serverId === "string" && binding.serverId !== where.serverId) {
+              return false;
+            }
+            if (
+              where.serverId &&
+              typeof where.serverId === "object" &&
+              "in" in (where.serverId as object)
+            ) {
+              if (!(where.serverId as { in: string[] }).in.includes(binding.serverId)) return false;
+            }
+            if (where.t3ThreadId && binding.t3ThreadId !== where.t3ThreadId) return false;
+            return true;
+          })
+          .map((binding) => ({ serverId: binding.serverId, t3ThreadId: binding.t3ThreadId }));
+      }),
+    },
+    user: { findUnique: vi.fn(async () => ({ timezone: "UTC" })) },
+    thread: {
+      findFirst: vi.fn(async () => ({ id: "chat-1" })),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    spaceMember: { findUnique: vi.fn(async () => ({ id: "sm-1" })) },
+    task: {
+      create: vi.fn(async ({ data }: { data: { prompt: string } }) => ({ id: "task-1", ...data })),
+    },
+    run: {
+      findMany: vi.fn(async () => []),
+      findUnique: vi.fn(async () => null),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const created = {
+          id: `wake-${runs.length + 1}`,
+          spaceId: String(data.spaceId),
+          botId: String(data.botId),
+          threadId: String(data.threadId),
+          userId: String(data.userId),
+          trigger: String(data.trigger),
+          clientNonce: String(data.clientNonce),
+          prompt: "batched",
+          createdAt: new Date(Date.UTC(2026, 11, 30, 10, 5, 0)),
+        };
+        runs.push(created);
+        return { id: created.id };
+      }),
+      findUniqueOrThrow: vi.fn(async () => ({ id: runs[0]?.id ?? "wake-1" })),
+    },
+    $queryRaw: vi.fn(async () =>
+      signals
+        .filter((item) => item.status === "pending")
+        .slice(0, 20)
+        .map((item) => ({ id: item.id })),
+    ),
+    $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
+  } as unknown as PrismaClient;
+
+  return { prisma, jobs, signals, runs, queuedByKey };
+}
+
+function completedObs(id: string, overrides: Partial<T3Observation> = {}): T3Observation {
+  return {
+    source: "push",
+    title: `Session ${id}`,
+    status: "completed",
+    latestRunId: `run-${id}`,
+    activeRunId: null,
+    pending: null,
+    latestMessage: { role: "assistant", text: `Finished ${id} with all unit checks passing.` },
+    ...overrides,
+  };
+}
+
+describe("external T3 sessions -> signal-pool", () => {
+  it("enforces compact <= 250-char redacted pre-digests and stable dedupe keys", () => {
+    const longReply = `${"x".repeat(260)} sk-1234567890abcdef123456 tail-summary-end`;
+    const summary = buildExternalT3SignalSummary({
+      threadId: "demo-thread-1",
+      title: "Fix\u202e\nlayout",
+      status: "completed",
+      latestMessageText: longReply,
+    });
+    expect(summary.length).toBeLessThanOrEqual(T3_EXTERNAL_DIGEST_MAX_CHARS);
+    expect(summary).toContain("[external] Fix layout (completed)");
+    expect(summary).not.toContain("\u202e");
+    expect(summary).not.toContain("\n");
+    expect(summary).not.toContain("sk-1234567890abcdef123456");
+
+    expect(buildExternalT3SignalDedupeKey("srv-1", "demo-t-1", completedObs("1"))).toBe(
+      "t3:external:srv-1:demo-t-1:run-1",
+    );
+    expect(
+      buildExternalT3SignalDedupeKey(
+        "srv-1",
+        "demo-t-1",
+        completedObs("1", {
+          status: "waiting_input",
+          activeRunId: "run-1",
+          pending: { id: "req-9", kind: "approval", blocking: true, userOnly: false },
+        }),
+      ),
+    ).toBe("t3:external:srv-1:demo-t-1:run-1:pending:req-9");
+  });
+
+  it("enforces hard binding mutual exclusion even when watching=false", async () => {
+    const h = makeHarness({
+      bots: [{ id: "bot-chief", spaceId: "space-1", userId: "user-1", name: "Chief" }],
+      servers: [
+        {
+          id: "srv-1",
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: "https://t3.example.test/mcp",
+        },
+      ],
+      bindings: [{ serverId: "srv-1", t3ThreadId: "demo-bound-stopped", watching: false }],
+    });
+    const now = new Date("2026-12-30T10:10:00.000Z");
+    const result = await handleExternalT3PushObservation(
+      h,
+      { serverIds: ["srv-1"] },
+      "demo-bound-stopped",
+      completedObs("bound"),
+      {
+        trustedOrigin: "https://t3.example.test",
+        isSnapshot: false,
+        updatedAt: now,
+        processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+        now,
+      },
+    );
+    expect(result).toEqual({ enqueued: 0, skippedBound: 1 });
+    expect(h.signals).toHaveLength(0);
+    expect(h.jobs.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("coalesces 5 concurrent external completions into 1 Chief wake with <= 250-char pre-digests", async () => {
+    const h = makeHarness({
+      bots: [
+        {
+          id: "bot-helper",
+          spaceId: "space-1",
+          userId: "user-1",
+          name: "Helper",
+          createdAt: new Date("2026-01-01T00:00:00Z"),
+        },
+        {
+          id: "bot-chief",
+          spaceId: "space-1",
+          userId: "user-1",
+          name: "Chief",
+          createdAt: new Date("2026-02-01T00:00:00Z"),
+        },
+      ],
+      servers: [
+        {
+          id: "srv-1",
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: "https://t3.example.test/mcp",
+        },
+      ],
+    });
+    const readyAt = new Date("2026-12-30T10:00:00.000Z");
+    for (let i = 1; i <= 5; i += 1) {
+      const eventAt = new Date(readyAt.getTime() + i * 6_000);
+      const outcome = await handleExternalT3PushObservation(
+        h,
+        { serverIds: ["srv-1"] },
+        `demo-ext-${i}`,
+        completedObs(`ext-${i}`),
+        {
+          trustedOrigin: "https://t3.example.test",
+          isSnapshot: false,
+          updatedAt: eventAt,
+          latestCommitTitle: `feat: update demo item ${i}`,
+          processReadyCutoff: readyAt,
+          now: eventAt,
+        },
+      );
+      expect(outcome.enqueued).toBe(1);
+    }
+
+    expect(h.signals).toHaveLength(5);
+    expect(h.signals.every((sig) => sig.botId === "bot-chief")).toBe(true);
+    expect(h.signals.every((sig) => sig.trusted === false && sig.source === "t3")).toBe(true);
+    expect(h.signals.every((sig) => sig.summary.length <= T3_EXTERNAL_DIGEST_MAX_CHARS)).toBe(true);
+    expect(h.signals[0]?.summary).toContain("feat: update demo item 1");
+    expect(h.queuedByKey.size).toBe(1);
+    const drainJob = h.queuedByKey.get(signalPoolDrainJobKey("bot-chief"));
+    expect(drainJob?.availableAt?.getTime()).toBe(
+      readyAt.getTime() + 6_000 + T3_EXTERNAL_SIGNAL_DEBOUNCE_MS,
+    );
+
+    const drained = await processSignalPoolDrain(
+      h,
+      { botId: "bot-chief", spaceId: "space-1", userId: "user-1" },
+      { now: new Date("2026-12-30T10:02:00.000Z") },
+    );
+    expect(drained).toMatchObject({ action: "enqueued", count: 5, hasMore: false });
+    expect(h.runs).toHaveLength(1);
+  });
+
+  it("ignores disabled MCP servers, untrusted origins, and respects botScope=selected and tenant triad", async () => {
+    const h = makeHarness({
+      bots: [
+        { id: "bot-other-space", spaceId: "space-2", userId: "user-1", name: "Chief" },
+        {
+          id: "bot-team",
+          spaceId: "space-1",
+          userId: "user-1",
+          name: "Chief",
+          teamAccessKey: "k",
+          sharedChat: true,
+        },
+        { id: "bot-selected", spaceId: "space-1", userId: "user-1", name: "Selected" },
+      ],
+      servers: [
+        {
+          id: "srv-disabled",
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: "https://t3.example.test/mcp",
+          enabled: false,
+        },
+        {
+          id: "srv-untrusted",
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: "https://evil.example.test/mcp",
+        },
+        {
+          id: "srv-selected",
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: "https://t3.example.test/mcp",
+          botScope: "selected",
+          assignments: [{ botId: "bot-selected" }],
+        },
+      ],
+    });
+    const now = new Date("2026-12-30T10:10:00.000Z");
+    const result = await handleExternalT3PushObservation(
+      h,
+      { serverIds: ["srv-disabled", "srv-untrusted", "srv-selected"] },
+      "demo-ext-scope",
+      completedObs("scope"),
+      {
+        trustedOrigin: "https://t3.example.test",
+        isSnapshot: false,
+        updatedAt: now,
+        processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+        now,
+      },
+    );
+    expect(result).toEqual({ enqueued: 1, skippedBound: 0 });
+    expect(h.signals[0]?.botId).toBe("bot-selected");
+    expect(h.signals[0]?.spaceId).toBe("space-1");
+
+    const noneAssigned = await resolveT3ExternalTargetBot(h.prisma, {
+      id: "srv-empty",
+      spaceId: "space-1",
+      userId: "user-1",
+      botScope: "selected",
+      assignments: [],
+    });
+    expect(noneAssigned).toBeUndefined();
+  });
+
+  it("scans only running Cloud T3 computers, skips bound/stale threads, and stays idempotent across restarts", async () => {
+    const runningIdentity = cloudIdentity("bot-run", "comp-run").id;
+    const h = makeHarness({
+      bots: [
+        {
+          id: "bot-run",
+          spaceId: "space-1",
+          userId: "user-1",
+          name: "Chief",
+          computer: {
+            id: "comp-run",
+            kind: "docker",
+            scope: "dedicated",
+            homeKey: "bot-run",
+            userId: "user-1",
+            spaceId: "space-1",
+            controlHolder: "none",
+            stopRequestedAt: null,
+            state: "running",
+            providerRef: "ctr-run",
+          },
+        },
+        {
+          id: "bot-sleep",
+          spaceId: "space-1",
+          userId: "user-1",
+          name: "Sleeper",
+          computer: {
+            id: "comp-sleep",
+            kind: "docker",
+            scope: "dedicated",
+            homeKey: "bot-sleep",
+            userId: "user-1",
+            spaceId: "space-1",
+            controlHolder: "none",
+            stopRequestedAt: null,
+            state: "suspended",
+            providerRef: "ctr-sleep",
+          },
+        },
+      ],
+      servers: [
+        {
+          id: runningIdentity,
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: cloudEndpoint,
+          transport: "streamable_http",
+          enabled: true,
+        },
+      ],
+      bindings: [{ serverId: runningIdentity, t3ThreadId: "demo-bound-cloud", watching: false }],
+    });
+
+    const listTool: ConnectorTool = {
+      name: "mcp__ct3__t3_thread_list",
+      description: "List threads",
+      inputSchema: {},
+      route: { connectorId: "mcp", resourceId: runningIdentity, toolName: "t3_thread_list" },
+    };
+    const connector = {
+      discoverCatalogTools: vi.fn(async () => [listTool]),
+      execute: async function* () {
+        yield {
+          type: "result" as const,
+          data: {
+            threads: [
+              {
+                id: "demo-bound-cloud",
+                title: "Already bound",
+                status: "completed",
+                latestRunId: "r-bound",
+                activeRunId: null,
+                updatedAt: "2026-12-30T10:08:00.000Z",
+              },
+              {
+                id: "demo-old-history",
+                title: "Old session before restart",
+                status: "completed",
+                latestRunId: "r-old",
+                activeRunId: null,
+                updatedAt: "2026-12-30T09:30:00.000Z",
+              },
+              {
+                id: "demo-fresh-ext",
+                title: "Manual feature session",
+                status: "completed",
+                latestRunId: "r-fresh",
+                activeRunId: null,
+                latestCommitTitle: "fix: align modal spacing",
+                updatedAt: "2026-12-30T10:09:00.000Z",
+              },
+            ],
+          },
+        };
+      },
+    };
+    const sandbox = {
+      supportsCloudT3: vi.fn(async () => true),
+    } as unknown as SandboxProvider;
+
+    const first = await scanCloudT3ExternalSessions({
+      prisma: h.prisma,
+      jobs: h.jobs,
+      connector,
+      sandbox,
+      mode: "full-access",
+      processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+      now: new Date("2026-12-30T10:10:00.000Z"),
+    });
+    expect(first).toEqual({ scannedComputers: 1, enqueued: 1, deduplicated: 0 });
+    expect(h.signals).toHaveLength(1);
+    expect(h.signals[0]?.dedupeKey).toBe(`t3:external:${runningIdentity}:demo-fresh-ext:r-fresh`);
+    expect(sandbox.supportsCloudT3).toHaveBeenCalledOnce();
+
+    // Simulate worker restart with a fresh cutoff overlapping the recent window:
+    // persistent `bot_signals.dedupeKey` prevents re-enqueueing, and old history stays skipped.
+    const second = await scanCloudT3ExternalSessions({
+      prisma: h.prisma,
+      jobs: h.jobs,
+      connector,
+      sandbox,
+      mode: "full-access",
+      processReadyCutoff: new Date("2026-12-30T10:05:00.000Z"),
+      now: new Date("2026-12-30T10:11:00.000Z"),
+    });
+    expect(second).toEqual({ scannedComputers: 1, enqueued: 0, deduplicated: 1 });
+    expect(h.signals).toHaveLength(1);
+  });
+});

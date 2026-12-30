@@ -82,6 +82,7 @@ import {
   ScriptedAgentRuntime,
   SpaceMemoryProviderResolver,
   sandboxProviderOptionsFromEnv,
+  scanCloudT3ExternalSessions,
   startT3PushWatcher,
   startWorkPoolAssignmentPolling,
   withRunWorker,
@@ -286,10 +287,12 @@ async function main() {
   // One provider instance so emulator launches and polls share the same Map.
   const cloudAgent = createCloudAgentConnection();
   // Watched T3 threads use push when an events session is configured.
+  const t3ExternalReadyCutoff = new Date();
   const t3Push = startT3PushWatcher({
     prisma,
     jobs,
     events,
+    processReadyCutoff: t3ExternalReadyCutoff,
     tokenFile: process.env.T3_EVENTS_TOKEN_FILE?.trim() || undefined,
     catalogOrigin: process.env.T3_EVENTS_ORIGIN?.trim(),
     defaultEffort: process.env.T3_DEFAULT_THINKING_EFFORT,
@@ -442,7 +445,22 @@ async function main() {
     notifications,
     leadership: createPostgresReconciliationLeadership(pool),
     reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
-    reconcileT3Watches: () => reconcileT3ThreadWatches({ prisma, jobs }),
+    reconcileT3Watches: async () => {
+      await reconcileT3ThreadWatches({ prisma, jobs });
+      if (cloudT3.mode) {
+        await scanCloudT3ExternalSessions({
+          prisma,
+          jobs,
+          connector: mcp,
+          sandbox,
+          mode: cloudT3.mode,
+          processReadyCutoff: t3ExternalReadyCutoff,
+          signal: shutdown.signal,
+        }).catch((error) => {
+          logger.warn("Cloud T3 external session reconciliation failed", error);
+        });
+      }
+    },
     reconcileHoldings: async () => {
       await reconcileHoldings({
         prisma,
