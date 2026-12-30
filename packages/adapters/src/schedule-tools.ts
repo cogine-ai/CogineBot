@@ -23,6 +23,7 @@ import {
   routineNextRepeat,
   routineWatchPatch,
   syncRoutineWakeup,
+  withRoutineCreationRetry,
 } from "./routine-timing.js";
 
 export { isOneShotRoutineCron, ONCE_ROUTINE_CRON };
@@ -350,7 +351,7 @@ export async function createScheduleFromTool(
     userId: input.userId,
     threadId: input.threadId,
   };
-  const result = await withTransactionRetry(() =>
+  const result = await withRoutineCreationRetry(() =>
     deps.prisma.$transaction(
       async (tx) => {
         if (input.groupScoped && !(await lockActiveRoutineGroup(tx, scope))) {
