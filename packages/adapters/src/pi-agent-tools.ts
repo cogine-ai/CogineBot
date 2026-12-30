@@ -228,7 +228,8 @@ type RuntimeTool = AgentTool & {
 const MAX_MISSING_TOOL_ROUNDS = 6;
 
 function recordMissingTool(host: ToolHost) {
-  if (beginToolCall(host)) endToolCall(host);
+  if (host.signal.aborted || host.pausePending || !beginToolCall(host)) return;
+  endToolCall(host);
   host.missingToolCalls = (host.missingToolCalls ?? 0) + 1;
 }
 
@@ -329,7 +330,13 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
               !runnable.has(name) &&
               !BUILTIN_AGENT_TOOL_NAMES.has(name)
             ) {
-              await loadConnectors();
+              try {
+                await loadConnectors();
+              } catch (error) {
+                // Only the wrapper is still awaiting admission. find_tool pays at dispatch.
+                recordMissingTool(host);
+                throw error;
+              }
             }
             const inner = runnable.get(name);
             if (!inner) {
@@ -754,8 +761,15 @@ function toAgentTool(
       const executionId = JSON.stringify(["pi-tool", host.agentNamespace ?? "main", rawCallId]);
       if (host.pausePending) return { content: [], details: { skipped: true }, terminate: true };
       if (tool.route?.connectorId !== "builtin" && host.request.availableToolNames) {
-        const available = await host.request.availableToolNames();
-        if (!available.includes(tool.name)) throw new Error(`${tool.name} is no longer available.`);
+        try {
+          const available = await host.request.availableToolNames();
+          if (!available.includes(tool.name))
+            throw new Error(`${tool.name} is no longer available.`);
+        } catch (error) {
+          recordMissingTool(host);
+          throw error;
+        }
+        host.signal.throwIfAborted();
       }
       if (host.depth === 0) await host.captureCheckpoint?.(rawCallId, executionId);
       if (host.pausePending) return { content: [], details: { skipped: true }, terminate: true };

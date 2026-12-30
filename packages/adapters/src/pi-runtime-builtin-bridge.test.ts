@@ -969,6 +969,52 @@ describe("real Pi built-in discovery and execution", () => {
     expect(events.at(-1)).toMatchObject({ type: "done", text: "Done." });
   });
 
+  it.each(["direct", "wrapped", "catalog", "availability"] as const)(
+    "charges unavailable tools before dispatch (%s)",
+    async (scenario) => {
+      for (const limit of [1, 0]) {
+        let count = 0;
+        const executeTool = vi.fn(async () => ({ ok: true }));
+        const load = vi.fn(async () => {
+          throw new Error("Connector offline");
+        });
+        provider.stream.mockImplementation(() => {
+          const id = `miss${++count}`;
+          if (count > 8) return response();
+          const args = { path: "example.md", content: "fixture" };
+          return response([
+            scenario === "catalog"
+              ? call(id, USE_TOOL, { name: "items.list", arguments: {} })
+              : scenario === "wrapped"
+                ? call(id, USE_TOOL, { name: "write_file", arguments: args })
+                : call(id, "write_file", args),
+          ]);
+        });
+        const events = await consume(
+          request([builtin("write_file")], {
+            executeTool,
+            toolCallBudget: { limit },
+            deferComputerTools: scenario === "wrapped" || undefined,
+            deferredConnectors: scenario === "catalog" ? { load } : undefined,
+            availableToolNames: async () => {
+              if (scenario === "availability") throw new Error("Lookup unavailable");
+              return [];
+            },
+          }),
+        );
+        expect(count).toBe(limit ? 2 : 6);
+        expect(executeTool).not.toHaveBeenCalled();
+        expect(events.some((e) => e.type === "tool" || (e.type === "progress" && e.activity))).toBe(
+          false,
+        );
+        expect(events.at(-1)).toMatchObject({
+          type: "done",
+          text: expect.stringContaining(limit ? "limit of 1" : "unavailable tools"),
+        });
+      }
+    },
+  );
+
   it("counts missing-only batches once and resets after a valid lookup", async () => {
     let turn = 0;
     provider.stream.mockImplementation(() => {
