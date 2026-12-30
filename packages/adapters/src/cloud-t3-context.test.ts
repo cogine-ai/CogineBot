@@ -59,6 +59,15 @@ describe("cloud-t3-context", () => {
           title: "Scratch Demo",
           workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/2026-01-01-scratch-demo-a1b2c3d4",
           repositoryIdentity: { remote: "example/scratch-demo" },
+          defaultModelSelection: null,
+          deletedAt: null,
+        },
+        {
+          id: "proj-8",
+          title: "Configured Default",
+          workspaceRoot: "/home/rakazo/t3-projects/configured-default",
+          repositoryIdentity: { remote: "example/configured-default" },
+          defaultModelSelection: { instanceId: "opencode", model: "opencode-go/fast-model" },
           deletedAt: null,
         },
         {
@@ -88,6 +97,14 @@ describe("cloud-t3-context", () => {
         title: "Scratch Demo",
         workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/2026-01-01-scratch-demo-a1b2c3d4",
         hasGit: true,
+        hasDefaultModel: false,
+      },
+      {
+        id: "proj-8",
+        title: "Configured Default",
+        workspaceRoot: "/home/rakazo/t3-projects/configured-default",
+        hasGit: true,
+        hasDefaultModel: true,
       },
     ]);
     const instruction = formatCloudT3EnvInstruction({

@@ -362,6 +362,7 @@ import {
   formatCloudT3EnvInstruction,
   inspectCloudT3Project,
   readCloudT3EnvSnapshot,
+  resolveCloudT3Project,
 } from "./cloud-t3-context.js";
 import {
   CLOUD_WAKE_MAX_AUTO_SENDS,
@@ -805,6 +806,7 @@ import {
 import type { T3AttachmentSource } from "./t3-attachment-source.js";
 import {
   buildT3LosslessEnvelopePrompt,
+  resolveT3LaunchModelSelection,
   T3_LAUNCH_TOOL,
   T3_SEND_TOOL,
   t3LaunchArgs,
@@ -6289,6 +6291,34 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ) {
             const { prompt: promptText, ...rest } = args;
             updateT3LaunchArgs({ ...rest, message: promptText });
+          }
+          if (
+            !isApprovedReplay &&
+            viaConnector &&
+            connectorTool?.route?.connectorId === "mcp" &&
+            connectorTool.route.toolName === T3_LAUNCH_TOOL &&
+            dedicatedT3 &&
+            connectorTool.route.resourceId === dedicatedT3 &&
+            cloudT3Env?.runnableProviders?.length
+          ) {
+            const matchedLaunchProject =
+              typeof args.projectId === "string" && cloudT3Env.projects.length
+                ? resolveCloudT3Project(cloudT3Env.projects, args.projectId).project
+                : undefined;
+            const projectHasDefaultModel =
+              args.scratch === true ? false : matchedLaunchProject?.hasDefaultModel;
+            const resolvedModelSelection = resolveT3LaunchModelSelection(
+              args.modelSelection,
+              connectorTool.inputSchema,
+              {
+                runnableProviders: cloudT3Env.runnableProviders,
+                preferredModel: { provider: runModelProvider, model: runModelId },
+                ...(projectHasDefaultModel !== undefined ? { projectHasDefaultModel } : {}),
+              },
+            );
+            if (resolvedModelSelection) {
+              updateT3LaunchArgs({ ...args, modelSelection: resolvedModelSelection });
+            }
           }
           const launchMessageKey =
             typeof args.message === "string"
@@ -11904,8 +11934,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (t3ServerId) {
               const launchProject =
                 connectorCall.route?.toolName === T3_LAUNCH_TOOL &&
-                typeof args.projectId === "string"
-                  ? cloudT3Env?.projects.find((project) => project.id === args.projectId)
+                typeof args.projectId === "string" &&
+                cloudT3Env?.projects.length
+                  ? resolveCloudT3Project(cloudT3Env.projects, args.projectId).project
                   : undefined;
               dispatchCall.args =
                 connectorCall.route?.toolName === T3_LAUNCH_TOOL
