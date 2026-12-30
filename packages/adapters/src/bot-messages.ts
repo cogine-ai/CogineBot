@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import type { BotMessageIntent, MessageBlock } from "@rakazo/contracts";
+import { BOT_NAME_MAX_LENGTH } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
   BOT_MESSAGE_MAX_LENGTH,
@@ -455,6 +456,48 @@ export async function loadPeerReport(
   };
 }
 
+const MAX_SUGGESTED_BOTS = 12;
+
+function formatSuggestedBotEntry(candidate: { id: string; name: string }): string {
+  let clean = "";
+  for (let i = 0; i < candidate.name.length; i += 1) {
+    const code = candidate.name.charCodeAt(i);
+    clean += code < 32 || code === 127 ? " " : candidate.name[i]!;
+  }
+  const trimmed = clean.trim();
+  if (!trimmed) return "";
+  if (trimmed.length <= BOT_NAME_MAX_LENGTH) return trimmed;
+  return `${trimmed.slice(0, BOT_NAME_MAX_LENGTH)}... (id: ${candidate.id})`;
+}
+
+export function formatUnknownBotError(
+  candidates: ReadonlyArray<{ id: string; name: string; thread?: { id: string } | null }>,
+  senderId: string,
+  options?: {
+    baseError?: string;
+    confidentialSenders?: ReadonlyMap<string, string>;
+  },
+): string {
+  const base = options?.baseError ?? "no bot found with that id or name";
+  const confidential = options?.confidentialSenders;
+  if (confidential && confidential.size > 1) return base;
+  const deliverable = candidates.filter((candidate) => {
+    if (candidate.id === senderId) return false;
+    if ("thread" in candidate && !candidate.thread) return false;
+    if (confidential && confidential.size === 1 && !confidential.has(candidate.id)) return false;
+    return true;
+  });
+  const entries = [
+    ...new Set(deliverable.map((candidate) => formatSuggestedBotEntry(candidate)).filter(Boolean)),
+  ];
+  if (entries.length === 0) return base;
+  const shown = entries.slice(0, MAX_SUGGESTED_BOTS);
+  const more = entries.length - shown.length;
+  const suffix = more > 0 ? ` (+${more} more)` : "";
+  const separator = base.endsWith(".") ? " " : ". ";
+  return `${base}${separator}Available bots in this space: ${shown.join(", ")}${suffix}.`;
+}
+
 export async function messageBot(
   deps: PeerDispatchDeps & { workPool?: WorkPoolToolCapability },
   run: {
@@ -524,7 +567,12 @@ export async function messageBot(
     botId: input.bot_id,
     name: input.confirm_name,
   });
-  if (!target) return { ok: false as const, error: "no bot found with that id or name" };
+  if (!target) {
+    return {
+      ok: false as const,
+      error: formatUnknownBotError(candidates, sender.id, { confidentialSenders }),
+    };
+  }
   if (target.id === sender.id) return { ok: false as const, error: "a bot cannot message itself" };
   if (!target.thread)
     return { ok: false as const, error: `${target.name} has no chat to deliver to` };

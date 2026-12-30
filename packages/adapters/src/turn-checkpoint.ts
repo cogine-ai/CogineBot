@@ -26,6 +26,8 @@ export interface TurnCheckpoint {
   /** Null only at a complete tool boundary. Omission is never resumable. */
   pendingToolCallId: string | null;
   toolCallCount?: number;
+  /** Consecutive fully missing batches on the main agent, absent on older checkpoints. */
+  missingToolRounds?: number;
   /** Only an executor saving a completed batch attaches reply and workspace state. */
   step?: { reply: RunOutputState; workspace?: string };
   messages: Message[];
@@ -212,6 +214,10 @@ export function restoreTurnCheckpoint(
       (typeof value.pendingToolCallId !== "string" || !value.pendingToolCallId)) ||
     (value.toolCallCount !== undefined &&
       (!Number.isSafeInteger(value.toolCallCount) || Number(value.toolCallCount) < 0)) ||
+    (value.missingToolRounds !== undefined &&
+      (value.pendingToolCallId !== null ||
+        !Number.isSafeInteger(value.missingToolRounds) ||
+        Number(value.missingToolRounds) < 0)) ||
     !Array.isArray(value.messages) ||
     !value.messages.every(validMessage) ||
     (value.historyMessageIds !== undefined &&

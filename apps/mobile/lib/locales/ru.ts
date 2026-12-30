@@ -683,6 +683,13 @@ export const RU_MESSAGES: Record<string, string> = {
   Refresh: "Обновить",
   "Run history": "История запусков",
   "Showing saved chats.": "Показаны сохранённые чаты.",
+  "This image is too large. Send a smaller version.":
+    "Изображение слишком большое. Отправьте уменьшенную версию.",
+  "Too many images for this model. Send fewer images or switch models.":
+    "Слишком много изображений для этой модели. Отправьте меньше изображений или смените модель.",
+  "This model cannot read images. Choose a model that supports images.":
+    "Эта модель не распознаёт изображения. Выберите модель с поддержкой изображений.",
+  "Image input is not configured for this model.": "Для этой модели не настроен ввод изображений.",
   "The model provider returned an error.": "Поставщик моделей вернул ошибку.",
   "The server could not complete the request": "Сервер не смог выполнить запрос",
   "This Space is unavailable": "Этот Space недоступен",
@@ -1593,6 +1600,7 @@ export const RU_MESSAGES: Record<string, string> = {
   Starting: "Запуск",
   "Starting…": "Запуск…",
   Stop: "Остановить",
+  "Stop this run?": "Остановить этот запуск?",
   Submit: "Отправить",
   "Switching…": "Переключение…",
   "Take control": "Взять управление",

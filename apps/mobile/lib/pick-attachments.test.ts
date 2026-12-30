@@ -4,7 +4,7 @@ import { filterPickedAttachments } from "./pick-attachments-filter.js";
 
 describe("filterPickedAttachments", () => {
   it("accepts ZIP and Excel while skipping unsupported mime types and oversize files", () => {
-    const result = filterPickedAttachments(0, [
+    const result = filterPickedAttachments([
       {
         name: "notes.txt",
         mimeType: "text/plain",
@@ -49,7 +49,7 @@ describe("filterPickedAttachments", () => {
   });
 
   it("accepts plain-text script and config attachments while skipping svg and binaries", () => {
-    const result = filterPickedAttachments(0, [
+    const result = filterPickedAttachments([
       {
         name: "read_x.py",
         mimeType: inferAttachmentMimeType("read_x.py", "text/x-python"),
@@ -103,9 +103,9 @@ describe("filterPickedAttachments", () => {
       size: 12,
       contentBase64: "aGVsbG8=",
     };
-    const result = filterPickedAttachments(0, [candidate, candidate]);
+    const result = filterPickedAttachments([candidate, candidate]);
     expect(new Set(result.attachments.map((attachment) => attachment.id)).size).toBe(2);
-    const replacement = filterPickedAttachments(1, [candidate]).attachments[0]!;
+    const replacement = filterPickedAttachments([candidate]).attachments[0]!;
     expect(replacement.id).not.toBe(result.attachments[1]!.id);
     expect(replacement).toMatchObject({ name: "notes.txt", size: 12 });
   });

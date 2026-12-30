@@ -646,6 +646,14 @@ export const FR_MESSAGES: Record<string, string> = {
   Refresh: "Actualiser",
   "Run history": "Historique des exécutions",
   "Showing saved chats.": "Affichage des discussions enregistrées.",
+  "This image is too large. Send a smaller version.":
+    "Cette image est trop volumineuse. Envoyez une version plus légère.",
+  "Too many images for this model. Send fewer images or switch models.":
+    "Trop d’images pour ce modèle. Envoyez moins d’images ou changez de modèle.",
+  "This model cannot read images. Choose a model that supports images.":
+    "Ce modèle ne peut pas lire les images. Choisissez un modèle qui les prend en charge.",
+  "Image input is not configured for this model.":
+    "La saisie d’images n’est pas configurée pour ce modèle.",
   "The model provider returned an error.": "Le fournisseur de modèles a renvoyé une erreur.",
   "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.":
     "Le transfert d’écran est toujours ouvert. Utilisez la carte de prise en main ci-dessus quand vous serez prêt ou arrêtez la tâche.",
@@ -1564,6 +1572,7 @@ export const FR_MESSAGES: Record<string, string> = {
   Starting: "Démarrage",
   "Starting…": "Démarrage en cours…",
   Stop: "Arrêter",
+  "Stop this run?": "Arrêter cette exécution ?",
   Submit: "Soumettre",
   "Switching…": "Basculement en cours…",
   "Take control": "Prendre le contrôle",

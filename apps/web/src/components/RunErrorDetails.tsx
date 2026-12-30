@@ -1,5 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import { CHATGPT_USAGE_SETTINGS_URL, normalizeRunError } from "@rakazo/core";
+import { CHATGPT_USAGE_SETTINGS_URL, hasRunErrorDetails, normalizeRunError } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
 import { useCopyText } from "../lib/copy-text";
 import { translateRunError } from "../lib/run-error";
@@ -27,22 +27,24 @@ export function RunErrorDetails({ error, onAddKey }: { error: string; onAddKey?:
           <Trans>Add API key</Trans>
         </Button>
       ) : null}
-      <details key={error} className="mt-1">
-        <summary className="w-fit cursor-pointer text-[12px] underline underline-offset-2">
-          <Trans>Details</Trans>
-        </summary>
-        <pre className="rk-scroll mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-background p-3 text-[12px] text-foreground">
-          {normalized.details}
-        </pre>
-        <Button
-          size="xs"
-          variant="ghost"
-          aria-label={t`Copy diagnostics`}
-          onClick={() => copy(normalized.details)}
-        >
-          {copied ? <Trans>Copied</Trans> : <Trans>Copy diagnostics</Trans>}
-        </Button>
-      </details>
+      {hasRunErrorDetails(normalized) ? (
+        <details key={error} className="mt-1">
+          <summary className="w-fit cursor-pointer text-[12px] underline underline-offset-2">
+            <Trans>Details</Trans>
+          </summary>
+          <pre className="rk-scroll mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-background p-3 text-[12px] text-foreground">
+            {normalized.details}
+          </pre>
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-label={t`Copy diagnostics`}
+            onClick={() => copy(normalized.details)}
+          >
+            {copied ? <Trans>Copied</Trans> : <Trans>Copy diagnostics</Trans>}
+          </Button>
+        </details>
+      ) : null}
     </div>
   );
 }

@@ -122,6 +122,15 @@ test("settings shell is two-pane and deep-links Models Memory Voice Usage", asyn
   await expect(settings.getByText("Stream replies", { exact: true })).toBeVisible();
   await streamReplies.scrollIntoViewIfNeeded();
   await captureScreenshot(page, testInfo, "settings-shell-general");
+  const privacy = settings.getByRole("switch", {
+    name: "Hide notification details in this browser",
+  });
+  await expect(privacy).not.toBeChecked();
+  await privacy.click();
+  await expect(privacy).toBeChecked();
+  await captureScreenshot(page, testInfo, "settings-notification-privacy");
+  await privacy.click();
+  await expect(privacy).not.toBeChecked();
   await streamReplies.click();
   await expect(streamReplies).toBeChecked();
   await expect

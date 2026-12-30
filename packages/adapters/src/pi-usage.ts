@@ -8,7 +8,7 @@ import type {
   SimpleStreamOptions,
   Usage,
 } from "@earendil-works/pi-ai";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, PI_AI_VERSION } from "@earendil-works/pi-ai";
 import type {
   AgentRuntimeEvent,
   AgentUsage,
@@ -188,7 +188,7 @@ export function normalizePiUsage(
     ...(!evidence?.uncertain && !rejected ? evidence?.openRouterCost : undefined),
     costUsd,
     costSource,
-    pricingVersion: costSource === "pi-catalog-estimate" ? "pi-ai-1.3.0" : null,
+    pricingVersion: costSource === "pi-catalog-estimate" ? `pi-ai-${PI_AI_VERSION}` : null,
     usageSource: rejected
       ? "provider-rejected"
       : reported.size

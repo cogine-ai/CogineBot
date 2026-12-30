@@ -7,6 +7,7 @@ import {
   commentTicket,
   compatibleThinkingLevels,
   createTicket,
+  InvalidRoutineCronError,
   isCatalogModelChoice,
   listNativeRoutineTriggers,
   listPiCatalog,
@@ -22,6 +23,7 @@ import {
   routineWatchPatch,
   syncRoutineWakeup,
   updateTicket,
+  withRoutineCreationRetry,
 } from "@rakazo/adapters";
 import type {
   Actor,
@@ -38,6 +40,7 @@ import {
   ensureBoard,
   findTicket,
   IsolationError,
+  isRetryableTransactionConflict,
   listBoards,
   listTicketComments,
   lockActiveRoutineGroup,
@@ -111,7 +114,11 @@ function validateRoutineTiming<T>(compute: () => T): T {
     return compute();
   } catch (error) {
     if (error instanceof RoutineTimingError) {
-      throw new ORPCError("BAD_REQUEST", { message: error.message });
+      throw new ORPCError("BAD_REQUEST", {
+        message: error.message,
+        data:
+          error instanceof InvalidRoutineCronError ? { reason: "invalid_routine_cron" } : undefined,
+      });
     }
     throw error;
   }
@@ -336,7 +343,7 @@ export function createRoutineRoutes({
       codexCatalog,
       (secretId, provider) => refreshExpiredCredential(context.actor, secretId, provider),
     );
-    const result = await withSerializableRetry(() =>
+    const result = await withRoutineCreationRetry(() =>
       deps.prisma.$transaction(
         async (tx) => {
           const checked = await validateModelBinding(
@@ -412,6 +419,9 @@ export function createRoutineRoutes({
     ).catch(async (error) => {
       const concurrent = await savedOffer();
       if (concurrent) return { replay: concurrent };
+      if (isRetryableTransactionConflict(error)) {
+        throw new ORPCError("CONFLICT", { message: "Could not save routine. Try again." });
+      }
       return rethrowNativeRoutineError(error);
     });
     if ("replay" in result) return result.replay;

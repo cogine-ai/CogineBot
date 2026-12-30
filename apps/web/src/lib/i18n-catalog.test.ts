@@ -18,6 +18,19 @@ describe("lingui catalogs", () => {
     i18n.activate("en");
   });
 
+  it("keeps the explicit notification title identifier in each browser catalog", () => {
+    const folder = fileURLToPath(new URL("../locales/", import.meta.url));
+    for (const locale of readdirSync(folder)) {
+      const path = join(folder, locale, "messages.po");
+      if (!existsSync(path)) continue;
+      const entry = readFileSync(path, "utf8")
+        .split("\n\n")
+        .find((block) => block.includes('msgid "New notification"\n'));
+      expect(entry, locale).toContain("#. js-lingui-explicit-id");
+      if (locale !== "en") expect(entry, locale).toMatch(/msgstr "[^"]+"/);
+    }
+  });
+
   it("translates the pending computer label in the Chinese catalog", () => {
     const catalog = readFileSync(
       fileURLToPath(new URL("../locales/zh-CN/messages.po", import.meta.url)),

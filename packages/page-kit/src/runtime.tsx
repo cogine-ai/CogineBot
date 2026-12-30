@@ -17,6 +17,7 @@ import {
   PAGE_KIT_MODULE,
 } from "./components.js";
 import { ErrorBoundary, ErrorPanel, ErrorTitle } from "./kit/boundary.js";
+import { capturePageLink } from "./kit/controls.js";
 import { helpers, kit } from "./kit/index.js";
 import { PageLanguage } from "./kit/labels.js";
 import type { PlotProps } from "./kit/plot.js";
@@ -139,6 +140,8 @@ function mount(boot: PageBoot) {
   reportHeight();
   const host =
     document.getElementById("root") ?? document.body.appendChild(document.createElement("div"));
+  // Register after the viewer guard and before authored window capture handlers.
+  window.addEventListener("click", capturePageLink, true);
   const root = createRoot(host);
   if (boot.citeLabel && document.documentElement.hasAttribute("data-reply"))
     installPageSelection(host, boot.citeLabel);

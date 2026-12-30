@@ -10,7 +10,7 @@ import {
   redactSecrets,
   resolveBotAddress,
 } from "@rakazo/core";
-import { loadPeerSourceContexts, messageBot } from "./bot-messages.js";
+import { formatUnknownBotError, loadPeerSourceContexts, messageBot } from "./bot-messages.js";
 import type { PeerDispatchDeps } from "./collaboration-policy.js";
 import {
   isDockerWorkspaceAliasPath,
@@ -104,8 +104,14 @@ async function prepareSentFiles(
   if (paths.length > ATTACHMENT_MAX_COUNT) {
     return { error: `send at most ${ATTACHMENT_MAX_COUNT} files; zip the rest into one file` };
   }
-  const target = await findRecipient(ctx, recipient);
-  if (!target) return { error: "no bot found with that id or name. Nothing was sent." };
+  const { target, candidates } = await findRecipient(ctx, recipient);
+  if (!target) {
+    return {
+      error: formatUnknownBotError(candidates, ctx.bot.id, {
+        baseError: "no bot found with that id or name. Nothing was sent.",
+      }),
+    };
+  }
   const { bot } = ctx;
   const sharesComputer =
     bot.computerId &&
@@ -181,7 +187,10 @@ async function findRecipient(
     select: { id: true, name: true, computerId: true, computerSwitching: true },
   });
   const target = resolveBotAddress(candidates, recipient);
-  return target && target.id !== bot.id ? target : undefined;
+  return {
+    target: target && target.id !== bot.id ? target : undefined,
+    candidates,
+  };
 }
 
 /** Paths on the shared computer, checked to exist, as any bot on it can address them. */

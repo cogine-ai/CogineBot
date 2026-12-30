@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { routeChangedPaths } from "../../../scripts/ci-router.mjs";
 
 const script = fileURLToPath(new URL("./pr-digest", import.meta.url));
 const mockGh = String.raw`#!/usr/bin/env node
@@ -374,6 +375,29 @@ describe("pr-digest", () => {
     expect(runDigest({ workflow: pending }).status).toBe(12);
     expect(runDigest({ workflow: { conclusion: "cancelled" } }).status).toBe(10);
   });
+  it("matches the actual web workflow job and blocks missing, stale or unsuccessful evidence", () => {
+    const file = ".github/workflows/repository-ci.yml";
+    const workflow = readFileSync(new URL(`../../../${file}`, import.meta.url), "utf8");
+    const name = workflow.match(/^ {2}screenshots:\n {4}name: (.+)$/m)?.[1];
+    if (!name) throw new Error("Missing screenshot verification job");
+    const jobs = [
+      "Repository documentation and workflow checks",
+      "CI result",
+      ...routeChangedPaths([file]).matrix.include.map(({ check }: { check: string }) => check),
+    ];
+    const fixture = { file, jobs, evidence: { risk: "high", reviews: reviewers } };
+    expect(runDigest(fixture).status).toBe(12);
+    expect(runDigest({ ...fixture, check: { name } }).status).toBe(0);
+    const mismatched = runDigest({ ...fixture, check: { name, head_sha: "old" } });
+    expect(mismatched.status).toBe(1);
+    expect(mismatched.stderr).toContain("Mismatched check head");
+    for (const stale of [{ check_suite: { id: 2 } }, pending]) {
+      expect(runDigest({ ...fixture, check: { name, ...stale } }).status).toBe(12);
+    }
+    for (const conclusion of ["failure", "cancelled", "skipped"]) {
+      expect(runDigest({ ...fixture, check: { name, conclusion } }).status).toBe(10);
+    }
+  }, 30_000);
   it("allows only known skips, never a pending aggregate or a changed head", () => {
     expect(
       runDigest({ check: { name: "Verify UI acceptance screenshots", conclusion: "skipped" } })

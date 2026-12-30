@@ -95,6 +95,7 @@ import {
 } from "./verbatim-mcp-result.js";
 
 export interface ToolCallBudget {
+  missingToolLoop?: true;
   count: number;
   exceeded: boolean;
   limit: number;
@@ -218,8 +219,53 @@ export function partitionRuntimeTools(
 }
 
 type RuntimeTool = AgentTool & {
+  isToolBridge?: true;
   reportInvalidInput?(toolCallId: string, args: unknown, viaUseTool?: boolean): string | undefined;
 };
+
+// PI resolves unknown names before argument validation or execution. Account for
+// them here without reporting a tool action that never reached the executor.
+const MAX_MISSING_TOOL_ROUNDS = 6;
+
+function recordMissingTool(host: ToolHost) {
+  if (host.signal.aborted || host.pausePending || !beginToolCall(host)) return;
+  endToolCall(host);
+  host.missingToolCalls = (host.missingToolCalls ?? 0) + 1;
+}
+
+export function missingToolGuard(host: ToolHost, tools: RuntimeTool[], failedRounds = 0) {
+  const hasBridge = tools.some((tool) => tool.isToolBridge);
+  return {
+    get failedRounds() {
+      return failedRounds;
+    },
+    missingToolError() {
+      recordMissingTool(host);
+      return hasBridge
+        ? "This tool is not directly available. Search with find_tool and call use_tool only for a matching result."
+        : undefined;
+    },
+    finishRound(resultCount: number) {
+      // A parallel batch counts once. Any resolved tool breaks the streak.
+      failedRounds =
+        resultCount > 0 && host.missingToolCalls === resultCount ? failedRounds + 1 : 0;
+      host.missingToolCalls = 0;
+      const budget = host.toolCallBudget;
+      if (failedRounds < MAX_MISSING_TOOL_ROUNDS || budget.exceeded || host.pausePending) return;
+      budget.missingToolLoop = true;
+      budget.exceeded = true;
+      maybeAbortToolCallBudget(host);
+    },
+  };
+}
+
+export function toolStopMessage(host: ToolHost) {
+  const { limit, missingToolLoop } = host.toolCallBudget;
+  if (!missingToolLoop) return toolCallBudgetExceededMessage(limit, host.request.stopLocale);
+  return host.request.stopLocale === "zh"
+    ? "连续多轮调用的工具都不可用，已停止。"
+    : "I stopped after repeatedly calling unavailable tools.";
+}
 
 export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost): RuntimeTool[] {
   const catalog = host.request.deferredConnectors;
@@ -275,6 +321,7 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
     tool.name === USE_TOOL
       ? {
           ...tool,
+          isToolBridge: true as const,
           executionMode: "sequential" as const,
           execute: async (toolCallId, params, signal, onUpdate) => {
             const { name, arguments: args } = params as { name: string; arguments?: unknown };
@@ -283,17 +330,17 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
               !runnable.has(name) &&
               !BUILTIN_AGENT_TOOL_NAMES.has(name)
             ) {
-              await loadConnectors();
+              try {
+                await loadConnectors();
+              } catch (error) {
+                // Only the wrapper is still awaiting admission. find_tool pays at dispatch.
+                recordMissingTool(host);
+                throw error;
+              }
             }
             const inner = runnable.get(name);
             if (!inner) {
-              host.queue.push({
-                type: "tool",
-                name: USE_TOOL,
-                args: params as Record<string, unknown>,
-                executionId: JSON.stringify(["pi-tool", host.agentNamespace ?? "main", toolCallId]),
-                response: host.modelResponses,
-              });
+              recordMissingTool(host);
               throw new Error(`${name} is not available. Use a name find_tool lists.`);
             }
             const error = inner.reportInvalidInput?.(toolCallId, args, true);
@@ -631,7 +678,14 @@ function toAgentTool(
         };
       }
       if (tool.name === "list_files") return { path: String(raw.path ?? "") };
-      if (tool.name === "read_file" || tool.name === "open_path") {
+      if (tool.name === "read_file") {
+        return {
+          path: String(raw.path ?? ""),
+          ...(raw.startLine != null ? { startLine: raw.startLine } : {}),
+          ...(raw.endLine != null ? { endLine: raw.endLine } : {}),
+        };
+      }
+      if (tool.name === "open_path") {
         return { path: String(raw.path ?? "") };
       }
       if (tool.name === "launch_app") {
@@ -714,8 +768,15 @@ function toAgentTool(
       const executionId = JSON.stringify(["pi-tool", host.agentNamespace ?? "main", rawCallId]);
       if (host.pausePending) return { content: [], details: { skipped: true }, terminate: true };
       if (tool.route?.connectorId !== "builtin" && host.request.availableToolNames) {
-        const available = await host.request.availableToolNames();
-        if (!available.includes(tool.name)) throw new Error(`${tool.name} is no longer available.`);
+        try {
+          const available = await host.request.availableToolNames();
+          if (!available.includes(tool.name))
+            throw new Error(`${tool.name} is no longer available.`);
+        } catch (error) {
+          recordMissingTool(host);
+          throw error;
+        }
+        host.signal.throwIfAborted();
       }
       if (host.depth === 0) await host.captureCheckpoint?.(rawCallId, executionId);
       if (host.pausePending) return { content: [], details: { skipped: true }, terminate: true };
@@ -725,14 +786,6 @@ function toAgentTool(
           details: { skipped: true },
         };
       }
-      host.queue.push({
-        type: "tool",
-        name: tool.name,
-        args,
-        executionId,
-        response: host.modelResponses,
-        ...(viaUseTool ? { viaUseTool: true } : {}),
-      });
       const startedAt = Date.now();
       let result: unknown;
       let failure: unknown;
@@ -747,6 +800,16 @@ function toAgentTool(
           ) => host.queue.push({ type: "tool_activity", executionId, activity })
         : undefined;
       try {
+        // PI's execution_start fires before lookup and validation, even for missing targets.
+        host.onToolStart?.(exposedName, args);
+        host.queue.push({
+          type: "tool",
+          name: tool.name,
+          args,
+          executionId,
+          response: host.modelResponses,
+          ...(viaUseTool ? { viaUseTool: true } : {}),
+        });
         result = await (async () => {
           if (
             host.request.executeTool &&
@@ -1042,6 +1105,19 @@ function toAgentTool(
                 ]),
               }
             : prepared;
+        if (
+          host.recordMemorySource &&
+          host.depth === 0 &&
+          builtin &&
+          !withNotice.isError &&
+          !(
+            withNotice.details &&
+            typeof withNotice.details === "object" &&
+            "error" in withNotice.details
+          )
+        ) {
+          host.recordMemorySource(tool.name, withNotice.content);
+        }
         if (resolvedRoute?.connectorId !== "mcp" && !mcpToolResultRoute(withNotice.content))
           return withNotice;
         // Sessions may reuse a content array; each MCP execution owns a distinct identity.
@@ -1225,6 +1301,18 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
             execute(toolName, input, id, route, { ...observer, subagentSignal: signal })
         : undefined,
     },
+    missingToolCalls: 0,
+    onToolStart(toolName) {
+      if (stopped.signal.aborted) return;
+      host.queue.push({
+        type: "subagent",
+        agentId,
+        name,
+        task,
+        status: "running",
+        progress: `using ${toolName}…`,
+      });
+    },
     abortHelper: () => nested.abort(),
     activeModel: {
       config: requestModel,
@@ -1334,7 +1422,9 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
       ),
   };
   let replySeq = -1;
+  const missing = missingToolGuard(nestedHost, tools);
   nested = new Agent({
+    missingToolError: missing.missingToolError,
     finishTurn: async (turn, turnSignal) => {
       if (retryState.nextRecovery) return;
       let followingUp = false;
@@ -1430,25 +1520,16 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
   };
   nested.subscribe(async (event) => {
     if (stopped.signal.aborted) return;
+    if (event.type === "turn_end") missing.finishRound(event.toolResults.length);
     if (event.type === "message_start" && event.message.role === "assistant") {
       currentMessageStreamed = "";
       truncatedToolBatch = false;
     }
     if (event.type === "tool_execution_start") {
       if (truncatedToolBatch || host.toolCallBudget.exceeded) return;
-      tools
-        .find(({ name }) => name === event.toolName)
-        ?.reportInvalidInput?.(event.toolCallId, event.args);
-      if (host.toolCallBudget.exceeded) return;
-      const toolName = "toolName" in event && event.toolName ? String(event.toolName) : "a tool";
-      host.queue.push({
-        type: "subagent",
-        agentId,
-        name,
-        task,
-        status: "running",
-        progress: `using ${toolName}…`,
-      });
+      const tool = tools.find(({ name }) => name === event.toolName);
+      if (!tool) return;
+      tool.reportInvalidInput?.(event.toolCallId, event.args);
     }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
       const delta = event.assistantMessageEvent.delta;
@@ -1549,9 +1630,7 @@ async function executeSubagent(host: ToolHost, executionId: string, args: Record
       });
       return partial ? `${failure}\n\n${partial}` : failure;
     }
-    const budgetMessage = budgetExceeded
-      ? toolCallBudgetExceededMessage(host.toolCallBudget.limit, host.request.stopLocale)
-      : undefined;
+    const budgetMessage = budgetExceeded ? toolStopMessage(nestedHost) : undefined;
     const result =
       budgetMessage && streamed.trim()
         ? `${streamed.trim()}\n\n${budgetMessage}`
@@ -2002,6 +2081,7 @@ export interface EventQueue {
 }
 
 export interface ToolHost {
+  recordMemorySource?: (name: string, content: readonly unknown[]) => void;
   bridgeToolNames?: Set<string>;
   modelFetch?: typeof globalThis.fetch;
   context?: Partial<AdapterContext>;
@@ -2017,6 +2097,8 @@ export interface ToolHost {
   nestedAgents: Set<Agent>;
   subagentGate: { acquire(): Promise<void>; release(): void };
   toolCallBudget: ToolCallBudget;
+  missingToolCalls?: number;
+  onToolStart?(name: string, args: Record<string, unknown>): void;
   /** Shared fallback uniqueness when the model omits toolCallId (nested hosts reuse this). */
   toolCallSeq: { value: number };
   abortTurn(): void;
@@ -2051,16 +2133,12 @@ function maybeAbortToolCallBudget(host: ToolHost) {
 
 function beginToolCall(host: ToolHost): boolean {
   const budget = host.toolCallBudget;
-  if (budget.limit <= 0) {
-    budget.count += 1;
-    return true;
-  }
   if (budget.exceeded) {
     maybeAbortToolCallBudget(host);
     return false;
   }
   budget.count += 1;
-  if (budget.count <= budget.limit) {
+  if (budget.limit <= 0 || budget.count <= budget.limit) {
     budget.inFlight += 1;
     return true;
   }
