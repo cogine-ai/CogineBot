@@ -20,6 +20,7 @@ import {
   emptyRecording,
   expireComputerControl,
   expireTaughtSkillTeaching,
+  findSkillDraftMessage,
   getActiveTeachingSession,
   hasActiveComputerControl,
   mapTaughtSkill,
@@ -46,6 +47,7 @@ import {
   teachRecordingTtlMs,
 } from "@rakazo/core";
 import {
+  appendEventInTransaction,
   clearEndedRunState,
   expireComputerExecutionLeases,
   IsolationError,
@@ -209,57 +211,70 @@ async function ensureGraphicalComputer(
   return bot;
 }
 
-async function updateSkillDraftMessage(
+async function writeSkill(
   deps: TaughtSkillsDeps,
   actor: SkillActor,
-  skill: TaughtSkillRow,
-  input: {
-    name?: string;
-    playbook?: SkillPlaybook;
-    status?: "draft" | "saved";
-  },
-): Promise<void> {
-  const bot = await teachingTarget(deps.prisma, skill);
-  if (!bot?.thread) return;
-
-  const messages = await deps.prisma.message.findMany({
-    where: { threadId: bot.thread.id, role: "bot" },
-    orderBy: { seq: "desc" },
-    take: 100,
-  });
-
-  for (const message of messages) {
-    const parsed = message.blocks as MessageBlock[];
-    if (!Array.isArray(parsed)) continue;
-    const index = parsed.findIndex(
-      (block) => block.kind === "skill_draft" && block.skillId === skill.id,
-    );
-    if (index === -1) continue;
-    const existing = parsed[index];
-    if (existing?.kind !== "skill_draft") continue;
-    const playbook = input.playbook ?? parsePlaybook(skill.playbook);
-    const nextBlocks: MessageBlock[] = [...parsed];
-    nextBlocks[index] = {
-      kind: "skill_draft",
-      skillId: skill.id,
-      name: input.name ?? existing.name,
-      goal: skill.goal,
-      playbook,
-      status: input.status ?? existing.status,
-    };
-    await deps.prisma.message.update({
-      where: { id: message.id },
-      data: { blocks: nextBlocks as never },
+  skillId: string,
+  input: { name?: string; playbook?: SkillPlaybook },
+): Promise<TaughtSkill> {
+  const skill = await getOwnedSkill(deps, actor, skillId);
+  const save = !input.playbook;
+  if (skill.status !== "draft" && skill.status !== "saved") {
+    throw new ORPCError("BAD_REQUEST", {
+      message: save ? "Finish recording before saving" : "Skill is not editable yet",
     });
-    await deps.events.append({
-      spaceId: actor.spaceId,
-      threadId: bot.thread.id,
-      botId: bot.id,
-      type: "thread.message.updated",
-      payload: { messageId: message.id, messageSeq: message.seq, role: "bot", blocks: nextBlocks },
-    });
-    return;
   }
+  // Publish the skill, its chat card and the events under the same grant.
+  const { row, event } = await deps.prisma.$transaction(async (tx) => {
+    if (actor.memberGrant) {
+      if (!skill.memberThreadId) throw new IsolationError();
+      await lockMemberGrant(tx, actor, skill.memberThreadId, actor.memberGrant);
+    }
+    const [row] = await tx.taughtSkill.updateManyAndReturn({
+      where: { id: skill.id, ...privateToolScope(actor, actor.memberGrant) },
+      data: save
+        ? { status: "saved", name: input.name ?? (skill.name || skill.goal.slice(0, 80)) }
+        : { name: input.name, playbook: input.playbook as never },
+    });
+    if (!row) throw new IsolationError();
+    const bot = await teachingTarget(tx, row);
+    if (!bot?.thread) {
+      if (actor.memberGrant) throw new IsolationError();
+      return { row, event: null };
+    }
+    const target = { spaceId: actor.spaceId, threadId: bot.thread.id, botId: bot.id };
+    const message = await findSkillDraftMessage(tx, target.threadId, row.id);
+    let event = null;
+    if (message) {
+      const blocks = message.blocks.map(
+        (block): MessageBlock =>
+          block.kind === "skill_draft" && block.skillId === row.id
+            ? {
+                ...block,
+                name: row.name,
+                playbook: parsePlaybook(row.playbook),
+                status: row.status === "saved" ? "saved" : "draft",
+              }
+            : block,
+      );
+      await tx.message.update({ where: { id: message.id }, data: { blocks: blocks as never } });
+      event = await appendEventInTransaction(tx, {
+        ...target,
+        type: "thread.message.updated",
+        payload: { messageId: message.id, messageSeq: message.seq, role: "bot", blocks },
+      });
+    }
+    if (save) {
+      event = await appendEventInTransaction(tx, {
+        ...target,
+        type: "skill.saved",
+        payload: { skillId: row.id, name: row.name },
+      });
+    }
+    return { row, event };
+  });
+  if (event) await deps.events.notify(event.threadId, event.seq);
+  return skillAfterMutation(deps, actor, row);
 }
 
 export async function expireTeachingSessionIfNeeded(deps: TaughtSkillsDeps, skillId: string) {
@@ -269,7 +284,7 @@ export async function expireTeachingSessionIfNeeded(deps: TaughtSkillsDeps, skil
 async function refreshOwnedSkill(deps: TaughtSkillsDeps, actor: SkillActor, skillId: string) {
   // Authorize the expiry check, then recheck the grant on the row we actually use.
   await getOwnedSkill(deps, actor, skillId);
-  await expireTeachingSessionIfNeeded(deps, skillId);
+  await expireTaughtSkillTeaching(deps, skillId, actor.memberGrant);
   return getOwnedSkill(deps, actor, skillId);
 }
 
@@ -450,62 +465,14 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
 
     stop: (actor: SkillActor, skillId: string) => stopTeachingSession(deps, actor, skillId),
 
-    async updateDraft(
+    updateDraft: (
       actor: SkillActor,
       skillId: string,
       input: { name?: string; playbook: SkillPlaybook },
-    ): Promise<TaughtSkill> {
-      const skill = await getOwnedSkill(deps, actor, skillId);
-      if (skill.status !== "draft" && skill.status !== "saved") {
-        throw new ORPCError("BAD_REQUEST", { message: "Skill is not editable yet" });
-      }
-      const [row] = await deps.prisma.taughtSkill.updateManyAndReturn({
-        where: { id: skill.id, ...privateToolScope(actor, actor.memberGrant) },
-        data: {
-          name: input.name ?? skill.name,
-          playbook: input.playbook as never,
-          status: skill.status === "saved" ? "saved" : "draft",
-        },
-      });
-      if (!row) throw new IsolationError();
-      await updateSkillDraftMessage(deps, actor, row, {
-        name: row.name,
-        playbook: parsePlaybook(row.playbook),
-        status: row.status === "saved" ? "saved" : "draft",
-      });
-      return skillAfterMutation(deps, actor, row);
-    },
+    ) => writeSkill(deps, actor, skillId, input),
 
-    async save(actor: SkillActor, skillId: string, name?: string): Promise<TaughtSkill> {
-      const skill = await getOwnedSkill(deps, actor, skillId);
-      if (skill.status !== "draft" && skill.status !== "saved") {
-        throw new ORPCError("BAD_REQUEST", { message: "Finish recording before saving" });
-      }
-      const [row] = await deps.prisma.taughtSkill.updateManyAndReturn({
-        where: { id: skill.id, ...privateToolScope(actor, actor.memberGrant) },
-        data: {
-          status: "saved",
-          name: name ?? (skill.name || skill.goal.slice(0, 80)),
-        },
-      });
-      if (!row) throw new IsolationError();
-      const bot = await teachingTarget(deps.prisma, row);
-      await updateSkillDraftMessage(deps, actor, row, {
-        name: row.name,
-        playbook: parsePlaybook(row.playbook),
-        status: "saved",
-      });
-      if (bot?.thread) {
-        await deps.events.append({
-          spaceId: actor.spaceId,
-          threadId: bot.thread.id,
-          botId: bot.id,
-          type: "skill.saved",
-          payload: { skillId: row.id, name: row.name },
-        });
-      }
-      return skillAfterMutation(deps, actor, row);
-    },
+    save: (actor: SkillActor, skillId: string, name?: string) =>
+      writeSkill(deps, actor, skillId, { name }),
 
     async testRun(actor: SkillActor, skillId: string, prompt?: string): Promise<{ runId: string }> {
       const skill = await getOwnedSkill(deps, actor, skillId);

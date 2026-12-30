@@ -437,7 +437,7 @@ function skillDraftBlocks(skill: TaughtSkillRow): MessageBlock[] {
   ];
 }
 
-async function findSkillDraftMessage(
+export async function findSkillDraftMessage(
   prisma: { message: { findMany: PrismaClient["message"]["findMany"] } },
   threadId: string,
   skillId: string,
@@ -483,14 +483,16 @@ async function hasSkillDraftCreatedEvent(
 
 async function emitSkillDraftMessages(
   deps: TeachingSessionDeps,
-  actor: Actor,
-  skill: TaughtSkillRow,
+  actor: TeachingActor,
+  draft: TaughtSkillRow,
   bot: { id: string; thread: { id: string } | null },
 ): Promise<void> {
-  if (skill.status !== "draft" || !bot.thread) return;
+  if (!bot.thread) return;
   const threadId = bot.thread.id;
   const published = await deps.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-    await tx.$executeRaw`SELECT id FROM taught_skills WHERE id = ${skill.id} FOR UPDATE`;
+    // Reacquire the original grant after the provider releases screen control.
+    const skill = await lockRecording(tx, draft.id, actor);
+    if (skill.status !== "draft") return null;
     let created = await findSkillDraftMessage(tx, threadId, skill.id);
     if (!created) {
       const blocks = skillDraftBlocks(skill);
@@ -559,10 +561,21 @@ export async function completeTeachingSession(
 export async function expireTaughtSkillTeaching(
   deps: TeachingSessionDeps,
   skillId: string,
+  memberGrant?: string,
 ): Promise<TaughtSkillRow | null> {
-  const skill = await deps.prisma.taughtSkill.findUnique({ where: { id: skillId } });
+  const skill = await deps.prisma.taughtSkill.findUnique({
+    where: { id: skillId },
+    include: { memberThread: { select: { memberGrant: true } } },
+  });
   if (!skill) return null;
-  const actor = { spaceId: skill.spaceId, userId: skill.userId } as Actor;
+  // A scheduled expiry captures the live grant. A request must keep the one it started with.
+  if (memberGrant && memberGrant !== skill.memberThread?.memberGrant) throw new IsolationError();
+  if (skill.memberThreadId && !skill.memberThread?.memberGrant) return null;
+  const actor = {
+    spaceId: skill.spaceId,
+    userId: skill.userId,
+    memberGrant: skill.memberThread?.memberGrant ?? undefined,
+  } as TeachingActor;
   if (skill.status !== "recording") {
     const leaseId = parseRecording(skill.recording).controlLeaseId;
     if (leaseId)
@@ -655,7 +668,7 @@ export async function recordTeachingInputEvent(
   if (inputMissesRecording(mapped, skill?.id)) return "stale";
   if (!skill) return "idle";
   if (skill.expiresAt && skill.expiresAt.getTime() <= Date.now()) {
-    await expireTaughtSkillTeaching(deps, skill.id);
+    await expireTaughtSkillTeaching(deps, skill.id, actor.memberGrant);
     return "stale";
   }
   const event = sanitizeTeachRecordingEvent({
@@ -685,7 +698,7 @@ export async function recordTeachingInputEvent(
     return { kind: "ready" as const, computer: bot?.computer ?? null };
   });
   if (prepared.kind === "expired") {
-    await expireTaughtSkillTeaching(deps, skill.id);
+    await expireTaughtSkillTeaching(deps, skill.id, actor.memberGrant);
     return "stale";
   }
   if (prepared.kind === "stale") return "stale";
@@ -733,7 +746,7 @@ export async function recordTeachingInputEvent(
     return "recorded" as const;
   });
   if (recorded === "expired") {
-    await expireTaughtSkillTeaching(deps, skill.id);
+    await expireTaughtSkillTeaching(deps, skill.id, actor.memberGrant);
     return "stale";
   }
   return recorded;

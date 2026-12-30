@@ -15039,8 +15039,7 @@ async function notifyRun(
     return null;
   });
   if (!notice?.enabled) return false;
-  if (!("title" in message)) {
-    if (!notice.memberBotName) return false;
+  if (notice.memberBotName && (message.kind === "failure" || message.kind === "completion")) {
     message = {
       ...message,
       title: `${notice.memberBotName} ${message.kind === "failure" ? "failed" : "finished"}`,
@@ -15048,6 +15047,7 @@ async function notifyRun(
       threadId: run.threadId,
     };
   }
+  if (!("title" in message)) return false;
   return deps.notifications
     .send(notice.groupId ? { ...message, groupId: notice.groupId } : message, {
       operationId: "notify",

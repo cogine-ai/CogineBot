@@ -437,7 +437,7 @@ export async function executeMemberTurn(
   const instructions = userTurnInstructions({
     botInstructions: runIdentityInstruction(bot, "user", { includeProfile: true }),
     role: botRoleOf(bot.role),
-    silentReplyAllowed: false,
+    silentReplyAllowed: run.trigger === "routine",
     redactedMemoryContext: [
       memory && "The following durable memory is this sender’s private preferences.",
       memory &&
@@ -482,6 +482,7 @@ export async function executeMemberTurn(
       runId,
       sourceMessageId,
       quotaResume: control.quotaResume,
+      allowSilentEmpty: run.trigger === "routine",
       model: {
         ...model,
         authorize: async () => {

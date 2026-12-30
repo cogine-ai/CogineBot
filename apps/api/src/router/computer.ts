@@ -65,6 +65,7 @@ import {
 import { COMPUTER_ACTIVE_RUN_STATUSES } from "@rakazo/core";
 import type { Computer, PrismaClient } from "@rakazo/db";
 import {
+  appendEventInTransaction,
   bindWaitingTakeoverControl,
   ComputerLimitError,
   IsolationError,
@@ -436,7 +437,7 @@ export function createComputerRoutes({
     cancelCleanup: authed.computer.cancelCleanup.handler(({ context, input }) =>
       cancelComputerCleanup(input, context, computerStorageDeps),
     ),
-    status: authed.computer.status.handler(async ({ context, input }) => {
+    status: authed.computer.status.use(memberAccess).handler(async ({ context, input }) => {
       try {
         return await computerStatus(deps, context.actor, input.botId, input.memberGrant);
       } catch (error) {
@@ -967,13 +968,23 @@ export function createComputerRoutes({
         throw error;
       }
       if (bot.thread) {
-        await deps.events.append({
+        const event = {
           spaceId: context.actor.spaceId,
           threadId: bot.thread.id,
           botId: bot.id,
-          type: "computer.takeover.granted",
+          type: "computer.takeover.granted" as const,
           payload: { leaseId, takeoverRequested: waitingForTakeover },
-        });
+        };
+        const grant = input.memberGrant;
+        if (grant) {
+          const published = await deps.prisma.$transaction(async (tx) => {
+            await lockMemberGrant(tx, context.actor, event.threadId, grant);
+            return appendEventInTransaction(tx, event);
+          });
+          await deps.events.notify(event.threadId, published.seq);
+        } else {
+          await deps.events.append(event);
+        }
       }
       scheduleComputerSleep(deps.jobs, bot.computer.id);
       return { leaseId, expiresAt: expiresAt.toISOString() };
@@ -1040,8 +1051,12 @@ export function createComputerRoutes({
         computer,
       );
       if (outcome === "stale") {
-        if (skillId && !sensitive)
+        if (skillId && !sensitive) {
+          // Withdrawal also removes the recording. Only a current viewer can retry a conflict.
+          if (input.memberGrant)
+            await privateToolThread(deps.prisma, context.actor, bot.id, input.memberGrant);
           throw new ORPCError("CONFLICT", { message: "The teaching session changed" });
+        }
         return { ok: true as const };
       }
       if (outcome !== "recorded") {

@@ -1,7 +1,7 @@
 import type { Actor, MessageBlock, SearchHit } from "@rakazo/contracts";
 import { extractLinksFromText, matchesSearchQuery, snippetAroundMatch } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import { Prisma } from "@rakazo/db";
+import { Prisma, teamDefinition } from "@rakazo/db";
 import { readableFiles } from "./artifacts.js";
 
 const SEARCH_LIMIT = 25;
@@ -243,7 +243,7 @@ export async function querySpaceSearch(
       name: true,
       prompt: true,
       botId: true,
-      bot: { select: { name: true } },
+      bot: { select: { name: true, teamProfile: true } },
       memberThreadId: true,
       memberThread: { select: { memberGrant: true } },
     },
@@ -258,7 +258,7 @@ export async function querySpaceSearch(
       {
         kind: "routine",
         botId: routine.botId,
-        botName: routine.bot.name,
+        botName: memberGrant ? teamDefinition(routine.bot).name : routine.bot.name,
         title: routine.name,
         snippet: snippetAroundMatch(routine.prompt, query),
         routineId: routine.id,
