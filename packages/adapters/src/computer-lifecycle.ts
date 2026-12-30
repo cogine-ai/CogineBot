@@ -181,27 +181,42 @@ function abandonedBootWhere(now: Date): Prisma.ComputerWhereInput {
   };
 }
 
+// Docker and E2B persist lookup keys before allocation. Fake resources are
+// in-process. Other clouds can have allocated a machine before a worker died.
+function unconfirmedMemberBoot(
+  computer: Pick<Computer, "scope" | "state" | "kind" | "providerRef">,
+) {
+  return (
+    computer.scope === "member" &&
+    computer.state === "booting" &&
+    !computer.providerRef &&
+    !["fake", "docker", "e2b"].includes(computer.kind)
+  );
+}
+
 /** A stale snapshot must be reloaded even when another reader won recovery or a new boot started. */
 export async function refreshStaleBoot(
   deps: { prisma: PrismaClient; events?: ThreadEvents },
-  computer: { id: string; spaceId: string; state: string; updatedAt: Date } | null,
+  computer: Pick<
+    Computer,
+    "id" | "spaceId" | "scope" | "state" | "kind" | "providerRef" | "updatedAt"
+  > | null,
 ): Promise<boolean> {
   if (computer?.state !== "booting" || !isAbandonedLifecycleClaim(computer.updatedAt)) return false;
+  const state = unconfirmedMemberBoot(computer) ? "quarantined" : "error";
   const result = await deps.prisma.computer.updateMany({
     where: {
       ...abandonedBootWhere(new Date()),
       id: computer.id,
       spaceId: computer.spaceId,
+      kind: computer.kind,
+      providerRef: computer.providerRef,
       updatedAt: computer.updatedAt,
     },
-    data: { state: "error", screenUrl: null, ...stoppedComputerControl },
+    data: { state, screenUrl: null, ...stoppedComputerControl },
   });
   if (result.count === 1 && deps.events) {
-    await publishComputerPowerStatus(
-      { prisma: deps.prisma, events: deps.events },
-      computer,
-      "error",
-    );
+    await publishComputerPowerStatus({ prisma: deps.prisma, events: deps.events }, computer, state);
   }
   return true;
 }
@@ -218,7 +233,15 @@ export function createAbandonedBootRecovery(deps: { prisma: PrismaClient; events
           ...abandonedBootWhere(now),
           updatedAt: { lte: new Date(now.getTime() - BOOT_CLAIM_STALE_MS) },
         },
-        select: { id: true, spaceId: true, scope: true, state: true, updatedAt: true },
+        select: {
+          id: true,
+          spaceId: true,
+          scope: true,
+          state: true,
+          kind: true,
+          providerRef: true,
+          updatedAt: true,
+        },
         orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
         take: 25,
       });
@@ -263,6 +286,7 @@ export async function quarantineAbandonedComputerOperation(
   prisma: PrismaClient,
   computer: {
     id: string;
+    scope: string;
     state: string;
     memberCleanup?: string | null;
     kind: string;
@@ -273,9 +297,11 @@ export async function quarantineAbandonedComputerOperation(
   },
   context?: AdapterContext,
 ): Promise<boolean> {
+  const uncertain = unconfirmedMemberBoot(computer);
   const starting =
     computer.state === "restoring" ||
-    (computer.state === "booting" && computer.memberCleanup === "stop");
+    uncertain ||
+    (computer.state === "booting" && !!computer.memberCleanup);
   const startedAt = computer.stopRequestedAt ?? (starting ? computer.updatedAt : null);
   if (
     !startedAt ||
@@ -286,13 +312,8 @@ export async function quarantineAbandonedComputerOperation(
   }
   const lease = context?.screenLeaseId ? parseScreenLeaseId(context.screenLeaseId) : null;
   const { id, state, kind, providerRef, screenGeneration, updatedAt } = computer;
-  // A private boot on these providers either records a lookup key before
-  // allocation or runs in memory. Never infer shutdown from an unknown cloud ID.
   const unallocated =
-    state === "booting" &&
-    !providerRef &&
-    !computer.stopRequestedAt &&
-    (kind === "fake" || kind === "docker" || kind === "e2b");
+    state === "booting" && !providerRef && !computer.stopRequestedAt && !uncertain;
   const marked = await prisma.computer.updateMany({
     where: {
       id,
@@ -301,12 +322,13 @@ export async function quarantineAbandonedComputerOperation(
       providerRef,
       screenGeneration,
       updatedAt,
-      ...(unallocated && { scope: "member", memberCleanup: "stop" }),
+      ...(unallocated && { scope: "member", memberCleanup: computer.memberCleanup }),
       stopRequestedAt: computer.stopRequestedAt,
       ...heldByNobodyElse(lease),
     },
     data: {
-      ...(unallocated ? { state: "stopped", memberCleanup: null } : { state: "quarantined" }),
+      state: unallocated ? "stopped" : "quarantined",
+      ...(unallocated && computer.memberCleanup === "stop" && { memberCleanup: null }),
       stopRequestedAt: null,
       ...(starting ? { restorePending: true } : {}),
       ...stoppedComputerControl,
@@ -1432,6 +1454,8 @@ export async function replaceComputer(
 
   // A delayed confirmation must never reset a member computer that has already recovered.
   if (member) {
+    if (existing.state === "quarantined" && !existing.providerRef)
+      throw new ComputerRecoveryRequiredError();
     const pendingSince =
       existing.stopRequestedAt ?? (existing.state === "restoring" ? existing.updatedAt : null);
     const allowed = pendingSince

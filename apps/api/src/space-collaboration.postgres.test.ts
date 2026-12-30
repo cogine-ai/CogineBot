@@ -11,6 +11,8 @@ import {
   piSessionUserRoot,
   publishComputerPowerStatus,
   reconcileMemberComputers,
+  refreshStaleBoot,
+  UnavailableModelForAuthError,
 } from "@rakazo/adapters";
 import type {
   Actor,
@@ -37,7 +39,10 @@ import {
 } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { notifyWorkspaceSaveChanged } from "../../../packages/adapters/src/computer-save-status.js";
-import { TransientModelError } from "../../../packages/adapters/src/model-output-recovery.js";
+import {
+  ModelProviderRunError,
+  TransientModelError,
+} from "../../../packages/adapters/src/model-output-recovery.js";
 import { discardBotIntroFromCreate } from "../../../packages/testkit/src/discard-bot-intro.js";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
 import { createApp } from "./app.js";
@@ -1366,6 +1371,64 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn };
   }
 
+  it.each([
+    { failure: "connection", limit: 5 },
+    { failure: "billing", limit: 2 },
+  ])(
+    "pauses a private timer after $limit consecutive $failure failures and tells only its owner",
+    async ({ failure, limit }) => {
+      const { spaceId, cookie, openPrivate } = await memberComputerFixture();
+      const target = await openPrivate();
+      const { id: routineId } = await call<{ id: string }>(
+        "routines/create",
+        {
+          ...target,
+          name: "Daily notes",
+          prompt: "Check notes",
+          crons: ["0 8 * * *"],
+          active: true,
+        },
+        cookie,
+        spaceId,
+      );
+      const routine = () => handles.prisma.routine.findUniqueOrThrow({ where: { id: routineId } });
+      const { memberThreadId } = await routine();
+      const run = handles.runtime.run.bind(handles.runtime);
+      const runtime = vi
+        .spyOn(handles.runtime, "run")
+        .mockImplementation(async function* (request, context) {
+          if (request.threadId !== memberThreadId) return yield* run(request, context);
+          throw failure === "connection"
+            ? new UnavailableModelForAuthError()
+            : new ModelProviderRunError("insufficient balance", true);
+        });
+      try {
+        for (let i = 0; i < limit; i++) {
+          const due = new Date(Date.now() - (limit - i) * 60_000);
+          await handles.prisma.routine.update({
+            where: { id: routineId },
+            data: { nextRunAt: due },
+          });
+          await handles.executor.wakeRoutine(routineId, due.toISOString());
+          await handles.awaitIdle!();
+          expect((await routine()).active).toBe(i + 1 < limit);
+        }
+        expect(await routine()).toMatchObject({
+          failurePausedAt: expect.any(Date),
+          nextRunAt: null,
+        });
+        const messages = await handles.prisma.message.findMany({
+          where: { botId: target.botId, role: "bot" },
+        });
+        expect(messages.filter((m) => JSON.stringify(m.blocks).includes("I paused"))).toMatchObject(
+          [{ threadId: memberThreadId }],
+        );
+      } finally {
+        runtime.mockRestore();
+      }
+    },
+  );
+
   it("runs an explicitly requested private skill beyond the advertised catalog", async () => {
     const { spaceId, userId, openPrivate, runPrivateTurn } = await memberComputerFixture();
     const target = await openPrivate();
@@ -1556,6 +1619,56 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     },
   );
 
+  it("releases a cancelled member run's screen lease when teaching starts", async () => {
+    const { spaceId, cookie, userId, openPrivate, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/status", target, cookie, spaceId);
+    const { id: computerId, memberThreadId } = await machine();
+    const scope = {
+      spaceId,
+      userId,
+      botId: target.botId,
+      threadId: memberThreadId!,
+      status: "running",
+    };
+    const task = await handles.prisma.task.create({
+      data: { ...scope, prompt: "Check the screen" },
+    });
+    const run = await handles.prisma.run.create({
+      data: { ...scope, taskId: task.id, trigger: "user", memberGrant: target.memberGrant },
+    });
+    const lease = await handles.prisma.computerExecutionLease.create({
+      data: {
+        computerId,
+        botId: target.botId,
+        runId: run.id,
+        expiresAt: new Date(Date.now() + 300_000),
+      },
+    });
+    const teaching = await call<{ id: string }>(
+      "skills/start",
+      { ...target, goal: "Show a task" },
+      cookie,
+      spaceId,
+    );
+    try {
+      expect(await handles.prisma.run.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+        status: "cancelled",
+      });
+      const live = await handles.prisma.computerExecutionLease.count({
+        where: { id: lease.id, runId: run.id, expiresAt: { gt: new Date() } },
+      });
+      expect(live).toBe(0);
+    } finally {
+      await call(
+        "skills/stop",
+        { skillId: teaching.id, memberGrant: target.memberGrant },
+        cookie,
+        spaceId,
+      );
+    }
+  });
+
   it("keeps a member's screen lease when the creator starts teaching the same bot", async () => {
     const { openPrivate, machine, runPrivateTurn } = await memberComputerFixture();
     const target = await openPrivate();
@@ -1706,24 +1819,39 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     },
   );
 
-  it("keeps an interrupted cloud allocation fenced without a provider lookup key", async () => {
-    const { spaceId, cookie, openPrivate, machine, change } = await memberComputerFixture();
-    await call("computer/status", await openPrivate(), cookie, spaceId);
-    const { id } = await machine();
-    try {
-      await handles.prisma.computer.update({
-        where: { id },
-        data: { kind: "daytona", state: "booting", updatedAt: new Date(0) },
-      });
-      await change({ kind: "pause" });
-      await reconcilePrivateComputers();
-      await reconcilePrivateComputers();
-      expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: "stop" });
-      expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(true);
-    } finally {
-      await handles.prisma.computer.delete({ where: { id } });
-    }
-  });
+  it.each(["withdraw", "scan first", "retire directly"])(
+    "keeps an interrupted cloud allocation fenced without a provider lookup key (%s)",
+    async (order) => {
+      const { spaceId, cookie, openPrivate, machine, change } = await memberComputerFixture();
+      await call("computer/status", await openPrivate(), cookie, spaceId);
+      const { id } = await machine();
+      try {
+        const boot = await handles.prisma.computer.update({
+          where: { id },
+          data: { kind: "daytona", state: "booting", updatedAt: new Date(0) },
+        });
+        if (order === "scan first") await refreshStaleBoot(handles, boot);
+        if (order !== "retire directly") {
+          await change({ kind: "pause" });
+          await reconcilePrivateComputers();
+          await reconcilePrivateComputers();
+          expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: "stop" });
+          await change({ kind: "resume" });
+        }
+        await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
+        await reconcilePrivateComputers();
+        await reconcilePrivateComputers();
+        expect(await handles.prisma.computer.findUnique({ where: { id } })).toMatchObject({
+          state: "quarantined",
+          memberCleanup: "retire",
+          memberThreadId: null,
+        });
+        expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(true);
+      } finally {
+        await handles.prisma.computer.deleteMany({ where: { id } });
+      }
+    },
+  );
 
   it("keeps an abandoned private restore queued until the provider confirms shutdown", async () => {
     const { spaceId, cookie, openPrivate, change, machine } = await memberComputerFixture();

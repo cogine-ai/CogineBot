@@ -427,7 +427,8 @@ it("refreshes private computer control from a transcript card without takeover e
       },
     ],
   };
-  boundary.bootstrap.mockResolvedValue({ ...initial, thread });
+  // The roster can arrive before the private transcript confirms its grant.
+  boundary.bootstrap.mockResolvedValue({ ...initial, thread: null });
   const fallback = boundary.call.getMockImplementation()!;
   boundary.call.mockImplementation(async (path, ...args) => {
     if (path === "threads.get") return thread;
@@ -436,6 +437,7 @@ it("refreshes private computer control from a transcript card without takeover e
     if (path === "spaces.list") result.current.bots = initial.bots;
     return result;
   });
+  const stream = installComputerStatusStream();
   await render();
   await click(container.querySelector<HTMLElement>('[data-testid="computer-card-open"]')!);
   expect(callsTo("computer.boot")[0]?.[1]).toMatchObject({ botId: chief.id, memberGrant });
@@ -443,6 +445,10 @@ it("refreshes private computer control from a transcript card without takeover e
   await act(async () => firstBoot.resolve(currentComputer));
   const chrome = document.querySelector<HTMLElement>('[data-testid="computer-chrome"]')!;
   expect(chrome.textContent).toContain("Watching");
+  const reads = callsTo("computer.screenUrl").length;
+  await act(async () => stream.first.resolve(stream.event(thread.cursor + 1)));
+  expect(callsTo("computer.screenUrl").length).toBeGreaterThan(reads);
+  expect(callsTo("computer.screenUrl").at(-1)?.[1]).toEqual({ botId: chief.id, memberGrant });
   const changeControl = async (label: string) => {
     const previous = { ...currentComputer };
     const heartbeat = deferred<ComputerStatus>();

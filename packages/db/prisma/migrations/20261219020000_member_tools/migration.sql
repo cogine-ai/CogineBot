@@ -35,6 +35,9 @@ BEGIN
     retire := NEW."memberBotId" IS NULL;
     IF NOT retire AND (OLD."memberGrant" IS NULL OR NEW."memberGrant" IS NOT DISTINCT FROM OLD."memberGrant") THEN RETURN NEW; END IF;
   END IF;
+  -- After revocation the tenant worker can no longer see or consume these retries.
+  UPDATE public.runs SET "routineRetryAt" = NULL
+    WHERE "threadId" = OLD.id AND status = 'failed' AND "routineRetryAt" IS NOT NULL;
   DELETE FROM public.taught_skills WHERE "memberThreadId" = OLD.id AND status = 'recording';
   UPDATE public.computers SET
     "screenGeneration"="screenGeneration"+1, "controlHolder"='none', "controlLeaseExpiresAt"=NULL,

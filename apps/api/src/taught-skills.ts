@@ -128,6 +128,13 @@ async function cancelActiveRuns(
       select: { id: true, userId: true, spaceId: true },
     });
     await clearEndedRunState(tx, runs);
+    if (memberThreadId && computer && runs.length) {
+      await expireComputerExecutionLeases(tx, {
+        computerId: computer.id,
+        botId,
+        runId: { in: runs.map((run) => run.id) },
+      });
+    }
     return runs;
   });
   if (!memberThreadId && computer) {

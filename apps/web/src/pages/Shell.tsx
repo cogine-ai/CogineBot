@@ -2840,7 +2840,9 @@ export function ShellPage() {
               ? readThreadSnapshot(abort.signal, (signal) =>
                   rpc.threads.get({ botId: active.id, includeRunActivity: true }, { signal }),
                 )
-              : readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal)),
+              : readThreadSnapshot(abort.signal, (signal) =>
+                  refreshThreadRef.current(active.id, signal),
+                ),
         );
         // A mode change between the roster and the first read must also switch the draft.
         if (reader.ownsReader() && Boolean(initial.sharedChat) !== sharedChat) {
@@ -2880,7 +2882,9 @@ export function ShellPage() {
           rpc.threads.head({ botId: active.id }, { signal }),
         ),
       refresh: () =>
-        reader.read(readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal))),
+        reader.read(
+          readThreadSnapshot(abort.signal, (signal) => refreshThreadRef.current(active.id, signal)),
+        ),
       currentSnapshot: () => snapshotRef.current,
       subscribe: (cursor) =>
         rpc.threads.subscribe(
@@ -2974,9 +2978,9 @@ export function ShellPage() {
           event.type === "skill.teaching.stopped"
         ) {
           // waiting_input: reconcile ask cards if a stale post-send refresh raced SSE.
-          void refreshThread(active.id).catch(() => undefined);
+          void refreshThreadRef.current(active.id).catch(() => undefined);
         } else if (isComputerStatusEvent(event) && screenReadiness.current?.confirmed === true) {
-          void refreshComputerScreen(active.id).catch(() => undefined);
+          void refreshComputerScreenRef.current(active.id).catch(() => undefined);
         }
       },
     });
@@ -4658,6 +4662,8 @@ export function ShellPage() {
         : bots.length === 0 || Boolean(active && activeSnapshot)));
   const refreshThreadRef = useRef(refreshThread);
   refreshThreadRef.current = refreshThread;
+  const refreshComputerScreenRef = useRef(refreshComputerScreen);
+  refreshComputerScreenRef.current = refreshComputerScreen;
   const refreshGroupThreadRef = useRef(refreshGroupThread);
   refreshGroupThreadRef.current = refreshGroupThread;
   const loadOlderMessagesRef = useRef(loadOlderMessages);

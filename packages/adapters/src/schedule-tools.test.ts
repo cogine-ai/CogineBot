@@ -238,7 +238,7 @@ describe("schedule tool persistence", () => {
         id: "routine-1",
         ...args.data,
       }));
-      const db = { routine: { create, findMany: vi.fn(async () => []) } };
+      const db = { routine: { create, findMany: vi.fn(async () => []), count: async () => 0 } };
       const deps = {
         prisma: { ...db, $transaction: (work: (tx: typeof db) => unknown) => work(db) },
         events: { append },

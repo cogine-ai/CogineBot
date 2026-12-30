@@ -1249,6 +1249,20 @@ async function savedUserTimezone(
 const ROUTINE_MODEL_UNAVAILABLE_NOTICE =
   "I couldn't run this routine because the selected model is unavailable.";
 
+function routineModelFailure(error: unknown, message: string) {
+  if (isBillingExhaustedError(message))
+    return { modelUnavailable: false, failureCause: ROUTINE_BILLING_FAILURE };
+  const kind =
+    error instanceof ModelProviderRunError && error.ownCredential
+      ? normalizeRunError(message).kind
+      : undefined;
+  return {
+    modelUnavailable: error instanceof TransientModelError || kind === "model",
+    // An unclassified outage or timeout does not establish a user-fixable cause.
+    failureCause: kind === "timeout" ? undefined : kind,
+  };
+}
+
 function quotaBinding(resolved: Awaited<ReturnType<typeof resolveModelKey>>, revision?: number) {
   if (resolved.modelCredentialId !== null) return { quotaConnectionRevision: revision };
   return resolved.apiKey ? { quotaConnectionRevision: null } : {};
@@ -2508,11 +2522,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
           });
         });
       };
-      const enqueueRoutineRetry = (at: Date) =>
-        deps.jobs.enqueue(routineRetryJob(runId, at)).catch(() => {
-          // Finalization committed the intent. The reconciler republishes a lost wake.
-          getLogger().warn("routine.retry_wakeup_failed", { "run.id": runId });
-        });
+      const settleRoutineFailure = async (
+        failed: { routineRetryAt?: Date | null; continuationRunId?: string | null },
+        failureCause?: string,
+      ) => {
+        if (failed.routineRetryAt) {
+          await deps.jobs.enqueue(routineRetryJob(runId, failed.routineRetryAt)).catch(() => {
+            // Finalization committed the intent. The reconciler republishes a lost wake.
+            getLogger().warn("routine.retry_wakeup_failed", { "run.id": runId });
+          });
+        } else if (failurePauseSource && failureCause && !failed.continuationRunId) {
+          await pauseRoutineAfterRepeatedFailures(deps, failurePauseSource);
+        }
+      };
       const settleRunFailure = async (
         message: string,
         knownBot?: { id: string; name: string },
@@ -2555,14 +2577,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         if (!failed) return;
         endRunAfterFinalization();
-        if (failed.routineRetryAt) await enqueueRoutineRetry(failed.routineRetryAt);
-        if (
-          failurePauseSource &&
-          failureCause &&
-          !failed.routineRetryAt &&
-          !failed.continuationRunId
-        )
-          await pauseRoutineAfterRepeatedFailures(deps, failurePauseSource);
+        await settleRoutineFailure(failed, failureCause);
         await redeliverFailedT3Check(failed);
         await settleLocalPeerDelivery();
         if (failed.continuationRunId) {
@@ -2714,6 +2729,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ? AbortSignal.any([deps.shutdownSignal, runAbortController.signal])
             : runAbortController.signal;
           let memberWorkStarted = false;
+          let failureCause: string | undefined;
           const result = await executeMemberTurn(
             deps,
             run,
@@ -2765,8 +2781,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (
               error instanceof UnavailableModelForAuthError ||
               (error instanceof Error && error.message === MISSING_MODEL_MESSAGE)
-            )
+            ) {
+              failureCause =
+                error instanceof UnavailableModelForAuthError
+                  ? ROUTINE_MODEL_CONNECTION_FAILURE
+                  : ROUTINE_MODEL_MISSING;
               return { outcome: "failed" as const, error: error.message };
+            }
+            const routineFailure =
+              run.trigger === "routine" && error instanceof ModelProviderRunError
+                ? routineModelFailure(error, error.message)
+                : undefined;
+            failureCause = routineFailure?.failureCause;
             if (!signal.aborted && !(error instanceof IsolationError)) {
               // Provider messages can contain private prompts and file contents.
               getLogger().warn("run.member_turn_failed", {
@@ -2778,10 +2804,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               outcome: "failed" as const,
               error: "Could not complete this private chat.",
               retryRoutine:
-                run.trigger === "routine" &&
-                error instanceof TransientModelError &&
-                openedModelStream &&
-                !memberWorkStarted,
+                routineFailure?.modelUnavailable && openedModelStream && !memberWorkStarted,
             };
           });
           if (!result || signal.aborted || !leaseValid) return;
@@ -2797,11 +2820,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ...(result.outcome === "completed" && run.trigger === "routine" && run.routineId
               ? { routineId: run.routineId }
               : {}),
+            ...(failurePauseSource && failureCause && { routineFailureCause: failureCause }),
             ...result,
           });
           if (finished) {
             endRunAfterFinalization();
-            if (finished.routineRetryAt) await enqueueRoutineRetry(finished.routineRetryAt);
+            if (result.outcome === "failed") await settleRoutineFailure(finished, failureCause);
             trace.setMeta({ member_chat: true });
             trace.finish(result.outcome);
           }
@@ -4117,8 +4141,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           });
           if (!failed) return;
           endRunAfterFinalization();
-          if (failurePauseSource && failureCause && !failed.continuationRunId)
-            await pauseRoutineAfterRepeatedFailures(deps, failurePauseSource);
+          await settleRoutineFailure(failed, failureCause);
           await redeliverFailedT3Check(failed);
           await settleLocalPeerDelivery();
           if (failed.continuationRunId) {
@@ -14674,16 +14697,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const text = redactInterruptedOutput(assembled, runSecrets, precedingProgress()).trim();
             if (text && !containsSecret(text, runSecrets)) partialText = text;
           }
-          const billingExhausted = run.trigger === "routine" && isBillingExhaustedError(message);
-          const routineError =
-            run.trigger === "routine" &&
-            error instanceof ModelProviderRunError &&
-            error.ownCredential
-              ? normalizeRunError(message)
-              : undefined;
-          const modelUnavailable =
-            !billingExhausted &&
-            (error instanceof TransientModelError || routineError?.kind === "model");
+          const { modelUnavailable, failureCause } =
+            run.trigger === "routine" ? routineModelFailure(error, message) : {};
           await settleRunFailure(message, bot, {
             partialText,
             ...(run.trigger === WORK_POOL_TRIGGER &&
@@ -14707,12 +14722,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               run.trigger === "routine" && modelUnavailable
                 ? ROUTINE_MODEL_UNAVAILABLE_NOTICE
                 : undefined,
-            // An unclassified outage or a timeout does not establish a user-fixable cause.
-            failureCause: billingExhausted
-              ? ROUTINE_BILLING_FAILURE
-              : routineError?.kind === "timeout"
-                ? undefined
-                : routineError?.kind,
+            failureCause,
           });
         }
       } catch (setupError) {

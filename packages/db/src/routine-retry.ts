@@ -319,7 +319,14 @@ export async function claimRoutineRetry(
   verifyNativeSource?: VerifyRoutineRetryNativeSource,
 ): Promise<
   | { runId: string; settledSource?: never }
-  | { runId?: never; settledSource: RetrySource & { routineId: string; retryOfRunId: null } }
+  | {
+      runId?: never;
+      settledSource: RetrySource & {
+        routineId: string;
+        retryOfRunId: null;
+        memberGrant: string | null;
+      };
+    }
   | null
 > {
   return withTransactionRetry(() =>
@@ -387,6 +394,7 @@ export async function claimRoutineRetry(
         return {
           settledSource: {
             ...scope,
+            memberGrant: candidate.memberGrant,
             id: source.id,
             botId: source.botId,
             threadId: source.threadId,

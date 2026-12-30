@@ -7155,7 +7155,7 @@ describe("connector read-only metadata and approval enforcement", () => {
       id: "routine-fixture",
     }));
     Object.assign(f.prisma, {
-      routine: { create: createRoutine, findMany: vi.fn(async () => []) },
+      routine: { create: createRoutine, findMany: vi.fn(async () => []), count: async () => 0 },
     });
     const args = {
       name: "Check files",
@@ -7211,7 +7211,7 @@ describe("connector read-only metadata and approval enforcement", () => {
       id: "routine-fixture",
     }));
     Object.assign(f.prisma, {
-      routine: { create: createRoutine, findMany: vi.fn(async () => []) },
+      routine: { create: createRoutine, findMany: vi.fn(async () => []), count: async () => 0 },
     });
     const args = {
       name: "Read the report",
@@ -7282,7 +7282,9 @@ describe("connector read-only metadata and approval enforcement", () => {
       ...data,
       id: "routine-watch",
     }));
-    Object.assign(f.prisma, { routine: { create, findMany: vi.fn(async () => []) } });
+    Object.assign(f.prisma, {
+      routine: { create, findMany: vi.fn(async () => []), count: async () => 0 },
+    });
     const args = {
       name: "Pricing",
       prompt: "Report price changes",
@@ -7345,7 +7347,7 @@ describe("connector read-only metadata and approval enforcement", () => {
     }));
     Object.assign(f.prisma, {
       user: { findUnique: findTimezone },
-      routine: { create, findMany: vi.fn(async () => []) },
+      routine: { create, findMany: vi.fn(async () => []), count: async () => 0 },
     });
     f.setCalls([
       {
@@ -7393,7 +7395,9 @@ describe("connector read-only metadata and approval enforcement", () => {
       ...data,
       id: "routine-fixture",
     }));
-    Object.assign(f.prisma, { routine: { create, findMany: vi.fn(async () => []) } });
+    Object.assign(f.prisma, {
+      routine: { create, findMany: vi.fn(async () => []), count: async () => 0 },
+    });
     f.setCalls([
       {
         args: {
@@ -7511,7 +7515,13 @@ describe("connector read-only metadata and approval enforcement", () => {
         return row;
       });
       Object.assign(f.prisma, {
-        routine: { findFirst, findMany: vi.fn(async () => rows), create, updateMany },
+        routine: {
+          findFirst,
+          findMany: vi.fn(async () => rows),
+          count: async () => rows.length,
+          create,
+          updateMany,
+        },
       });
       const siteEdit = { id: "bot-schedule", prompt: "Check https://docs.example.net/report" };
       const protectedEdit =
@@ -7912,7 +7922,9 @@ describe("connector read-only metadata and approval enforcement", () => {
         ...data,
         id: "routine-fixture",
       }));
-      Object.assign(f.prisma, { routine: { create, findMany: vi.fn(async () => []) } });
+      Object.assign(f.prisma, {
+        routine: { create, findMany: vi.fn(async () => []), count: async () => 0 },
+      });
       const args = {
         name: "Read updates",
         prompt: "Read https://docs.example.net.",
@@ -7961,7 +7973,9 @@ describe("connector read-only metadata and approval enforcement", () => {
       secrets: ["fixture-private-label"],
     });
     const create = vi.fn();
-    Object.assign(f.prisma, { routine: { create, findMany: vi.fn(async () => []) } });
+    Object.assign(f.prisma, {
+      routine: { create, findMany: vi.fn(async () => []), count: async () => 0 },
+    });
     f.setCalls([
       {
         args: {
@@ -7988,7 +8002,9 @@ describe("connector read-only metadata and approval enforcement", () => {
       ...data,
       id: "routine-fixture",
     }));
-    Object.assign(f.prisma, { routine: { create, findMany: vi.fn(async () => []) } });
+    Object.assign(f.prisma, {
+      routine: { create, findMany: vi.fn(async () => []), count: async () => 0 },
+    });
     const prompt = Array.from(
       { length: 85 },
       (_, index) => `https://site-${index}-${"a".repeat(45)}.net/`,

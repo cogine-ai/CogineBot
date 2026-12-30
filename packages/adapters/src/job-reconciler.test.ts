@@ -233,6 +233,7 @@ describe("createJobReconciler", () => {
 
       try {
         await reconciler.reconcileOnce();
+        enqueue.mockClear();
         await reconciler.reconcileOnce();
         expect(cleanup).toHaveBeenCalledTimes(1);
         expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ name: "run.continue" }));

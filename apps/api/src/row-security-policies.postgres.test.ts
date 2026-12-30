@@ -14,6 +14,7 @@ import {
   FakeSandboxProvider,
   LocalAgentHomeStore,
   provisionComputer,
+  routineAdmissionError,
 } from "@rakazo/adapters";
 import type { Actor, ApprovalModelDefaults } from "@rakazo/contracts";
 import type { Prisma, RowSecurityPolicyStatus } from "@rakazo/db";
@@ -3350,7 +3351,46 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     }
   });
 
-  it("fires private timers under the member's policies and skips shared intervals without a chat open", async () => {
+  it("counts other members' private timers toward the bot limit without revealing their names", async () => {
+    const botId = id("bot-a");
+    const threadId = id("timer-quota-thread");
+    const viewer = { spaceId: spaceA, userId: userA };
+    const teammate = { spaceId: spaceA, userId: userB };
+    const admit = () =>
+      runAsTenant(viewer, () =>
+        runtime!.prisma.$transaction((tx) =>
+          routineAdmissionError(tx, {
+            ...viewer,
+            botId,
+            threadId: null,
+            name: "Private schedule",
+          }),
+        ),
+      );
+    const data = {
+      ...teammate,
+      botId,
+      memberThreadId: threadId,
+      prompt: "Check",
+      crons: ["0 8 * * *"],
+      active: true,
+    };
+    try {
+      await owner.prisma.thread.create({
+        data: { id: threadId, ...teammate, memberBotId: botId, memberGrant: id("quota-grant") },
+      });
+      await owner.prisma.routine.create({ data: { ...data, name: "Private schedule" } });
+      expect(await admit()).toBeUndefined();
+      await owner.prisma.routine.createMany({
+        data: Array.from({ length: 49 }, (_, i) => ({ ...data, name: `Schedule ${i}` })),
+      });
+      expect(await admit()).toContain("50 active routines");
+    } finally {
+      await owner.prisma.thread.deleteMany({ where: { id: threadId } });
+    }
+  });
+
+  it("fires private timers under the member's policies, discards revoked retries and skips shared intervals", async () => {
     const prisma = runtime!.prisma;
     const botId = id("bot-a");
     const threadId = id("timer-thread");
@@ -3389,12 +3429,22 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
           crons: ["0 8 * * *"],
         },
       });
-      expect(await fire()).toMatchObject([{ ...viewer, threadId, memberGrant }]);
-      await owner.prisma.run.updateMany({ where: { routineId }, data: { status: "completed" } });
+      const runs = await fire();
+      expect(runs).toMatchObject([{ ...viewer, threadId, memberGrant }]);
+      const runId = runs[0]!.id;
+      await owner.prisma.run.update({
+        where: { id: runId },
+        data: { status: "failed", routineRetryAt: new Date(0) },
+      });
       await owner.prisma.bot.update({
         where: { id: botId },
         data: { sharedChat: true, teamAccessKey: id("shared-mode") },
       });
+      await handlers["routine.retry"]({ runId });
+      expect(await owner.prisma.run.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({
+        routineRetryAt: null,
+      });
+      expect(await owner.prisma.run.count({ where: { retryOfRunId: runId } })).toBe(0);
       expect(await fire()).toEqual([]);
       await owner.prisma.bot.update({
         where: { id: botId },

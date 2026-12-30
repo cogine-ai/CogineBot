@@ -14,6 +14,7 @@ import {
   retimeRoutineTimezone,
 } from "@rakazo/core";
 import type { PrismaClient, Routine, ThreadEvents } from "@rakazo/db";
+import { isInteractiveTransaction, runAsSystem, runAsSystemInTransaction } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 
 export class RoutineTimingError extends Error {}
@@ -213,22 +214,29 @@ export async function routineAdmissionError(
   const name = normalize(scope.name);
   const conversation = scope.threadId ?? scope.directThreadId;
   if (existing?.active && normalize(existing.name) === name) return undefined;
+  const where = { spaceId: scope.spaceId, botId: scope.botId, active: true };
   const active = await prisma.routine.findMany({
-    where: { spaceId: scope.spaceId, botId: scope.botId, active: true },
-    select: { id: true, userId: true, threadId: true, name: true },
+    where: { ...where, userId: scope.userId },
+    select: { id: true, threadId: true, name: true },
   });
   if (
     active.some(
       (row) =>
         row.id !== existing?.id &&
-        row.userId === scope.userId &&
         (row.threadId ?? scope.directThreadId) === conversation &&
         normalize(row.name) === name,
     )
   ) {
     return "An active routine already has that name in this conversation.";
   }
-  if (!existing?.active && active.length >= MAX_ACTIVE_ROUTINES) {
+  if (existing?.active) return;
+  // Count the whole bot without loading another member's schedule or name.
+  const count = () => prisma.routine.count({ where });
+  const reason = "active routine quota across the bot's private chats";
+  const total = isInteractiveTransaction(prisma)
+    ? await runAsSystemInTransaction(prisma, reason, count)
+    : await runAsSystem(reason, count);
+  if (total >= MAX_ACTIVE_ROUTINES) {
     return `This bot already has ${MAX_ACTIVE_ROUTINES} active routines. Pause or cancel one to add another.`;
   }
 }

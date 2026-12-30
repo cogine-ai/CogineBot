@@ -187,7 +187,6 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
         // Unidentified resources remain fenced until an operator supplies a
         // reference. They must not occupy every slot in the cleanup batch.
         NOT: {
-          memberCleanup: "stop",
           state: "quarantined",
           providerRef: null,
           controlLeaseId: null,
@@ -206,6 +205,14 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
           continue;
         }
         if (memberCleanup !== "retire" || machine.memberThreadId) continue;
+        if (
+          !providerRef &&
+          (machine.stopRequestedAt ||
+            ["booting", "restoring", "quarantined"].includes(machine.state))
+        ) {
+          await quarantineAbandonedComputerOperation(deps.prisma, machine);
+          continue;
+        }
         if (
           (["booting", "suspending", "restoring", "retiring"].includes(machine.state) ||
             machine.stopRequestedAt) &&
