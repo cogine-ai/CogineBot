@@ -82,6 +82,7 @@ import {
   ScriptedAgentRuntime,
   SpaceMemoryProviderResolver,
   sandboxProviderOptionsFromEnv,
+  scanCloudT3ExternalSessions,
   startT3PushWatcher,
   startWorkPoolAssignmentPolling,
   withRunWorker,
@@ -286,10 +287,19 @@ async function main() {
   // One provider instance so emulator launches and polls share the same Map.
   const cloudAgent = createCloudAgentConnection();
   // Watched T3 threads use push when an events session is configured.
+  const t3ExternalReadyCutoff = new Date();
+  const readT3Thread = createT3ThreadReader({
+    prisma,
+    connector: mcp,
+    cloudMode: cloudT3.mode,
+    signal: shutdown.signal,
+  });
   const t3Push = startT3PushWatcher({
     prisma,
     jobs,
     events,
+    readThread: readT3Thread,
+    processReadyCutoff: t3ExternalReadyCutoff,
     tokenFile: process.env.T3_EVENTS_TOKEN_FILE?.trim() || undefined,
     catalogOrigin: process.env.T3_EVENTS_ORIGIN?.trim(),
     defaultEffort: process.env.T3_DEFAULT_THINKING_EFFORT,
@@ -297,7 +307,6 @@ async function main() {
     allowPrivateEndpoint,
   });
   const memoryStore = new MarkdownMemoryStore(prisma);
-  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp, cloudMode: cloudT3.mode });
   const t3SessionController = createT3SessionController({
     prisma,
     jobs,
@@ -443,6 +452,19 @@ async function main() {
     leadership: createPostgresReconciliationLeadership(pool),
     reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
     reconcileT3Watches: () => reconcileT3ThreadWatches({ prisma, jobs }),
+    reconcileCloudT3ExternalSessions: async () => {
+      await scanCloudT3ExternalSessions({
+        prisma,
+        jobs,
+        connector: mcp,
+        sandbox,
+        mode: cloudT3.mode,
+        processReadyCutoff: t3ExternalReadyCutoff,
+        signal: shutdown.signal,
+      }).catch((error) => {
+        logger.warn("Cloud T3 external session reconciliation failed", error);
+      });
+    },
     reconcileHoldings: async () => {
       await reconcileHoldings({
         prisma,

@@ -102,12 +102,72 @@ vi.mock("../lib/ui-appearance", () => ({
 }));
 vi.mock("react-router-dom", () => ({ Link: ({ children }: { children?: ReactNode }) => children }));
 
+import {
+  hideNotificationDetails,
+  NOTIFICATION_PRIVACY_KEY,
+  saveNotificationPrivacy,
+} from "../lib/notification-privacy";
 import { getRemoteImagesEnabled } from "../lib/remote-images-preference";
 import { TOOL_ACTIVITY_STORAGE_KEY } from "../lib/tool-activity-preference";
 import { GeneralSettingsPanels } from "./AccountSettingsOverlay";
 
 afterEach(() => {
   localStorage.clear();
+});
+
+it("saves notification privacy locally and follows changes from another window", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<GeneralSettingsPanels name="Jamie" />));
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="notification-privacy-toggle"]',
+    );
+    if (!toggle) throw new Error("Missing notification privacy toggle");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    const key = NOTIFICATION_PRIVACY_KEY;
+    expect(localStorage.getItem(key)).toBe("on");
+    localStorage.setItem(key, "off");
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps notifications private when preferences cannot be read or saved", () => {
+  localStorage.setItem(NOTIFICATION_PRIVACY_KEY, "unknown");
+  expect(hideNotificationDetails()).toBe(true);
+  localStorage.clear();
+  const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+    throw new Error("Unavailable");
+  });
+  try {
+    expect(hideNotificationDetails()).toBe(true);
+  } finally {
+    read.mockRestore();
+  }
+  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new Error("Full");
+  });
+  try {
+    expect(saveNotificationPrivacy(true)).toBe(false);
+    expect(hideNotificationDetails()).toBe(true);
+    expect(saveNotificationPrivacy(false)).toBe(false);
+    expect(hideNotificationDetails()).toBe(true);
+  } finally {
+    write.mockRestore();
+    saveNotificationPrivacy(false);
+  }
+  expect(hideNotificationDetails()).toBe(false);
 });
 
 it("flips the stored tool activity preference from the settings toggle", async () => {

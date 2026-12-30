@@ -653,6 +653,14 @@ export const ES_MESSAGES: Record<string, string> = {
   Refresh: "Actualizar",
   "Run history": "Historial de ejecuciones",
   "Showing saved chats.": "Se muestran los chats guardados.",
+  "This image is too large. Send a smaller version.":
+    "La imagen es demasiado grande. Envía una versión más pequeña.",
+  "Too many images for this model. Send fewer images or switch models.":
+    "Demasiadas imágenes para este modelo. Envía menos imágenes o cambia de modelo.",
+  "This model cannot read images. Choose a model that supports images.":
+    "Este modelo no puede leer imágenes. Elige uno que las admita.",
+  "Image input is not configured for this model.":
+    "La entrada de imágenes no está configurada para este modelo.",
   "The model provider returned an error.": "El proveedor de modelos devolvió un error.",
   "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.":
     "La cesión de pantalla sigue abierta. Usa la tarjeta de control de arriba cuando quieras continuar o detén la tarea.",
@@ -1566,6 +1574,7 @@ export const ES_MESSAGES: Record<string, string> = {
   Starting: "Iniciando",
   "Starting…": "Iniciando…",
   Stop: "Detener",
+  "Stop this run?": "¿Detener esta ejecución?",
   Submit: "Enviar",
   "Switching…": "Cambiando…",
   "Take control": "Tomar el control",
@@ -1919,6 +1928,10 @@ export const ES_MESSAGES: Record<string, string> = {
   "Calendar event": "Evento de calendario",
   "Notion events": "Eventos de Notion",
   "Remove the subscription in Notion separately.": "Elimina también la suscripción en Notion.",
+  "If you added a new webhook in Notion, remove only that one.":
+    "Si añadiste un nuevo webhook en Notion, elimina solo ese.",
+  "Discard setup": "Descartar configuración",
+  "Discard setup?": "¿Descartar la configuración?",
   "Stop subscription?": "¿Detener la suscripción?",
   "Waiting for Notion": "Esperando a Notion",
   "Verify in Notion": "Verificar en Notion",

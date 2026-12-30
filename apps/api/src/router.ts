@@ -118,7 +118,9 @@ import {
 } from "./onboarding.js";
 import { getPageShare, setPageShare } from "./page-shares.js";
 import {
+  addPageComment,
   getPage,
+  listPageComments,
   listPages,
   listPageVersions,
   PageListCursorError,
@@ -126,6 +128,7 @@ import {
   removePage,
   renamePage,
   restorePageVersion,
+  setPageCommentResolved,
 } from "./pages.js";
 import { createReplyPage } from "./reply-page.js";
 import { createApprovalRoutes } from "./router/approvals.js";
@@ -2045,6 +2048,15 @@ export function createRouter(deps: RouterDeps) {
       }),
       get: authed.pages.get.handler(({ context, input }) =>
         getPage(deps.prisma, context.actor, input),
+      ),
+      comments: authed.pages.comments.handler(({ context, input }) =>
+        listPageComments(deps.prisma, context.actor, input),
+      ),
+      addComment: authed.pages.addComment.handler(({ context, input }) =>
+        addPageComment(deps.prisma, context.actor, input),
+      ),
+      setCommentResolved: authed.pages.setCommentResolved.handler(({ context, input }) =>
+        setPageCommentResolved(deps.prisma, context.actor, input),
       ),
       versions: authed.pages.versions.handler(({ context, input }) =>
         listPageVersions(deps.prisma, context.actor, input),

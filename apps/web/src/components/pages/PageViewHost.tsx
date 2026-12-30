@@ -13,6 +13,7 @@ import {
 } from "../../lib/pages";
 import { usePrivatePageMutation } from "../../lib/private-page-list";
 import { errorCode } from "../../lib/user-error";
+import { PageComments } from "./PageComments";
 import { PageNotice } from "./PageNotice";
 import { PageShareControl } from "./PageShareControl";
 import type { PagePreview } from "./PageVersionHistory";
@@ -141,6 +142,16 @@ function OpenPage({
       }}
       title={preview ? `v${preview.item.version} · ${preview.item.title}` : (data?.title ?? "")}
       preview={!!preview}
+      comments={
+        data && !failed ? (
+          <PageComments
+            key={data.version}
+            pageId={pageId}
+            version={data.version}
+            compact={compact}
+          />
+        ) : undefined
+      }
       history={
         !preview && data && data.currentVersion > 1 ? (
           <PageVersionHistory pageId={pageId} compact={compact} onSelect={setPreview} />

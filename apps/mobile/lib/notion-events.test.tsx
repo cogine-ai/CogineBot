@@ -141,6 +141,7 @@ const config = {
   executionLocation: "instance",
 };
 const integrationId = "9b93559b-c117-49c5-bfb8-9769ae75ed71";
+let activeConfig: typeof config;
 let owner: boolean;
 let hooks: NativeNotionHook[];
 let https: boolean;
@@ -170,8 +171,10 @@ function hook(
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  app.rpc.mockReset();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   app.scope = "first";
+  activeConfig = config;
   owner = true;
   hooks = [];
   https = true;
@@ -186,7 +189,7 @@ beforeEach(() => {
         canConfigure: owner,
         callbackUri: config.callbackUri,
         configurations: [
-          config,
+          activeConfig,
           { ...config, id: "personal", label: "Personal", credentialKind: "internal_token" },
           { ...config, id: "other", appId: "github", label: "Unrelated" },
         ],
@@ -326,7 +329,9 @@ it("never silently replaces an active subscription or disables one before confir
   await renderPage();
   expect(node.textContent).toContain("Stop the current subscription first.");
   expect(node.textContent).not.toContain("Enable events");
+  expect(button("Discard setup").disabled).toBe(false);
   await press("Stop subscription");
+  expect(app.alert.mock.calls[0]?.[0]).toBe("Stop subscription?");
   const buttons = app.alert.mock.calls[0]?.[2];
   expect(buttons[0].style).toBe("cancel");
   expect(calls("disableNotionWebhook")).toHaveLength(0);
@@ -359,7 +364,7 @@ it("hides the token on expiry, backgrounding and space changes", async () => {
   await reveal();
   await switchSpace();
   expect(node.textContent).not.toContain(token);
-  expect(node.textContent).not.toContain("Stop subscription");
+  expect(node.textContent).not.toContain("Discard setup");
 });
 it.each(["background", "space"])("discards a late reveal on %s", async (change) => {
   const row = hook("waiting_for_owner");
@@ -434,4 +439,208 @@ it("keeps pending work above old subscriptions even after a status refresh", asy
   expect(text).toContain("Stopped");
   expect(text.indexOf("Verified in Notion")).toBeLessThan(text.indexOf("Stopped"));
   expect(node.querySelectorAll("input")).toHaveLength(1);
+});
+
+async function tick(ms = 3_000) {
+  await act(async () => vi.advanceTimersByTimeAsync(ms));
+}
+
+it("follows setup until the first signed event without automatically revealing or confirming", async () => {
+  vi.useFakeTimers();
+  hooks = [hook("waiting_for_challenge")];
+  await renderPage();
+  hooks = [hook("waiting_for_owner", { revision: 3 })];
+  await tick();
+  expect(node.textContent).toContain("Verify in Notion");
+  expect(calls("revealNotionWebhookToken")).toHaveLength(0);
+  expect(calls("confirmNotionWebhookSetup")).toHaveLength(0);
+  await typeId(integrationId);
+  await press("Verified in Notion");
+  const enabled = hook("waiting_for_signed_identity", {
+    enabled: true,
+    revision: 4,
+    integrationId,
+  });
+  app.rpc.mockResolvedValueOnce(enabled);
+  await press("Enable events");
+  expect(node.textContent).toContain("Waiting for first signed event");
+  expect(node.textContent).not.toContain("Receiving events");
+  hooks = [{ ...enabled, phase: "active", revision: 5 }];
+  await tick();
+  expect(node.textContent).toContain("Receiving events");
+  await tick(30_000);
+  expect(calls("notionWebhookStatus")).toHaveLength(3);
+  expect(calls("confirmNotionWebhookSetup")).toHaveLength(1);
+});
+
+it("keeps the focused ID field but requires fresh verification when a candidate arrives", async () => {
+  vi.useFakeTimers();
+  const row = hook("waiting_for_owner");
+  hooks = [row];
+  await renderPage();
+  const field = node.querySelector("input")!;
+  field.focus();
+  await typeId(integrationId);
+  await press("Verified in Notion");
+  app.rpc.mockResolvedValueOnce({ hook: row, verificationToken: token });
+  await press("Show verification token");
+  await tick();
+  expect(node.textContent).toContain(token);
+  expect(button("Enable events").disabled).toBe(false);
+  hooks = [{ ...row, revision: 3, candidateIntegrationId: integrationId }];
+  await tick();
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe(integrationId);
+  expect(button("Verified in Notion").getAttribute("aria-pressed")).toBe("false");
+  expect(button("Enable events").disabled).toBe(true);
+  expect(node.textContent).not.toContain(token);
+  await press("Verified in Notion");
+  app.rpc.mockResolvedValueOnce(
+    hook("waiting_for_signed_identity", { revision: 4, enabled: true }),
+  );
+  await press("Enable events");
+  expect(calls("confirmNotionWebhookSetup")[0]?.[1]).toMatchObject({ expectedRevision: 3 });
+});
+
+it("keeps the new setup above the current subscription when the server returns oldest first", async () => {
+  vi.useFakeTimers();
+  const live = hook("active", { enabled: true, integrationId });
+  const pending = hook("waiting_for_challenge", { id: "replacement" });
+  hooks = [live];
+  await renderPage();
+  app.rpc.mockResolvedValueOnce(pending);
+  await press("Add subscription");
+  const before = node.textContent;
+  hooks = [live, pending];
+  await tick();
+  expect(node.textContent).toBe(before);
+  await press("Discard setup");
+  expect(app.alert.mock.calls[0]?.[0]).toBe("Discard setup?");
+  expect(app.alert.mock.calls[0]?.[1]).toContain("remove only that one");
+  expect(calls("disableNotionWebhook")).toHaveLength(0);
+  app.rpc.mockResolvedValueOnce(hook("disabled", { id: pending.id, revision: 3 }));
+  await act(async () => app.alert.mock.calls[0]?.[2][1].onPress());
+  expect(calls("disableNotionWebhook")[0]?.[1]).toMatchObject({ id: pending.id });
+  expect(node.textContent).toContain("remove only that one");
+  expect(node.textContent).toContain("Receiving events");
+});
+
+it("does not overlap automatic reads or let a late read undo an explicit stop", async () => {
+  vi.useFakeTimers();
+  hooks = [hook("waiting_for_signed_identity", { enabled: true, integrationId })];
+  await renderPage();
+  let finish!: () => void;
+  app.rpc.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ configId: "notes", publicHttpsAvailable: true, hooks });
+      }),
+  );
+  await tick(12_000);
+  expect(calls("notionWebhookStatus")).toHaveLength(2);
+  const { signal } = calls("notionWebhookStatus")[1]![2];
+  expect(button("Stop subscription").disabled).toBe(false);
+  await press("Stop subscription");
+  await tick(6_000);
+  expect(calls("notionWebhookStatus")).toHaveLength(2);
+  app.rpc.mockResolvedValueOnce(hook("disabled", { revision: 3 }));
+  await act(async () => app.alert.mock.calls[0]?.[2][1].onPress());
+  expect(signal.aborted).toBe(true);
+  await act(async () => finish());
+  await tick(6_000);
+  expect(node.textContent).toContain("Stopped");
+  expect(node.textContent).not.toContain("Waiting for first signed event");
+  expect(calls("notionWebhookStatus")).toHaveLength(2);
+});
+
+it("resumes checks after cancelling stop, pauses offscreen and stops on expiry", async () => {
+  vi.useFakeTimers();
+  hooks = [hook("waiting_for_challenge")];
+  await renderPage();
+  await press("Discard setup");
+  await tick(6_000);
+  expect(calls("notionWebhookStatus")).toHaveLength(1);
+  await act(async () => app.alert.mock.calls[0]?.[2][0].onPress());
+  await tick();
+  expect(calls("notionWebhookStatus")).toHaveLength(2);
+  await focusApp("background");
+  await tick(12_000);
+  expect(calls("notionWebhookStatus")).toHaveLength(2);
+  await focusApp("active");
+  hooks = [hook("expired")];
+  await tick();
+  await tick(9_000);
+  expect(node.textContent).toContain("Expired");
+  expect(calls("notionWebhookStatus")).toHaveLength(4);
+  expect(calls("disableNotionWebhook")).toHaveLength(0);
+});
+
+it("drops stale controls and pauses on a failed check, then restores only the draft on retry", async () => {
+  vi.useFakeTimers();
+  const row = hook("waiting_for_owner");
+  hooks = [row];
+  await renderPage();
+  await typeId(integrationId);
+  await press("Verified in Notion");
+  app.rpc.mockResolvedValueOnce({ hook: row, verificationToken: token });
+  await press("Show verification token");
+  app.rpc.mockRejectedValueOnce(Error(token));
+  await tick();
+  await tick(9_000);
+  expect(calls("notionWebhookStatus")).toHaveLength(2);
+  expect(node.textContent).not.toContain(token);
+  expect(node.textContent).not.toContain("Enable events");
+  await press("Retry");
+  expect(node.querySelector("input")?.value).toBe(integrationId);
+  expect(button("Enable events").disabled).toBe(true);
+  expect(calls("revealNotionWebhookToken")).toHaveLength(1);
+  expect(calls("confirmNotionWebhookSetup")).toHaveLength(0);
+});
+
+it("ignores a late automatic read after switching spaces", async () => {
+  vi.useFakeTimers();
+  hooks = [hook("waiting_for_challenge")];
+  await renderPage();
+  let finish!: () => void;
+  app.rpc.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () =>
+          resolve({
+            configId: "notes",
+            publicHttpsAvailable: true,
+            hooks: [hook("waiting_for_owner")],
+          });
+      }),
+  );
+  await tick();
+  const { signal } = calls("notionWebhookStatus")[1]![2];
+  await switchSpace();
+  expect(signal.aborted).toBe(true);
+  await act(async () => finish());
+  await tick(9_000);
+  expect(calls("notionWebhookStatus")).toHaveLength(2);
+  expect(node.textContent).not.toContain("Verify in Notion");
+});
+
+it("rechecks the application once if a pending setup is invalidated elsewhere", async () => {
+  vi.useFakeTimers();
+  hooks = [hook("disabled", { id: "old" }), hook("waiting_for_owner")];
+  await renderPage();
+  activeConfig = { ...config, enabled: false, revision: 2 };
+  hooks = hooks.map((row) => ({ ...row, phase: "invalidated" }));
+  await tick();
+  await tick(9_000);
+  expect(node.textContent).toContain("Disabled");
+  expect(node.textContent).not.toContain("Add subscription");
+  expect(node.textContent).not.toContain("Show verification token");
+  expect(node.textContent?.match(/Settings changed elsewhere/g)?.length ?? 0).toBeLessThanOrEqual(
+    1,
+  );
+  expect(calls("status")).toHaveLength(2);
+  expect(calls("notionWebhookStatus")).toHaveLength(3);
+  activeConfig = { ...config, revision: 3 };
+  await press("Refresh");
+  expect(node.textContent).toContain("Add subscription");
+  expect(calls("beginNotionWebhookSetup")).toHaveLength(0);
 });

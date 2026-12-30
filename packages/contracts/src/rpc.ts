@@ -250,6 +250,10 @@ import {
 import {
   PAGE_LIST_MAX_LIMIT,
   PAGE_LIST_QUERY_MAX_LENGTH,
+  PageCommentInputSchema,
+  PageCommentStateSchema,
+  PageCommentsSchema,
+  PageCommentTargetSchema,
   PageDetailSchema,
   PageHistorySchema,
   PageInputIdSchema,
@@ -493,6 +497,7 @@ const WorkbenchSchema = z.object({
       messageId: Id,
       runId: Id,
       blocks: z.array(MessageBlock),
+      canStop: z.boolean().optional(),
     }),
   ),
   exchanges: z.array(ExchangeSchema),
@@ -939,6 +944,9 @@ export const appContract = {
           clientNonce: z.string().min(1).max(200),
         }),
       )
+      .output(z.object({ ok: z.literal(true) })),
+    stopQuestion: oc
+      .input(z.object({ botId: Id, runId: Id, messageId: Id }))
       .output(z.object({ ok: z.literal(true) })),
     stopSubagent: oc
       .input(
@@ -1836,6 +1844,9 @@ export const appContract = {
         }),
       )
       .output(PageDetailSchema),
+    comments: oc.input(PageCommentTargetSchema).output(PageCommentsSchema),
+    addComment: oc.input(PageCommentInputSchema).output(PageCommentsSchema),
+    setCommentResolved: oc.input(PageCommentStateSchema).output(PageCommentsSchema),
     versions: oc
       .input(z.strictObject({ pageId: PageInputIdSchema, before: PageVersionSchema.optional() }))
       .output(PageHistorySchema),

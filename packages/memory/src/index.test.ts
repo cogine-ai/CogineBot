@@ -109,23 +109,34 @@ describe("memory commit retry receipts", () => {
     expect(findUnique).toHaveBeenCalledOnce();
   });
 
-  it.each([true, false])(
-    "checks for a receipt after the final serialization conflict (committed: %s)",
-    async (committed) => {
-      const conflict = Object.assign(new Error("serialization conflict"), { code: "P2034" });
+  it.each([
+    { code: "P2034", committed: true },
+    { code: "P2034", committed: false },
+    { code: "DriverAdapterError", committed: true },
+    { code: "DriverAdapterError", committed: false },
+  ])(
+    "checks for a receipt after the final $code conflict (committed: $committed)",
+    async ({ code, committed }) => {
+      const conflict = Object.assign(
+        new Error("write conflict"),
+        code === "P2034" ? { code } : { name: code, cause: { kind: "TransactionWriteConflict" } },
+      );
       const transaction = vi.fn().mockRejectedValue(conflict);
       const findUnique = vi.fn().mockResolvedValue(committed ? receipt() : null);
       const store = new MarkdownMemoryStore({
         $transaction: transaction,
         memoryRevision: { findUnique },
       } as never);
-      const result = store.commit(request, context);
+      const result = store.commitWithOutcome(request, context);
       if (committed) {
-        await expect(result).resolves.toMatchObject({ revision: 2, content: request.content });
+        await expect(result).resolves.toMatchObject({
+          written: false,
+          revision: { revision: 2, content: request.content },
+        });
       } else {
         await expect(result).rejects.toBe(conflict);
       }
-      expect(transaction).toHaveBeenCalledTimes(3);
+      expect(transaction).toHaveBeenCalledTimes(8);
       expect(findUnique).toHaveBeenCalledOnce();
     },
   );

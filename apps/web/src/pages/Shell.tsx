@@ -230,6 +230,7 @@ import { formatHoldingNextTime, formatHoldingSummaryLine } from "../lib/holding-
 import { localTimezone } from "../lib/local-timezone";
 import { MemberToolGrant } from "../lib/member-tools";
 import { groupCreationIntent, newChatDraft } from "../lib/new-chat";
+import { hideNotificationDetails } from "../lib/notification-privacy";
 import { projectPageCards } from "../lib/page-cards";
 import type { PageSession } from "../lib/pages";
 import { PAGE_PARAM, PagesProvider, usePagesForChat } from "../lib/pages";
@@ -1808,6 +1809,7 @@ export function ShellPage() {
       currentBot.name || pending.botName,
       {
         enabled: pending.groupNotification || currentBot.notifyOnFinish,
+        hideDetails: hideNotificationDetails(),
         pageVisible: document.visibilityState === "visible",
         windowFocused: document.hasFocus(),
         permission: Notification.permission,

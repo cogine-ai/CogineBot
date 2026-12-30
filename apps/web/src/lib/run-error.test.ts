@@ -71,6 +71,16 @@ describe("translateRunError with Babel Lingui macro and compiled PO catalog", ()
     ]);
     i18n.load("zh-CN", zhMessages);
     i18n.activate("zh-CN");
+    expect(
+      normalizeRunError("400: Image exceeds the 5 MB limit.", compiledTranslate, "zh-CN").summary,
+    ).toBe("图片过大。请压缩后再发送。");
+    expect(normalizeRunError("Too many images", compiledTranslate, "zh-CN").summary).toBe(
+      "图片数量超出模型限制。请减少图片或切换模型。",
+    );
+    expect(
+      normalizeRunError("This model does not support image inputs.", compiledTranslate, "zh-CN")
+        .summary,
+    ).toBe("这个模型无法读取图片。请选择支持图片的模型。");
 
     expect(
       normalizeRunError(

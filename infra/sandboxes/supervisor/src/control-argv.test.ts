@@ -48,9 +48,11 @@ describe.each([undefined, profile])(
       { kind: "launch" as const, application: "chromium", uri: "https://example.com" },
       { kind: "launch" as const, application: "chromium" },
       { kind: "launch" as const, application: "xterm" },
+      { kind: "launch" as const, application: "Terminal" },
       { kind: "focus" as const, application: "chromium", uri: "https://example.com" },
       { kind: "focus" as const, application: "chromium" },
       { kind: "focus" as const, application: "xterm" },
+      { kind: "focus" as const, application: "XTerm" },
     ])("accepts generated $kind argv and does not treat focus as a long-lived app", (action) => {
       const step = containerActionStep(action, display, browserProfile);
       if (!("argv" in step)) throw new Error("expected command");

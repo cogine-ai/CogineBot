@@ -1,5 +1,5 @@
 import { useLingui } from "@lingui/react/macro";
-import type { MessageBlock, PageDetail } from "@rakazo/contracts";
+import type { MessageBlock, PageCommentTarget, PageDetail } from "@rakazo/contracts";
 import type { PageCitation, PageSelection } from "@rakazo/core";
 import {
   isPageSaveEvent,
@@ -65,6 +65,7 @@ export function createPageSession() {
   let dock: Dock = { node: null, page: null };
   const dockListeners = new Set<() => void>();
   const replyListeners = new Set<(text: string) => void>();
+  const savedListeners = new Set<(target: PageCommentTarget) => void>();
   const citationListeners = new Set<(entry: PageCitation) => void>();
   return {
     rememberOpener() {
@@ -108,6 +109,15 @@ export function createPageSession() {
       replyListeners.add(listener);
       return () => {
         replyListeners.delete(listener);
+      };
+    },
+    annotationSaved(target: PageCommentTarget) {
+      for (const listener of savedListeners) listener(target);
+    },
+    subscribeSaved(listener: (target: PageCommentTarget) => void) {
+      savedListeners.add(listener);
+      return () => {
+        savedListeners.delete(listener);
       };
     },
     offerCitation(selection: PageSelection, page: PageDetail) {

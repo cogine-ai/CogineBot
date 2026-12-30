@@ -631,7 +631,14 @@ function toAgentTool(
         };
       }
       if (tool.name === "list_files") return { path: String(raw.path ?? "") };
-      if (tool.name === "read_file" || tool.name === "open_path") {
+      if (tool.name === "read_file") {
+        return {
+          path: String(raw.path ?? ""),
+          ...(raw.startLine != null ? { startLine: raw.startLine } : {}),
+          ...(raw.endLine != null ? { endLine: raw.endLine } : {}),
+        };
+      }
+      if (tool.name === "open_path") {
         return { path: String(raw.path ?? "") };
       }
       if (tool.name === "launch_app") {
@@ -1042,6 +1049,19 @@ function toAgentTool(
                 ]),
               }
             : prepared;
+        if (
+          host.recordMemorySource &&
+          host.depth === 0 &&
+          builtin &&
+          !withNotice.isError &&
+          !(
+            withNotice.details &&
+            typeof withNotice.details === "object" &&
+            "error" in withNotice.details
+          )
+        ) {
+          host.recordMemorySource(tool.name, withNotice.content);
+        }
         if (resolvedRoute?.connectorId !== "mcp" && !mcpToolResultRoute(withNotice.content))
           return withNotice;
         // Sessions may reuse a content array; each MCP execution owns a distinct identity.
@@ -2002,6 +2022,7 @@ export interface EventQueue {
 }
 
 export interface ToolHost {
+  recordMemorySource?: (name: string, content: readonly unknown[]) => void;
   bridgeToolNames?: Set<string>;
   modelFetch?: typeof globalThis.fetch;
   context?: Partial<AdapterContext>;

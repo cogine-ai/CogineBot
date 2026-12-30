@@ -7,6 +7,7 @@ import {
   createEmulatedSendbluePlatform,
   SendBlueEmulator,
 } from "@rakazo/adapters";
+import type { PrismaClient } from "@rakazo/db";
 import { formatMessagingLinkCode, issueMessagingLinkCode } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -23,7 +24,7 @@ type App = { request: (input: string | Request, init?: RequestInit) => Promise<R
 describeMessaging("messaging surface journeys", () => {
   let app: App;
   let stop: () => Promise<void>;
-  let prisma: any;
+  let prisma: PrismaClient;
   const emulator = new SendBlueEmulator();
   const platform = createEmulatedSendbluePlatform(emulator);
   let dataDir: string;
@@ -184,11 +185,11 @@ describeMessaging("messaging surface journeys", () => {
       orderBy: { address: "asc" },
     });
     expect(members).toHaveLength(2);
-    const senderMember = members.find((m: any) => m.address === sender);
-    expect(senderMember.status).toBe("invited");
-    expect(senderMember.identityId).toBeTruthy();
-    const strangerMember = members.find((m: any) => m.address === stranger);
-    expect(strangerMember.identityId).toBeNull();
+    const senderMember = members.find((m) => m.address === sender);
+    expect(senderMember?.status).toBe("invited");
+    expect(senderMember?.identityId).toBeTruthy();
+    const strangerMember = members.find((m) => m.address === stranger);
+    expect(strangerMember?.identityId).toBeNull();
     // invite DM went out to the sender, intro went to the group, both once
     expect(
       emulator.sent.filter((send) => send.kind === "group" && send.groupId === groupId),

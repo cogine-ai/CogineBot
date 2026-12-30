@@ -211,7 +211,7 @@ function makeState() {
 function productionEditor(state: HarnessState) {
   const source = `return function Editor() {
     const composerRef = useRef(null);
-    const [pendingAttachments, setPendingAttachments] = useState(state.attachments);
+    const [{ pending: pendingAttachments }, setAttachmentDraft] = useState({ pending: state.attachments });
     const profileScope = state.profileReady ? state.scope : null;
     const ownerUserId = state.userId;
     const botId = state.botId;
@@ -254,7 +254,7 @@ function productionEditor(state: HarnessState) {
       });
       state.attempts.push(attempt);
       composerRef.current.reset();
-      setPendingAttachments([]);
+      setAttachmentDraft({ pending: [] });
     }
     return <ThreadComposer key={threadKey} onDraftChange={saveDraftText} imageHandling={imageHandling} ref={composerRef} agentSkills={[skill]} composerMentionTargets={[mention]}
       composerPrompt="Message" replyTargetId={state.replyTarget ? "old-reply-id" : undefined}

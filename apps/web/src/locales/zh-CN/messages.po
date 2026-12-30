@@ -13,6 +13,26 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/shell/PageCitations.tsx
+msgid "Save annotation"
+msgstr "保存批注"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Annotation limit reached"
+msgstr "批注已达上限"
+
+#: src/components/pages/PageComments.tsx
+msgid "Saved annotations"
+msgstr "已保存的批注"
+
+#: src/components/pages/PageComments.tsx
+msgid "No saved annotations"
+msgstr "暂无已保存的批注"
+
+#: src/components/pages/PageComments.tsx
+msgid "Resolve"
+msgstr "解决"
+
 #: src/pages/Shell.tsx
 msgid "Replies"
 msgstr "回复串"
@@ -4044,6 +4064,19 @@ msgstr "日程改期"
 msgid "Notifications"
 msgstr "通知"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "隐藏此浏览器的通知详情"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "隐藏桌面应用的通知详情"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "有新通知"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr "Notion 评论变更"
@@ -6578,6 +6611,22 @@ msgstr "正在显示已保存的聊天。"
 #: src/lib/run-error.ts
 msgid "The computer is unavailable."
 msgstr "电脑暂时不可用。"
+
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "图片过大。请压缩后再发送。"
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "图片数量超出模型限制。请减少图片或切换模型。"
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "这个模型无法读取图片。请选择支持图片的模型。"
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "这个模型尚未配置图片输入。"
 
 msgid "The model provider returned an error."
 msgstr "模型提供商返回了错误。"
@@ -11380,6 +11429,10 @@ msgstr "OAuth 授权状态暂不可用"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "服务可达"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "停止本次运行？"
 
 #: src/pages/Shell.tsx
 msgid "Computer limit reached."
