@@ -307,6 +307,7 @@ describe("Unified ToolCatalogProvider (Step 2.2: 11 -> 2 meta-tools, 2-hop execu
       },
       signal: new AbortController().signal,
       queue: { push: vi.fn() },
+      toolCallBudget: { count: 0, exceeded: false, limit: 0, inFlight: 0 },
     } as never);
     const useTool = agentTools.find((t) => t.name === USE_TOOL)!;
     await expect(

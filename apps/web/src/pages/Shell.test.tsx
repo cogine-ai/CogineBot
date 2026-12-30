@@ -296,3 +296,30 @@ it.each(["run", "send"])(
     expect(container?.textContent).not.toContain("Add API key");
   },
 );
+
+it("retains the highlighted mention Bot across equivalent roster refresh and reorder", () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  const alice: ComposerMention = { kind: "bot", id: "bot-1", name: "Alice" };
+  const charlie: ComposerMention = { kind: "bot", id: "bot-3", name: "Charlie" };
+  const textarea = renderComposer(onSend);
+  rerender({ mentionTargets: [alice, bob, charlie] });
+
+  type(textarea, "@");
+  act(() => {
+    textarea.setSelectionRange(1, 1);
+    textarea.dispatchEvent(new Event("select", { bubbles: true }));
+  });
+  // Move highlight from index 0 (Alice) to index 1 (Bob).
+  act(() => {
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  const selectedBefore = () =>
+    document.querySelector('[role="option"][aria-selected="true"]')?.textContent ?? "";
+  expect(selectedBefore()).toContain("Bob");
+
+  // Reorder and refresh mentionTargets with new array/object references; Bob must stay highlighted.
+  rerender({
+    mentionTargets: [{ ...charlie }, { ...alice }, { ...bob }],
+  });
+  expect(selectedBefore()).toContain("Bob");
+});

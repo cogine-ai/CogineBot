@@ -151,3 +151,30 @@ it.each(["space-aba", "unmount"])("ignores a timed-out auth probe after %s", asy
   expect(f.signIn).not.toHaveBeenCalled();
   expect(f.recover).not.toHaveBeenCalled();
 });
+
+it("recovers through onRecoverSpace instead of onRetry when a scoped 403 makes the Space unavailable", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div");
+  root = createRoot(node);
+  const signIn = vi.fn(),
+    recover = vi.fn(),
+    retry = vi.fn();
+  await act(async () =>
+    root!.render(
+      <LoadFailureNotice
+        error={{ status: 403 }}
+        cached={false}
+        pending={false}
+        onSignIn={signIn}
+        onRecoverSpace={recover}
+        onRetry={retry}
+      />,
+    ),
+  );
+  const btn = node.querySelector("button");
+  expect(btn).not.toBeNull();
+  await act(async () => btn!.click());
+  expect(recover).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+  expect(signIn).not.toHaveBeenCalled();
+});

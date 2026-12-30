@@ -4,6 +4,7 @@ import type { ProductEvent, ThreadMessage, ThreadSnapshot } from "@rakazo/contra
 import {
   isToolActivityBlock,
   liveNarrationStatusLine,
+  selectRunStatus,
   withLiveStreamingProgress,
 } from "@rakazo/core";
 import { DEFAULT_GROK_BOT_COLOR } from "@rakazo/ui-web";
@@ -12,7 +13,8 @@ import { createRoot } from "react-dom/client";
 import { ActiveBotGlyph } from "../../src/components/ai/CollaborationMarker";
 import { bootstrapI18n, i18n } from "../../src/lib/i18n";
 import { setResponseStreamingPreference } from "../../src/lib/response-streaming";
-import { reduceThreadSnapshot } from "../../src/lib/thread-events";
+import { useRunStatusLabel } from "../../src/lib/run-status-label";
+import { activeThreadRuns, reduceThreadSnapshot } from "../../src/lib/thread-events";
 import { SettingsOverlay } from "../../src/pages/SettingsOverlay";
 import "../../src/styles.css";
 
@@ -22,7 +24,8 @@ const streamResponses = params.get("stream") !== "off";
 const phase = params.get("phase") === "done" ? "done" : "live";
 const showNarration = params.get("narration") === "on";
 
-const USER_TEXT = "What's the capital of Portugal?";
+const showFile = params.get("file") === "on";
+const USER_TEXT = showFile ? "Write a report." : "What's the capital of Portugal?";
 const LIVE_TOKENS = "Lisbon is the cap";
 const COMPLETE_TEXT = "Lisbon is the capital of Portugal.";
 
@@ -95,6 +98,14 @@ function reduceComparableTurn(turn: "live" | "done"): ThreadSnapshot {
     snapshot,
     productEvent(2, { type: "run.started", payload: { trigger: "user" } }),
   );
+  if (showFile)
+    return reduceThreadSnapshot(
+      snapshot,
+      productEvent(3, {
+        type: "run.activity",
+        payload: { attempt: 1, stepId: 1, phase: "start", kind: "file", object: "draft-18" },
+      }),
+    )!;
   snapshot = reduceThreadSnapshot(
     snapshot,
     productEvent(3, {
@@ -203,6 +214,9 @@ function ThreadFixture() {
     reduceComparableTurn(phase),
   );
   const snapshot = withLiveStreamingProgress(rawSnapshot, streamResponses) ?? emptySnapshot();
+  const statusLabel = useRunStatusLabel(
+    selectRunStatus(snapshot, activeThreadRuns(snapshot), false),
+  );
   const running = snapshot.run?.status === "running";
   const narrationStatus = liveNarrationStatusLine(
     snapshot.messages,
@@ -228,11 +242,11 @@ function ThreadFixture() {
           <ActiveBotGlyph
             bots={[{ botId: "bot-1", name: "Chief", color: DEFAULT_GROK_BOT_COLOR }]}
             label="Chief is working"
-            narrationStatus={narrationStatus}
+            narrationStatus={showFile ? statusLabel : narrationStatus}
           />
         ) : null}
       </div>
-      {showNarration && running ? (
+      {(showNarration || showFile) && running ? (
         <div className="mt-4 flex gap-4 text-sm">
           <button
             type="button"

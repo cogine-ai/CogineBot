@@ -52,7 +52,16 @@ describe("turn checkpoint", () => {
         }),
         { provider: "fixture", id: "first" },
       );
-    expect(restore(result).pendingToolCallId).toBeNull();
+    const completed = restore(result);
+    expect(completed.pendingToolCallId).toBeNull();
+    for (const missingToolRounds of [-1, 2.5, "5"]) {
+      expect(() =>
+        restoreTurnCheckpoint(JSON.stringify({ ...completed, missingToolRounds }), {
+          provider: "fixture",
+          id: "first",
+        }),
+      ).toThrow("Unsupported turn checkpoint");
+    }
     expect(() => restore()).toThrow("Unsupported turn checkpoint");
     expect(() => restore({ ...result, toolName: "read_file" })).toThrow(
       "Unsupported turn checkpoint",
@@ -378,6 +387,7 @@ describe("turn checkpoint validation and private result ownership", () => {
     { name: "provider", patch: { provider: 1 } },
     { name: "model", patch: { model: {} } },
     { name: "pending ID", patch: { pendingToolCallId: "" } },
+    { name: "missing rounds on a pending call", patch: { missingToolRounds: 1 } },
     { name: "messages container", patch: { messages: {} } },
     { name: "unknown message role", patch: { messages: [{ role: "unknown", content: [] }] } },
     { name: "user content", patch: { messages: [{ role: "user", content: null }] } },

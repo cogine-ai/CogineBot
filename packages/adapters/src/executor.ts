@@ -6707,6 +6707,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
             !isApprovedReplay &&
             viaConnector &&
             connectorTool?.route?.connectorId === "mcp" &&
+            connectorTool.route.toolName === "t3_thread_list" &&
+            schemaProps &&
+            "allProjects" in schemaProps &&
+            args.allProjects === undefined &&
+            !(typeof args.projectId === "string" && args.projectId.trim().length > 0)
+          ) {
+            updateT3LaunchArgs({ ...args, allProjects: true });
+          }
+          if (
+            !isApprovedReplay &&
+            viaConnector &&
+            connectorTool?.route?.connectorId === "mcp" &&
             connectorTool.route.toolName === T3_LAUNCH_TOOL &&
             dedicatedT3 &&
             connectorTool.route.resourceId === dedicatedT3 &&
@@ -13689,6 +13701,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   }
                 : {}),
               reportActivity: true,
+              reportFileProgress:
+                !thread.groupId &&
+                thread.botId === bot.id &&
+                !messagingChannelRun &&
+                (run.trigger === "user" || run.trigger === "follow_up")
+                  ? true
+                  : undefined,
               executeTool: scripted ? undefined : applyTool,
               resolveModel: scripted
                 ? undefined

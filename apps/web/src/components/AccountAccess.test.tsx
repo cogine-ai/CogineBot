@@ -178,3 +178,17 @@ it("requires a nonempty code and allows it after the proof expires", async () =>
   expect(fetchAccountSecurity).toHaveBeenCalledTimes(2);
   expect(authClient.deleteUser).toHaveBeenCalledWith({ token: "123456" });
 });
+
+it("keeps password-verified account deletion when password changes are disabled on a password account", async () => {
+  vi.mocked(fetchAccountSecurity).mockResolvedValue({
+    ...security,
+    hasPassword: true,
+    passwordChangeEnabled: false,
+    emailDeletion: true,
+  });
+  await render();
+  await click("Delete account");
+  expect(host.querySelector("#delete-password")).not.toBeNull();
+  expect(host.textContent).not.toContain("Send deletion code");
+  expect(host.textContent).not.toContain("Sign in again");
+});

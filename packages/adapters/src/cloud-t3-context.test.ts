@@ -696,7 +696,7 @@ describe("cloud-t3-context", () => {
           return;
         }
         threadListCalls += 1;
-        expect(call.args).toEqual({ limit: 20 });
+        expect(call.args).toEqual({ allProjects: true, limit: 20 });
         if (shouldFailThreadList) {
           throw new Error("thread list unavailable");
         }
@@ -805,6 +805,33 @@ describe("cloud-t3-context", () => {
       context: { ...ctx, userId: "user-2" },
     });
     expect(threadListCalls).toBe(beforeExternal + 3);
+
+    // Omits allProjects only when inputSchema explicitly defines properties without allProjects.
+    const legacySchemaTool: ConnectorTool = {
+      name: "mcp__legacy__t3_thread_list",
+      description: "Legacy list threads",
+      inputSchema: { type: "object", properties: { limit: { type: "integer" } } },
+      route: { connectorId: "mcp", resourceId: "legacy-srv", toolName: "t3_thread_list" },
+    };
+    const seenLegacyArgs: unknown[] = [];
+    const legacyThreads = await readT3FleetThreads({
+      connector: {
+        execute: async function* (call: { args?: unknown }) {
+          seenLegacyArgs.push(call.args);
+          yield {
+            type: "result" as const,
+            data: { threads: [{ threadId: "legacy-1", title: "Legacy", status: "running" }] },
+          };
+        },
+      },
+      discoveredTools: [legacySchemaTool],
+      serverId: "legacy-srv",
+      context: ctx,
+      forceRefresh: true,
+    });
+    expect(seenLegacyArgs).toEqual([{ limit: 20 }]);
+    expect(legacyThreads).toHaveLength(1);
+
     clearCloudT3EnvCache();
   });
 });

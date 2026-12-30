@@ -543,15 +543,47 @@ it("does not overlap automatic reads or let a late read undo an explicit stop", 
   await press("Stop subscription");
   await tick(6_000);
   expect(calls("notionWebhookStatus")).toHaveLength(2);
-  app.rpc.mockResolvedValueOnce(hook("disabled", { revision: 3 }));
+  let finishStop!: () => void;
+  app.rpc.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishStop = () => resolve(hook("disabled", { revision: 3 }));
+      }),
+  );
   await act(async () => app.alert.mock.calls[0]?.[2][1].onPress());
   expect(signal.aborted).toBe(true);
+  await tick(6_000);
+  expect(calls("notionWebhookStatus")).toHaveLength(2);
+  expect(calls("disableNotionWebhook")).toHaveLength(1);
+  await act(async () => finishStop());
   await act(async () => finish());
   await tick(6_000);
   expect(node.textContent).toContain("Stopped");
   expect(node.textContent).not.toContain("Waiting for first signed event");
   expect(calls("notionWebhookStatus")).toHaveLength(2);
 });
+
+it.each(["Discard setup", "Stop subscription"])(
+  "resumes checks when Android replaces the %s alert without a button press",
+  async (title) => {
+    vi.useFakeTimers();
+    hooks = [
+      hook("waiting_for_challenge"),
+      hook("active", { id: "live", enabled: true, integrationId }),
+    ];
+    await renderPage();
+    await press(title);
+    await tick();
+    expect(calls("notionWebhookStatus")).toHaveLength(1);
+    await act(async () => app.alert.mock.calls[0]?.[3]?.onDismiss?.());
+    await tick();
+    expect(calls("notionWebhookStatus")).toHaveLength(2);
+    await press("Refresh");
+    expect(calls("notionWebhookStatus")).toHaveLength(3);
+    expect(calls("disableNotionWebhook")).toHaveLength(0);
+    expect(node.textContent).toContain("Receiving events");
+  },
+);
 
 it("resumes checks after cancelling stop, pauses offscreen and stops on expiry", async () => {
   vi.useFakeTimers();
