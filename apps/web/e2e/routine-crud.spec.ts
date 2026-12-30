@@ -2,7 +2,14 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import type { Bot, Routine } from "@rakazo/contracts";
 import { formatRoutineTime, ONCE_ROUTINE_CRON } from "@rakazo/core";
-import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
+import {
+  activeBotId,
+  captureScreenshot,
+  completeOnboarding,
+  openUserSettings,
+  rpc,
+  signup,
+} from "./helpers";
 
 async function addScheduleTrigger(page: Page, freq: string) {
   await page.getByRole("button", { name: "Add trigger" }).click();
@@ -459,6 +466,13 @@ test("invalid advanced cron is rejected without creating a routine", async ({ pa
   await expect(page.getByRole("alert")).toContainText("Enter a valid cron expression.");
   expect(await rpc<Routine[]>(page, "routines/list", { botId })).toEqual([]);
   await captureScreenshot(page, testInfo, "invalid-cron-rejected");
+
+  const settings = await openUserSettings(page);
+  await settings.getByTestId("ui-locale-select").click();
+  await settings.getByRole("option", { name: "简体中文", exact: true }).click();
+  await settings.getByRole("button", { name: "关闭用户设置" }).click();
+  await expect(page.getByRole("alert")).toHaveText("请输入有效的 Cron 表达式。");
+  await expect(page.getByLabel("Cron 表达式")).toHaveValue("61 25 * * *");
 });
 
 test("a Chinese cron error keeps the draft editable and the last saved schedule intact", async ({
