@@ -19,6 +19,12 @@ import { getLogger } from "@rakazo/logging";
 
 export class RoutineTimingError extends Error {}
 
+export class InvalidRoutineCronError extends RoutineTimingError {
+  constructor() {
+    super("Enter a valid cron expression.");
+  }
+}
+
 /** A changed target must establish its own baseline. Timing and metadata edits keep it. */
 export function routineWatchPatch(
   current: string | null | undefined,
@@ -58,7 +64,7 @@ export function routineNextRepeat(
   } catch {
     // Report a bad persisted schedule as an input error.
   }
-  throw new RoutineTimingError("Enter a valid cron expression.");
+  throw new InvalidRoutineCronError();
 }
 
 export function routineIntervalMode(crons: string[], requested?: boolean): boolean {
@@ -169,7 +175,7 @@ export function patchRoutineTiming(
             ? carried
             : routineNextRepeat(crons, timezone, now, startAt);
       } catch {
-        throw new RoutineTimingError("Enter a valid cron expression.");
+        throw new InvalidRoutineCronError();
       }
     } else {
       const fromInterval = intervalAnchorAt

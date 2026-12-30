@@ -239,6 +239,29 @@ describePostgres("routine runs and history HTTP acceptance", () => {
     });
   }
 
+  it("identifies invalid cron errors on create and edit without changing the schedule", async () => {
+    const { cookie, bot, routine } = await fixture();
+    const crons = ["70 24 * * *"];
+    const create = { botId: bot.id, name: "Broken check", prompt: "Report", crons };
+    const update = { routineId: routine.id, crons };
+    for (const [route, input] of [
+      ["routines/create", create],
+      ["routines/update", update],
+    ] as const) {
+      const response = await raw(cookie, route, input);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        json: {
+          code: "BAD_REQUEST",
+          data: { reason: "invalid_routine_cron" },
+          message: "Enter a valid cron expression.",
+        },
+      });
+    }
+    const rows = await rpc<Routine[]>(cookie, "routines/list", { botId: bot.id });
+    expect(rows).toMatchObject([{ id: routine.id, crons: routine.crons }]);
+  });
+
   it("persists webhook filters and links only matching deliveries to routine history", async () => {
     const owner = await fixture();
     const { cookie, bot, actor, thread } = owner;
