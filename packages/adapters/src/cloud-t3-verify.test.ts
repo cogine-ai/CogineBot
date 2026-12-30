@@ -1354,9 +1354,24 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
       bot: { findFirst: vi.fn().mockResolvedValue(null) },
       t3ThreadBinding: {
         findMany: vi.fn().mockResolvedValue([
-          { id: "bind-a", title: "Audit A: HTTP API routes" },
-          { id: "bind-b", title: "Audit B: Slowest tests" },
-          { id: "bind-c", title: "Audit C: Config/CLI parity" },
+          {
+            id: "bind-a",
+            title: "Audit A: HTTP API routes",
+            ownerMessageIds: ["m-fanout"],
+            createdAt: new Date("2026-12-30T06:44:10Z"),
+          },
+          {
+            id: "bind-b",
+            title: "Audit B: Slowest tests",
+            ownerMessageIds: ["m-fanout"],
+            createdAt: new Date("2026-12-30T06:44:11Z"),
+          },
+          {
+            id: "bind-c",
+            title: "Audit C: Config/CLI parity",
+            ownerMessageIds: ["m-fanout"],
+            createdAt: new Date("2026-12-30T06:44:12Z"),
+          },
         ]),
       },
       message: {
@@ -1448,6 +1463,76 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     expect(judgePrompt).toContain('"Audit B: Slowest tests"');
     expect(judgePrompt).toContain('"Audit C: Config/CLI parity"');
     expect(judgePrompt).toContain("NEVER fail it for omitting sibling sub-tasks");
+
+    // Later owner steering directed at this thread overrides the original parallel fan-out scope.
+    const steeredPrisma = {
+      ...prisma,
+      message: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: "m-fanout",
+            blocks: [{ kind: "text", text: multiPrompt }],
+            createdAt: new Date("2026-12-30T06:44:00Z"),
+            seq: 1,
+          },
+          {
+            id: "m-followup",
+            blocks: [
+              {
+                kind: "text",
+                text: "Now aggregate A, B, and C into one combined fleet report.",
+              },
+            ],
+            createdAt: new Date("2026-12-30T06:55:00Z"),
+            seq: 2,
+          },
+        ]),
+        findFirst: vi.fn().mockResolvedValue({ createdAt: new Date("2026-12-30T06:55:00Z") }),
+      },
+    } as unknown as PrismaClient;
+    const steeredJudge = vi.fn().mockResolvedValue({
+      verdict: "pass",
+      summary: "Combined fleet report delivered.",
+      blockingIssues: [],
+    });
+    const steeredVerifier = createCloudT3Verifier({
+      prisma: steeredPrisma,
+      sandbox: {} as SandboxProvider,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: passPayload }),
+      controller: { send: vi.fn(), interrupt: vi.fn() },
+      events: { append: vi.fn() },
+      coldReviewJudge: steeredJudge,
+    });
+    await steeredVerifier(
+      {
+        id: "bind-a",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:a",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: -1,
+        ownerMessageIds: ["m-fanout", "m-followup"],
+        sourceRunId: "run-fanout-1",
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-a-2",
+        activeRunId: null,
+        pending: null,
+        latestMessage: { role: "assistant", text: "Combined A+B+C report." },
+      },
+      passPayload,
+    );
+    expect(steeredJudge).toHaveBeenCalledTimes(1);
+    const steeredPrompt = steeredJudge.mock.calls[0]?.[0]?.prompt as string;
+    expect(steeredPrompt).not.toContain("## Parallel Multi-Session Scope");
 
     // Single-session prompts remain unchanged without parallelScope.
     const singlePrompt = buildColdReviewPrompt({

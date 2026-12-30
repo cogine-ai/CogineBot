@@ -490,7 +490,11 @@ export function createCloudT3Verifier(deps: {
         })),
       };
     } else if (deps.coldReviewJudge && ownerRequirements.length > 0) {
-      const parallelScope = await loadParallelLaunchScope(deps.prisma, binding);
+      const parallelScope = await loadParallelLaunchScope(
+        deps.prisma,
+        binding,
+        ownerMessages.at(-1),
+      );
       const executorFinalText =
         observation.messages
           ?.filter((m) => m.fromExecutor && m.completed)
@@ -656,6 +660,7 @@ async function loadParallelLaunchScope(
     title?: string | null;
     sourceRunId?: string | null;
   },
+  latestOwnerMessage?: { id: string; createdAt?: Date },
 ): Promise<ParallelLaunchScope | undefined> {
   if (!binding.sourceRunId || typeof prisma.t3ThreadBinding?.findMany !== "function") {
     return undefined;
@@ -668,12 +673,28 @@ async function loadParallelLaunchScope(
       sourceRunId: binding.sourceRunId,
     },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    select: { id: true, title: true },
+    select: { id: true, title: true, ownerMessageIds: true, createdAt: true },
     take: 21,
   });
   const siblings = rows.filter((row) => row.id !== binding.id);
   if (siblings.length === 0) return undefined;
   const selfRow = rows.find((row) => row.id === binding.id);
+  // Only narrow Cold Review for the original shared fan-out prompt. Any later owner steering or
+  // thread-specific follow-up instruction overrides the original sub-task scope.
+  if (latestOwnerMessage) {
+    if (
+      selfRow?.createdAt instanceof Date &&
+      latestOwnerMessage.createdAt instanceof Date &&
+      latestOwnerMessage.createdAt.getTime() > selfRow.createdAt.getTime()
+    ) {
+      return undefined;
+    }
+    const sharedWithSibling = siblings.some(
+      (row) =>
+        Array.isArray(row.ownerMessageIds) && row.ownerMessageIds.includes(latestOwnerMessage.id),
+    );
+    if (!sharedWithSibling) return undefined;
+  }
   const currentTitle = sanitizeScopeTitle(selfRow?.title ?? binding.title) || "Untitled sub-task";
   const siblingTitles = siblings
     .map((row) => sanitizeScopeTitle(row.title))
