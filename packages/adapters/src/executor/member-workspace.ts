@@ -131,9 +131,13 @@ export function memberWorkspace(
     }
     return {
       ref,
-      assertScreenInput: async () => {
-        if ((await readCurrent())?.screenGeneration !== current.screenGeneration)
-          throw new IsolationError();
+      screenContext: {
+        ...context,
+        releasedControlGeneration: current.screenGeneration,
+        assertScreenInput: async () => {
+          if ((await readCurrent())?.screenGeneration !== current.screenGeneration)
+            throw new IsolationError();
+        },
       },
     };
   }
@@ -146,17 +150,17 @@ export function memberWorkspace(
     })) as ActionApprovalRule[];
     const policy = resolveActionApproval({ toolName: name, rules });
     if (policy !== "allow") return { error: "This action is not allowed in this private chat." };
-    if (name === "computer_observe")
-      return observationToolResult(
-        await deps.sandbox.observe((await prepareComputer("screen")).ref, context),
-      );
+    if (name === "computer_observe") {
+      const { ref, screenContext } = await prepareComputer("screen");
+      return observationToolResult(await deps.sandbox.observe(ref, screenContext));
+    }
     if (name === "computer_act") {
       const actions = parseComputerActions(args.actions);
-      const { ref, assertScreenInput } = await prepareComputer("screen");
+      const { ref, screenContext } = await prepareComputer("screen");
       const result = await deps.sandbox.act(
         ref,
         { actions, observe: true, settleMs: 350 },
-        { ...context, assertScreenInput },
+        screenContext,
       );
       return result.observation
         ? observationToolResult(result.observation)

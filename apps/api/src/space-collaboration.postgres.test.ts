@@ -2539,21 +2539,21 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     await call("computer/boot", target, cookie, spaceId);
     const takeover = () => call<{ leaseId: string }>("computer/takeover", target, cookie, spaceId);
     const first = await takeover();
-    const revoke = vi.spyOn(handles.sandbox, "setScreenControl");
+    const screenControl = vi.spyOn(handles.sandbox, "setScreenControl");
     let replacement: string | undefined;
     const connect = vi
       .spyOn(handles.sandbox, "connectTerminal")
       .mockImplementationOnce(async () => {
         await call("computer/release", target, cookie, spaceId);
         replacement = (await takeover()).leaseId;
-        revoke.mockClear();
+        screenControl.mockClear();
         return { url: "https://terminal.example.test/old" };
       });
     try {
       const response = await request("computer/terminalUrl", target, cookie, spaceId);
       expect(response.status).toBe(409);
-      expect(revoke).toHaveBeenCalledOnce();
-      expect(revoke).toHaveBeenCalledWith(
+      expect(screenControl).toHaveBeenCalledOnce();
+      expect(screenControl).toHaveBeenCalledWith(
         expect.anything(),
         false,
         expect.anything(),
@@ -2561,12 +2561,21 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       );
       expect(replacement).toBeTruthy();
       expect((await machine()).controlLeaseId).toBe(replacement);
-      connect.mockResolvedValueOnce({ url: "https://terminal.example.test/new" });
+      // A takeover from Terminal can reach the desktop before the screen stream does.
+      let installed: string | undefined;
+      screenControl.mockImplementation(async (_ref, interactive, _context, token) => {
+        installed = interactive ? token : undefined;
+      });
+      connect.mockImplementationOnce(async (_ref, request) => {
+        if (!installed || request.controlToken !== installed) throw new Error("No screen control");
+        return { url: "https://terminal.example.test/new" };
+      });
       const renewed = await call<{ url: string }>("computer/terminalUrl", target, cookie, spaceId);
+      expect(installed).toBe(replacement);
       expect(renewed.url).toBeTruthy();
     } finally {
       connect.mockRestore();
-      revoke.mockRestore();
+      screenControl.mockRestore();
     }
   });
 
@@ -3471,10 +3480,11 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         await call("skills/stop", { skillId: id });
         yield { type: "text", text: "Done." };
       });
+      const { providerRef, screenGeneration } = await machine();
       expect(act).toHaveBeenCalledWith(
-        expect.objectContaining({ providerRef: (await machine()).providerRef }),
+        expect.objectContaining({ providerRef }),
         expect.anything(),
-        expect.objectContaining({ runId }),
+        expect.objectContaining({ runId, releasedControlGeneration: screenGeneration }),
       );
     } finally {
       act.mockRestore();

@@ -22,6 +22,8 @@ export interface AdapterContext {
   runId?: string;
   /** Opaque fence for releasing a graphical screen without tearing down its replacement. */
   screenLeaseId?: string;
+  /** Private worker verified that no human holds control through this generation. */
+  releasedControlGeneration?: number;
   /** Recheck the originating session after asynchronous screen setup, before dispatching input. */
   assertScreenInput?: () => Promise<void>;
   /** When releasing a screen after cancel, also stop orphaned browser work on that screen. */

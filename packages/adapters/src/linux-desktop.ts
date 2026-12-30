@@ -148,9 +148,14 @@ export class LinuxDesktop {
     for (const pending of this.pendingCleanups(computer, context))
       await this.retryCleanup(computer, context, env, pending, host);
     const key = screenSessionKey(context);
+    const releasedThrough = context.releasedControlGeneration;
+    const access =
+      releasedThrough !== undefined && (!control || control.expectedToken === "")
+        ? { releasedThrough }
+        : control;
     const output = await this.run(
       computer,
-      managedDesktopCommand(key, context.screenLeaseId, env, randomUUID(), control),
+      managedDesktopCommand(key, context.screenLeaseId, env, randomUUID(), access),
       context,
       host,
     );

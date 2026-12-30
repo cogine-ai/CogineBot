@@ -411,7 +411,11 @@ async function computerSessionUrl(
     }
     if (!(await touchInteractiveComputer(deps.prisma, bot.id, computer))) return { url: null };
     const cwd = resolveBotWorkspaceCwd(parseComputerMode(computer.scope), bot.id, undefined);
-    connect = (context) => open(ref, { controlToken, cwd }, context);
+    connect = async (context) => {
+      // Terminal can be the first interactive client after takeover, before the screen connects.
+      await provider.setScreenControl?.(ref, true, context, controlToken);
+      return open(ref, { controlToken, cwd }, context);
+    };
   } else {
     if (interactive) await deps.billing?.assertAccess(actor);
     connect = (context) =>

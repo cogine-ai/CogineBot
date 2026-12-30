@@ -457,6 +457,33 @@ describe("LinuxDesktop.releaseScreen", () => {
     expect(readFileSync(f.slot(), "utf8").split("\n")[3]).toBe("human-b");
   });
 
+  it("clears control that expired during suspension without displacing a later takeover", async () => {
+    const f = shellHost();
+    const desktop = new LinuxDesktop(f.host);
+    const grant = (generation: number, controlToken: string) =>
+      desktop.connectScreen(
+        { ...computer, controlGeneration: generation },
+        { view: "stream", interactive: true, controlToken },
+        context,
+      );
+    await grant(2, "before-pause");
+    // A suspended host cannot run the revoke command. A new worker sees the original slot.
+    const resumed = new LinuxDesktop(f.host);
+    const move = (ctx: AdapterContext) =>
+      resumed.act(
+        computer,
+        { actions: [{ kind: "pointer", type: "move", x: 1, y: 2 }], observe: false },
+        ctx,
+      );
+    await expect(move(context)).rejects.toThrow();
+    const released = { ...context, releasedControlGeneration: 2 };
+    await expect(move(released)).resolves.toEqual({ completed: 1 });
+    await expect(grant(2, "before-pause")).rejects.toThrow();
+    await grant(3, "after-resume");
+    await expect(move(released)).rejects.toThrow();
+    expect(readFileSync(f.slot(), "utf8").split("\n")[3]).toBe("after-resume");
+  });
+
   it("cleans up a successful grant when publishing its screen URL fails", async () => {
     const f = shellHost();
     const failure = new Error("screen URL unavailable");
