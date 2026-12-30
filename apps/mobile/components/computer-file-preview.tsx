@@ -38,6 +38,7 @@ export function ComputerFilePreview({
   path,
   name,
   onClose,
+  onRequestError,
 }: {
   botId: string;
   memberGrant?: string;
@@ -45,6 +46,7 @@ export function ComputerFilePreview({
   path: string;
   name: string;
   onClose: () => void;
+  onRequestError?: (error: unknown) => void;
 }) {
   const { t } = useI18n();
   const tokens = useMobileTokens();
@@ -92,12 +94,14 @@ export function ComputerFilePreview({
       (result) => {
         if (current()) setPreview(result);
       },
-      () => {
-        if (current()) setPreview({ kind: "error" });
+      (error: unknown) => {
+        if (!current()) return;
+        onRequestError?.(error);
+        setPreview({ kind: "error" });
       },
     );
     return () => controller.abort();
-  }, [botId, memberGrant, live, path, attempt]);
+  }, [botId, memberGrant, live, path, attempt, onRequestError]);
 
   return (
     <Modal

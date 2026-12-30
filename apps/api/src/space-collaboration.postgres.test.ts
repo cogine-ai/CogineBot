@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxProvider } from "@rakazo/adapter-kit";
-import { routineRetryJob } from "@rakazo/adapter-kit";
+import { routineRetryJob, skillTeachingExpireJobKey } from "@rakazo/adapter-kit";
 import {
   CreateOSSandboxProvider,
   DaytonaSandboxProvider,
@@ -1634,6 +1634,175 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     }
   });
 
+  it.each(["snapshot", "stop"])(
+    "rejects a private %s if the grant ends during screen observation",
+    async (action) => {
+      const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();
+      const target = await openPrivate();
+      const { id } = await call<{ id: string }>(
+        "skills/start",
+        { ...target, goal: "Inspect private notes" },
+        cookie,
+        spaceId,
+      );
+      const observe = handles.sandbox.observe.bind(handles.sandbox);
+      const read = vi.spyOn(handles.sandbox, "observe").mockImplementationOnce(async (...args) => {
+        const snapshot = await observe(...args);
+        await change({ kind: "pause" });
+        return snapshot;
+      });
+      try {
+        const response = await request(
+          `skills/${action}`,
+          { skillId: id, memberGrant: target.memberGrant },
+          cookie,
+          spaceId,
+        );
+        expect(read).toHaveBeenCalledOnce();
+        expect(await handles.prisma.taughtSkill.findUnique({ where: { id } })).toBeNull();
+        expect(response.status).toBe(404);
+        expect(await response.text()).not.toContain("Inspect private notes");
+      } finally {
+        read.mockRestore();
+      }
+    },
+  );
+
+  it("withholds a finished private recording when its grant changes during release", async () => {
+    const { spaceId, userId, cookie, change, openPrivate, machine } = await memberComputerFixture();
+    const { botId, memberGrant } = await openPrivate();
+    const threads = handles.prisma.thread;
+    const { id: memberThreadId } = await threads.findFirstOrThrow({
+      where: { userId, memberBotId: botId },
+    });
+    const { id: skillId } = await handles.prisma.taughtSkill.create({
+      data: { spaceId, userId, botId, memberThreadId, status: "saved", goal: "Private steps" },
+    });
+    let newLease: string | undefined;
+    const renew = async () => {
+      await change({ kind: "pause" });
+      await change({ kind: "resume" });
+      const fresh = await call<ThreadSnapshot>("threads/get", { botId }, cookie, spaceId);
+      expect(fresh.memberGrant).not.toBe(memberGrant);
+      const target = { botId, memberGrant: fresh.memberGrant };
+      await call("computer/boot", target, cookie, spaceId);
+      newLease = (await call<{ leaseId: string }>("computer/takeover", target, cookie, spaceId))
+        .leaseId;
+    };
+    const find = threads.findFirst.bind(threads);
+    const release = vi.spyOn(threads, "findFirst").mockImplementationOnce((args) => {
+      const result = find(args);
+      return renew().then(() => result) as typeof result;
+    });
+    try {
+      const stopped = await request("skills/stop", { skillId, memberGrant }, cookie, spaceId);
+      expect(newLease).toBeTruthy();
+      expect(await machine()).toMatchObject({ controlLeaseId: newLease, controlHolder: "user" });
+      expect(stopped.status).toBe(404);
+      expect(await stopped.text()).not.toContain("Private steps");
+    } finally {
+      release.mockRestore();
+    }
+  });
+
+  it("withholds a newly stopped private recording if access ends during final cleanup", async () => {
+    const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();
+    const target = await openPrivate();
+    const { id: skillId } = await call<{ id: string }>(
+      "skills/start",
+      { ...target, goal: "Private steps" },
+      cookie,
+      spaceId,
+    );
+    const cancel = handles.jobs.cancel.bind(handles.jobs);
+    const cleanup = vi.spyOn(handles.jobs, "cancel").mockImplementation(async (key) => {
+      if (key === skillTeachingExpireJobKey(skillId)) await change({ kind: "pause" });
+      return cancel(key);
+    });
+    try {
+      const stopped = await request(
+        "skills/stop",
+        { skillId, memberGrant: target.memberGrant },
+        cookie,
+        spaceId,
+      );
+      expect(cleanup).toHaveBeenCalledWith(skillTeachingExpireJobKey(skillId));
+      expect(stopped.status).toBe(404);
+      expect(await stopped.text()).not.toContain("Private steps");
+    } finally {
+      cleanup.mockRestore();
+    }
+  });
+
+  it("rejects stale private skill runs and removal without changing the saved skill", async () => {
+    const { spaceId, userId, cookie, change, openPrivate } = await memberComputerFixture();
+    const { botId, memberGrant } = await openPrivate();
+    const { id: memberThreadId } = await handles.prisma.thread.findFirstOrThrow({
+      where: { userId, memberBotId: botId },
+    });
+    const { id: skillId } = await handles.prisma.taughtSkill.create({
+      data: { spaceId, userId, botId, memberThreadId, status: "saved", goal: "Private steps" },
+    });
+    await change({ kind: "pause" });
+    await change({ kind: "resume" });
+    const fresh = await call<ThreadSnapshot>("threads/get", { botId }, cookie, spaceId);
+    expect(fresh.memberGrant).not.toBe(memberGrant);
+    const statuses = [];
+    for (const action of ["testRun", "remove"]) {
+      const result = await request(`skills/${action}`, { skillId, memberGrant }, cookie, spaceId);
+      statuses.push(result.status);
+    }
+    expect(await handles.prisma.run.count({ where: { threadId: memberThreadId } })).toBe(0);
+    expect(
+      await call("skills/get", { skillId, memberGrant: fresh.memberGrant }, cookie, spaceId),
+    ).toMatchObject({
+      id: skillId,
+      status: "saved",
+    });
+    expect(statuses).toEqual([404, 404]);
+  });
+
+  it("denies a private screen if access ends after status while the provider connects", async () => {
+    const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/boot", target, cookie, spaceId);
+    const { leaseId } = await call<{ leaseId: string }>(
+      "computer/takeover",
+      target,
+      cookie,
+      spaceId,
+    );
+    expect(await call("computer/status", target, cookie, spaceId)).toMatchObject({
+      state: "running",
+    });
+    const revoke = vi.spyOn(handles.sandbox, "setScreenControl");
+    const connect = vi.spyOn(handles.sandbox, "connectScreen").mockImplementationOnce(async () => {
+      await change({ kind: "pause" });
+      revoke.mockClear();
+      return {
+        url: "https://screen.example.test/hidden",
+        mimeType: "text/html",
+        close: async () => undefined,
+      };
+    });
+    try {
+      const screen = () => request("computer/screenUrl", target, cookie, spaceId);
+      const response = await screen();
+      expect(connect).toHaveBeenCalledOnce();
+      expect(response.status).toBe(404);
+      expect(revoke).toHaveBeenCalledWith(expect.anything(), false, expect.anything(), leaseId);
+      expect(await response.text()).not.toContain("hidden");
+      expect((await screen()).status).toBe(404);
+      for (const path of ["boot", "heartbeat", "release", "reset", "stop"]) {
+        expect((await request(`computer/${path}`, target, cookie, spaceId)).status, path).toBe(404);
+      }
+      expect(connect).toHaveBeenCalledOnce();
+    } finally {
+      connect.mockRestore();
+      revoke.mockRestore();
+    }
+  });
+
   it("does not give a delayed takeover the control lease from a renewed grant", async () => {
     const { spaceId, cookie, change, openPrivate, machine } = await memberComputerFixture();
     const target = await openPrivate();
@@ -1679,7 +1848,9 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         request("computer/readFile", { ...target, path: "notes.md" }, cookie, spaceId);
       const response = await preview();
       expect(response.status).toBe(404);
-      expect(await response.text()).not.toContain("Working notes");
+      const body = await response.text();
+      expect(body).not.toContain("Working notes");
+      expect(JSON.parse(body).json.data).toMatchObject({ memberAccessDenied: true });
       expect((await preview()).status).toBe(404);
       expect(read).toHaveBeenCalledTimes(1);
     } finally {
@@ -1775,6 +1946,47 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       }
     },
   );
+
+  it("keeps a private lesson in control if a manual release finishes late", async () => {
+    const { spaceId, cookie, openPrivate, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/boot", target, cookie, spaceId);
+    const { leaseId } = await call<{ leaseId: string }>(
+      "computer/takeover",
+      target,
+      cookie,
+      spaceId,
+    );
+    let skillId: string | undefined;
+    const revoke = vi
+      .spyOn(handles.sandbox, "setScreenControl")
+      .mockImplementationOnce(async () => {
+        const lesson = await call<{ id: string }>(
+          "skills/start",
+          { ...target, goal: "Open notes" },
+          cookie,
+          spaceId,
+        );
+        skillId = lesson.id;
+      });
+    try {
+      await call("computer/release", target, cookie, spaceId);
+      expect(skillId).toBeTruthy();
+      const current = await machine();
+      expect(current.controlHolder).toBe("user");
+      expect(current.controlLeaseId).not.toBe(leaseId);
+      await call(
+        "computer/input",
+        { ...target, kind: "key", payload: { key: "A", skillId } },
+        cookie,
+        spaceId,
+      );
+    } finally {
+      revoke.mockRestore();
+      if (skillId)
+        await call("skills/stop", { skillId, memberGrant: target.memberGrant }, cookie, spaceId);
+    }
+  });
 
   it.each(["delayed", "failed"])(
     "keeps a new recording in control after a %s previous release",
@@ -2169,6 +2381,66 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         expect(create).toHaveBeenCalledOnce();
         expect(list).toHaveBeenCalledOnce();
       } finally {
+        await handles.prisma.computer.deleteMany({ where: { id } });
+      }
+    },
+  );
+
+  it.each(["boot", "withdraw", "retire"])(
+    "unblocks %s after repeated empty listings and still deletes a late allocation by its old ID",
+    async (path) => {
+      const { id, deps, change, boot, provider, create, kill, list, reveal, read, homeKey } =
+        await delayedAllocationFixture();
+      const receipts = handles.prisma.computerAllocationCleanup;
+      try {
+        await expect(boot()).rejects.toThrow("Lost create response");
+        const where = { lookupRef: (await read())!.providerRef! };
+        if (path === "withdraw") await change({ kind: "pause" });
+        if (path === "retire") await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
+        const retry = async () => {
+          if (path === "boot") await expect(boot()).rejects.toThrow();
+          else await reconcileMemberComputers(deps);
+        };
+        await retry();
+        expect((await read())?.providerRef).toBe(where.lookupRef);
+        expect(await receipts.findUnique({ where })).toMatchObject({ nextAttemptAt: null });
+        await receipts.update({ where, data: { createdAt: new Date(0) } });
+        list.mockReturnValueOnce({
+          hasNext: true,
+          nextItems: async () => {
+            throw new Error("offline");
+          },
+        });
+        await retry();
+        expect((await read())?.providerRef).toBe(where.lookupRef);
+        await retry();
+        if (path === "boot") {
+          expect(create).toHaveBeenCalledTimes(2);
+          expect((await read())?.providerRef).toMatch(/^allocation:/);
+          expect((await read())?.providerRef).not.toBe(where.lookupRef);
+        } else if (path === "withdraw") {
+          expect(await read()).toMatchObject({ memberCleanup: null, providerRef: null });
+        } else expect(await read()).toBeNull();
+        const retained = await read();
+        expect(kill).not.toHaveBeenCalled();
+        expect((await receipts.findUniqueOrThrow({ where })).nextAttemptAt).not.toBeNull();
+        const reconcile = async () => {
+          await receipts.update({ where, data: { nextAttemptAt: new Date(0) } });
+          await reconcileMemberComputers({ ...deps, sandbox: provider() });
+        };
+        await reconcile();
+        expect(kill).not.toHaveBeenCalled();
+        reveal();
+        kill.mockRejectedValueOnce(new Error("Lost delete response")).mockResolvedValueOnce(false);
+        await reconcile();
+        expect(kill).toHaveBeenCalledOnce();
+        expect((await receipts.findUniqueOrThrow({ where })).cleanupRef).toBeTruthy();
+        await reconcile();
+        expect(kill.mock.calls.map(([id]) => id)).toEqual(["delayed", "delayed"]);
+        expect(await receipts.findUnique({ where })).toBeNull();
+        expect(await read()).toEqual(retained);
+      } finally {
+        await receipts.deleteMany({ where: { homeKey } });
         await handles.prisma.computer.deleteMany({ where: { id } });
       }
     },

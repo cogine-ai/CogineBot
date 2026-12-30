@@ -15,6 +15,7 @@ import {
   confirmComputerStop,
   inspectComputerPower,
   markClaimedComputerStop,
+  reconcileMissingAllocations,
   recordWithdrawnComputerGone,
   resolveMemberAllocation,
   stoppedComputerControl,
@@ -76,14 +77,14 @@ export async function computerBot(
 type CleanupDeps = Parameters<typeof sleepComputerIfIdle>[0] & { home: LocalAgentHomeStore };
 
 async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
-  const { id, state, spaceId, userId } = machine;
-  if (machine.stopRequestedAt || state === "restoring" || state === "booting") {
+  const { id, spaceId, userId } = machine;
+  if (machine.stopRequestedAt || machine.state === "restoring" || machine.state === "booting") {
     // Quarantine fences an abandoned operation. The next pass still owes the provider stop.
     await quarantineAbandonedComputerOperation(deps.prisma, machine);
     return;
   }
   machine = await resolveMemberAllocation(deps, machine);
-  const { providerRef, screenGeneration } = machine;
+  const { providerRef, screenGeneration, state } = machine;
   const guard = {
     id,
     scope: "member",
@@ -290,5 +291,6 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
         });
       }
     }
+    await reconcileMissingAllocations(deps);
   });
 }

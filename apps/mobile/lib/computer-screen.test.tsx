@@ -782,33 +782,79 @@ describe("computer screen", () => {
     });
   }
 
-  it("dismisses a private preview when a later status poll denies access", async () => {
-    vi.useFakeTimers();
-    try {
-      route.memberGrant = "current-grant";
-      respondWithFiles(true, (_method, path) => ({ path, content: "private plan" }));
-      const { view, press } = await openFileList(true);
-      await press("Notes");
-      await press("Preview plan.txt");
-      expect(view.textContent).toContain("private plan");
-      let status = 503;
-      rpc.mockImplementation(async (method: string) => {
-        if (method === "computer/status") throw Object.assign(new Error("Unavailable"), { status });
-        return {};
-      });
-      await act(async () => vi.advanceTimersByTimeAsync(2_000));
-      expect(view.textContent).toContain("private plan");
-      status = 404;
-      await act(async () => vi.advanceTimersByTimeAsync(2_000));
-      expect(view.textContent).not.toContain("private plan");
-      expect(view.textContent).not.toContain("View files");
-      const pings = calls("computer/heartbeat").length;
-      await act(async () => vi.advanceTimersByTimeAsync(60_000));
-      expect(calls("computer/heartbeat")).toHaveLength(pings);
-    } finally {
-      vi.useRealTimers();
-    }
+  it.each(["Preview plan.txt", "Download plan.txt"])(
+    "dismisses private files immediately when %s loses access before the next poll",
+    async (label) => {
+      vi.useFakeTimers();
+      try {
+        route.memberGrant = "current-grant";
+        respondWithFiles(true, () => undefined);
+        const { view, press } = await openFileList(true);
+        await press("Notes");
+        expect(view.textContent).toContain("plan.txt");
+        rpc.mockImplementation(async (method: string) => {
+          if (method === "computer/status")
+            throw Object.assign(new Error("Offline"), { status: 503 });
+          throw Object.assign(new Error("Unavailable"), {
+            status: 404,
+            data: { memberAccessDenied: true },
+          });
+        });
+        await press(label);
+        expect(view.textContent).not.toContain("plan.txt");
+        expect(view.textContent).not.toContain("View files");
+        const pings = calls("computer/heartbeat").length;
+        await act(async () => vi.advanceTimersByTimeAsync(60_000));
+        expect(calls("computer/heartbeat")).toHaveLength(pings);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps the private directory open when just one file is missing", async () => {
+    route.memberGrant = "current-grant";
+    respondWithFiles(true, () => {
+      throw Object.assign(new Error("Not found"), { status: 404 });
+    });
+    const { view, press } = await openFileList(true);
+    await press("Notes");
+    await press("Preview plan.txt");
+    expect(view.textContent).toContain("plan.txt");
+    expect(view.textContent).toContain("View files");
   });
+
+  it.each(["computer/status", "computer/screenUrl"])(
+    "dismisses a private preview when a later %s poll denies access",
+    async (routeName) => {
+      vi.useFakeTimers();
+      try {
+        route.memberGrant = "current-grant";
+        respondWithFiles(true, (_method, path) => ({ path, content: "private plan" }));
+        const { view, press } = await openFileList(true);
+        await press("Notes");
+        await press("Preview plan.txt");
+        expect(view.textContent).toContain("private plan");
+        let status = 503;
+        rpc.mockImplementation(async (method: string) => {
+          if (method === routeName) throw Object.assign(new Error("Unavailable"), { status });
+          if (method === "computer/status") return { ...botWorking, busyBotName: null };
+          return {};
+        });
+        await act(async () => vi.advanceTimersByTimeAsync(2_000));
+        expect(view.textContent).toContain("private plan");
+        status = 404;
+        await act(async () => vi.advanceTimersByTimeAsync(2_000));
+        expect(view.textContent).not.toContain("private plan");
+        expect(view.textContent).not.toContain("View files");
+        const pings = calls("computer/heartbeat").length;
+        await act(async () => vi.advanceTimersByTimeAsync(60_000));
+        expect(calls("computer/heartbeat")).toHaveLength(pings);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([true, false])(
     "previews text and images in place without takeover or sharing (live=%s)",
@@ -1209,6 +1255,22 @@ describe("computer screen", () => {
       await settle();
       expect(calls("computer/uploadFile")).toEqual([]);
     });
+  });
+
+  it("closes a private screen immediately when takeover denies access", async () => {
+    route.memberGrant = "current-grant";
+    respond(botWorking);
+    const view = await render();
+    expect(view.querySelector("iframe")).not.toBeNull();
+    rpc.mockImplementation(async (method: string) => {
+      throw Object.assign(new Error("Unavailable"), {
+        status: method === "computer/takeover" ? 404 : 503,
+      });
+    });
+    await act(async () => takeControlButtons(view)[0]?.click());
+    await settle();
+    expect(calls("computer/takeover")).toHaveLength(1);
+    expect(view.querySelector("iframe")).toBeNull();
   });
 
   it("takes control only from the Take control button", async () => {

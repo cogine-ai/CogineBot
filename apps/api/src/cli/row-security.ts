@@ -152,6 +152,7 @@ async function main(): Promise<void> {
             () => prisma.$queryRaw<Array<{ present: boolean }>>`
               SELECT EXISTS (SELECT FROM public.routines WHERE "memberThreadId" IS NOT NULL)
                 OR EXISTS (SELECT FROM public.taught_skills WHERE "memberThreadId" IS NOT NULL)
+                OR EXISTS (SELECT FROM public.computer_allocation_cleanups)
                 OR EXISTS (SELECT FROM public.computers WHERE scope = 'member') AS present`,
           );
           if (tools?.present) {

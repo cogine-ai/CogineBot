@@ -93,14 +93,19 @@ async function getOwnedSkill(
   return skill;
 }
 
+// Provider work and event delivery can outlive the caller's access to the recording.
+async function skillAfterMutation(deps: TaughtSkillsDeps, actor: SkillActor, row: TaughtSkillRow) {
+  return mapTaughtSkill(actor.memberGrant ? await getOwnedSkill(deps, actor, row.id) : row);
+}
+
 export async function assertTeachingSendAllowed(
   prisma: PrismaClient,
   spaceId: string,
   botId: string,
+  memberThreadId: string | null,
   userId?: string,
-  memberThreadId?: string,
 ): Promise<void> {
-  const active = await getActiveTeachingSession(prisma, spaceId, botId, userId, memberThreadId);
+  const active = await getActiveTeachingSession(prisma, spaceId, botId, memberThreadId, userId);
   if (active) {
     throw new ORPCError("CONFLICT", { message: "Stop teaching first" });
   }
@@ -282,7 +287,7 @@ export async function stopTeachingSession(
       parseRecording(current.recording).controlLeaseId,
       current.memberThreadId,
     );
-    return mapTaughtSkill(current);
+    return skillAfterMutation(deps, actor, current);
   }
   if (current.status !== "recording" && current.status !== "drafting") {
     throw new ORPCError("BAD_REQUEST", { message: "Teaching session is not active" });
@@ -295,7 +300,7 @@ export async function stopTeachingSession(
       : undefined;
   const finalized = await completeTeachingSession(deps, actor, skillId, "stopped", stopSnapshot);
   await deps.jobs.cancel(skillTeachingExpireJobKey(current.id));
-  return mapTaughtSkill(finalized);
+  return skillAfterMutation(deps, actor, finalized);
 }
 
 export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
@@ -413,7 +418,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           payload: { skillId: row.id, goal },
         });
       }
-      return mapTaughtSkill(withSnapshot);
+      return skillAfterMutation(deps, actor, withSnapshot);
     },
 
     async appendEvent(
@@ -425,11 +430,11 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       if (current.status !== "recording") {
         throw new ORPCError("BAD_REQUEST", { message: "Teaching session is not recording" });
       }
-      const updated = await appendRecordingEvent(deps, skillId, event, { requireRecording: true });
+      const updated = await appendRecordingEvent(deps, skillId, event, actor);
       if (updated.status !== "recording") {
         throw new ORPCError("BAD_REQUEST", { message: "Teaching session is not recording" });
       }
-      return mapTaughtSkill(updated);
+      return skillAfterMutation(deps, actor, updated);
     },
 
     async snapshot(actor: SkillActor, skillId: string): Promise<TaughtSkill> {
@@ -440,7 +445,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       const bot = await teachingTarget(deps.prisma, current);
       if (!bot) throw new IsolationError();
       const updated = await captureTeachingSnapshot(deps, actor, bot, current);
-      return mapTaughtSkill(updated);
+      return skillAfterMutation(deps, actor, updated);
     },
 
     stop: (actor: SkillActor, skillId: string) => stopTeachingSession(deps, actor, skillId),
@@ -467,7 +472,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
         playbook: parsePlaybook(row.playbook),
         status: row.status === "saved" ? "saved" : "draft",
       });
-      return mapTaughtSkill(row);
+      return skillAfterMutation(deps, actor, row);
     },
 
     async save(actor: SkillActor, skillId: string, name?: string): Promise<TaughtSkill> {
@@ -497,7 +502,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           payload: { skillId: row.id, name: row.name },
         });
       }
-      return mapTaughtSkill(row);
+      return skillAfterMutation(deps, actor, row);
     },
 
     async testRun(actor: SkillActor, skillId: string, prompt?: string): Promise<{ runId: string }> {

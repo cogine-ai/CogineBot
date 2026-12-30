@@ -99,6 +99,7 @@ export function memberWorkspace(
         memberThread: {
           memberGrant: member.grant,
           memberBotId: botId,
+          privateSkills: { none: { status: "recording" } },
           runs: {
             some: {
               id: runId,

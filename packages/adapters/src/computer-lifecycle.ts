@@ -693,29 +693,33 @@ export async function provisionComputer(
     restorePending = pending;
   };
   let pendingAllocation = false;
-  const clearProviderRef = async (reason: "replacing" | "discarded") => {
-    const marked = await deps.prisma.computer.updateMany({
-      where:
-        reason === "replacing" ? { ...bootClaim(), ...linked, stopRequestedAt: null } : bootClaim(),
+  const recordAllocation = async (reason: "replacing" | "resolved", providerRef: string | null) => {
+    const [marked] = await deps.prisma.computer.updateManyAndReturn({
+      where: { ...bootClaim(), ...(reason === "replacing" && linked), stopRequestedAt: null },
       data: {
-        providerRef: null,
-        providerAuthority: null,
+        providerRef,
+        ...(providerRef === null && { providerAuthority: null }),
         restorePending: true,
         updatedAt: claimStamp,
       },
+      select: { memberCleanup: true },
     });
-    if (marked.count !== 1) throw new ComputerBusyError();
-    claimRef = { ...claimRef, providerRef: null };
-    fallbackRef = claimRef;
-    fallbackAuthority = null;
+    if (!marked) throw new ComputerBusyError();
+    claimRef = { ...claimRef, providerRef };
+    if (providerRef === null) {
+      fallbackRef = claimRef;
+      fallbackAuthority = null;
+    }
     restorePending = true;
     pendingAllocation = reason === "replacing";
+    // Keep the receipt for cleanup, but don't start a desktop after withdrawal.
+    if (providerRef && marked.memberCleanup) throw new ComputerBusyError();
   };
   const beforeWorkspaceReplacement = async (candidate?: ComputerRef) => {
     if (candidate || existing.scope !== "member") return recordRestoreState(candidate);
     // A cloud create can succeed even when its response never reaches us. The
     // previous instance's key cannot identify a replacement after a reconnect.
-    await clearProviderRef("replacing");
+    await recordAllocation("replacing", null);
   };
   const provision = async (providerRef?: string) => {
     const restoreBeforeProvision = restorePending;
@@ -729,11 +733,11 @@ export async function provisionComputer(
         providerKind: existing.kind as ComputerRef["kind"],
         isolateWorkspaceGeneration: true,
         beforeWorkspaceReplacement,
-        onAllocationDiscarded: async (reference) => {
+        onAllocationResolved: async (reference, cleanupRef) => {
           if (existing.scope !== "member" || reference !== claimRef.providerRef)
             throw new ComputerBusyError();
-          // A confirmed deletion must survive revocation. Keep any new allocation tenant-scoped.
-          await settleClaim(() => clearProviderRef("discarded"));
+          // A receipt must survive revocation. Keep any new allocation tenant-scoped.
+          await settleClaim(() => recordAllocation("resolved", cleanupRef));
         },
       },
       context,

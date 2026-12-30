@@ -8966,7 +8966,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (heldForTakeover) {
               return finish({ error: DESKTOP_HELD_FOR_TAKEOVER_MESSAGE });
             }
-            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId)) {
+            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId, null)) {
               return finish({
                 error: "Teaching is in progress. Stop teaching before using the computer.",
               });
@@ -8981,7 +8981,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (heldForTakeover) {
               return { error: DESKTOP_HELD_FOR_TAKEOVER_MESSAGE };
             }
-            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId)) {
+            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId, null)) {
               return {
                 error: "Teaching is in progress. Stop teaching before using the computer.",
               };
@@ -10101,7 +10101,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (heldForTakeover) {
               return finish({ error: DESKTOP_HELD_FOR_TAKEOVER_MESSAGE });
             }
-            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId)) {
+            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId, null)) {
               return finish({
                 error: "Teaching is in progress. Stop teaching before using the computer.",
               });
@@ -10237,7 +10237,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (heldForTakeover) {
               return finish({ error: DESKTOP_HELD_FOR_TAKEOVER_MESSAGE });
             }
-            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId)) {
+            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId, null)) {
               return finish({
                 error: "Teaching is in progress. Stop teaching before using the computer.",
               });

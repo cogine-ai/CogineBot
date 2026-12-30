@@ -21,8 +21,10 @@ import {
   appendEventInTransaction,
   createThreadMessageInTransaction,
   IsolationError,
+  lockMemberGrant,
   type Prisma,
   type PrismaClient,
+  privateToolScope,
   type ThreadEvents,
 } from "@rakazo/db";
 import type { InteractiveComputerSnapshot } from "./computer-control.js";
@@ -183,8 +185,8 @@ export async function getActiveTeachingSession(
   prisma: PrismaClient,
   spaceId: string,
   botId: string,
+  memberThreadId: string | null,
   userId?: string,
-  memberThreadId: string | null = null,
 ) {
   return prisma.taughtSkill.findFirst({
     where: {
@@ -201,16 +203,36 @@ function recordingEventKey(event: TeachRecordingEvent): string {
   return JSON.stringify(event);
 }
 
+type TeachingActor = Actor & { memberGrant?: string };
+
+async function lockRecording(tx: Prisma.TransactionClient, skillId: string, actor?: TeachingActor) {
+  // Observation runs outside the transaction. Lock in withdrawal order, thread then skill.
+  if (actor?.memberGrant) {
+    const skill = await tx.taughtSkill.findFirst({
+      where: {
+        id: skillId,
+        userId: actor.userId,
+        spaceId: actor.spaceId,
+        ...privateToolScope(actor, actor.memberGrant),
+      },
+      select: { memberThreadId: true },
+    });
+    if (!skill?.memberThreadId) throw new IsolationError();
+    await lockMemberGrant(tx, actor, skill.memberThreadId, actor.memberGrant);
+  }
+  await tx.$executeRaw`SELECT id FROM taught_skills WHERE id = ${skillId} FOR UPDATE`;
+  return tx.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
+}
+
 async function mutateRecording(
   deps: TeachingSessionDeps,
   skillId: string,
   mutate: (recording: TeachRecording) => { recording: TeachRecording; changed: boolean },
-  options?: { requireRecording?: boolean },
+  actor?: TeachingActor,
 ): Promise<TaughtSkillRow> {
   return deps.prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT id FROM taught_skills WHERE id = ${skillId} FOR UPDATE`;
-    const skill = await tx.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
-    if (options?.requireRecording !== false && skill.status !== "recording") {
+    const skill = await lockRecording(tx, skillId, actor);
+    if (skill.status !== "recording") {
       return skill;
     }
     if (skill.expiresAt && skill.expiresAt.getTime() <= Date.now()) {
@@ -254,14 +276,13 @@ export async function observeStopSnapshot(
 
 async function finalizeTeachingRecording(
   deps: TeachingSessionDeps,
-  actor: Actor,
+  actor: TeachingActor,
   skillId: string,
   reason: "stopped" | "expired",
   stopSnapshot?: TeachSnapshot,
 ): Promise<{ skill: TaughtSkillRow; stopped: { threadId: string; seq: number } | null }> {
   return deps.prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT id FROM taught_skills WHERE id = ${skillId} FOR UPDATE`;
-    const skill = await tx.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
+    const skill = await lockRecording(tx, skillId, actor);
     if (skill.status === "draft" || skill.status === "saved") {
       return { skill, stopped: null };
     }
@@ -321,7 +342,7 @@ export async function appendRecordingEvent(
   deps: TeachingSessionDeps,
   skillId: string,
   event: TeachRecordingEvent,
-  options?: { requireRecording?: boolean },
+  actor?: TeachingActor,
 ): Promise<TaughtSkillRow> {
   return mutateRecording(
     deps,
@@ -335,7 +356,7 @@ export async function appendRecordingEvent(
       recording.events.push(stored);
       return { recording, changed: true };
     },
-    options,
+    actor,
   );
 }
 
@@ -505,7 +526,7 @@ async function emitSkillDraftMessages(
 
 export async function completeTeachingSession(
   deps: TeachingSessionDeps,
-  actor: Actor,
+  actor: TeachingActor,
   skillId: string,
   reason: "stopped" | "expired",
   stopSnapshot?: TeachSnapshot,
@@ -624,8 +645,8 @@ export async function recordTeachingInputEvent(
       deps.prisma,
       actor.spaceId,
       botId,
+      expectedComputer?.memberThreadId ?? null,
       actor.userId,
-      expectedComputer?.memberThreadId,
     );
   const skill = await recording();
   // Session-bound inputs must never fall through to idle control or a later recording.
@@ -720,15 +741,20 @@ export async function recordTeachingInputEvent(
 
 export async function captureTeachingSnapshot(
   deps: TeachingSessionDeps,
-  actor: Actor,
+  actor: TeachingActor,
   bot: { id: string; computer: { id: string; kind: string; providerRef: string | null } | null },
   skill: TaughtSkillRow,
 ): Promise<TaughtSkillRow> {
   const snapshot = await observeStopSnapshot(deps, actor, bot);
   if (!snapshot) return skill;
-  return mutateRecording(deps, skill.id, (recording) => {
-    recording.snapshots.push(snapshot);
-    recording.events.push({ at: snapshot.at, kind: "snapshot", summary: snapshot.summary });
-    return { recording, changed: true };
-  });
+  return mutateRecording(
+    deps,
+    skill.id,
+    (recording) => {
+      recording.snapshots.push(snapshot);
+      recording.events.push({ at: snapshot.at, kind: "snapshot", summary: snapshot.summary });
+      return { recording, changed: true };
+    },
+    actor,
+  );
 }

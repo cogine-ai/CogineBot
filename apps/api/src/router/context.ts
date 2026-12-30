@@ -202,6 +202,18 @@ type ProcedureBuilder<Current extends RouterRequestContext> = ImplementerInterna
 >;
 type AuthenticatedBuilder = ProcedureBuilder<RouterRequestContext & { actor: Actor }>;
 
+// A tool can lose its grant during a request, including after a provider call.
+export function withIsolationNotFound(builder: AuthenticatedBuilder): AuthenticatedBuilder {
+  return builder.use(async ({ context, next }) => {
+    try {
+      return await next({ context });
+    } catch (error) {
+      if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+      throw error;
+    }
+  });
+}
+
 interface ProcedureBuilders {
   authed: AuthenticatedBuilder;
   boardEnabled: AuthenticatedBuilder;
@@ -623,8 +635,8 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
         deps.prisma,
         actor.spaceId,
         target.botId,
+        target.memberGrant ? target.threadId : null,
         actor.userId,
-        target.memberGrant ? target.threadId : undefined,
       );
     }
     return sendThreadMessage(

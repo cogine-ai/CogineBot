@@ -240,6 +240,7 @@ export const ROW_SECURITY_MODELS: ReadonlySet<string> = new Set([
   "AgentHome",
   "BrowserProfile",
   "ComputerUpdate",
+  "ComputerAllocationCleanup",
   "Computer",
   "ComputerCleanupPlan",
   "ComputerExecutionLease",

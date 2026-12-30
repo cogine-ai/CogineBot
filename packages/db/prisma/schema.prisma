@@ -1919,6 +1919,21 @@ model ComputerUpdate {
   @@schema("public")
 }
 
+/// A lost create response can arrive after its computer and Space are gone.
+model ComputerAllocationCleanup {
+  lookupRef         String    @id
+  homeKey           String
+  kind              String
+  providerAuthority String?
+  cleanupRef        String?
+  createdAt         DateTime  @default(now())
+  nextAttemptAt     DateTime?
+
+  @@index([nextAttemptAt], map: "computer_allocation_cleanups_due_idx")
+  @@map("computer_allocation_cleanups")
+  @@schema("public")
+}
+
 model Computer {
   memberThreadId String? @unique
   memberThread Thread? @relation(fields: [memberThreadId], references: [id], onDelete: SetNull)

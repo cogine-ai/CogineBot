@@ -3552,6 +3552,76 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     });
   });
 
+  it.each(["before", "after"])(
+    "remembers a failed startup's cleanup target when the grant ends %s the provider reports its ID",
+    async (withdraw) => {
+      const list = vi.fn().mockReturnValue({ hasNext: false });
+      const kill = vi.fn().mockResolvedValue(false);
+      const sandbox = new E2BSandboxProvider("test-key", {
+        async create(_options, allocated) {
+          if (withdraw === "before") await retire();
+          await allocated?.("started");
+          throw new Error("Desktop startup failed");
+        },
+        list,
+        kill,
+        connect: vi.fn(),
+        pause: vi.fn(),
+      });
+      const { botId, boot, homeKey, visible, read, deps } = await memberBootFixture(sandbox);
+      const retire = () =>
+        owner.prisma.bot.update({
+          where: { id: botId },
+          data: { sharedChat: true, teamAccessKey: id("shared-mode") },
+        });
+      if (withdraw === "before") await expect(boot()).rejects.toBeInstanceOf(ComputerBusyError);
+      else {
+        await expect(boot()).rejects.toThrow("Desktop startup failed");
+        await retire();
+      }
+      expect(await visible()).toBe(0);
+      expect(await read()).toMatchObject({
+        memberCleanup: "retire",
+        providerRef: expect.any(String),
+      });
+      const remove = vi.spyOn(deps.home, "removeHome");
+      await reconcileMemberComputers(deps);
+      expect(kill).toHaveBeenCalledExactlyOnceWith("started", expect.anything());
+      expect(list).not.toHaveBeenCalled();
+      expect(remove).toHaveBeenCalledWith(homeKey);
+      expect(await read()).toBeNull();
+    },
+  );
+
+  it("keeps the missing create receipt system-only while the member resets to a new allocation", async () => {
+    const create = vi.fn().mockRejectedValue(new Error("Lost create response"));
+    const sandbox = new E2BSandboxProvider("test-key", {
+      create,
+      list: vi.fn().mockReturnValue({ hasNext: false }),
+      kill: vi.fn(),
+      connect: vi.fn(),
+      pause: vi.fn(),
+    });
+    const { boot, reset, read, homeKey, deps } = await memberBootFixture(sandbox);
+    const receipts = owner.prisma.computerAllocationCleanup;
+    onTestFinished(async () => {
+      await receipts.deleteMany({ where: { homeKey } });
+    });
+    await expect(boot()).rejects.toThrow("Lost create response");
+    const where = { lookupRef: (await read())!.providerRef! };
+    await expect(reset()).rejects.toThrow("not yet visible");
+    expect(create).toHaveBeenCalledOnce();
+    await receipts.update({ where, data: { createdAt: new Date(0) } });
+    await expect(reset()).rejects.toThrow("Lost create response");
+    expect(create).toHaveBeenCalledTimes(2);
+    expect((await read())?.providerRef).not.toBe(where.lookupRef);
+    expect((await receipts.findUniqueOrThrow({ where })).nextAttemptAt).toBeInstanceOf(Date);
+    const visible = await runAsTenant({ spaceId: spaceA, userId: userB }, () =>
+      deps.prisma.computerAllocationCleanup.findUnique({ where }),
+    );
+    expect(visible).toBeNull();
+  });
+
   it.each(["tenant", "system", "reset"] as const)(
     "retires a confirmed allocation without replacing it after a switch to shared chat (%s)",
     async (scope) => {

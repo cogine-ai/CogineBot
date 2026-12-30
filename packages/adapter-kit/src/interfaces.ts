@@ -108,8 +108,13 @@ export interface ProjectCommandRequest {
 
 export interface SandboxProvider {
   describe(): AdapterDescriptor<SandboxCapabilities>;
-  /** Resolve a provisional allocation into a durable cleanup reference before deletion. */
-  resolveAllocation?(computer: ComputerRef, signal: AbortSignal): Promise<string | undefined>;
+  /** An empty listing returns null. An ordinary or already resolved reference returns undefined. */
+  resolveAllocation?(
+    computer: ComputerRef,
+    signal: AbortSignal,
+  ): Promise<string | null | undefined>;
+  /** Delete a failed create by its provider receipt without a live computer or tenant. */
+  discardAllocation?(botId: string, reference: string, signal: AbortSignal): Promise<void>;
   /** Inspect an existing workspace without starting, extending, or creating a computer. */
   getDiskUsage?(
     computer: ComputerRef,
@@ -150,8 +155,8 @@ export interface SandboxProvider {
       isolateWorkspaceGeneration?: boolean;
       /** Persist restore intent before replacement. Pass the lookup key if known before allocation. */
       beforeWorkspaceReplacement?: (candidate?: ComputerRef) => Promise<void>;
-      /** Forget only a matching allocation that was never sent or was confirmed destroyed. */
-      onAllocationDiscarded?: (reference: string) => Promise<void>;
+      /** Replace the provisional reference with a cleanup target, or null for confirmed absence. */
+      onAllocationResolved?: (reference: string, cleanupRef: string | null) => Promise<void>;
     },
     context: AdapterContext,
   ): Promise<ComputerRef>;

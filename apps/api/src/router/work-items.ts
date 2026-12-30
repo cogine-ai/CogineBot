@@ -59,7 +59,7 @@ import { rethrowNativeRoutineError } from "../native-routine-errors.js";
 import { readRoutineOffer, resolveRoutineOffer } from "../routine-offer.js";
 import { listRoutineRuns } from "../routine-runs.js";
 import { withSerializableRetry } from "../serializable-retry.js";
-import type { RouterBindings } from "./context.js";
+import { type RouterBindings, withIsolationNotFound } from "./context.js";
 import type { RouterDeps } from "./shared.js";
 import {
   assertPreparedModelAuth,
@@ -182,18 +182,8 @@ export function createRoutineRoutes({
   routineTestTarget,
   procedures,
 }: RouterBindings) {
-  // The grant can expire during a write as well as during the initial lookup.
-  const routineAccess = (builder: typeof procedures.authed) =>
-    builder.use(async ({ next }) => {
-      try {
-        return await next();
-      } catch (error) {
-        if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
-        throw error;
-      }
-    });
-  const authed = routineAccess(procedures.authed);
-  const newWork = routineAccess(procedures.newWork);
+  const authed = withIsolationNotFound(procedures.authed);
+  const newWork = withIsolationNotFound(procedures.newWork);
 
   async function pagePreview(
     db: Prisma.TransactionClient,

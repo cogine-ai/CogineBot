@@ -19,25 +19,23 @@ type Connection = {
 };
 type Status = "connecting" | "connected" | "failed" | "disconnected";
 
-export function ComputerTerminal({ botId, memberGrant }: { botId: string; memberGrant?: string }) {
+type TerminalProps = {
+  botId: string;
+  memberGrant?: string;
+  onRequestError?: (error: unknown) => void;
+};
+
+export function ComputerTerminal(props: TerminalProps) {
   const [attempt, setAttempt] = useState(0);
-  return (
-    <Session
-      key={attempt}
-      botId={botId}
-      memberGrant={memberGrant}
-      retry={() => setAttempt((n) => n + 1)}
-    />
-  );
+  return <Session key={attempt} {...props} retry={() => setAttempt((n) => n + 1)} />;
 }
 
 function Session({
   botId,
   memberGrant,
+  onRequestError,
   retry,
-}: {
-  botId: string;
-  memberGrant?: string;
+}: TerminalProps & {
   retry: () => void;
 }) {
   const tokens = useMobileTokens();
@@ -113,7 +111,8 @@ function Session({
               output.current?.write(Array.from(bytes.subarray(offset, offset + 8192)));
           }
         };
-      } catch {
+      } catch (error) {
+        if (current()) onRequestError?.(error);
         disconnect();
       }
     }
@@ -139,7 +138,7 @@ function Session({
       disconnect,
     };
     return dispose;
-  }, [botId, memberGrant]);
+  }, [botId, memberGrant, onRequestError]);
 
   return (
     <View style={{ flex: 1, backgroundColor: tokens.background }}>

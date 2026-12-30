@@ -304,6 +304,13 @@ A withdrawn member's computer can still require a reset after the provider
 confirms shutdown. Once cleanup records that confirmation, compatible API and
 worker images can restart without restoring the member's access.
 
+If E2B loses a private computer creation response, the first successful empty
+lookup starts a one-hour wait. If another successful lookup still finds no
+instance after that hour, startup, reset or removal can proceed. The system
+keeps the original allocation key separately and checks it again in the
+background, backing off to daily checks. If the instance appears, cleanup
+records its ID before deleting it. A failed lookup never releases a computer.
+
 A prepared T3 session can be idle even after every running task has drained.
 Before manual recovery, stop writers and run
 `pnpm db:row-security verify --plan-rollback` with the current maintenance image.

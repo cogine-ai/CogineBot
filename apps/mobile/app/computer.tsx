@@ -311,6 +311,15 @@ export default function Computer() {
     });
     return {
       ...controller,
+      onRequestError(error: unknown) {
+        // A missing path or a lost write lease alone doesn't withdraw read access.
+        const failure = error as {
+          status?: number;
+          data?: { memberAccessDenied?: boolean };
+        } | null;
+        if (failure?.status === 401 || failure?.data?.memberAccessDenied)
+          controller.handleAccessError(error);
+      },
       start(input?: { paused?: boolean }) {
         heartbeat?.dispose();
         heartbeat = createComputerHeartbeat({
@@ -321,7 +330,10 @@ export default function Computer() {
                   "computer/heartbeat",
                   { botId, ...(memberGrant && { memberGrant }) },
                   { signal },
-                )
+                ).catch((error: unknown) => {
+                  if (!signal.aborted) controller.handleAccessError(error);
+                  throw error;
+                })
               : Promise.resolve(undefined),
         });
         controller.start(input);
@@ -456,6 +468,8 @@ export default function Computer() {
       return true;
     } catch (err) {
       if (!action.isActive()) return false;
+      refreshController.handleAccessError(err);
+      if (!action.isActive()) return false;
       setError(errorText(err, t("Could not open computer")));
       throw err;
     } finally {
@@ -540,7 +554,8 @@ export default function Computer() {
       if (!action.isActive()) return;
       setComputerOpen(false);
       await action.refresh().catch(() => undefined);
-    } catch {
+    } catch (err) {
+      if (action.isActive()) refreshController.handleAccessError(err);
       if (action.isActive()) setScreenError(t("Could not continue"));
     } finally {
       action.finish();
@@ -776,6 +791,7 @@ export default function Computer() {
           memberGrant={memberGrant}
           computer={computer}
           onChanged={refreshAfterMaintenance}
+          onRequestError={memberGrant ? refreshController.onRequestError : undefined}
         />
       ) : null}
       {computer?.state === "running" && computer.activeLimitAt ? (
@@ -811,6 +827,7 @@ export default function Computer() {
           key={filesKey}
           botId={botId}
           memberGrant={memberGrant}
+          onRequestError={memberGrant ? refreshController.onRequestError : undefined}
           open={filesOpen}
           onOpenChange={(open) => setFilesTarget(open ? filesKey : null)}
           live={liveFiles}
@@ -1027,7 +1044,12 @@ export default function Computer() {
               ) : null}
               <View style={{ flex: 1, backgroundColor: tokens.card }}>
                 {terminalOpen && botId ? (
-                  <ComputerTerminal key={targetKey} botId={botId} memberGrant={memberGrant} />
+                  <ComputerTerminal
+                    key={targetKey}
+                    botId={botId}
+                    memberGrant={memberGrant}
+                    onRequestError={memberGrant ? refreshController.onRequestError : undefined}
+                  />
                 ) : viewVisible && loadedScreenUrl ? (
                   <ScreenWebView
                     key={screenRecovery.generation}

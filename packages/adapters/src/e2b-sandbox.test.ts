@@ -56,6 +56,60 @@ describe("E2B computer backend", () => {
     });
   });
 
+  it.each([
+    { envdVersion: "0.3.0", deletion: 204 },
+    { envdVersion: "0.3.0", deletion: "lost" },
+    { envdVersion: "0.0.9", deletion: 429 },
+  ] as const)(
+    "remembers the sandbox before SDK cleanup on failed startup ($envdVersion, $deletion)",
+    async ({ envdVersion, deletion }) => {
+      await withRetainedE2BServer(
+        { createStatus: 201, execFails: true, envdVersion, deletion },
+        async (requests, provider) => {
+          let pending: ComputerRef | undefined;
+          let recordedAfter: string[] = [];
+          await expect(
+            provider.provision(
+              {
+                botId: "member-home",
+                homePath: "/unused",
+                isolatedOnly: true,
+                beforeWorkspaceReplacement: async (ref) => {
+                  pending = ref;
+                },
+                onAllocationResolved: async (reference, cleanupRef) => {
+                  if (pending && pending.providerRef === reference) {
+                    recordedAfter = requests.map((r) => r.path);
+                    pending = cleanupRef ? { ...pending, providerRef: cleanupRef } : undefined;
+                  }
+                },
+              },
+              context,
+            ),
+          ).rejects.toThrow();
+          expect(requests.filter((r) => r.path === "/sandboxes")).toHaveLength(1);
+          expect(
+            requests.some((r) => r.method === "DELETE" && r.path === "/sandboxes/started"),
+          ).toBe(true);
+          expect(pending).toBeDefined();
+          const kill = vi.fn().mockResolvedValue(false);
+          const list = vi.fn().mockReturnValue({ hasNext: false });
+          const restarted = new E2BSandboxProvider("test-key", {
+            create: vi.fn(),
+            connect: vi.fn(),
+            pause: vi.fn(),
+            kill,
+            list,
+          });
+          await expect(restarted.stop(pending!, context)).resolves.toBe("gone");
+          expect(kill).toHaveBeenCalledExactlyOnceWith("started", expect.anything());
+          expect(list).not.toHaveBeenCalled();
+          expect(recordedAfter).toEqual(["/sandboxes"]);
+        },
+      );
+    },
+  );
+
   it.each([401, 403, 404, 429, 500])(
     "only clears a private allocation on a definitive create rejection (%i)",
     async (createStatus) => {
@@ -69,7 +123,7 @@ describe("E2B computer backend", () => {
               homePath: "/unused",
               isolatedOnly: true,
               beforeWorkspaceReplacement: record,
-              onAllocationDiscarded: clear,
+              onAllocationResolved: clear,
             },
             context,
           ),
@@ -78,7 +132,7 @@ describe("E2B computer backend", () => {
           createStatus === 404 ? ["/sandboxes", "/sandboxes"] : ["/sandboxes"],
         );
         if (createStatus < 500)
-          expect(clear).toHaveBeenCalledExactlyOnceWith(record.mock.calls[0]![0].providerRef);
+          expect(clear).toHaveBeenCalledExactlyOnceWith(record.mock.calls[0]![0].providerRef, null);
         else expect(clear).not.toHaveBeenCalled();
       });
     },
@@ -1736,6 +1790,8 @@ async function withRetainedE2BServer(
   options: {
     allocation?: Record<string, string>;
     createStatus?: number;
+    envdVersion?: string;
+    deletion?: 204 | 429 | "lost";
     state?: string;
     autoResume?: boolean;
     execFails?: boolean;
@@ -1764,7 +1820,33 @@ async function withRetainedE2BServer(
       });
       if (options.createStatus && request.method === "POST" && request.url === "/sandboxes") {
         response.writeHead(options.createStatus, { "content-type": "application/json" });
-        response.end(JSON.stringify({ code: options.createStatus, message: "Creation rejected" }));
+        response.end(
+          JSON.stringify(
+            options.createStatus === 201
+              ? {
+                  sandboxID: "started",
+                  envdVersion: options.envdVersion,
+                  envdAccessToken: "test-envd-token",
+                }
+              : { code: options.createStatus, message: "Creation rejected" },
+          ),
+        );
+        return;
+      }
+      if (options.deletion && request.method === "DELETE" && request.url === "/sandboxes/started") {
+        if (options.deletion === "lost") {
+          response.destroy();
+          return;
+        }
+        response.writeHead(options.deletion, {
+          "content-type": "application/json",
+          "retry-after": "0",
+        });
+        response.end(
+          options.deletion === 204
+            ? undefined
+            : JSON.stringify({ code: options.deletion, message: "Busy" }),
+        );
         return;
       }
       if (

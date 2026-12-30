@@ -6,7 +6,8 @@ import type {
 } from "@rakazo/adapter-kit";
 import { SandboxUnsafeStopError } from "@rakazo/adapter-kit";
 import type { Computer, Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
-import { runAsSystem } from "@rakazo/db";
+import { runAsSystem, runAsSystemInTransaction } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
 import { computerStatusRecipients } from "./computer-save-status.js";
 import { toComputerRef } from "./computer-support.js";
 import type { ParkedComputerLeases } from "./computer-workspace.js";
@@ -46,6 +47,8 @@ export function needsProviderIdentityProof(sandbox: SandboxProvider, ref: Comput
   );
 }
 
+const ALLOCATION_GRACE_MS = 60 * 60_000;
+
 // Commit the discovered targets before the first destructive request. If its
 // response is lost, recovery must not depend on listing a deleted machine.
 export async function resolveMemberAllocation(
@@ -61,24 +64,112 @@ export async function resolveMemberAllocation(
   const timeout = AbortSignal.timeout(30_000);
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const resolved = await withAbort(provider.resolveAllocation(ref, deadline), deadline);
-  if (!resolved) return computer;
-  const [recorded] = await deps.prisma.computer.updateManyAndReturn({
-    where: {
-      id: computer.id,
-      scope: "member",
-      homeKey: computer.homeKey,
-      kind: computer.kind,
-      providerRef: computer.providerRef,
-      providerAuthority: computer.providerAuthority,
-      memberCleanup: computer.memberCleanup,
-      screenGeneration: computer.screenGeneration,
-      stopRequestedAt: computer.stopRequestedAt,
-      updatedAt: computer.updatedAt,
-    },
-    data: { providerRef: resolved, updatedAt: computer.updatedAt },
+  if (resolved === undefined) return computer;
+  const { id, homeKey, kind, providerRef: lookupRef, providerAuthority, updatedAt } = computer;
+  const recorded = await deps.prisma.$transaction(async (tx) => {
+    // Lock and validate the original claim under the caller's access before touching system work.
+    const [claimed] = await tx.computer.updateManyAndReturn({
+      where: {
+        id,
+        scope: "member",
+        homeKey,
+        kind,
+        providerRef: lookupRef,
+        providerAuthority,
+        updatedAt,
+        state: computer.state,
+        memberCleanup: computer.memberCleanup,
+        screenGeneration: computer.screenGeneration,
+        stopRequestedAt: computer.stopRequestedAt,
+      },
+      data: { providerRef: resolved ?? lookupRef, updatedAt },
+    });
+    if (!claimed) throw new ComputerCheckpointChangedError();
+    const detach = await runAsSystemInTransaction(
+      tx,
+      "track a missing private allocation",
+      async () => {
+        const queue = tx.computerAllocationCleanup;
+        const where = { lookupRef };
+        if (resolved !== null) {
+          await queue.deleteMany({ where: { ...where, nextAttemptAt: null } });
+          return false;
+        }
+        // Start the grace period on a successful empty listing, never on a transport error.
+        const pending = await queue.upsert({
+          where,
+          create: { lookupRef, homeKey, kind, providerAuthority },
+          update: {},
+        });
+        if (pending.createdAt.getTime() + ALLOCATION_GRACE_MS > Date.now()) return false;
+        await queue.update({ where, data: { nextAttemptAt: new Date() } });
+        return true;
+      },
+    );
+    if (!detach) return resolved === null ? null : claimed;
+    // Only the lookup moves to background cleanup. A replacement gets a new allocation key.
+    return tx.computer.update({
+      where: { id },
+      data: {
+        providerRef: null,
+        providerAuthority: null,
+        restorePending: true,
+        updatedAt,
+        state: claimed.memberCleanup === "retire" ? "retired" : "error",
+        stopRequestedAt: null,
+      },
+    });
   });
-  if (!recorded) throw new ComputerCheckpointChangedError();
+  if (!recorded) throw new Error("Computer allocation is not yet visible");
   return recorded;
+}
+
+/** Check delayed create receipts independently of the member's current computer or Space. */
+export async function reconcileMissingAllocations(deps: {
+  prisma: PrismaClient;
+  sandbox: SandboxProvider;
+}) {
+  const queue = deps.prisma.computerAllocationCleanup;
+  const due = await queue.findMany({
+    where: { nextAttemptAt: { lte: new Date() } },
+    orderBy: { nextAttemptAt: "asc" },
+    take: 5,
+  });
+  await Promise.all(
+    due.map(async (row) => {
+      const { lookupRef, nextAttemptAt } = row;
+      const retry = new Date(Date.now() + 5 * 60_000);
+      const claimed = await queue.updateMany({
+        where: { lookupRef, nextAttemptAt },
+        data: { nextAttemptAt: retry },
+      });
+      if (!claimed.count) return;
+      const where = { lookupRef, nextAttemptAt: retry };
+      try {
+        const ref = toComputerRef({ ...row, providerRef: lookupRef });
+        if (needsProviderIdentityProof(deps.sandbox, ref)) return;
+        const provider = powerProvider(deps.sandbox, ref);
+        if (!provider?.resolveAllocation || !provider.discardAllocation) return;
+        const signal = AbortSignal.timeout(30_000);
+        const cleanupRef =
+          row.cleanupRef ?? (await withAbort(provider.resolveAllocation(ref, signal), signal));
+        if (!cleanupRef) {
+          // Keep the exact lookup even when no create ever reached the provider.
+          const delay = Math.min(Date.now() - row.createdAt.getTime(), 24 * ALLOCATION_GRACE_MS);
+          await queue.updateMany({ where, data: { nextAttemptAt: new Date(Date.now() + delay) } });
+          return;
+        }
+        if (!row.cleanupRef && !(await queue.updateMany({ where, data: { cleanupRef } })).count)
+          return;
+        await withAbort(provider.discardAllocation(ref.botId, cleanupRef, signal), signal);
+        await queue.deleteMany({ where });
+      } catch (error) {
+        getLogger().warn("Delayed private allocation cleanup pending", {
+          reason: error instanceof Error ? error.name : "Error",
+        });
+      }
+    }),
+  );
 }
 
 export function canTrustComputerGoneError(sandbox: SandboxProvider, ref: ComputerRef): boolean {

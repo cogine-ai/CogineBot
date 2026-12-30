@@ -68,6 +68,10 @@ export function createComputerRefresh(options: {
     request = undefined;
   }
 
+  function handleAccessError(error: unknown) {
+    if (active && memberAccessDenied(error)) options.onAccessDenied?.(error);
+  }
+
   function schedule() {
     clearTimeout(timer);
     if (!active || paused || activeActions > 0 || pendingRevision === revision) return;
@@ -110,7 +114,7 @@ export function createComputerRefresh(options: {
       return status;
     } catch (error) {
       if (!current()) return;
-      if (memberAccessDenied(error)) options.onAccessDenied?.(error);
+      handleAccessError(error);
       throw error;
     } finally {
       if (pendingRevision === requestRevision) pendingRevision = undefined;
@@ -131,6 +135,7 @@ export function createComputerRefresh(options: {
   }
 
   return {
+    handleAccessError,
     refresh: (input?: { screenAttempts?: number }) => refresh(input),
     /** The viewer could not use the current URL: read a fresh one on the next poll. */
     invalidateScreen() {

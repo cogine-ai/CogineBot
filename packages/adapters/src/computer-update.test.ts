@@ -61,6 +61,7 @@ function fixture(status = "queued") {
     $queryRaw: vi.fn(async () => []),
     computer,
     bot: { findFirst: vi.fn(async () => ({ userId: "user" })) },
+    computerAllocationCleanup: { findMany: vi.fn(async () => []) },
     computerUpdate,
     $transaction: vi.fn(async (fn) => fn(prisma)),
   };

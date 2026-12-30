@@ -19,11 +19,13 @@ export function ComputerMaintenanceActions({
   memberGrant,
   computer,
   onChanged,
+  onRequestError,
 }: {
   botId: string;
   memberGrant?: string;
   computer: ComputerStatus | null;
   onChanged: () => Promise<void>;
+  onRequestError?: (error: unknown) => void;
 }) {
   const { t } = useI18n();
   const tokens = useMobileTokens();
@@ -49,6 +51,7 @@ export function ComputerMaintenanceActions({
       else await computerUpdates.start(botId);
       await onChanged();
     } catch (err) {
+      onRequestError?.(err);
       setError(errorText(err, t("Could not update computer")));
     } finally {
       setPending(null);
@@ -131,7 +134,18 @@ export function ComputerMaintenanceActions({
     return () => {
       navigation.setOptions({ unstable_headerRightItems: () => [] });
     };
-  }, [navigation, hasComputer, canUpdate, blocked, busy, t, botId, memberGrant, onChanged]);
+  }, [
+    navigation,
+    hasComputer,
+    canUpdate,
+    blocked,
+    busy,
+    t,
+    botId,
+    memberGrant,
+    onChanged,
+    onRequestError,
+  ]);
 
   if (!computer) return null;
   return (

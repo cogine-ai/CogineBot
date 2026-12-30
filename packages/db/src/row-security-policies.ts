@@ -380,6 +380,11 @@ export const ROW_SECURITY_POLICIES: readonly PolicyDefinition[] = Object.freeze(
         tenantPredicate: belongs("computers", "c", 'computer_updates."computerId"'),
       },
       {
+        model: "ComputerAllocationCleanup",
+        table: "computer_allocation_cleanups",
+        scope: "explicit-system",
+      },
+      {
         model: "Computer",
         table: "computers",
         scope: "tenant",
@@ -861,6 +866,11 @@ function report(
   const beforeTeamChats = allowPreTeamConversations && catalog.teamColumnsAbsent;
   const definitions = ROW_SECURITY_POLICIES.filter(
     ({ schema, table }) =>
+      !(
+        allowPreTeamConversations &&
+        catalog.memberToolsAbsent &&
+        table === "computer_allocation_cleanups"
+      ) &&
       !(beforeTeamChats && ["team_readers", "team_notes", "team_suggestions"].includes(table)) &&
       !(schema === "cogine_pages" && allowPrePages && !catalog.pageSchemaPresent) &&
       !(schema === "cogine_model_auth" && allowPreModelAuth && !catalog.modelAuthPresent) &&

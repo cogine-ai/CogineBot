@@ -1743,7 +1743,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         if (target.kind !== "bot" || target.memberGrant || target.sharedChat) {
           throw new ORPCError("FORBIDDEN");
         }
-        await assertTeachingSendAllowed(deps.prisma, actor.spaceId, target.botId);
+        await assertTeachingSendAllowed(deps.prisma, actor.spaceId, target.botId, null);
         const { botId, threadId } = target;
         const receipt = await postUsageCheck(
           deps.prisma,
@@ -1872,7 +1872,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       followUp: newWork.threads.followUp.handler(async ({ context, input }) => {
         const target = await resolveThreadTarget(deps.prisma, context.actor, input);
         if (target.kind === "bot") {
-          await assertTeachingSendAllowed(deps.prisma, context.actor.spaceId, target.botId);
+          await assertTeachingSendAllowed(deps.prisma, context.actor.spaceId, target.botId, null);
           const sent = await deps.events.sendUserMessage({
             spaceId: context.actor.spaceId,
             threadId: target.threadId,
@@ -2006,7 +2006,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       endCall: authed.threads.endCall.handler(async ({ context, input }) => {
         const target = await resolveThreadTarget(deps.prisma, context.actor, input);
         if (target.kind !== "bot") throw new IsolationError();
-        await assertTeachingSendAllowed(deps.prisma, context.actor.spaceId, target.botId);
+        await assertTeachingSendAllowed(deps.prisma, context.actor.spaceId, target.botId, null);
         const { botId, threadId } = target;
         const blocks = [
           { kind: "voice_call" as const, callId: input.callId, title: "", farewell: "" },
