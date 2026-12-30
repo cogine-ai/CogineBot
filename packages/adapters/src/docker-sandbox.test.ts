@@ -31,6 +31,32 @@ describe("Docker sandbox", () => {
     vi.unstubAllEnvs();
   });
 
+  it("forwards the private control generation for screen grants and releases", async () => {
+    const modes: unknown[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      modes.push(JSON.parse(String(init.body)));
+      return Response.json({ screenUrl: "https://screen.example.test" });
+    });
+    const provider = new DockerSandboxProvider("http://supervisor.test", "fixture");
+    const ref = {
+      id: "id",
+      botId: "bot",
+      kind: "docker" as const,
+      providerRef: "id",
+      controlGeneration: 7,
+    };
+    await provider.connectScreen(
+      ref,
+      { view: "stream", interactive: true, controlToken: "lease" },
+      context,
+    );
+    await provider.setScreenControl(ref, false, context, "lease");
+    expect(modes).toMatchObject([
+      { interactive: true, controlToken: "lease", controlGeneration: 7 },
+      { interactive: false, controlToken: "lease", controlGeneration: 7 },
+    ]);
+  });
+
   it("fails closed before sending Git credentials to a plaintext network supervisor", async () => {
     vi.stubEnv("SANDBOX_GIT_SOCKET", undefined);
     const send = vi.fn();

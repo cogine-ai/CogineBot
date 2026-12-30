@@ -366,17 +366,18 @@ export async function ensureMemberComputer(
     prisma.$transaction(async (tx) => {
       // Serialize the deletion preview check with allocation, before taking bot and thread locks.
       await tx.$queryRaw`SELECT id FROM spaces WHERE id=${spaceId} FOR KEY SHARE`;
-      const rows = await tx.$queryRaw<unknown[]>`
-      SELECT id FROM bots WHERE id=${botId} AND "spaceId"=${spaceId}
+      const [bot] = await tx.$queryRaw<{ computerSwitching: boolean }[]>`
+      SELECT "computerSwitching" FROM bots WHERE id=${botId} AND "spaceId"=${spaceId}
       AND "teamAccessKey" IS NOT NULL AND NOT "sharedChat" AND "archivedAt" IS NULL
-      AND NOT "computerSwitching" FOR SHARE`;
-      if (!rows.length) throw new IsolationError();
+      FOR SHARE`;
+      if (!bot) throw new IsolationError();
       const thread = await tx.thread.findFirst({
         where: { spaceId, userId, memberBotId: botId, memberGrant: grant },
         select: { id: true, memberBot: { select: { computer: { select: { kind: true } } } } },
       });
       if (!thread) throw new IsolationError();
       if (
+        bot.computerSwitching ||
         !thread.memberBot?.computer ||
         ["desktop", "none"].includes(thread.memberBot.computer.kind)
       )

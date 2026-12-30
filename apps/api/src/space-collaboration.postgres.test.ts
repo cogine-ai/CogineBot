@@ -3,8 +3,14 @@ import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxProvider } from "@rakazo/adapter-kit";
-import { routineRetryJob, runQuotaResumeJob, skillTeachingExpireJobKey } from "@rakazo/adapter-kit";
 import {
+  routineRetryJob,
+  runQuotaResumeJob,
+  SandboxUnavailableError,
+  skillTeachingExpireJobKey,
+} from "@rakazo/adapter-kit";
+import {
+  BoxSandboxProvider,
   CreateOSSandboxProvider,
   createJobReconciler,
   DaytonaSandboxProvider,
@@ -2683,48 +2689,89 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     },
   );
 
-  it("revokes only the late screen token if routing fails after a new takeover", async () => {
-    const { spaceId, cookie, openPrivate, machine } = await memberComputerFixture();
+  it("treats an owner computer switch as temporary while the private grant is valid", async () => {
+    const { spaceId, cookie, openPrivate, change } = await memberComputerFixture();
     const target = await openPrivate();
     await call("computer/boot", target, cookie, spaceId);
-    const takeover = () => call<{ leaseId: string }>("computer/takeover", target, cookie, spaceId);
-    const first = await takeover();
-    const sandbox: SandboxProvider = handles.sandbox;
-    const original = sandbox.provisionKind;
-    const revoke = vi.spyOn(handles.sandbox, "setScreenControl");
-    let replacement: string | undefined;
-    const connect = vi.spyOn(handles.sandbox, "connectScreen").mockImplementationOnce(async () => {
-      await call("computer/release", target, cookie, spaceId);
-      replacement = (await takeover()).leaseId;
-      revoke.mockClear();
-      sandbox.provisionKind = async () => {
-        throw new Error("Cannot verify the screen route");
-      };
-      return {
-        url: "https://screen.example.test/hidden",
-        mimeType: "text/html",
-        close: async () => undefined,
-      };
-    });
+    const files = () => request("computer/files", { ...target, path: "." }, cookie, spaceId);
+    const switching = (computerSwitching: boolean) =>
+      handles.prisma.bot.update({ where: { id: target.botId }, data: { computerSwitching } });
+    await switching(true);
     try {
-      const response = await request("computer/screenUrl", target, cookie, spaceId);
-      expect(response.status).toBe(503);
-      expect(await response.text()).not.toContain("hidden");
-      expect(revoke).toHaveBeenCalledOnce();
-      expect(revoke).toHaveBeenCalledWith(
-        expect.anything(),
-        false,
-        expect.anything(),
-        first.leaseId,
-      );
-      expect(replacement).toBeTruthy();
-      expect((await machine()).controlLeaseId).toBe(replacement);
+      expect((await files()).status).toBe(503);
+      expect(await call("computer/status", target, cookie, spaceId)).toMatchObject({
+        privateUnavailable: "unavailable",
+      });
     } finally {
-      sandbox.provisionKind = original;
-      connect.mockRestore();
-      revoke.mockRestore();
+      await switching(false);
     }
+    expect((await files()).status).toBe(200);
+    await change({ kind: "pause" });
+    expect((await files()).status).toBe(404);
   });
+
+  it.each(["active", "replaced", "lost reply", "empty reply"])(
+    "rechecks screen control after connection failure (%s)",
+    async (scenario) => {
+      const { spaceId, cookie, openPrivate, machine } = await memberComputerFixture();
+      const target = await openPrivate();
+      await call("computer/boot", target, cookie, spaceId);
+      const takeover = () =>
+        call<{ leaseId: string }>("computer/takeover", target, cookie, spaceId);
+      const first = await takeover();
+      const generation = (await machine()).screenGeneration;
+      const sandbox: SandboxProvider = handles.sandbox;
+      const original = sandbox.provisionKind;
+      const revoke = vi.spyOn(handles.sandbox, "setScreenControl");
+      let replacement: string | undefined;
+      const connect = vi
+        .spyOn(handles.sandbox, "connectScreen")
+        .mockImplementationOnce(async () => {
+          if (scenario !== "active") {
+            await call("computer/release", target, cookie, spaceId);
+            replacement = (await takeover()).leaseId;
+            revoke.mockClear();
+          }
+          if (scenario === "lost reply") throw new SandboxUnavailableError();
+          if (scenario === "empty reply")
+            return { url: null, mimeType: "text/html", close: async () => undefined };
+          sandbox.provisionKind = async () => {
+            throw new Error("Cannot verify the screen route");
+          };
+          return {
+            url: "https://screen.example.test/hidden",
+            mimeType: "text/html",
+            close: async () => undefined,
+          };
+        });
+      try {
+        const response = await request("computer/screenUrl", target, cookie, spaceId);
+        expect(response.status).toBe(scenario === "empty reply" ? 200 : 503);
+        expect(connect.mock.calls[0]?.[0].controlGeneration).toBe(generation);
+        expect(await response.text()).not.toContain("hidden");
+        if (scenario === "active") {
+          expect(revoke).not.toHaveBeenCalled();
+          expect((await machine()).controlLeaseId).toBe(first.leaseId);
+          return;
+        }
+        expect(revoke).toHaveBeenCalledOnce();
+        expect(revoke).toHaveBeenCalledWith(
+          expect.objectContaining({ controlGeneration: generation }),
+          false,
+          expect.anything(),
+          first.leaseId,
+        );
+        expect(replacement).toBeTruthy();
+        const current = await machine();
+        expect(current.controlLeaseId).toBe(replacement);
+        expect(current.screenGeneration).toBeGreaterThan(generation);
+      } finally {
+        sandbox.provisionKind = original;
+        connect.mockRestore();
+        revoke.mockRestore();
+      }
+    },
+  );
 
   it("withholds a private file if access ends during the read", async () => {
     const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();
@@ -3009,7 +3056,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(await machine()).toMatchObject({ controlLeaseId: null });
   });
 
-  it("releases a cancelled member run's screen lease when teaching starts", async () => {
+  it("cancels the private run and releases its lease only once teaching can start", async () => {
     const { spaceId, cookie, userId, openPrivate, machine } = await memberComputerFixture();
     const target = await openPrivate();
     await call("computer/status", target, cookie, spaceId);
@@ -3035,6 +3082,57 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         expiresAt: new Date(Date.now() + 300_000),
       },
     });
+    const progress = await handles.prisma.event.create({
+      data: {
+        spaceId,
+        threadId: memberThreadId!,
+        botId: target.botId,
+        runId: run.id,
+        type: "thread.progress",
+        seq: 9500,
+        payload: {},
+      },
+    });
+    const sandbox: SandboxProvider = handles.sandbox;
+    const original = sandbox.provisionKind;
+    const create = vi.spyOn(handles.sandbox, "provision");
+    try {
+      for (const stage of ["route", "dispatch"]) {
+        let reads = 0;
+        sandbox.provisionKind = async () => {
+          if (stage === "route" && ++reads > 1) throw new Error("Routing unavailable");
+          return "fake";
+        };
+        if (stage === "dispatch") create.mockRejectedValueOnce(new SandboxUnavailableError());
+        const failed = await request(
+          "skills/start",
+          { ...target, goal: "Show a task" },
+          cookie,
+          spaceId,
+        );
+        expect(failed.status).toBe(503);
+        expect((await handles.prisma.run.findUniqueOrThrow({ where: { id: run.id } })).status).toBe(
+          "running",
+        );
+        expect(
+          (await handles.prisma.task.findUniqueOrThrow({ where: { id: task.id } })).status,
+        ).toBe("running");
+        expect(await handles.prisma.event.count({ where: { id: progress.id } })).toBe(1);
+        expect(
+          await handles.prisma.computerExecutionLease.count({
+            where: { id: lease.id, expiresAt: { gt: new Date() } },
+          }),
+        ).toBe(1);
+        expect(
+          await handles.prisma.taughtSkill.count({
+            where: { memberThreadId, status: "recording" },
+          }),
+        ).toBe(0);
+      }
+    } finally {
+      sandbox.provisionKind = original;
+      create.mockRestore();
+    }
     const teaching = await call<{ id: string }>(
       "skills/start",
       { ...target, goal: "Show a task" },
@@ -3049,6 +3147,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         where: { id: lease.id, runId: run.id, expiresAt: { gt: new Date() } },
       });
       expect(live).toBe(0);
+      expect(await handles.prisma.event.count({ where: { id: progress.id } })).toBe(0);
     } finally {
       await call(
         "skills/stop",
@@ -3610,6 +3709,35 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       fetch.mockRestore();
     }
   });
+
+  it.each([401, 429, 503])(
+    "distinguishes rejected and ambiguous Box creates (%i)",
+    async (status) => {
+      const sandbox = new BoxSandboxProvider({ apiKey: "test-key" });
+      const { id, boot, machine, change, deps } = await privateBootFixture(sandbox);
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => Response.json({ message: "Rejected" }, { status }));
+      try {
+        await expect(boot()).rejects.toThrow();
+        if (status === 503) {
+          expect(await machine()).toMatchObject({ state: "quarantined", providerRef: null });
+          return;
+        }
+        expect(await machine()).toMatchObject({ state: "error", providerRef: null });
+        await expect(boot()).rejects.toThrow();
+        expect(fetch).toHaveBeenCalledTimes(2);
+        fetch.mockRestore();
+        await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
+        await reconcileMemberComputers(deps);
+        expect(await handles.prisma.computer.findUnique({ where: { id } })).toBeNull();
+        expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(false);
+      } finally {
+        fetch.mockRestore();
+        await handles.prisma.computer.deleteMany({ where: { id } });
+      }
+    },
+  );
 
   it("allows retry and retirement after a definitive CreateOS rejection", async () => {
     const reject = vi.fn(async () => new Response(null, { status: 401 }));

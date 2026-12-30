@@ -928,6 +928,7 @@ export function createComputerRoutes({
         data: {
           controlHolder: "user",
           controlLeaseId: leaseId,
+          ...(input.memberGrant && { screenGeneration: { increment: 1 } }),
           controlLeaseExpiresAt: expiresAt,
           controlBotId: bot.id,
           controlRunId:
@@ -1352,6 +1353,38 @@ export function createComputerRoutes({
         bot.id,
         "screen",
       );
+      // A failed response can still have installed the token. Check control
+      // directly so a routing outage cannot terminate a live terminal.
+      const cleanupUnverifiedScreen = async () => {
+        if (!interactive || !computer.controlLeaseId) return;
+        const active = await deps.prisma.computer.findFirst({
+          where: {
+            id: computer.id,
+            providerRef: computer.providerRef,
+            kind: computer.kind,
+            state: "running",
+            restorePending: false,
+            stopRequestedAt: null,
+            controlHolder: "user",
+            controlBotId: bot.id,
+            controlLeaseId: computer.controlLeaseId,
+            controlLeaseExpiresAt: { gt: new Date() },
+            ...(input.memberGrant && {
+              memberCleanup: null,
+              memberThread: { memberBotId: bot.id, memberGrant: input.memberGrant },
+            }),
+          },
+          select: { id: true },
+        });
+        if (!active)
+          await revokeScreenControl(deps, computer, screenContext, computer.controlLeaseId, {
+            clearGoneRef: false,
+          });
+      };
+      const cleanupAfterFailure = () =>
+        cleanupUnverifiedScreen().catch(() => {
+          getLogger().warn("Unverified screen control revocation pending");
+        });
       const session = await provider
         .connectScreen(
           ref,
@@ -1369,20 +1402,24 @@ export function createComputerRoutes({
           screenContext,
         )
         .catch(async (error: unknown) => {
+          await cleanupAfterFailure();
           if (isComputerScreenUnavailable(error)) {
             throw new ORPCError("CONFLICT", { message: error.message });
           }
           return clearGoneSandbox(deps, computer, error);
         });
-      if (!session?.url) return { url: null };
-      // A late connection may have installed the old token even if we cannot read the new lease.
-      const verified = await computerBot(deps, context.actor, input).then(
-        (current) => ({ current }),
-        (error: unknown) => ({ current: null, error }),
+      if (!session?.url) {
+        if (session) await cleanupAfterFailure();
+        return { url: null };
+      }
+      const current = await computerBot(deps, context.actor, input).catch(
+        async (error: unknown) => {
+          await cleanupAfterFailure();
+          throw error;
+        },
       );
-      const { current } = verified;
       const sameComputer =
-        current?.computer?.id === computer.id &&
+        current.computer?.id === computer.id &&
         current.computer.providerRef === computer.providerRef &&
         current.computer.kind === computer.kind &&
         current.computer.homeKey === computer.homeKey &&
@@ -1408,11 +1445,7 @@ export function createComputerRoutes({
             screenContext,
             computer.controlLeaseId ?? undefined,
             { clearGoneRef: false },
-          ).catch((error: unknown) => {
-            if (current) throw error;
-            getLogger().warn("Unverified screen control revocation pending");
-          });
-        if (!current) throw verified.error;
+          );
         throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
       }
       scheduleComputerSleep(deps.jobs, bot.computer.id);

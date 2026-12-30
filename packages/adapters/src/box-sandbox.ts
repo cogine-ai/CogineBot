@@ -30,7 +30,9 @@ import type {
 } from "@rakazo/adapter-kit";
 import {
   SandboxDamagedError,
+  SandboxRateLimitError,
   SandboxUnavailableError,
+  SandboxUnresponsiveError,
   WorkspaceTooLargeError,
 } from "@rakazo/adapter-kit";
 import { boundedSandboxCommandTimeoutMs } from "@rakazo/core";
@@ -199,19 +201,34 @@ export class BoxSandboxProvider implements SandboxProvider {
     }
 
     if (request.isolatedOnly) await request.beforeWorkspaceReplacement?.();
-    const created = await this.client.create(
-      {
-        createBoxRequest: {
-          ttlSeconds: BOX_TTL_SECONDS,
-          noEnv: true,
-          env: {
-            RAKAZO_BOT_ID: request.botId,
-            RAKAZO_SANDBOX: "computer",
+    const created = await this.client
+      .create(
+        {
+          createBoxRequest: {
+            ttlSeconds: BOX_TTL_SECONDS,
+            noEnv: true,
+            env: {
+              RAKAZO_BOT_ID: request.botId,
+              RAKAZO_SANDBOX: "computer",
+            },
           },
         },
-      },
-      { signal: context.signal },
-    );
+        { signal: context.signal },
+      )
+      .catch(async (error: unknown) => {
+        const cause =
+          error instanceof SandboxRateLimitError || error instanceof SandboxUnresponsiveError
+            ? error.cause
+            : error;
+        if (
+          request.isolatedOnly &&
+          cause instanceof ResponseError &&
+          [400, 401, 402, 403, 404, 422, 429].includes(cause.response.status)
+        ) {
+          await request.onAllocationResolved?.(null, null);
+        }
+        throw error;
+      });
     return this.ref(created.box.id, request.botId, true);
   }
 

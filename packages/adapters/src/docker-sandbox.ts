@@ -554,6 +554,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       body: JSON.stringify({
         interactive: request.interactive === true,
         controlToken: request.controlToken,
+        controlGeneration: computer.controlGeneration,
         revokeControl: false,
       }),
       signal: context.signal,
@@ -602,7 +603,11 @@ export class DockerSandboxProvider implements SandboxProvider {
     const res = await fetch(this.url(`/computers/${computer.id}/screen-mode`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
-      body: JSON.stringify({ interactive, controlToken }),
+      body: JSON.stringify({
+        interactive,
+        controlToken,
+        controlGeneration: computer.controlGeneration,
+      }),
       signal: context.signal,
     });
     if (!res.ok) {

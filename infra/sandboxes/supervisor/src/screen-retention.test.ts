@@ -191,7 +191,7 @@ async function fixture() {
         "x-rakazo-bot-id": "owner",
         "x-rakazo-space-id": "space",
         "x-rakazo-screen-id": screen,
-        "x-rakazo-screen-lease-id": lease,
+        ...(lease && { "x-rakazo-screen-lease-id": lease }),
         ...(cancel ? { "x-rakazo-cancel-run-work": "1" } : {}),
         ...(onlyIfRunning ? { "x-rakazo-screen-only-if-running": "1" } : {}),
       },
@@ -209,10 +209,10 @@ async function fixture() {
         "x-rakazo-screen-lease-id": "run-a:1",
       },
     });
-  const grant = (token: string, lease = "run-a:1") =>
-    request("a", lease, { interactive: true, controlToken: token });
-  const revoke = (token: string, lease = "run-a:1") =>
-    request("a", lease, { interactive: false, controlToken: token });
+  const grant = (token: string, lease = "run-a:1", controlGeneration?: number) =>
+    request("a", lease, { interactive: true, controlToken: token, controlGeneration });
+  const revoke = (token: string, lease = "run-a:1", controlGeneration?: number) =>
+    request("a", lease, { interactive: false, controlToken: token, controlGeneration });
   return {
     work,
     hold,
@@ -349,6 +349,22 @@ describe("screen retention through supervisor routes", () => {
     expect((await f.watch("a", "run-a:2")).status).toBe(200);
     expect(grants(f.commands.slice(start))).toHaveLength(1);
     expect(f.token()).toBe("control-a");
+  });
+
+  it("rejects late private grants before they can replace a newer terminal or reopen a released one", async () => {
+    const f = await fixture();
+    expect((await f.grant("control-b", "", 2)).status).toBe(200);
+    const start = f.commands.length;
+    expect((await f.grant("control-a", "", 1)).status).toBe(400);
+    expect(f.token()).toBe("control-b");
+    expect(f.commands.slice(start).join("\n")).not.toMatch(
+      /RAKAZO_CONTROL_RELEASED|terminal-1|control-a/,
+    );
+    expect((await f.revoke("control-b", "", 2)).status).toBe(200);
+    expect((await f.grant("control-b", "", 2)).status).toBe(400);
+    expect(f.token()).toBeUndefined();
+    expect((await f.grant("control-c", "", 3)).status).toBe(200);
+    expect(f.token()).toBe("control-c");
   });
 
   it("does not restore before revocation and never clears a replacement token on old revoke", async () => {

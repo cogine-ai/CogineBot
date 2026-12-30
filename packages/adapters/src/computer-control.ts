@@ -160,6 +160,7 @@ export async function claimTeachingControl(
       controlHolder: "user",
       controlBotId: botId,
       controlLeaseId: leaseId,
+      ...(memberGrant && !retained && { screenGeneration: { increment: 1 } }),
       controlLeaseExpiresAt: expiresAt,
     },
   });

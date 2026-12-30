@@ -18,6 +18,8 @@ export function toComputerRef(computer: {
   kind: string;
   providerRef: string | null;
   providerAuthority?: string | null;
+  scope?: string;
+  screenGeneration?: number;
 }): ComputerRef {
   if (!computer.providerRef) throw new Error("computer provider reference is missing");
   return {
@@ -25,6 +27,7 @@ export function toComputerRef(computer: {
     botId: computer.homeKey,
     kind: computer.kind as ComputerRef["kind"],
     providerRef: computer.providerRef,
+    ...(computer.scope === "member" && { controlGeneration: computer.screenGeneration }),
     ...(computer.providerAuthority ? { providerAuthority: computer.providerAuthority } : {}),
   };
 }

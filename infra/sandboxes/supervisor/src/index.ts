@@ -1464,6 +1464,7 @@ app.post("/computers/:id/screen-mode", async (c) => {
         .regex(/^[A-Za-z0-9_-]{1,128}$/)
         .optional(),
       revokeControl: z.boolean().optional(),
+      controlGeneration: z.number().int().nonnegative().optional(),
     })
     .refine((value) => !value.interactive || value.controlToken, {
       message: "interactive screen requires a control token",
@@ -1478,6 +1479,16 @@ app.post("/computers/:id/screen-mode", async (c) => {
     const { container, info } = await managedContainer(id, botId, spaceId);
     const { layout, viewToken } = await withComputerScreenLifecycle(c, () =>
       withComputerScreenLock(id, async () => {
+        // Reject delayed grants before setup can change a replacement screen.
+        const generation = body.controlGeneration;
+        const floor = computerScreens.get(id)?.get(screenId || botId || id)?.controlFloor;
+        if (
+          body.interactive &&
+          floor !== undefined &&
+          (generation === undefined || generation < floor)
+        ) {
+          throw new Error("The screen control lease has ended");
+        }
         const screen = await ensureManagedScreen(
           id,
           container,
@@ -1489,6 +1500,13 @@ app.post("/computers/:id/screen-mode", async (c) => {
         if (body.interactive || body.revokeControl !== false) {
           const assigned = computerScreens.get(id)!;
           const slot = assigned.get(screen.screenKey)!;
+          // A revoke closes its generation even if the grant is still in flight.
+          if (generation !== undefined) {
+            slot.controlFloor = Math.max(
+              slot.controlFloor ?? 0,
+              body.interactive ? generation : generation + 1,
+            );
+          }
           const changesCurrentControl =
             body.interactive || !body.controlToken || body.controlToken === slot.controlToken;
           if (changesCurrentControl) {

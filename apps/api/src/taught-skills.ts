@@ -52,6 +52,7 @@ import {
   expireComputerExecutionLeases,
   IsolationError,
   lockMemberGrant,
+  type Prisma,
   type PrismaClient,
   privateToolScope,
   privateToolThread,
@@ -115,46 +116,41 @@ export async function assertTeachingSendAllowed(
 }
 
 async function cancelActiveRuns(
-  deps: TaughtSkillsDeps,
+  tx: Prisma.TransactionClient,
   actor: SkillActor,
   bot: Awaited<ReturnType<typeof computerBot>>,
   memberThreadId: string | null,
 ): Promise<void> {
   const { id: botId, computer } = bot;
-  const cancelled = await deps.prisma.$transaction(async (tx) => {
-    if (memberThreadId && actor.memberGrant)
-      await lockMemberGrant(tx, actor, memberThreadId, actor.memberGrant);
-    const runs = await tx.run.updateManyAndReturn({
-      where: {
-        botId,
-        spaceId: actor.spaceId,
-        ...(memberThreadId
-          ? { threadId: memberThreadId }
-          : { thread: { memberBotId: null, teamBotId: null } }),
-        status: { in: [...ACTIVE_RUN_STATUSES] },
-      },
-      data: { status: "cancelled", completedAt: new Date() },
-      select: { id: true, userId: true, spaceId: true },
-    });
-    await clearEndedRunState(tx, runs);
-    if (memberThreadId && computer && runs.length) {
-      await expireComputerExecutionLeases(tx, {
-        computerId: computer.id,
-        botId,
-        runId: { in: runs.map((run) => run.id) },
-      });
-    }
-    return runs;
+  const runs = await tx.run.updateManyAndReturn({
+    where: {
+      botId,
+      spaceId: actor.spaceId,
+      ...(memberThreadId
+        ? { threadId: memberThreadId }
+        : { thread: { memberBotId: null, teamBotId: null } }),
+      status: { in: [...ACTIVE_RUN_STATUSES] },
+    },
+    data: { status: "cancelled", completedAt: new Date() },
+    select: { id: true, userId: true, spaceId: true },
   });
+  await clearEndedRunState(tx, runs);
+  if (memberThreadId && computer && runs.length) {
+    await expireComputerExecutionLeases(tx, {
+      computerId: computer.id,
+      botId,
+      runId: { in: runs.map((run) => run.id) },
+    });
+  }
   if (!memberThreadId && computer) {
-    await expireComputerExecutionLeases(deps.prisma, { botId, computerId: computer.id });
-    await deps.prisma.computer.updateMany({
+    await expireComputerExecutionLeases(tx, { botId, computerId: computer.id });
+    await tx.computer.updateMany({
       where: { id: computer.id, executionBotId: botId },
       data: { executionRunId: null, executionBotId: null, executionLeaseExpiresAt: null },
     });
   }
-  await deps.prisma.event.deleteMany({
-    where: { type: "thread.progress", runId: { in: cancelled.map((run) => run.id) } },
+  await tx.event.deleteMany({
+    where: { type: "thread.progress", runId: { in: runs.map((run) => run.id) } },
   });
 }
 
@@ -349,7 +345,10 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       if (alreadyRecording) {
         throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
       }
-      await cancelActiveRuns(deps, actor, bot, memberThreadId);
+      // Creator computers must release execution before boot. Private runs can
+      // keep working until the recording and control claim commit together.
+      if (!memberThreadId)
+        await deps.prisma.$transaction((tx) => cancelActiveRuns(tx, actor, bot, null));
       bot = await ensureGraphicalComputer(deps, actor, bot);
       // Finish a previous recording's pending release before granting fresh control.
       if (bot.computer?.controlLeaseId && !hasActiveComputerControl(bot.computer)) {
@@ -375,6 +374,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           if (existing) {
             throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
           }
+          if (memberThreadId) await cancelActiveRuns(tx, actor, bot, memberThreadId);
           const control = await claimTeachingControl(
             tx,
             computer,
