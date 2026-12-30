@@ -229,7 +229,7 @@ export async function touchRunningComputer(
   const deadline = computerActiveDeadline(deps.sandbox, ref, computerActiveEpoch(computer));
   if (deadline && deadline.getTime() <= Date.now() && !hasActiveComputerControl(computer)) return;
   scheduleComputerSleep(deps.jobs, computer.id);
-  await deps.sandbox.keepAlive?.(ref, { onlyIfRunning: true });
+  await powerProvider(deps.sandbox, ref)?.keepAlive?.(ref, { onlyIfRunning: true });
 }
 
 export async function sleepComputerIfIdle(
@@ -427,7 +427,7 @@ export async function sleepComputerIfIdle(
     (await hasActiveBackgroundWork(deps.sandbox, ref, ctx, computerId))
   ) {
     retry();
-    await deps.sandbox.keepAlive?.(ref);
+    await powerProvider(deps.sandbox, ref)?.keepAlive?.(ref);
     return;
   }
 
@@ -541,7 +541,7 @@ export async function sleepComputerIfIdle(
         data: { state: "running" },
       });
       retry();
-      if (backgroundAfterCheckpoint) await deps.sandbox.keepAlive?.(ref);
+      if (backgroundAfterCheckpoint) await powerProvider(deps.sandbox, ref)?.keepAlive?.(ref);
       return;
     }
     if (
@@ -705,11 +705,13 @@ function findActiveRun(prisma: PrismaClient, computerId: string, statuses: reado
 }
 
 async function hasActiveBackgroundWork(
-  sandbox: SandboxProvider,
+  deployment: SandboxProvider,
   computer: ReturnType<typeof toComputerRef>,
   context: AdapterContext,
   computerId: string,
 ): Promise<boolean> {
+  const sandbox = powerProvider(deployment, computer);
+  if (!sandbox) return true;
   if (sandbox.inspectBackgroundWork) {
     try {
       return (await sandbox.inspectBackgroundWork(computer, computerId, context)) !== "idle";

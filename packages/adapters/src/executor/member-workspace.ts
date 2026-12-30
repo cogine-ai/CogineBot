@@ -12,6 +12,7 @@ import {
   provisionComputer,
   screenLeaseIdForRun,
 } from "../computer-lifecycle.js";
+import { requireComputerProvider } from "../computer-power.js";
 import { normalizeWorkspacePath } from "../computer-support.js";
 import { observationToolResult, parseComputerActions } from "../computer-tools.js";
 import type { ExecutorDeps } from "../executor.js";
@@ -113,6 +114,7 @@ export function memberWorkspace(
             },
           },
           providerRef: ref.providerRef,
+          kind: ref.kind,
           state: "running",
           controlHolder: { not: "user" },
           controlLeaseId: null,
@@ -131,6 +133,7 @@ export function memberWorkspace(
     }
     return {
       ref,
+      sandbox: requireComputerProvider(deps.sandbox, ref),
       screenContext: {
         ...context,
         releasedControlGeneration: current.screenGeneration,
@@ -141,7 +144,6 @@ export function memberWorkspace(
       },
     };
   }
-  const computer = async () => (await prepareComputer("files")).ref;
   let pendingAttachments = 0;
   return async (name: string, args: Record<string, unknown>, executionId: string) => {
     const rules = (await deps.prisma.actionApprovalRule.findMany({
@@ -151,13 +153,13 @@ export function memberWorkspace(
     const policy = resolveActionApproval({ toolName: name, rules });
     if (policy !== "allow") return { error: "This action is not allowed in this private chat." };
     if (name === "computer_observe") {
-      const { ref, screenContext } = await prepareComputer("screen");
-      return observationToolResult(await deps.sandbox.observe(ref, screenContext));
+      const { ref, sandbox, screenContext } = await prepareComputer("screen");
+      return observationToolResult(await sandbox.observe(ref, screenContext));
     }
     if (name === "computer_act") {
       const actions = parseComputerActions(args.actions);
-      const { ref, screenContext } = await prepareComputer("screen");
-      const result = await deps.sandbox.act(
+      const { ref, sandbox, screenContext } = await prepareComputer("screen");
+      const result = await sandbox.act(
         ref,
         { actions, observe: true, settleMs: 350 },
         screenContext,
@@ -167,21 +169,23 @@ export function memberWorkspace(
         : { completed: result.completed };
     }
     const path = normalizeWorkspacePath(String(args.path ?? ""));
-    if (name === "list_files") return deps.sandbox.listFiles(await computer(), path, context);
+    if (name === "list_files") {
+      const { ref, sandbox } = await prepareComputer("files");
+      return sandbox.listFiles(ref, path, context);
+    }
     if (!path) return { error: "Specify a file path." };
     if (name === "write_file") {
       if (typeof args.content !== "string") return { error: "File content must be a string." };
-      await deps.sandbox.writeFile(
-        await computer(),
-        { path, content: Buffer.from(args.content) },
-        context,
-      );
+      const { ref, sandbox } = await prepareComputer("files");
+      await sandbox.writeFile(ref, { path, content: Buffer.from(args.content) }, context);
       return { ok: true, path };
     }
-    if (name === "read_file")
+    if (name === "read_file") {
+      const { ref, sandbox } = await prepareComputer("files");
       return new TextDecoder("utf-8", { fatal: true }).decode(
-        await deps.sandbox.readFile(await computer(), path, context, { maxBytes: 128 * 1024 }),
+        await sandbox.readFile(ref, path, context, { maxBytes: 128 * 1024 }),
       );
+    }
     if (name !== "attach_file") throw new IsolationError();
     if (attachments.length + pendingAttachments >= ATTACHMENT_MAX_COUNT)
       return { error: `Attach at most ${ATTACHMENT_MAX_COUNT} files per reply.` };
@@ -189,7 +193,7 @@ export function memberWorkspace(
     try {
       const read = await readWorkspaceFile(deps, {
         context,
-        computer,
+        computer: async () => (await prepareComputer("files")).ref,
         computerMode: "dedicated",
         botId,
         filePath: path,

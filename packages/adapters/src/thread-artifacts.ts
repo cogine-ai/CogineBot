@@ -22,6 +22,7 @@ import {
 import type { Prisma, PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
 import { assertRunCanWriteHistory, lockMemberGrant, withResolvedArtifactVersion } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { requireComputerProvider } from "./computer-power.js";
 import { resolveBotWorkspacePath } from "./computer-support.js";
 import { persistMessageInTransaction } from "./run-messages.js";
 
@@ -47,8 +48,9 @@ export async function readWorkspaceFile(
   if (!deps.artifacts) return { error: "artifact storage unavailable" };
   let bytes: Uint8Array;
   try {
-    bytes = await deps.sandbox.readFile(
-      await input.computer(),
+    const ref = await input.computer();
+    bytes = await requireComputerProvider(deps.sandbox, ref).readFile(
+      ref,
       resolveBotWorkspacePath(input.computerMode, input.botId, input.filePath),
       input.context,
       { maxBytes: ATTACHMENT_MAX_BYTES },

@@ -35,6 +35,7 @@ import {
   touchInteractiveComputer,
 } from "./computer-control.js";
 import { scheduleComputerSleep } from "./computer-idle.js";
+import { requireComputerProvider } from "./computer-power.js";
 import { ComputerScreenUnavailableError } from "./computer-screens.js";
 import { toComputerRef } from "./computer-support.js";
 
@@ -256,12 +257,13 @@ async function mutateRecording(
 export async function observeStopSnapshot(
   deps: TeachingSessionDeps,
   actor: Actor,
-  bot: { id: string; computer: { providerRef: string | null } | null },
+  bot: { id: string; computer: Parameters<typeof toComputerRef>[0] | null },
 ): Promise<TeachSnapshot | undefined> {
   if (!bot.computer?.providerRef) return undefined;
   try {
-    const observation = await deps.sandbox.observe(
-      toComputerRef(bot.computer as never),
+    const ref = toComputerRef(bot.computer);
+    const observation = await requireComputerProvider(deps.sandbox, ref).observe(
+      ref,
       computerContext(actor, bot.id, "skills.snapshot"),
     );
     const summary =
@@ -603,12 +605,7 @@ export async function expireTaughtSkillTeaching(
 
 export async function applyTeachingDesktopInput(
   sandbox: SandboxProvider,
-  computer: {
-    homeKey: string;
-    kind: string;
-    providerRef: string | null;
-    controlLeaseId: string | null;
-  },
+  computer: Parameters<typeof toControlRef>[0] & { controlLeaseId: string | null },
   mapped: TeachComputerInput,
   context: AdapterContext,
 ): Promise<"applied" | "stale"> {
@@ -624,7 +621,8 @@ export async function applyTeachingDesktopInput(
       ? computerInputForDomKey(desktop.key)
       : desktop;
   try {
-    await sandbox.sendInput(toControlRef(computer), input, lease, context);
+    const ref = toControlRef(computer);
+    await requireComputerProvider(sandbox, ref).sendInput(ref, input, lease, context);
     return "applied";
   } catch (error) {
     if (error instanceof ComputerScreenUnavailableError) return "stale";
@@ -746,7 +744,7 @@ export async function recordTeachingInputEvent(
 export async function captureTeachingSnapshot(
   deps: TeachingSessionDeps,
   actor: TeachingActor,
-  bot: { id: string; computer: { id: string; kind: string; providerRef: string | null } | null },
+  bot: { id: string; computer: Parameters<typeof toComputerRef>[0] | null },
   skill: TaughtSkillRow,
 ): Promise<TaughtSkillRow> {
   const snapshot = await observeStopSnapshot(deps, actor, bot);

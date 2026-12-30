@@ -19,6 +19,7 @@ import {
   DockerSandboxProvider,
   E2BSandboxProvider,
   expireComputerControl,
+  FakeSandboxProvider,
   LocalAgentHomeStore,
   localArtifactPath,
   parseRecording,
@@ -1452,7 +1453,35 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         runtime.mockRestore();
       }
     };
-    return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn };
+    const openTerminal = async (target: Awaited<ReturnType<typeof openPrivate>>) => {
+      await call("computer/boot", target, cookie, spaceId);
+      await call("computer/takeover", target, cookie, spaceId);
+      const connect = vi
+        .spyOn(handles.sandbox, "connectTerminal")
+        .mockResolvedValue({ url: "https://terminal.example.test/shell" });
+      try {
+        const { url } = await call<{ url: string }>(
+          "computer/terminalUrl",
+          target,
+          cookie,
+          spaceId,
+        );
+        const terminal = () =>
+          handles.app.request(SCREEN_TARGET_ENDPOINT, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${screenProxySecret}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ path: new URL(url).pathname }),
+          });
+        expect((await terminal()).status).toBe(200);
+        return terminal;
+      } finally {
+        connect.mockRestore();
+      }
+    };
+    return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn, openTerminal };
   }
 
   it("erases an unregistered attachment from a member's private computer", async () => {
@@ -1479,8 +1508,45 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("keeps the member's terminal connected when the creator changes computers", async () => {
+    const { openPrivate, openTerminal, change } = await memberComputerFixture();
+    const target = await openPrivate();
+    const terminal = await openTerminal(target);
+    await call("bots/setComputer", { botId: target.botId, mode: "team" });
+    expect((await terminal()).status).toBe(200);
+    await change({ kind: "pause" });
+    expect((await terminal()).status).toBe(403);
+  });
+
+  it("keeps the member's terminal connected when another client opens a live cloud desktop", async () => {
+    const { spaceId, cookie, openPrivate, openTerminal, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    const terminal = await openTerminal(target);
+    const { providerRef } = await machine();
+    const sandbox: SandboxProvider = handles.sandbox;
+    const { billsWhileRunning, inspectPowerState } = sandbox;
+    const provision = vi.spyOn(sandbox, "provision");
+    try {
+      sandbox.billsWhileRunning = () => true;
+      sandbox.inspectPowerState = async (ref) =>
+        ref.providerRef === providerRef ? "running" : "unknown";
+      await call("computer/boot", target, cookie, spaceId);
+      expect((await terminal()).status).toBe(200);
+      sandbox.inspectPowerState = async () => "unknown";
+      expect((await request("computer/boot", target, cookie, spaceId)).status).toBe(409);
+      expect((await terminal()).status).toBe(200);
+      expect(provision).not.toHaveBeenCalled();
+      await call("computer/release", target, cookie, spaceId);
+      expect((await terminal()).status).toBe(403);
+    } finally {
+      provision.mockRestore();
+      sandbox.billsWhileRunning = billsWhileRunning;
+      sandbox.inspectPowerState = inspectPowerState;
+    }
+  });
+
   it("keeps the member's terminal connected when a private routine requests files", async () => {
-    const { spaceId, cookie, openPrivate } = await memberComputerFixture();
+    const { spaceId, cookie, openPrivate, openTerminal } = await memberComputerFixture();
     const target = await openPrivate();
     const { id } = await call<{ id: string }>(
       "routines/create",
@@ -1488,11 +1554,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       cookie,
       spaceId,
     );
-    await call("computer/boot", target, cookie, spaceId);
-    await call("computer/takeover", target, cookie, spaceId);
-    const connect = vi
-      .spyOn(handles.sandbox, "connectTerminal")
-      .mockResolvedValue({ url: "https://terminal.example.test/shell" });
+    const terminal = await openTerminal(target);
     const provision = vi.spyOn(handles.sandbox, "provision");
     const list = vi.spyOn(handles.sandbox, "listFiles");
     const runtime = vi.spyOn(handles.runtime, "run").mockImplementation(async function* () {
@@ -1500,17 +1562,6 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       yield { type: "text", text: "Checked." };
     });
     try {
-      const { url } = await call<{ url: string }>("computer/terminalUrl", target, cookie, spaceId);
-      const terminal = () =>
-        handles.app.request(SCREEN_TARGET_ENDPOINT, {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${screenProxySecret}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ path: new URL(url).pathname }),
-        });
-      expect((await terminal()).status).toBe(200);
       const due = new Date(Date.now() - 1000);
       await handles.prisma.routine.update({ where: { id }, data: { nextRunAt: due } });
       await handles.executor.wakeRoutine(id, due.toISOString());
@@ -1528,7 +1579,6 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       runtime.mockRestore();
       list.mockRestore();
       provision.mockRestore();
-      connect.mockRestore();
     }
   });
 
@@ -3745,7 +3795,8 @@ describePostgres("Space collaboration through authenticated application HTTP", (
   );
 
   async function privateBootFixture(sandbox: SandboxProvider) {
-    const { spaceId, userId, cookie, openPrivate, machine, change } = await memberComputerFixture();
+    const { spaceId, userId, cookie, openPrivate, machine, change, runPrivateTurn } =
+      await memberComputerFixture();
     const target = await openPrivate();
     await call("computer/status", target, cookie, spaceId);
     const { id, homeKey } = await machine();
@@ -3775,8 +3826,95 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       );
     const status = () => call<ComputerStatus>("computer/status", target, cookie, spaceId);
     const reset = () => request("computer/reset", target, cookie, spaceId);
-    return { id, homeKey, deps, boot, machine, change, spaceId, userId, status, reset };
+    return {
+      id,
+      homeKey,
+      deps,
+      boot,
+      machine,
+      change,
+      spaceId,
+      userId,
+      status,
+      reset,
+      cookie,
+      target,
+      runPrivateTurn,
+    };
   }
+
+  it("keeps private files and teaching on the running provider when the default changes", async () => {
+    const original = Object.assign(new FakeSandboxProvider(), {
+      inspectPowerState: async () => "running" as const,
+      keepAlive: vi.fn(async () => {}),
+    });
+    const { spaceId, cookie, target, boot, machine, runPrivateTurn } =
+      await privateBootFixture(original);
+    const ref = await boot();
+    const sandbox: SandboxProvider = handles.sandbox;
+    const { provisionKind, providerForPower } = sandbox;
+    const use = <T>(route: string, extra: object = {}) =>
+      call<T>(route, { ...target, ...extra }, cookie, spaceId);
+    const observe = vi.spyOn(original, "observe");
+    const input = vi.spyOn(original, "sendInput");
+    try {
+      sandbox.provisionKind = async () => "docker";
+      sandbox.providerForPower = (computer) =>
+        computer.providerRef === ref.providerRef ? original : undefined;
+      const path = "guide.md";
+      const contentBase64 = Buffer.from("Private").toString("base64");
+      await use("computer/heartbeat");
+      expect(original.keepAlive).toHaveBeenCalledOnce();
+      await use("computer/boot");
+      const { id: skillId } = await use<{ id: string }>("skills/start", { goal: "Review" });
+      await use("computer/input", { kind: "scroll", payload: { direction: "up", skillId } });
+      expect(observe).toHaveBeenCalled();
+      expect(input).toHaveBeenCalledOnce();
+      await use("computer/uploadFile", { path, contentBase64 });
+      expect(await use("computer/files", { path: "." })).toContainEqual(
+        expect.objectContaining({ path }),
+      );
+      expect(await use("computer/readFile", { path })).toMatchObject({ content: "Private" });
+      expect(await use("computer/downloadFile", { path })).toMatchObject({ contentBase64 });
+      await use("skills/stop", { skillId });
+      observe.mockClear();
+      const release = vi.spyOn(original, "releaseScreen");
+      const runId = await runPrivateTurn(target, "Update my guide.", async function* () {
+        yield { type: "tool", name: "computer_observe", args: {}, executionId: "look" };
+        yield {
+          type: "tool",
+          name: "write_file",
+          args: { path, content: "Updated" },
+          executionId: "write",
+        };
+        yield { type: "tool", name: "attach_file", args: { path }, executionId: "attach" };
+        yield { type: "text", text: "Updated." };
+      });
+      expect(observe).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+      expect(await use("computer/readFile", { path })).toMatchObject({ content: "Updated" });
+      expect(
+        await handles.prisma.artifact.findFirst({ where: { runId, name: path } }),
+      ).toMatchObject({
+        memberThreadId: (await machine()).memberThreadId,
+        size: Buffer.byteLength("Updated"),
+      });
+      sandbox.providerForPower = () => undefined;
+      const files = await request("computer/files", { ...target, path: "." }, cookie, spaceId);
+      expect(files.status).toBe(503);
+      const teaching = await request(
+        "skills/start",
+        { ...target, goal: "Review" },
+        cookie,
+        spaceId,
+      );
+      expect(teaching.status).toBe(503);
+      expect(await machine()).toMatchObject({ controlLeaseId: null, providerRef: ref.providerRef });
+    } finally {
+      sandbox.provisionKind = provisionKind;
+      sandbox.providerForPower = providerForPower;
+    }
+  });
 
   it("does not report a lost cloud creation response as a confirmed stop", async () => {
     const create = vi.fn().mockRejectedValue(new Error("Lost create response"));

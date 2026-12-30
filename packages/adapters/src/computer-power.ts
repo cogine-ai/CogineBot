@@ -39,6 +39,16 @@ export function powerProvider(
   return sandbox.providerForPower ? sandbox.providerForPower(ref) : sandbox;
 }
 
+// An existing desktop stays on its recorded provider even when new boots use another one.
+export function requireComputerProvider(
+  sandbox: SandboxProvider,
+  ref: ComputerRef,
+): SandboxProvider {
+  const provider = powerProvider(sandbox, ref);
+  if (!provider) throw new SandboxUnavailableError();
+  return provider;
+}
+
 export function needsProviderIdentityProof(sandbox: SandboxProvider, ref: ComputerRef): boolean {
   return Boolean(
     sandbox.providerForPower &&

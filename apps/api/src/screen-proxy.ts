@@ -37,35 +37,20 @@ export function mountScreenTarget(app: Hono, prisma: PrismaClient, secret: strin
     const capability = openScreenCapability(body.path, secret);
     if (!capability) return c.body(null, 403);
     const { scope, target } = capability;
-    const bot = await runAsSystem("check a screen proxy capability", () =>
-      prisma.bot.findFirst({
-        where: {
-          id: scope.botId,
-          computerId: scope.computerId,
-          archivedAt: null,
-          screenGeneration: scope.botGeneration,
-        },
-        select: {
-          computer: {
-            select: {
-              screenGeneration: true,
-              providerRef: true,
-              state: true,
-              restorePending: true,
-              stopRequestedAt: true,
-              controlHolder: true,
-              controlLeaseId: true,
-              controlBotId: true,
-              controlLeaseExpiresAt: true,
-            },
-          },
-        },
-      }),
-    );
-    const computer =
-      bot?.computer ??
-      (await runAsSystem("check a private computer's screen generation", () =>
-        prisma.computer.findFirst({
+    const computer = await runAsSystem("check a screen proxy capability", async () => {
+      const select = {
+        screenGeneration: true,
+        providerRef: true,
+        state: true,
+        restorePending: true,
+        stopRequestedAt: true,
+        controlHolder: true,
+        controlLeaseId: true,
+        controlBotId: true,
+        controlLeaseExpiresAt: true,
+      } as const;
+      if (scope.botGeneration === null) {
+        return prisma.computer.findFirst({
           where: {
             id: scope.computerId,
             scope: "member",
@@ -73,16 +58,23 @@ export function mountScreenTarget(app: Hono, prisma: PrismaClient, secret: strin
             memberThread: {
               memberGrant: { not: null },
               memberBotId: scope.botId,
-              memberBot: {
-                screenGeneration: scope.botGeneration,
-                archivedAt: null,
-                sharedChat: false,
-                teamAccessKey: { not: null },
-              },
+              memberBot: { archivedAt: null, sharedChat: false, teamAccessKey: { not: null } },
             },
           },
-        }),
-      ));
+          select,
+        });
+      }
+      const bot = await prisma.bot.findFirst({
+        where: {
+          id: scope.botId,
+          computerId: scope.computerId,
+          archivedAt: null,
+          screenGeneration: scope.botGeneration,
+        },
+        select: { computer: { select } },
+      });
+      return bot?.computer;
+    });
     if (
       !computer ||
       computer.screenGeneration !== scope.computerGeneration ||

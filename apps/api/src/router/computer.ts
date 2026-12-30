@@ -44,6 +44,7 @@ import {
   releaseComputerExecutionLease,
   replaceComputer,
   requestClaimedComputerStop,
+  requireComputerProvider,
   requireComputerRecoveryProvider,
   resolveBotUploadPath,
   resolveBotWorkspaceCwd,
@@ -1218,8 +1219,9 @@ export function createComputerRoutes({
         });
         scheduleComputerSleep(deps.jobs, computer.id);
         const ref = toComputerRef(computer);
-        await ensureComputerWorkspaceLayout(deps.sandbox, ref, computerMode, bot.id, ctx);
-        entries = await deps.sandbox.listFiles(ref, storedPath, ctx);
+        const provider = requireComputerProvider(deps.sandbox, ref);
+        await ensureComputerWorkspaceLayout(provider, ref, computerMode, bot.id, ctx);
+        entries = await provider.listFiles(ref, storedPath, ctx);
       } else if (computer.kind === "docker" && isDockerWorkspaceAliasPath(storedPath)) {
         throw new ORPCError("NOT_FOUND", {
           message:
@@ -1252,9 +1254,15 @@ export function createComputerRoutes({
           data: { updatedAt: new Date() },
         });
         scheduleComputerSleep(deps.jobs, bot.computer.id);
-        const bytes = await deps.sandbox.readFile(toComputerRef(bot.computer), storedPath, ctx, {
-          maxBytes: MAX_COMPUTER_TEXT_FILE_BYTES,
-        });
+        const ref = toComputerRef(bot.computer);
+        const bytes = await requireComputerProvider(deps.sandbox, ref).readFile(
+          ref,
+          storedPath,
+          ctx,
+          {
+            maxBytes: MAX_COMPUTER_TEXT_FILE_BYTES,
+          },
+        );
         content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       } else if (bot.computer.kind === "docker" && isDockerWorkspaceAliasPath(storedPath)) {
         throw new ORPCError("NOT_FOUND", {
@@ -1297,9 +1305,15 @@ export function createComputerRoutes({
         try {
           if (live) {
             await keepComputerAwake(deps, computer.id);
-            bytes = await deps.sandbox.readFile(toComputerRef(computer), storedPath, ctx, {
-              maxBytes: ATTACHMENT_MAX_BYTES,
-            });
+            const ref = toComputerRef(computer);
+            bytes = await requireComputerProvider(deps.sandbox, ref).readFile(
+              ref,
+              storedPath,
+              ctx,
+              {
+                maxBytes: ATTACHMENT_MAX_BYTES,
+              },
+            );
           } else if (computer.kind === "docker" && isDockerWorkspaceAliasPath(storedPath)) {
             throw new ORPCError("NOT_FOUND", {
               message:
@@ -1356,7 +1370,7 @@ export function createComputerRoutes({
         scheduleComputerSleep(deps.jobs, computer.id);
         const ref = toComputerRef(computer);
         try {
-          await deps.sandbox.writeFile(
+          await requireComputerProvider(deps.sandbox, ref).writeFile(
             ref,
             { path: storedPath, content },
             computerContext(context.actor, bot.id, "upload"),
@@ -1431,7 +1445,7 @@ export function createComputerRoutes({
             state: "running",
             maintenanceId: null,
             screenGeneration: bot.computer.screenGeneration,
-            ...(input.memberGrant
+            ...(bot.screenGeneration === null
               ? {
                   memberCleanup: null,
                   memberThread: { memberGrant: input.memberGrant, memberBotId: bot.id },

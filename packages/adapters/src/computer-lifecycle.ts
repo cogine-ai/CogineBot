@@ -449,13 +449,22 @@ export async function provisionComputer(
       throw new ComputerBusyError();
     if (!existing.providerRef) return;
     const ref = toComputerRef(existing);
-    if (await matchesComputerProvisionRoute(deps.sandbox, ref, existing.scope)) {
-      if (!needsProviderIdentityProof(deps.sandbox, ref)) return;
+    const routeMatches = await matchesComputerProvisionRoute(deps.sandbox, ref, existing.scope);
+    // A live private desktop can outlast the deployment default. Reopening it
+    // during a takeover must also preserve the current screen and terminal URLs.
+    const reopen =
+      existing.scope === "member" &&
+      existing.state === "running" &&
+      !existing.restorePending &&
+      (!routeMatches || hasActiveComputerControl(existing));
+    const needsProof = needsProviderIdentityProof(deps.sandbox, ref);
+    if (reopen || (routeMatches && needsProof)) {
       const state = await probeComputerPower(deps.sandbox, ref, context);
       context.signal.throwIfAborted();
       if (state === "unknown") throw new ComputerBusyError();
-      if (state === "running" || state === "stopped") return;
-    }
+      if (reopen && state === "running") return ref;
+      if (routeMatches && (state !== "gone" || !needsProof)) return;
+    } else if (routeMatches) return;
     context.signal.throwIfAborted();
     const lease = context.screenLeaseId ? parseScreenLeaseId(context.screenLeaseId) : null;
     const quarantined = await deps.prisma.computer.updateMany({
@@ -478,7 +487,8 @@ export async function provisionComputer(
     throw new ComputerRecoveryRequiredError();
   };
   if (existing.state !== "booting" && existing.state !== "suspending") {
-    await requireReusableProvider();
+    const live = await requireReusableProvider();
+    if (live) return live;
   }
   let retainedDamage: { ref: ComputerRef; error: unknown } | undefined;
   const homePath = resolveAgentHomePath(deps.home, existing.homeKey, deps.dataDir ?? "./data");
@@ -609,7 +619,10 @@ export async function provisionComputer(
     throw new ComputerBusyError();
   }
 
-  if (waited) await requireReusableProvider();
+  if (waited) {
+    const live = await requireReusableProvider();
+    if (live) return live;
+  }
   existing = await resolveMemberAllocation(deps, existing, context.signal);
 
   const reconnecting =

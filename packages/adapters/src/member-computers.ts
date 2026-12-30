@@ -50,16 +50,12 @@ export async function computerBot(
   const computer = await privateComputer(deps, actor, botId, memberGrant);
   // A disabled private computer does not withdraw the chat or allow a teaching takeover.
   if (!computer) throw new SandboxUnavailableError();
-  const { screenGeneration } = await deps.prisma.bot.findUniqueOrThrow({
-    where: { id: botId },
-    select: { screenGeneration: true },
-  });
   return {
     id: botId,
     name: chat.bot.name,
     spaceId: actor.spaceId,
     userId: actor.userId,
-    screenGeneration,
+    screenGeneration: null,
     thread: chat.thread,
     computer,
   };

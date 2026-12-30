@@ -31,11 +31,13 @@ import {
   recordTeachingInputEvent,
   releaseComputerExecutionLease,
   releaseTeachingComputerControlForBot,
+  requireComputerProvider,
   scheduleComputerControlExpiry,
   screenLeaseIdForRun,
   type TaughtSkillRow,
   type TeachComputerInput,
   teachingTarget,
+  toComputerRef,
 } from "@rakazo/adapters";
 import type { Actor, MessageBlock, TaughtSkill } from "@rakazo/contracts";
 import {
@@ -205,6 +207,7 @@ async function ensureGraphicalComputer(
       message: "Teaching needs a graphical sandbox computer, not a desktop host",
     });
   }
+  requireComputerProvider(deps.sandbox, toComputerRef(bot.computer));
   return bot;
 }
 

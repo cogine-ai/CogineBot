@@ -408,6 +408,7 @@ import {
   renewComputerExecutionLease,
   screenLeaseIdForRun,
 } from "./computer-lifecycle.js";
+import { powerProvider } from "./computer-power.js";
 import { isComputerScreenUnavailable } from "./computer-screens.js";
 import {
   displayBotWorkspacePath,
@@ -14938,9 +14939,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 })
                 .catch(() => null));
             if (canRelease) {
+              const provider = powerProvider(deps.sandbox, computer);
               const release = retained
-                ? deps.sandbox.releaseScreen?.(computer, context, { onlyIfRunning: true })
-                : deps.sandbox.releaseScreen?.(computer, context);
+                ? provider?.releaseScreen?.(computer, context, { onlyIfRunning: true })
+                : provider?.releaseScreen?.(computer, context);
               await release?.catch(() => undefined);
             }
           }
