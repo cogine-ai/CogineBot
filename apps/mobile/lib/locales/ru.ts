@@ -1960,6 +1960,10 @@ export const RU_MESSAGES: Record<string, string> = {
   "Calendar event": "Событие календаря",
   "Notion events": "События Notion",
   "Remove the subscription in Notion separately.": "Отдельно удалите подписку в Notion.",
+  "If you added a new webhook in Notion, remove only that one.":
+    "Если вы добавили новый вебхук в Notion, удалите только его.",
+  "Discard setup": "Отменить настройку",
+  "Discard setup?": "Отменить настройку?",
   "Stop subscription?": "Остановить подписку?",
   "Waiting for Notion": "Ожидание ответа Notion",
   "Verify in Notion": "Подтвердить в Notion",

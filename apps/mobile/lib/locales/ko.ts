@@ -1871,6 +1871,10 @@ export const KO_MESSAGES: Record<string, string> = {
   "Calendar event": "캘린더 이벤트",
   "Notion events": "Notion 이벤트",
   "Remove the subscription in Notion separately.": "Notion에서도 구독을 별도로 삭제하세요.",
+  "If you added a new webhook in Notion, remove only that one.":
+    "Notion에서 새 웹훅을 추가했다면 새로 추가한 웹훅만 삭제하세요.",
+  "Discard setup": "설정 취소",
+  "Discard setup?": "설정을 취소할까요?",
   "Stop subscription?": "구독을 중지할까요?",
   "Waiting for Notion": "Notion 응답 대기 중",
   "Verify in Notion": "Notion에서 확인",

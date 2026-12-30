@@ -13,6 +13,26 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/shell/PageCitations.tsx
+msgid "Save annotation"
+msgstr "Notu kaydet"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Annotation limit reached"
+msgstr "Not sınırına ulaşıldı"
+
+#: src/components/pages/PageComments.tsx
+msgid "Saved annotations"
+msgstr "Kaydedilen notlar"
+
+#: src/components/pages/PageComments.tsx
+msgid "No saved annotations"
+msgstr "Kayıtlı not yok"
+
+#: src/components/pages/PageComments.tsx
+msgid "Resolve"
+msgstr "Çöz"
+
 #: src/pages/Shell.tsx
 msgid "Replies"
 msgstr "Yanıtlar"

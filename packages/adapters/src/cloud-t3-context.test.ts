@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { AdapterContext, ConnectorTool, SandboxProvider } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
@@ -50,6 +54,29 @@ describe("cloud-t3-context", () => {
           repositoryIdentity: null,
           deletedAt: null,
         },
+        {
+          id: "proj-6",
+          title: "Scratch Demo",
+          workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/2026-01-01-scratch-demo-a1b2c3d4",
+          repositoryIdentity: { remote: "example/scratch-demo" },
+          defaultModelSelection: null,
+          deletedAt: null,
+        },
+        {
+          id: "proj-8",
+          title: "Configured Default",
+          workspaceRoot: "/home/rakazo/t3-projects/configured-default",
+          repositoryIdentity: { remote: "example/configured-default" },
+          defaultModelSelection: { instanceId: "opencode", model: "opencode-go/fast-model" },
+          deletedAt: null,
+        },
+        {
+          id: "proj-7",
+          title: "DotTraversal",
+          workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/.",
+          repositoryIdentity: null,
+          deletedAt: null,
+        },
       ],
     });
     expect(projects).toEqual([
@@ -64,6 +91,20 @@ describe("cloud-t3-context", () => {
         title: "CogineBot",
         workspaceRoot: "/home/rakazo/t3-projects/CogineBot",
         hasGit: true,
+      },
+      {
+        id: "proj-6",
+        title: "Scratch Demo",
+        workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/2026-01-01-scratch-demo-a1b2c3d4",
+        hasGit: true,
+        hasDefaultModel: false,
+      },
+      {
+        id: "proj-8",
+        title: "Configured Default",
+        workspaceRoot: "/home/rakazo/t3-projects/configured-default",
+        hasGit: true,
+        hasDefaultModel: true,
       },
     ]);
     const instruction = formatCloudT3EnvInstruction({
@@ -114,9 +155,26 @@ describe("cloud-t3-context", () => {
       },
     ];
     expect(resolveCloudT3Project(projects, "proj-1").project?.id).toBe("proj-1");
+    expect(resolveCloudT3Project(projects, "mcp:proj-1").project?.id).toBe("proj-1");
     expect(resolveCloudT3Project(projects, "t3-starter").project?.id).toBe("proj-1");
     expect(resolveCloudT3Project(projects, "demo-app").project?.id).toBe("proj-2");
     expect(resolveCloudT3Project(projects, "Demo App").project?.id).toBe("proj-2");
+
+    const prefixedProjects = [
+      {
+        id: "mcp:00000000-0000-4000-8000-000000000001",
+        title: "Scratch Demo",
+        workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/example-demo",
+        hasGit: true,
+      },
+    ];
+    expect(
+      resolveCloudT3Project(prefixedProjects, "00000000-0000-4000-8000-000000000001").project?.id,
+    ).toBe("mcp:00000000-0000-4000-8000-000000000001");
+    expect(
+      resolveCloudT3Project(prefixedProjects, "mcp:00000000-0000-4000-8000-000000000001").project
+        ?.id,
+    ).toBe("mcp:00000000-0000-4000-8000-000000000001");
 
     const duplicateTitles = [
       { id: "p-a", title: "App", workspaceRoot: "/home/rakazo/t3-projects/app-a", hasGit: true },
@@ -326,5 +384,157 @@ describe("cloud-t3-context", () => {
       files: ["pomodoro-kanban/server.py"],
       truncated: false,
     });
+  });
+
+  it("supports grep against a single regular file and returns clean errors without Python tracebacks", async () => {
+    let capturedScript = "";
+    const execute = vi.fn(async function* (_target: unknown, request: { argv?: string[] }) {
+      capturedScript = request.argv?.[3] ?? "";
+      yield {
+        type: "stdout" as const,
+        data: JSON.stringify({ ok: true, matches: [], truncated: false }),
+      };
+      yield { type: "exit" as const, code: 0 };
+    });
+    const prisma = {
+      bot: {
+        findFirst: vi.fn().mockResolvedValue({
+          computer: { providerRef: "ctr-1", homeKey: "bot-1" },
+        }),
+      },
+    } as unknown as PrismaClient;
+    const context: AdapterContext = {
+      operationId: "op-py",
+      traceId: "tr-py",
+      spaceId: "space-1",
+      userId: "user-1",
+      botId: "bot-1",
+      signal: new AbortController().signal,
+    };
+
+    await inspectCloudT3Project({
+      prisma,
+      config: {
+        botId: "bot-1",
+        computerId: "comp-1",
+        serverId: "ct3-srv",
+        mode: "full-access",
+        sandbox: { execute } as unknown as SandboxProvider,
+      },
+      context,
+      projects: [
+        {
+          id: "proj-1",
+          title: "Scratch Demo",
+          workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/example-demo",
+          hasGit: true,
+        },
+      ],
+      args: { projectId: "proj-1", action: "grep", path: "bin/app.mjs", query: "needle" },
+    });
+    expect(capturedScript).toContain("append_grep_matches");
+
+    // 1. Unmodified script rejects out-of-bounds root cleanly without a Python Traceback.
+    const rejected = spawnSync(
+      "python3",
+      ["-I", "-c", capturedScript, JSON.stringify({ root: "/etc", action: "list" })],
+      { encoding: "utf8" },
+    );
+    expect(rejected.status).toBe(1);
+    expect(rejected.stderr.trim()).toBe("Project root outside allowed Cloud T3 directories");
+    expect(rejected.stderr).not.toContain("Traceback");
+
+    // 2. Run the embedded inspection script against a synthetic temp project root.
+    const baseDir = realpathSync(mkdtempSync(path.join(tmpdir(), "cogine-t3-inspect-")));
+    try {
+      const projectRoot = path.join(baseDir, "T3-Starter");
+      mkdirSync(path.join(projectRoot, "bin"), { recursive: true });
+      writeFileSync(
+        path.join(projectRoot, "bin", "app.mjs"),
+        "const a = 1;\nexport function findNeedle() { return 'ok'; }\n",
+      );
+      writeFileSync(path.join(projectRoot, ".env"), "SECRET_TOKEN=needle\n");
+      symlinkSync(
+        path.join(projectRoot, "bin", "app.mjs"),
+        path.join(projectRoot, "bin", "link.mjs"),
+      );
+
+      const escapedBase = baseDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const testScript = capturedScript
+        .replace('HOME_BASE = "/home/rakazo"', `HOME_BASE = ${JSON.stringify(baseDir)}`)
+        .replace('r"^/home/rakazo/', `r"^${escapedBase}/`);
+
+      // Single-file grep succeeds and matches lines inside bin/app.mjs.
+      const singleFileGrep = spawnSync(
+        "python3",
+        [
+          "-I",
+          "-c",
+          testScript,
+          JSON.stringify({
+            root: projectRoot,
+            action: "grep",
+            path: "bin/app.mjs",
+            query: "findNeedle",
+          }),
+        ],
+        { encoding: "utf8" },
+      );
+      expect(singleFileGrep.status).toBe(0);
+      expect(JSON.parse(singleFileGrep.stdout)).toEqual({
+        ok: true,
+        matches: ["bin/app.mjs:2: export function findNeedle() { return 'ok'; }"],
+        truncated: false,
+      });
+
+      // list on a file path fails cleanly with no Python Traceback.
+      const listFile = spawnSync(
+        "python3",
+        [
+          "-I",
+          "-c",
+          testScript,
+          JSON.stringify({ root: projectRoot, action: "list", path: "bin/app.mjs" }),
+        ],
+        { encoding: "utf8" },
+      );
+      expect(listFile.status).toBe(1);
+      expect(listFile.stderr).not.toContain("Traceback");
+      expect(listFile.stderr.trim()).toContain("bin/app.mjs");
+
+      // grep on .env and symlinks still fails closed without a Traceback.
+      const envGrep = spawnSync(
+        "python3",
+        [
+          "-I",
+          "-c",
+          testScript,
+          JSON.stringify({ root: projectRoot, action: "grep", path: ".env", query: "needle" }),
+        ],
+        { encoding: "utf8" },
+      );
+      expect(envGrep.status).toBe(1);
+      expect(envGrep.stderr.trim()).toBe("Path cannot be inspected");
+
+      const symlinkGrep = spawnSync(
+        "python3",
+        [
+          "-I",
+          "-c",
+          testScript,
+          JSON.stringify({
+            root: projectRoot,
+            action: "grep",
+            path: "bin/link.mjs",
+            query: "findNeedle",
+          }),
+        ],
+        { encoding: "utf8" },
+      );
+      expect(symlinkGrep.status).toBe(1);
+      expect(symlinkGrep.stderr).not.toContain("Traceback");
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true });
+    }
   });
 });

@@ -13,6 +13,26 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/shell/PageCitations.tsx
+msgid "Save annotation"
+msgstr "保存批注"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Annotation limit reached"
+msgstr "批注已达上限"
+
+#: src/components/pages/PageComments.tsx
+msgid "Saved annotations"
+msgstr "已保存的批注"
+
+#: src/components/pages/PageComments.tsx
+msgid "No saved annotations"
+msgstr "暂无已保存的批注"
+
+#: src/components/pages/PageComments.tsx
+msgid "Resolve"
+msgstr "解决"
+
 #: src/pages/Shell.tsx
 msgid "Replies"
 msgstr "回复串"

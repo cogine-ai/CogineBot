@@ -1891,6 +1891,10 @@ export const TR_MESSAGES: Record<string, string> = {
   "Calendar event": "Takvim olayı",
   "Notion events": "Notion etkinlikleri",
   "Remove the subscription in Notion separately.": "Aboneliği Notion’dan da ayrıca kaldırın.",
+  "If you added a new webhook in Notion, remove only that one.":
+    "Notion’da yeni bir webhook eklediyseniz yalnızca onu kaldırın.",
+  "Discard setup": "Kurulumdan vazgeç",
+  "Discard setup?": "Kurulumdan vazgeçilsin mi?",
   "Stop subscription?": "Abonelik durdurulsun mu?",
   "Waiting for Notion": "Notion bekleniyor",
   "Verify in Notion": "Notion’da doğrula",
