@@ -1048,7 +1048,7 @@ export function ShellPage() {
   const [deleteRoutineTarget, setDeleteRoutineTarget] = useState<Routine | null>(null);
   const [savingRoutine, setSavingRoutine] = useState(false);
   const [runningRoutine, setRunningRoutine] = useState(false);
-  const [routineError, setRoutineError] = useState<string | null>(null);
+  const [routineError, setRoutineError] = useState<string | { saveError: unknown } | null>(null);
   const [screenUrl, setScreenUrl] = useState<string | null>(null);
   const [visibleComputerScreen, setVisibleComputerScreen] = useState<{
     botId: string;
@@ -8720,7 +8720,11 @@ export function ShellPage() {
                 onAddKey={() => openSettings("models")}
                 saving={savingRoutine}
                 running={runningRoutine}
-                error={routineError}
+                error={
+                  routineError && typeof routineError === "object"
+                    ? errorText(routineError.saveError, t`Could not save routine`)
+                    : routineError
+                }
                 onBack={() => setPanel("computer")}
                 onClose={() => setPanel(null)}
                 onEnsureWebhook={async () => {
@@ -8909,7 +8913,7 @@ export function ShellPage() {
                     ) {
                       return;
                     }
-                    setRoutineError(errorText(error, t`Could not save routine`));
+                    setRoutineError({ saveError: error });
                     return;
                   } finally {
                     routineSavePending.current = false;

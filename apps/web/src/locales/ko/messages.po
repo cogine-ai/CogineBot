@@ -2801,6 +2801,10 @@ msgid "Enter a valid credential"
 msgstr ""
 
 #: src/lib/user-error.ts
+msgid "Enter a valid cron expression."
+msgstr "올바른 Cron 표현식을 입력하세요."
+
+#: src/lib/user-error.ts
 msgid "Enter a valid email"
 msgstr "올바른 이메일을 입력하세요"
 

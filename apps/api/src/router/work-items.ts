@@ -7,6 +7,7 @@ import {
   commentTicket,
   compatibleThinkingLevels,
   createTicket,
+  InvalidRoutineCronError,
   isCatalogModelChoice,
   listNativeRoutineTriggers,
   listPiCatalog,
@@ -116,7 +117,11 @@ function validateRoutineTiming<T>(compute: () => T): T {
     return compute();
   } catch (error) {
     if (error instanceof RoutineTimingError) {
-      throw new ORPCError("BAD_REQUEST", { message: error.message });
+      throw new ORPCError("BAD_REQUEST", {
+        message: error.message,
+        data:
+          error instanceof InvalidRoutineCronError ? { reason: "invalid_routine_cron" } : undefined,
+      });
     }
     throw error;
   }
