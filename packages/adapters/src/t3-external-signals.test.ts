@@ -1,4 +1,4 @@
-import type { BackgroundJob, ConnectorTool, SandboxProvider } from "@rakazo/adapter-kit";
+import type { BackgroundJob, SandboxProvider } from "@rakazo/adapter-kit";
 import { signalPoolDrainJobKey } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
@@ -234,7 +234,9 @@ function makeHarness(init: {
             (server.secretId ?? null) === null &&
             (server.installId ?? null) === null,
         );
-        return found ? { id: found.id } : null;
+        return found
+          ? { id: found.id, slug: `cloud-t3-${found.id.slice(3, 13)}`, revision: 1 }
+          : null;
       }),
     },
     t3ThreadBinding: {
@@ -322,6 +324,7 @@ describe("external T3 sessions -> signal-pool", () => {
     });
     expect(summary.length).toBeLessThanOrEqual(T3_EXTERNAL_DIGEST_MAX_CHARS);
     expect(summary).toContain("[external] Fix layout (completed)");
+    expect(summary).toContain("tail-summary-end");
     expect(summary).not.toContain("\u202e");
     expect(summary).not.toContain("\n");
     expect(summary).not.toContain("sk-1234567890abcdef123456");
@@ -530,6 +533,26 @@ describe("external T3 sessions -> signal-pool", () => {
           },
         },
         {
+          id: "bot-team",
+          spaceId: "space-1",
+          userId: "user-1",
+          name: "TeamBot",
+          teamAccessKey: "tk-1",
+          sharedChat: true,
+          computer: {
+            id: "comp-team",
+            kind: "docker",
+            scope: "dedicated",
+            homeKey: "bot-team",
+            userId: "user-1",
+            spaceId: "space-1",
+            controlHolder: "none",
+            stopRequestedAt: null,
+            state: "running",
+            providerRef: "ctr-team",
+          },
+        },
+        {
           id: "bot-sleep",
           spaceId: "space-1",
           userId: "user-1",
@@ -561,15 +584,12 @@ describe("external T3 sessions -> signal-pool", () => {
       bindings: [{ serverId: runningIdentity, t3ThreadId: "demo-bound-cloud", watching: false }],
     });
 
-    const listTool: ConnectorTool = {
-      name: "mcp__ct3__t3_thread_list",
-      description: "List threads",
-      inputSchema: {},
-      route: { connectorId: "mcp", resourceId: runningIdentity, toolName: "t3_thread_list" },
-    };
     const connector = {
-      discoverCatalogTools: vi.fn(async () => [listTool]),
-      execute: async function* () {
+      execute: vi.fn(async function* (call: {
+        route?: { resourceId?: string; toolName?: string };
+      }) {
+        expect(call.route?.resourceId).toBe(runningIdentity);
+        expect(call.route?.toolName).toBe("t3_thread_list");
         yield {
           type: "result" as const,
           data: {
@@ -602,7 +622,7 @@ describe("external T3 sessions -> signal-pool", () => {
             ],
           },
         };
-      },
+      }),
     };
     const sandbox = {
       supportsCloudT3: vi.fn(async () => true),

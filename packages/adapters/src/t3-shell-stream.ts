@@ -121,10 +121,17 @@ class ShellConnection {
   }
 
   update(target: T3ShellTarget) {
+    const prevKey = [...this.serverIds].sort().join(",");
+    const nextKey = [...target.serverIds].sort().join(",");
     this.serverIds = target.serverIds;
     this.watched = new Set(target.threadIds);
     for (const id of this.lastSignature.keys())
       if (!this.watched.has(id)) this.lastSignature.delete(id);
+    if (prevKey !== nextKey) {
+      this.lastExternalSignature.clear();
+    } else {
+      for (const id of this.watched) this.lastExternalSignature.delete(id);
+    }
   }
 
   get healthy(): boolean {
@@ -487,7 +494,14 @@ export async function listT3ShellTargets(
         enabled: true,
         transport: { not: "stdio" },
         endpoint: { not: null },
-        ...(parsedTrustedOrigin ? {} : { id: { in: boundServerIds } }),
+        ...(parsedTrustedOrigin
+          ? {
+              OR: [
+                ...(boundServerIds.length > 0 ? [{ id: { in: boundServerIds } }] : []),
+                { endpoint: { startsWith: parsedTrustedOrigin } },
+              ],
+            }
+          : { id: { in: boundServerIds } }),
       },
       select: { id: true, endpoint: true },
     });

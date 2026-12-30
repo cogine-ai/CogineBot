@@ -3,7 +3,7 @@ import type {
   AdapterContext,
   ConnectorCall,
   ConnectorEvent,
-  ConnectorTool,
+  ConnectorRoute,
   JobPublisher,
   SandboxProvider,
 } from "@rakazo/adapter-kit";
@@ -125,6 +125,7 @@ export function buildExternalT3SignalSummary(input: {
     sanitizeExternalField(input.threadId, T3_EXTERNAL_TITLE_MAX_CHARS) ||
     "Untitled";
   const head = `[external] ${title} (${status})`;
+  const useTail = !input.pendingKind?.trim() && !input.latestCommitTitle?.trim();
   const detailSource =
     input.pendingKind?.trim() ||
     input.latestCommitTitle?.trim() ||
@@ -133,11 +134,14 @@ export function buildExternalT3SignalSummary(input: {
   if (!detailSource) return head.slice(0, T3_EXTERNAL_DIGEST_MAX_CHARS);
   const remaining = T3_EXTERNAL_DIGEST_MAX_CHARS - head.length - 2;
   if (remaining <= 8) return head.slice(0, T3_EXTERNAL_DIGEST_MAX_CHARS);
-  const cleanedDetail = sanitizeExternalField(detailSource, Math.max(remaining, 1));
+  const cleanedFull = sanitizeExternalField(detailSource, 2_000);
+  if (!cleanedFull) return head.slice(0, T3_EXTERNAL_DIGEST_MAX_CHARS);
   const detail =
-    detailSource.trim().length > remaining && cleanedDetail.length >= remaining
-      ? `…${cleanedDetail.slice(Math.max(0, cleanedDetail.length - (remaining - 1)))}`
-      : cleanedDetail;
+    cleanedFull.length <= remaining
+      ? cleanedFull
+      : useTail
+        ? `…${cleanedFull.slice(Math.max(0, cleanedFull.length - (remaining - 1)))}`
+        : `${cleanedFull.slice(0, Math.max(0, remaining - 1))}…`;
   const combined = `${head}: ${detail}`;
   return combined.length <= T3_EXTERNAL_DIGEST_MAX_CHARS
     ? combined
@@ -347,31 +351,26 @@ export async function handleExternalT3PushObservation(
 
 async function listCloudThreadsOnce(
   connector: {
-    discoverCatalogTools?(context: AdapterContext): Promise<ConnectorTool[]>;
     execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
   },
-  serverId: string,
+  server: { id: string; slug: string; revision: number },
   context: CloudContext,
   timeoutMs: number,
 ): Promise<unknown> {
   const signal = AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]);
   const scopedContext: CloudContext = { ...context, signal };
-  const tools = connector.discoverCatalogTools
-    ? await connector.discoverCatalogTools(scopedContext)
-    : [];
-  const listTool = tools.find(
-    (tool) =>
-      tool.route?.connectorId === "mcp" &&
-      tool.route.resourceId === serverId &&
-      tool.route.toolName === "t3_thread_list",
-  );
-  if (!listTool?.route) return undefined;
+  const route: ConnectorRoute = {
+    connectorId: "mcp",
+    resourceId: server.id,
+    resourceRevision: server.revision,
+    toolName: "t3_thread_list",
+  };
   let output: unknown;
   for await (const event of connector.execute(
     {
-      tool: listTool.name,
+      tool: `mcp__${server.slug}__t3_thread_list`,
       args: { limit: T3_EXTERNAL_SCAN_LIMIT },
-      route: listTool.route,
+      route,
       executionId: `t3-external-scan:${randomUUID()}`,
     },
     scopedContext,
@@ -390,7 +389,6 @@ export async function scanCloudT3ExternalSessions(deps: {
   prisma: PrismaClient;
   jobs: Pick<JobPublisher, "enqueue">;
   connector: {
-    discoverCatalogTools?(context: AdapterContext): Promise<ConnectorTool[]>;
     execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
   };
   sandbox: SandboxProvider;
@@ -426,10 +424,13 @@ export async function scanCloudT3ExternalSessions(deps: {
           providerRef: { not: null },
         },
       },
+      orderBy: [{ id: "asc" }],
       select: {
         id: true,
         spaceId: true,
         userId: true,
+        teamAccessKey: true,
+        sharedChat: true,
         computer: {
           select: {
             id: true,
@@ -455,6 +456,7 @@ export async function scanCloudT3ExternalSessions(deps: {
 
   for (const bot of bots) {
     if (baseSignal.aborted) break;
+    if (bot.teamAccessKey && bot.sharedChat) continue;
     const computer = bot.computer;
     if (!computer?.providerRef) continue;
     const serverId = cloudIdentity(bot.id, computer.id).id;
@@ -483,7 +485,7 @@ export async function scanCloudT3ExternalSessions(deps: {
             secretId: null,
             installId: null,
           },
-          select: { id: true },
+          select: { id: true, slug: true, revision: true },
         }),
       );
       if (!server) continue;
@@ -497,7 +499,7 @@ export async function scanCloudT3ExternalSessions(deps: {
 
       const payload = await listCloudThreadsOnce(
         deps.connector,
-        server.id,
+        server,
         adapterCtx,
         T3_EXTERNAL_SCAN_TIMEOUT_MS,
       );
