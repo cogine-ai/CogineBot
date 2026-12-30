@@ -53,7 +53,7 @@ function Application({ id }: { id?: string }) {
           <SettingsRow title={t("Retry")} accessibilityRole="button" onPress={retry} />
         </SettingsGroup>
       ) : config && apps ? (
-        <Subscriptions config={config} options={apps.options} />
+        <Subscriptions config={config} options={apps.options} reloadConfig={retry} />
       ) : (
         <ActivityIndicator />
       )}
@@ -71,6 +71,10 @@ type Change =
       verifiedInNotion: boolean;
     };
 
+function isSetup(hook: NativeNotionHook) {
+  return hook.phase === "waiting_for_challenge" || hook.phase === "waiting_for_owner";
+}
+
 function canStop(hook: NativeNotionHook) {
   return hook.enabled || hook.phase.startsWith("waiting_for_") || hook.phase === "active";
 }
@@ -78,16 +82,25 @@ function canStop(hook: NativeNotionHook) {
 function Subscriptions({
   config,
   options,
+  reloadConfig,
 }: {
   config: NativeConfigStatus;
   options: NotionRequest;
+  reloadConfig: () => void;
 }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<NativeNotionHookStatus>();
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [revealed, setRevealed] = useState<{ id: string; value: string; until: number }>();
+  const [revealed, setRevealed] = useState<{
+    id: string;
+    revision: number;
+    value: string;
+    until: number;
+  }>();
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const pending = useRef(false);
+  const poll = useRef<AbortController | null>(null);
   const current = options.requestContext.isCurrent;
   const configId = config.id;
   useEffect(() => {
@@ -99,20 +112,82 @@ function Subscriptions({
     return () => clearTimeout(timer);
   }, [revealed]);
 
+  function outdated(hook: NativeNotionHook) {
+    return (
+      hook.configRevision > config.revision ||
+      (hook.phase === "invalidated" && hook.configRevision === config.revision)
+    );
+  }
+
+  async function refresh(signal: AbortSignal) {
+    try {
+      const next = NativeNotionHookStatusSchema.parse(
+        await rpc("nativeConnectors/notionWebhookStatus", { configId }, { ...options, signal }),
+      );
+      if (next.configId !== configId || next.hooks.some((item) => item.configId !== configId))
+        throw Error();
+      if (!current() || signal.aborted) return;
+      // Reload owner access and application settings on a transition, never on the initial read.
+      if (status && next.hooks.some(outdated)) {
+        reloadConfig();
+        return;
+      }
+      setStatus(next);
+      setRevealed((previous) => {
+        if (!previous) return;
+        const hook = next.hooks.find((item) => item.id === previous.id);
+        return hook?.phase === "waiting_for_owner" && hook.revision === previous.revision
+          ? previous
+          : undefined;
+      });
+    } catch {
+      if (!current() || signal.aborted) return;
+      setRevealed(undefined);
+      setStatus(undefined);
+      setNotice(t("Could not load integrations"));
+    }
+  }
+
+  function cancelPoll() {
+    poll.current?.abort();
+    poll.current = null;
+  }
+
+  // A user action always takes precedence over a silent status read.
+  const changed = status?.hooks.some(outdated);
+  const blocked = !config.enabled || !config.configured || changed;
+  const waiting = !blocked && status?.hooks.some((hook) => hook.phase.startsWith("waiting_for_"));
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(async () => {
+      if (pending.current || poll.current || !current()) return;
+      const controller = new AbortController();
+      poll.current = controller;
+      await refresh(controller.signal);
+      if (poll.current === controller) poll.current = null;
+    }, 3_000);
+    return () => {
+      clearInterval(timer);
+      cancelPoll();
+    };
+  }, [waiting, configId, options]);
+
+  function removalNote(hook: NativeNotionHook) {
+    return isSetup(hook)
+      ? t("If you added a new webhook in Notion, remove only that one.")
+      : t("Remove the subscription in Notion separately.");
+  }
+
   async function run(change?: Change) {
     if (pending.current || !current()) return;
     pending.current = true;
+    cancelPoll();
     setBusy(true);
     setNotice("");
     setRevealed(undefined);
     try {
       if (!change) {
-        const next = NativeNotionHookStatusSchema.parse(
-          await rpc("nativeConnectors/notionWebhookStatus", { configId }, options),
-        );
-        if (next.configId !== configId || next.hooks.some((item) => item.configId !== configId))
-          throw Error();
-        if (current()) setStatus(next);
+        await refresh(options.signal);
         return;
       }
       const hook = "hook" in change ? change.hook : undefined;
@@ -142,6 +217,7 @@ function Subscriptions({
           throw Error();
         setRevealed({
           id: latest.id,
+          revision: latest.revision,
           value: verificationToken,
           until: Math.min(expires, Date.now() + 30_000),
         });
@@ -156,16 +232,11 @@ function Subscriptions({
             hooks: [next, ...previous.hooks.filter((item) => item.id !== next.id)],
           },
       );
-      if (change.action === "disableNotionWebhook")
-        setNotice(t("Remove the subscription in Notion separately."));
+      if (change.action === "disableNotionWebhook") setNotice(removalNote(change.hook));
     } catch {
       if (current()) {
         setStatus(undefined);
-        setNotice(
-          !change
-            ? t("Could not load integrations")
-            : t("Could not confirm the result. Check status before continuing."),
-        );
+        setNotice(t("Could not confirm the result. Check status before continuing."));
       }
     } finally {
       pending.current = false;
@@ -177,17 +248,33 @@ function Subscriptions({
   }, [configId, options]);
 
   function stop(hook: NativeNotionHook) {
+    if (pending.current || !current()) return;
+    pending.current = true;
+    cancelPoll();
     setRevealed(undefined);
-    Alert.alert(t("Stop subscription?"), t("Remove the subscription in Notion separately."), [
-      { text: t("Cancel"), style: "cancel" },
+    const setup = isSetup(hook);
+    Alert.alert(setup ? t("Discard setup?") : t("Stop subscription?"), removalNote(hook), [
       {
-        text: t("Stop"),
+        text: t("Cancel"),
+        style: "cancel",
+        onPress: () => {
+          pending.current = false;
+        },
+      },
+      {
+        text: setup ? t("Discard") : t("Stop"),
         style: "destructive",
-        onPress: () => void run({ action: "disableNotionWebhook", hook }),
+        onPress: () => {
+          pending.current = false;
+          void run({ action: "disableNotionWebhook", hook });
+        },
       },
     ]);
   }
-  const blocked = !config.enabled || !config.configured;
+  // The server lists oldest first. Keep a new setup above the live subscription after a refresh.
+  const subscriptions = status?.hooks
+    .filter(canStop)
+    .sort((a, b) => Number(isSetup(b)) - Number(isSetup(a)));
   const phases: Record<NativeNotionHook["phase"], string> = {
     waiting_for_challenge: t("Waiting for Notion"),
     waiting_for_owner: t("Verify in Notion"),
@@ -205,17 +292,15 @@ function Subscriptions({
           blocked
             ? !config.enabled
               ? t("Disabled")
-              : t("Set up a connection method in the web app first.")
+              : changed
+                ? t("Settings changed elsewhere.")
+                : t("Set up a connection method in the web app first.")
             : status && !status.publicHttpsAvailable
               ? t("Notion events require a public HTTPS address.")
               : undefined
         }
       >
-        {status?.publicHttpsAvailable &&
-        !blocked &&
-        !status.hooks.some(
-          (hook) => hook.phase === "waiting_for_challenge" || hook.phase === "waiting_for_owner",
-        ) ? (
+        {status?.publicHttpsAvailable && !blocked && !status.hooks.some(isSetup) ? (
           <SettingsRow
             title={t("Add subscription")}
             prominent
@@ -229,7 +314,7 @@ function Subscriptions({
           trailing={busy ? <ActivityIndicator /> : null}
           accessibilityRole="button"
           disabled={busy}
-          onPress={() => void run()}
+          onPress={blocked ? reloadConfig : () => void run()}
         />
       </SettingsGroup>
       {notice ? (
@@ -237,8 +322,8 @@ function Subscriptions({
           {notice}
         </Text>
       ) : null}
-      {status?.hooks.filter(canStop).map((hook) => {
-        const other = status.hooks.some((item) => item.id !== hook.id && item.enabled);
+      {subscriptions?.map((hook) => {
+        const other = subscriptions.some((item) => item.id !== hook.id && item.enabled);
         return (
           <SettingsGroup key={hook.id} label={phases[hook.phase]}>
             {hook.integrationId ? (
@@ -253,8 +338,9 @@ function Subscriptions({
             ) : null}
             {hook.phase === "waiting_for_owner" && !blocked ? (
               <Verify
-                key={hook.revision}
                 hook={hook}
+                id={drafts[hook.id] ?? ""}
+                setId={(id) => setDrafts((previous) => ({ ...previous, [hook.id]: id }))}
                 busy={busy}
                 other={other}
                 token={revealed?.id === hook.id ? revealed.value : undefined}
@@ -264,7 +350,7 @@ function Subscriptions({
             ) : null}
             <SettingsRow
               destructive
-              title={t("Stop subscription")}
+              title={isSetup(hook) ? t("Discard setup") : t("Stop subscription")}
               accessibilityRole="button"
               disabled={busy}
               onPress={() => stop(hook)}
@@ -274,7 +360,7 @@ function Subscriptions({
       })}
       <SettingsGroup>
         {status?.hooks
-          .filter((hook) => !canStop(hook))
+          .filter((hook) => !canStop(hook) && (hook.phase !== "invalidated" || hook.integrationId))
           .map((hook) => (
             <SettingsRow
               key={hook.id}
@@ -313,6 +399,8 @@ function WebhookLink({ url, waiting }: { url: string; waiting: boolean }) {
 
 function Verify({
   hook,
+  id,
+  setId,
   busy,
   other,
   token,
@@ -320,6 +408,8 @@ function Verify({
   run,
 }: {
   hook: NativeNotionHook;
+  id: string;
+  setId: (id: string) => void;
   busy: boolean;
   other: boolean;
   token?: string;
@@ -327,8 +417,8 @@ function Verify({
   run: (action: Change) => Promise<void>;
 }) {
   const { t } = useI18n();
-  const [id, setId] = useState("");
-  const [verified, setVerified] = useState(false);
+  const [verifiedRevision, setVerifiedRevision] = useState<number>();
+  const verified = verifiedRevision === hook.revision;
   const integrationId = id.trim();
   const valid =
     ConfirmNativeNotionHookSetupInputSchema.safeParse({
@@ -342,7 +432,7 @@ function Verify({
       integrationId.toLowerCase() === hook.candidateIntegrationId.toLowerCase());
   function edit(value: string) {
     setId(value);
-    setVerified(false);
+    setVerifiedRevision(undefined);
   }
   return (
     <>
@@ -379,7 +469,7 @@ function Verify({
         label={t("Verified in Notion")}
         value={verified}
         disabled={busy || !valid}
-        onChange={setVerified}
+        onChange={(checked) => setVerifiedRevision(checked ? hook.revision : undefined)}
         detail={integrationId && !valid ? t("Check the integration ID.") : undefined}
       />
       {other ? (
