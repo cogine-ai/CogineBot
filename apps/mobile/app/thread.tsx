@@ -1279,7 +1279,9 @@ function Thread({
           read_file: t("Reading a file"),
           write_file: t("Writing a file"),
           list_files: t("Listing files"),
-          file: t("Working with a file"),
+          file: workStatus.generatedKiB
+            ? `${t("Working with a file")} · ${workStatus.generatedKiB} KiB`
+            : t("Working with a file"),
           subagent: t("Delegating to a subagent"),
           history: t("Searching chat history"),
           web_search: t("Searching the web"),

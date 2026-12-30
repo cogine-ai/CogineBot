@@ -43,6 +43,7 @@ type StatusRun = { id: string; status: string };
 
 export type WorkingStatus<Run extends StatusRun> = {
   run: Run;
+  generatedKiB?: number;
   kind: RunActivityKind | ToolAction | "queued" | "working" | "replying";
 };
 
@@ -90,9 +91,14 @@ export function selectRunStatus<Run extends StatusRun>(
       run.status === "running" &&
       liveNarrationStatusLine(snapshot.messages, [run.id]) === HISTORY_LOOKUP_STATUS;
     const kind = step?.kind === "tool" && isToolAction(step.object) ? step.object : step?.kind;
+    const draft =
+      !replying && step?.kind === "file" && /^draft-[1-9]\d{0,7}$/.test(step.object ?? "")
+        ? Number(step.object?.slice(6))
+        : undefined;
     latestStep = seq;
     selected = {
       run,
+      ...(draft ? { generatedKiB: draft } : {}),
       kind: replying
         ? "replying"
         : (kind ?? (legacyHistory ? "history" : run.status === "running" ? "working" : "queued")),

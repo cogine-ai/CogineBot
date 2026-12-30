@@ -26,7 +26,9 @@ export function useRunStatusLabel(status?: WorkingStatus<Run>): string | undefin
     case "list_files":
       return t`Listing files`;
     case "file":
-      return t`Working with a file`;
+      return status.generatedKiB
+        ? `${t`Working with a file`} · ${status.generatedKiB} KiB`
+        : t`Working with a file`;
     case "subagent":
       return t`Delegating to a subagent`;
     case "history":
