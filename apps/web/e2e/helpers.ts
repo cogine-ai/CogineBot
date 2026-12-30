@@ -89,6 +89,38 @@ export async function completeOnboarding(page: Page, testInfo?: TestInfo) {
   }
 }
 
+/** Fast API-based signup + default Chief bot creation for non-onboarding E2E specs. */
+export async function fastSignIn(
+  page: Page,
+  options: { email?: string; password?: string; name?: string; createChief?: boolean } = {},
+) {
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const email = options.email ?? `e2e-${stamp}@rakazo.test`;
+  const password = options.password ?? "password12";
+  const name = options.name ?? "E2E User";
+  const response = await page.request.post("/api/auth/sign-up/email", {
+    data: { email, password, name },
+  });
+  if (!response.ok()) {
+    throw new Error(`sign-up/email ${response.status()}: ${await response.text()}`);
+  }
+  let botId: string | undefined;
+  if (options.createChief !== false) {
+    const created = await rpc<{ id: string }>(page, "bots/create", {
+      name: "Chief",
+      title: "",
+      description: "",
+      instructions: "",
+      notifyOnFinish: true,
+      spawnKey: "onboarding:first",
+    });
+    botId = created.id;
+    await page.goto(`/app/${botId}`);
+    await expect(page.getByRole("combobox", { name: "Message Chief", exact: true })).toBeEditable();
+  }
+  return { email, password, name, botId };
+}
+
 export async function signup(
   page: Page,
   email: string,
@@ -106,6 +138,7 @@ export async function signup(
 }
 
 export async function captureScreenshot(page: Page, testInfo: TestInfo, name: string) {
+  if (process.env.E2E_CAPTURE_SCREENSHOTS !== "1") return;
   const screenshotPath = testInfo.outputPath(`${name}.png`);
   await page.screenshot({
     animations: "disabled",
