@@ -59,6 +59,7 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
   let switchComputerMode: () => Promise<unknown>;
   let storage: (target?: string) => Promise<unknown>;
   let otherActorStorage: () => Promise<unknown>;
+  let otherSpaceStatus: () => Promise<unknown>;
 
   beforeAll(async () => {
     database = createDb(databaseUrl!);
@@ -141,6 +142,11 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
     const otherActor = { ...actor, userId: "other-fixture-user" };
     const other = createRouterClient(createRouter(deps), { context: { actor: otherActor } });
     otherActorStorage = () => other.computer.diskUsage({ botId });
+    const otherSpaceActor = { ...actor, spaceId: `other-space-${randomUUID()}` };
+    const otherSpace = createRouterClient(createRouter(deps), {
+      context: { actor: otherSpaceActor },
+    });
+    otherSpaceStatus = () => otherSpace.computer.status({ botId });
   });
 
   beforeEach(async () => {
@@ -817,5 +823,11 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
     expect(casCounts).toEqual([0]);
     expect(keepAlive).not.toHaveBeenCalled();
     expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("maps cross-space computer.status IsolationError to ORPC NOT_FOUND rather than leaking 500", async () => {
+    await expect(otherSpaceStatus()).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
   });
 });

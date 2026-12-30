@@ -52,22 +52,32 @@ async function delayImageDecoding(page: Page) {
     const NativeImage = window.Image;
     const sourceSetter = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")!.set!;
     const queued: Array<() => void> = [];
+    const pendingLoads: Array<Promise<void>> = [];
     window.Image = function Image() {
       const image = new NativeImage();
       Object.defineProperty(image, "src", {
         set(source: string) {
-          queued.push(() => sourceSetter.call(image, source));
+          queued.push(() => {
+            pendingLoads.push(
+              new Promise<void>((resolve) => {
+                image.addEventListener("load", () => resolve(), { once: true });
+                image.addEventListener("error", () => resolve(), { once: true });
+              }),
+            );
+            sourceSetter.call(image, source);
+          });
         },
       });
       return image;
     } as typeof Image;
     Object.assign(window, {
       avatarDecodeQueue: queued,
-      releaseAvatarDecode: () => {
+      releaseAvatarDecode: async () => {
         queued.splice(0).forEach((decode) => {
           decode();
         });
         window.Image = NativeImage;
+        await Promise.all(pendingLoads.splice(0));
       },
     });
   });
@@ -79,10 +89,25 @@ async function waitForQueuedImage(page: Page) {
   );
 }
 
+async function flushAnimationFrames(page: Page, frames = 2) {
+  await page.evaluate(
+    (count) =>
+      new Promise<void>((resolve) => {
+        const step = (remaining: number) =>
+          remaining <= 0 ? resolve() : requestAnimationFrame(() => step(remaining - 1));
+        step(count);
+      }),
+    frames,
+  );
+}
+
 async function releaseImageDecoding(page: Page) {
-  await page.evaluate(() => {
-    (window as Window & { releaseAvatarDecode?: () => void }).releaseAvatarDecode?.();
+  await page.evaluate(async () => {
+    await (
+      window as Window & { releaseAvatarDecode?: () => Promise<void> }
+    ).releaseAvatarDecode?.();
   });
+  await flushAnimationFrames(page, 2);
 }
 
 test("compact editor uses nineteen shapes, eight colors, and instant updates", async ({
@@ -239,7 +264,6 @@ test("closing or switching companions discards unfinished image decoding", async
   await page.keyboard.press("Escape");
   await expect(editor).toBeHidden();
   await releaseImageDecoding(page);
-  await page.waitForTimeout(100);
   await expect(page.getByTestId("change-count")).toHaveText("0");
 
   await delayImageDecoding(page);
@@ -249,7 +273,6 @@ test("closing or switching companions discards unfinished image decoding", async
   await page.getByTestId("switch-companion").click();
   await expect(editor).toBeHidden();
   await releaseImageDecoding(page);
-  await page.waitForTimeout(100);
   await expect(page.getByTestId("avatar-value")).toHaveAttribute("data-identity", "companion-beta");
   await expect(page.getByTestId("avatar-value")).toHaveAttribute("data-value", "#62A8EC::shape_7");
   await expect(page.getByTestId("change-count")).toHaveText("0");
@@ -264,7 +287,6 @@ test("a newer shape choice wins over unfinished image decoding", async ({ page }
   await editor.getByRole("button", { name: "Bot", exact: true }).click();
   await editor.getByRole("button", { name: "arch", exact: true }).click();
   await releaseImageDecoding(page);
-  await page.waitForTimeout(100);
   await expect(page.getByTestId("avatar-value")).toHaveAttribute("data-value", "#F5A15D::shape_10");
   await expect(page.getByTestId("change-count")).toHaveText("1");
 });
