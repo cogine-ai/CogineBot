@@ -14,6 +14,8 @@ export type VolatileTurnEnvelopeInput = {
   redactedActiveSchedulesContext?: string | undefined;
   /** Open ticket queue snapshot (volatile across runs). */
   redactedTicketContext?: string | undefined;
+  /** Compact volatile T3 session roster (timestamp-free, untrusted metadata). */
+  redactedT3FleetContext?: string | undefined;
   /** Authoritative peer delegation WaitSet status for `peer_return` wakes. */
   peerWaitSetContext?: string | undefined;
 };
@@ -53,6 +55,7 @@ export function compileRunContext(input: {
     input.volatile.redactedScratchpadContext,
     input.volatile.redactedActiveSchedulesContext,
     input.volatile.redactedTicketContext,
+    input.volatile.redactedT3FleetContext,
     input.volatile.peerWaitSetContext,
   ].filter((section): section is string => Boolean(section?.trim()));
 
