@@ -502,6 +502,13 @@ describe("run failure diagnostics", () => {
     });
     expect(isBillingExhaustedError(perMinute)).toBe(false);
 
+    const miniMaxRate = '429: {"error":{"message":"usage limit exceeded (2056)"}}';
+    expect(normalizeRunError(miniMaxRate)).toMatchObject({
+      summary: "Your model provider is rate limiting requests. Try again shortly.",
+      kind: "rate",
+    });
+    expect(isBillingExhaustedError(miniMaxRate)).toBe(false);
+
     const invalidParam = '400: {"message":"Invalid usage_limit parameter"}';
     expect(normalizeRunError(invalidParam).summary).toBe("The model provider returned an error.");
     expect(isBillingExhaustedError(invalidParam)).toBe(false);

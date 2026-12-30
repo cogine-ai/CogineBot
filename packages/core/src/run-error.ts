@@ -138,7 +138,18 @@ const COMPUTER_DIAGNOSTIC_RE =
 const USAGE_LIMIT_EXHAUSTED_RE =
   /\bgousagelimiterror\b|\busage[_ ]limit[_ ](?:reached|exceeded|exhausted|error)\b|\busage[_ ]limit\b[^.!?\n]{0,24}\b(?:reached|exceed(?:ed)?|exhaust(?:ed)?)\b|\b(?:reached|exceed(?:ed)?|exhaust(?:ed)?)\b[^.!?\n]{0,24}\busage[_ ]limit\b/i;
 
+const USAGE_LIMIT_PLAN_EVIDENCE_RE =
+  /\bgousagelimiterror\b|\b(?:daily|weekly|monthly)\b|\buse balance\b/i;
+
 const SHORT_WINDOW_RATE_RE = /\bper (?:second|sec|minute|min)\b/i;
+
+function isPlanUsageLimitSignal(signals: string): boolean {
+  return (
+    USAGE_LIMIT_EXHAUSTED_RE.test(signals) &&
+    USAGE_LIMIT_PLAN_EVIDENCE_RE.test(signals) &&
+    !SHORT_WINDOW_RATE_RE.test(signals)
+  );
+}
 
 /**
  * Classify unrecoverable provider credit/balance exhaustion errors (such as HTTP 402
@@ -315,17 +326,13 @@ export function normalizeRunError(
   } else if (
     /rate[_ -]limit|too many requests/i.test(signals) &&
     !/insufficient[_ ]quota/i.test(signals) &&
-    !(
-      USAGE_LIMIT_EXHAUSTED_RE.test(signals) &&
-      /\b(?:daily|weekly|monthly)\b/i.test(signals) &&
-      !SHORT_WINDOW_RATE_RE.test(signals)
-    )
+    !isPlanUsageLimitSignal(signals)
   ) {
     kind = "rate";
     summary = translate("{provider} is rate limiting requests. Try again shortly.", { provider });
   } else if (
     status === 402 ||
-    (USAGE_LIMIT_EXHAUSTED_RE.test(signals) && !SHORT_WINDOW_RATE_RE.test(signals)) ||
+    isPlanUsageLimitSignal(signals) ||
     /\b(?:quota|insufficient[_ ](?:quota|credits?|funds|balance)|credit[_ ]balance|credits[_ ]depleted|out[_ ]of[_ ]credits|payment[_ ]required)\b|(?:key|credit|spend|spending|budget|billing)[\s\S]{0,40}(?:limit|exceed|exhaust|insufficient)|(?:limit|insufficient)[\s\S]{0,30}(?:credit|spend|budget|balance)/i.test(
       signals,
     )
