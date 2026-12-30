@@ -1423,6 +1423,42 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn };
   }
 
+  it("commits a private timer event before dispatch can rotate its grant", async () => {
+    const { spaceId, cookie, openPrivate, change } = await memberComputerFixture();
+    const target = await openPrivate();
+    const { id } = await call<{ id: string }>(
+      "routines/create",
+      { ...target, name: "Notes", prompt: "Check notes", crons: ["0 8 * * *"], active: true },
+      cookie,
+      spaceId,
+    );
+    const due = new Date(Date.now() - 1000);
+    const { memberThreadId } = await handles.prisma.routine.update({
+      where: { id },
+      data: { nextRunAt: due },
+    });
+    const fired = () =>
+      handles.prisma.event.count({
+        where: { threadId: memberThreadId!, type: "routine.fired" },
+      });
+    const enqueue = handles.jobs.enqueue.bind(handles.jobs);
+    let beforeRotation: number | undefined;
+    const dispatch = vi.spyOn(handles.jobs, "enqueue").mockImplementation(async (job) => {
+      if (job.name !== "run.continue") return enqueue(job);
+      beforeRotation = await fired();
+      await change({ kind: "pause" });
+      await change({ kind: "resume" });
+      await enqueue(job);
+    });
+    try {
+      await handles.executor.wakeRoutine(id, due.toISOString());
+      expect(beforeRotation).toBe(1);
+      expect(await fired()).toBe(1);
+    } finally {
+      dispatch.mockRestore();
+    }
+  });
+
   it.each(["create", "update"])(
     "withholds a private routine when access changes during %s scheduling",
     async (action) => {
@@ -1741,6 +1777,18 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         const messages = await handles.prisma.message.findMany({
           where: { botId: target.botId, role: "bot" },
         });
+        const events = await handles.prisma.event.findMany({
+          where: {
+            threadId: memberThreadId!,
+            type: { in: ["routine.updated", "thread.message.created"] },
+          },
+          orderBy: { seq: "asc" },
+          select: { type: true, payload: true },
+        });
+        expect(events.slice(-2)).toMatchObject([
+          { type: "routine.updated", payload: { routineId, active: false } },
+          { type: "thread.message.created" },
+        ]);
         expect(messages.filter((m) => JSON.stringify(m.blocks).includes("I paused"))).toMatchObject(
           [{ threadId: memberThreadId }],
         );

@@ -18,6 +18,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FilesApp } from "../components/computer/FilesApp";
 import { MemberToolGrant } from "../lib/member-tools";
+import { rpc } from "../lib/rpc";
 import {
   mergeThreadSnapshot,
   prependThreadMessagePage,
@@ -38,50 +39,67 @@ const boundary = vi.hoisted(() => ({
   generation: 0,
   scopeListeners: new Set<() => void>(),
 }));
-vi.mock("../lib/rpc", () => {
-  const client = (path: string[] = []): unknown =>
-    new Proxy(() => {}, {
-      get: (_target, key: string) => (key === "then" ? undefined : client([...path, key])),
-      apply: (_target, _thisArg, args) => boundary.call(path.join("."), ...args),
-    });
-  return {
-    rpc: client(),
-    createSpaceRpc: () => client(),
-    selectedSpaceId: () => boundary.space,
-    currentSpaceSelectionGeneration: () => boundary.generation,
-    currentRpcSessionGeneration: () => 0,
-    rpcRecoveryScopeKey: () => JSON.stringify([boundary.space, boundary.generation]),
-    subscribeRpcRecoveryScope: (listener: () => void) => {
-      boundary.scopeListeners.add(listener);
-      return () => boundary.scopeListeners.delete(listener);
-    },
-    captureRpcRecoveryScope: (spaceId = boundary.space) => ({
-      spaceId,
-      sessionGeneration: 0,
-      selectionGeneration: boundary.generation,
-    }),
-    isRpcRecoveryScopeCurrent: (scope: {
-      spaceId: string | null;
-      sessionGeneration: number;
-      selectionGeneration: number;
-    }) =>
-      scope.spaceId === boundary.space &&
-      scope.sessionGeneration === 0 &&
-      scope.selectionGeneration === boundary.generation,
-    rememberImplicitRpcSpace: vi.fn(),
-    selectSpace: (id: string) => {
-      boundary.space = id;
-      boundary.generation += 1;
-      for (const listener of boundary.scopeListeners) listener();
-      return true;
-    },
-    clearSpaceSelection: () => {
-      boundary.space = null;
-      boundary.generation += 1;
-      for (const listener of boundary.scopeListeners) listener();
-    },
-  };
-});
+vi.mock("@orpc/client/fetch", () => ({
+  RPCLink: class {
+    call(path: string[], input: unknown, options: unknown) {
+      return boundary.call(path.join("."), input, options);
+    }
+  },
+}));
+vi.mock("../lib/rpc", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  selectedSpaceId: () => boundary.space,
+  currentSpaceSelectionGeneration: () => boundary.generation,
+  currentRpcSessionGeneration: () => 0,
+  rpcRecoveryScopeKey: () => JSON.stringify([boundary.space, boundary.generation]),
+  subscribeRpcRecoveryScope: (listener: () => void) => {
+    boundary.scopeListeners.add(listener);
+    return () => boundary.scopeListeners.delete(listener);
+  },
+  captureRpcRecoveryScope: (spaceId = boundary.space) => ({
+    spaceId,
+    sessionGeneration: 0,
+    selectionGeneration: boundary.generation,
+  }),
+  isRpcRecoveryScopeCurrent: (scope: {
+    spaceId: string | null;
+    sessionGeneration: number;
+    selectionGeneration: number;
+  }) =>
+    scope.spaceId === boundary.space &&
+    scope.sessionGeneration === 0 &&
+    scope.selectionGeneration === boundary.generation,
+  rememberImplicitRpcSpace: vi.fn(),
+  selectSpace: (id: string) => {
+    boundary.space = id;
+    boundary.generation += 1;
+    for (const listener of boundary.scopeListeners) listener();
+    return true;
+  },
+  clearSpaceSelection: () => {
+    boundary.space = null;
+    boundary.generation += 1;
+    for (const listener of boundary.scopeListeners) listener();
+  },
+}));
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    host!: HTMLElement;
+    loadAddon() {}
+    open(host: HTMLElement) {
+      this.host = host;
+    }
+    write(text: string) {
+      this.host.textContent = text;
+    }
+    dispose() {}
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    fit() {}
+  },
+}));
 vi.mock("../lib/auth", () => ({ authClient: { useSession: () => boundary.session } }));
 vi.mock("../lib/bootstrap", () => ({
   takeInitialBootstrap: boundary.bootstrap,
@@ -447,6 +465,26 @@ it("ignores a previous grant's late preview and file access denial", async () =>
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });
 
+const linkedRoutine: AppBootstrap["routines"][number] = {
+  id: "routine-one",
+  botId: "chief",
+  name: "Linked routine",
+  prompt: "Review sources",
+  crons: ["0 9 * * 1-5"],
+  timezone: "UTC",
+  active: false,
+  notify: false,
+  webhookEnabled: false,
+  githubEnabled: false,
+  messageProvider: null,
+  modelProvider: null,
+  modelId: null,
+  thinkingLevel: null,
+  lastRunAt: null,
+  nextRunAt: null,
+  createdAt: "2026-01-01T00:00:00Z",
+};
+
 async function openPrivateComputerCard(recording = false) {
   vi.useFakeTimers();
   const memberGrant = "private-grant";
@@ -477,6 +515,10 @@ async function openPrivateComputerCard(recording = false) {
   const fallback = boundary.call.getMockImplementation()!;
   boundary.call.mockImplementation(async (path, ...args) => {
     if (path === "threads.get") return thread;
+    if (path === "routines.list") return [linkedRoutine];
+    if (path === "routines.history") return { runs: [], nextCursor: null };
+    if (path === "threads.messages")
+      return { threadId: thread.threadId, messages: thread.messages, olderCursor: null };
     if (recording && path === "skills.list")
       return [{ id: "lesson", botId: chief.id, status: "recording", goal: "Private steps" }];
     if (path === "computer.release") currentComputer = status(chief.id, "running");
@@ -494,6 +536,59 @@ async function openPrivateComputerCard(recording = false) {
   expect(chrome.textContent).toContain(recording ? "Private steps" : "Watching");
   return { chrome, stream, thread, memberGrant };
 }
+
+it("keeps the private routine list when jumping to a message in the same chat", async () => {
+  const { memberGrant } = await openPrivateComputerCard();
+  await click(button("Agent computer"));
+  expect(container.textContent).toContain(linkedRoutine.name);
+  await act(async () => navigate("/app/chief?m=card"));
+  expect(callsTo("threads.messages").at(-1)?.[1]).toMatchObject({ around: { messageId: "card" } });
+  expect(container.textContent).toContain(linkedRoutine.name);
+  const reads = callsTo("routines.list").filter(([, input]) => input.botId === chief.id);
+  expect(reads.at(-1)?.[1]).toEqual({ botId: chief.id, memberGrant });
+  expect(reads.every(([, input]) => input.memberGrant === memberGrant)).toBe(true);
+});
+
+it("dismisses the entire private editor on history denial while keeping drafts during outages", async () => {
+  const { chrome } = await openPrivateComputerCard();
+  await act(async () => navigate("/app/chief?routine=routine-one"));
+  const editor = container.querySelector<HTMLInputElement>(
+    'input[placeholder="Name this routine"]',
+  )!;
+  expect(editor.value).toBe(linkedRoutine.name);
+  const fallback = boundary.call.getMockImplementation()!;
+  let status = 503;
+  boundary.call.mockImplementation(async (path, ...args) => {
+    if (path === "routines.history") throw { status };
+    return fallback(path, ...args);
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(editor.isConnected).toBe(true);
+  status = 404;
+  await act(async () => {
+    await expect(
+      rpc.routines.history({ routineId: linkedRoutine.id, memberGrant: "previous" }),
+    ).rejects.toMatchObject({ status });
+  });
+  expect(editor.isConnected).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(editor.isConnected).toBe(false);
+  expect(chrome.isConnected).toBe(false);
+  // The routine may have gone away while the chat itself is still readable.
+  expect(container.querySelector('[data-testid="computer-card-open"]')).not.toBeNull();
+});
+
+it("dismisses a private recording when stopping it reveals lost access", async () => {
+  const { chrome } = await openPrivateComputerCard(true);
+  const fallback = boundary.call.getMockImplementation()!;
+  boundary.call.mockImplementation(async (path, ...args) => {
+    if (path === "skills.stop") throw { status: 404 };
+    return fallback(path, ...args);
+  });
+  await click(document.querySelector<HTMLElement>('[data-testid="teach-stop-overlay"]')!);
+  expect(chrome.isConnected).toBe(false);
+  expect(document.body.textContent).not.toContain("Private steps");
+});
 
 it("dismisses a private recording on withdrawn input access but not a lost write lease", async () => {
   const { chrome, memberGrant } = await openPrivateComputerCard(true);
@@ -522,7 +617,7 @@ it("dismisses a private recording on withdrawn input access but not a lost write
   expect(document.querySelector('[data-testid="teach-capture-overlay"]')).toBeNull();
 });
 
-it.each(["status", "heartbeat"])(
+it.each(["status", "heartbeat", "commands", "downloadFile"])(
   "closes an open private preview after a denied %s even with a frozen roster",
   async (method) => {
     const { chrome, memberGrant } = await openPrivateComputerCard();
@@ -531,16 +626,34 @@ it.each(["status", "heartbeat"])(
     const fallback = boundary.call.getMockImplementation()!;
     let denied = false;
     boundary.call.mockImplementation(async (path, ...args) => {
+      if (denied && path === "threads.get") throw { status: 503 };
       if (path === "computer.files") return [{ path: "plan.txt", kind: "file", size: 10 }];
       if (path === "computer.readFile") return { content: "Private details" };
       if (path === `computer.${method}` && args[0]?.memberGrant === memberGrant) {
+        if (method === "commands" && !denied)
+          return [
+            {
+              kind: "shell",
+              executionId: "command",
+              command: "pwd",
+              cwd: ".",
+              status: "done",
+              exitCode: 0,
+              output: "Private path",
+            },
+          ];
         if (!denied) throw { status: 503 };
-        throw method === "status"
+        throw method !== "heartbeat"
           ? { status: 404, data: { memberAccessDenied: true } }
           : { status: 403, data: { reason: "space_forbidden" } };
       }
       return fallback(path, ...args);
     });
+    if (method === "commands") {
+      await click(document.querySelector<HTMLElement>('nav button[aria-label="Terminal"]')!);
+      await act(async () => vi.dynamicImportSettled());
+      expect(document.body.textContent).toContain("Private path");
+    }
     await click(document.querySelector<HTMLElement>('nav button[aria-label="Files"]')!);
     expect(callsTo("computer.files").at(-1)?.[1]).toMatchObject({ memberGrant });
     expect(document.body.textContent).toContain("plan.txt");
@@ -552,12 +665,15 @@ it.each(["status", "heartbeat"])(
     expect(document.body.textContent).toContain("Private details");
     expect(chrome.textContent).toContain("You have control");
     denied = true;
-    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    if (method === "downloadFile") await click(button("Download"));
+    else await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(document.body.textContent).not.toContain("Private details");
+    expect(document.body.textContent).not.toContain("Private path");
     expect(chrome.isConnected).toBe(false);
-    const reads = callsTo("computer.status").length;
+    expect(container.querySelector('[data-testid="computer-card-open"]')).toBeNull();
+    const reads = callsTo(`computer.${method}`).length;
     await act(async () => vi.advanceTimersByTimeAsync(60_000));
-    expect(callsTo("computer.status")).toHaveLength(reads);
+    expect(callsTo(`computer.${method}`)).toHaveLength(reads);
   },
 );
 
@@ -3459,27 +3575,7 @@ it("does not apply a pending message jump after its URL intent is cancelled", as
 });
 
 it("resolves combined routine and attention links without restoring consumed query parameters", async () => {
-  const jump = pendingMessageJump(false, [
-    {
-      id: "routine-one",
-      botId: "chief",
-      name: "Linked routine",
-      prompt: "Review sources",
-      crons: ["0 9 * * 1-5"],
-      timezone: "UTC",
-      active: false,
-      notify: false,
-      webhookEnabled: false,
-      githubEnabled: false,
-      messageProvider: null,
-      modelProvider: null,
-      modelId: null,
-      thinkingLevel: null,
-      lastRunAt: null,
-      nextRunAt: null,
-      createdAt: "2026-01-01T00:00:00Z",
-    },
-  ]);
+  const jump = pendingMessageJump(false, [linkedRoutine]);
   await render();
   await act(async () => navigate("/app/chief?routine=routine-one&m=card&attention=1&view=initial"));
   expect(

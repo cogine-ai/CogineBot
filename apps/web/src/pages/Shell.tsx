@@ -259,6 +259,7 @@ import {
   rpc,
   selectedSpaceId,
   selectSpace,
+  subscribeMemberToolDenial,
 } from "../lib/rpc";
 import { readSeenRunErrorIds, rememberSeenRunErrorId } from "../lib/run-error-storage";
 import { useRunStatusLabel } from "../lib/run-status-label";
@@ -1208,9 +1209,10 @@ export function ShellPage() {
       setTaughtSkillsBotId(null);
       setRoutines([]);
       setRoutinesBotId(null);
+      resetRoutineEditor(null);
       setDeleteRoutineTarget(null);
     };
-  }, [privateGrant]);
+  }, [privateGrant, resetRoutineEditor]);
   const watchingComputer =
     (!isMemberChat || privatePanelOpen) && (panel === "computer" || computerOpen);
   computerVisible.current = watchingComputer;
@@ -2317,6 +2319,7 @@ export function ShellPage() {
         (selectedSpaceId() ?? groupSettingsActor.current.spaceId) !== spaceId ||
         activeBotId.current !== id ||
         epoch !== historyEpoch.current ||
+        snapshotRef.current?.memberGrant !== snap.memberGrant ||
         request !== threadRefreshEpoch.current
       ) {
         return;
@@ -2333,19 +2336,61 @@ export function ShellPage() {
     return snap;
   }
 
-  function dismissDeniedPrivateComputer(error: unknown) {
-    if (
-      !privateGrant ||
-      snapshotRef.current?.memberGrant !== privateGrant ||
-      !memberAccessDenied(error)
+  const [grantToRecheck, setGrantToRecheck] = useState<string>();
+  const dismissPrivateTools = useCallback(
+    (grant: string, mayBeMissingItem = false) => {
+      if (snapshotRef.current?.memberGrant !== grant || snapshotRef.current.sharedChat)
+        return false;
+      threadRefreshEpoch.current += 1;
+      jumpGeneration.current += 1;
+      commitSnapshot(null);
+      setPanel(null);
+      if (mayBeMissingItem) setGrantToRecheck(grant);
+      void refreshBots().catch(() => undefined);
+      return true;
+    },
+    [refreshBots, setPanel],
+  );
+
+  useLayoutEffect(() => {
+    if (isMemberChat && !sharedChat) return subscribeMemberToolDenial(dismissPrivateTools);
+  }, [isMemberChat, sharedChat, dismissPrivateTools]);
+
+  // A deleted routine or skill also returns 404. Once its panels have unmounted,
+  // revalidate the chat alone, without replaying the denied tool request.
+  useEffect(() => {
+    if (!grantToRecheck) return;
+    if (!active || memberGrant !== grantToRecheck || sharedChat) {
+      setGrantToRecheck(undefined);
+      return;
+    }
+    const abort = new AbortController();
+    const owner = clearReceiptOwnerKey();
+    const request = threadRefreshEpoch.current;
+    void readThreadSnapshot(abort.signal, (signal) =>
+      rpc.threads.get({ botId: active.id, includeRunActivity: true }, { signal }),
     )
-      return false;
-    // A computer request can observe withdrawal before the roster or subscription.
-    threadRefreshEpoch.current += 1;
-    commitSnapshot(null);
-    setPanel(null);
-    void refreshBots().catch(() => undefined);
-    return true;
+      .then((fresh) => {
+        if (
+          !abort.signal.aborted &&
+          owner === clearReceiptOwnerKey() &&
+          request === threadRefreshEpoch.current &&
+          !snapshotRef.current &&
+          fresh.botId === activeBotId.current &&
+          fresh.memberGrant === grantToRecheck &&
+          !fresh.sharedChat
+        )
+          commitSnapshot(fresh);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!abort.signal.aborted) setGrantToRecheck(undefined);
+      });
+    return () => abort.abort();
+  }, [active?.id, grantToRecheck, memberGrant, sharedChat]);
+
+  function dismissDeniedPrivateComputer(error: unknown) {
+    return !!privateGrant && memberAccessDenied(error) && dismissPrivateTools(privateGrant);
   }
 
   const handleTeachingInputError = useCallback(
@@ -3749,14 +3794,19 @@ export function ShellPage() {
       messages: targetInPage && page ? page.messages : reconciled.snapshot.messages,
       olderCursor: targetInPage && page ? page.olderCursor : reconciled.snapshot.olderCursor,
     });
-    if (threadTarget.botId && !reconciled.snapshot.memberGrant) {
-      commitComputer(reconciled.computer);
+    const grant = reconciled.snapshot.memberGrant;
+    if (threadTarget.botId && !reconciled.snapshot.sharedChat) {
+      if (!grant) commitComputer(reconciled.computer);
       // Don't block parent-scroll on routines metadata; a list failure must not abort the jump.
       void rpc.routines
-        .list({ botId: threadTarget.botId })
+        .list({ botId: threadTarget.botId, ...(grant && { memberGrant: grant }) })
         .then((routines) => {
           if (epoch !== historyEpoch.current || jumpId !== jumpGeneration.current) return;
-          if (activeBotId.current !== threadTarget.botId) return;
+          if (
+            activeBotId.current !== threadTarget.botId ||
+            snapshotRef.current?.memberGrant !== grant
+          )
+            return;
           setRoutines(routines);
           setRoutinesBotId(threadTarget.botId);
         })
@@ -5417,11 +5467,16 @@ export function ShellPage() {
       (skill) => skill.status === "recording" && taughtSkillsBotId === id,
     );
     if (!recording) return;
+    const current = () =>
+      activeBotId.current === id && snapshotRef.current?.memberGrant === privateGrant;
     setTeachBusy(true);
     try {
       await rpc.skills.stop({ skillId: recording.id, memberGrant: privateGrant });
+      if (!current()) return;
       await refreshThreadRef.current(id);
-      setComputerOpen(false);
+      if (current()) setComputerOpen(false);
+    } catch (error) {
+      if (current()) setComputerError(errorText(error));
     } finally {
       setTeachBusy(false);
     }
@@ -8982,9 +9037,13 @@ export function ShellPage() {
                       ...(privateGrant && { memberGrant: privateGrant }),
                       routineId: targetRoutine.id,
                     });
+                    if (privateGrant && snapshotRef.current?.memberGrant !== privateGrant) return;
                     await refreshThread(targetBotId);
                   } catch (error) {
-                    if (activeBotId.current === targetBotId) {
+                    if (
+                      activeBotId.current === targetBotId &&
+                      snapshotRef.current?.memberGrant === privateGrant
+                    ) {
                       setRoutineError(errorText(error, t`Could not run routine`));
                     }
                   } finally {
@@ -9526,11 +9585,16 @@ export function ShellPage() {
                 ...(privateGrant && { memberGrant: privateGrant }),
                 routineId: target.id,
               });
+              if (privateGrant && snapshotRef.current?.memberGrant !== privateGrant) return;
               setDeleteRoutineTarget(null);
               setEditingRoutine((current) => (current?.id === target.id ? null : current));
               if (activeBotId.current !== target.botId) return;
               await refreshThread(target.botId);
-              if (activeBotId.current === target.botId) setPanel("computer");
+              if (
+                activeBotId.current === target.botId &&
+                snapshotRef.current?.memberGrant === privateGrant
+              )
+                setPanel("computer");
             }}
           />
         ) : null}

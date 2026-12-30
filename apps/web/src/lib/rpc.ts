@@ -8,6 +8,7 @@ import {
   LOCAL_SETTINGS_RPC,
   WEBSITE_LOGIN_CARD_HEADER,
 } from "@rakazo/contracts";
+import { memberAccessDenied, memberComputerAccessDenied } from "@rakazo/core";
 import { desktopBridge } from "./desktop";
 import type { SessionGate } from "./session-gate";
 
@@ -268,9 +269,47 @@ const link = new RPCLink<RpcClientContext>({
 });
 
 export type RpcClient = ContractRouterClient<AppContract, RpcClientContext>;
+type MemberToolDenial = (grant: string, mayBeMissingItem: boolean) => void;
+const memberToolDenials = new Set<MemberToolDenial>();
+
+export function subscribeMemberToolDenial(listener: MemberToolDenial) {
+  memberToolDenials.add(listener);
+  return () => {
+    memberToolDenials.delete(listener);
+  };
+}
+
+// Any window can learn about withdrawal before the roster or the other windows.
+function callRpc(...args: Parameters<typeof link.call>) {
+  const [path, input, options] = args;
+  const selection = spaceSelectionGeneration;
+  const request = link.call(...args);
+  const grant = (input as { memberGrant?: string } | null)?.memberGrant;
+  if (!grant || !["computer", "routines", "skills"].includes(path[0] ?? "")) return request;
+  return request.catch((error) => {
+    // A file can be missing or the input lease can expire without losing the grant.
+    const denied =
+      path[0] === "computer" ? memberComputerAccessDenied(error) : memberAccessDenied(error);
+    if (
+      denied &&
+      selection === spaceSelectionGeneration &&
+      options.context.ownerGeneration === rpcSessionGeneration
+    ) {
+      for (const listener of memberToolDenials) {
+        try {
+          listener(grant, path[0] !== "computer" && error?.status === 404);
+        } catch {
+          // Preserve the original access error for the caller.
+        }
+      }
+    }
+    throw error;
+  });
+}
+
 export const rpc: RpcClient = createORPCClient({
   call: (path, input, options) =>
-    link.call(path, input, {
+    callRpc(path, input, {
       ...options,
       context: {
         ...options.context,
@@ -284,7 +323,7 @@ export function createSpaceRpc(spaceId: string | null, isCurrent?: () => boolean
   return createORPCClient({
     call: (path, input, options) => {
       if (isCurrent?.() === false) throw new DOMException("Settings closed", "AbortError");
-      return link.call(path, input, {
+      return callRpc(path, input, {
         ...options,
         context: {
           ...options.context,

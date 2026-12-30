@@ -14,7 +14,7 @@ import {
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { routineTimerNonce } from "./routine-coalescing.js";
-import { publishRoutineTiming } from "./routine-timing.js";
+import { publishRoutineTiming, routineTimingEvent } from "./routine-timing.js";
 
 const PAUSE_AFTER = 5;
 const BILLING_PAUSE_AFTER = 2;
@@ -188,8 +188,14 @@ export async function pauseRoutineAfterRepeatedFailures(
           failurePausedAt: now ?? new Date(),
         },
       });
-      return updated.count === 1 ? { routine: current, ...streak } : null;
+      if (updated.count !== 1) return null;
+      const event = run.memberGrant
+        ? await appendEventInTransaction(tx, routineTimingEvent(current, run.threadId, false))
+        : null;
+      return { routine: current, ...streak, event };
     });
+    if (paused?.event)
+      await deps.events.notify(paused.event.threadId, paused.event.seq).catch(() => undefined);
     if (paused)
       await tellRoutineOwner(
         deps,
@@ -256,5 +262,8 @@ async function tellRoutineOwner(
     .catch(() => {
       getLogger().warn("routine.failure_pause_notice_failed", { routineId: routine.id });
     });
-  await Promise.all([notice, direct && publishRoutineTiming(deps.events, routine, direct, false)]);
+  await Promise.all([
+    notice,
+    !memberGrant && direct && publishRoutineTiming(deps.events, routine, direct, false),
+  ]);
 }

@@ -697,7 +697,7 @@ import {
   ROUTINE_MODEL_MISSING,
 } from "./routine-failure-pause.js";
 import { prepareRoutineOffer, ROUTINE_OFFER_NOTE, routineOfferEligible } from "./routine-offer.js";
-import { publishRoutineTiming } from "./routine-timing.js";
+import { publishRoutineTiming, routineTimingEvent } from "./routine-timing.js";
 import { checkWebpage, webpageChangeSuffix } from "./routine-webpage.js";
 import { createRunActivityWriter, toolRunActivity } from "./run-activity.js";
 import { lazyRunComputer } from "./run-computer.js";
@@ -1681,7 +1681,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             spaceId: routine.spaceId,
             userId: routine.userId,
           });
-      const claimed = await deps.prisma.$transaction(async (tx) => {
+      const claim = async (tx: Prisma.TransactionClient) => {
         if (member) await lockMemberGrant(tx, routine, thread.id, member.memberGrant);
         if (routine.groupScoped && !(await lockActiveRoutineGroup(tx, routine))) return null;
         if (routine.workPoolPoolId && routine.workPoolItemId) {
@@ -1829,11 +1829,31 @@ export function createRunExecutor(deps: ExecutorDeps) {
           data: { latestRunId: run.id, autoCompletedRunId: oneShot ? run.id : null },
         });
         return { ...run, coalesced: false };
+      };
+      const firedEvent = (runId: string) => ({
+        spaceId: routine.spaceId,
+        threadId: thread.id,
+        botId: bot.id,
+        type: "routine.fired" as const,
+        runId,
+        payload: { routineId: routine.id, scheduledFor },
+      });
+      const { claimed, memberEvent } = await deps.prisma.$transaction(async (tx) => {
+        const claimed = await claim(tx);
+        if (!member || !claimed) return { claimed, memberEvent: null };
+        // The same thread can be granted again while the wakeup is being dispatched.
+        const event =
+          typeof claimed === "string" || claimed.coalesced
+            ? routineTimingEvent(routine, thread.id, activeAfterClaim)
+            : firedEvent(claimed.id);
+        return { claimed, memberEvent: await appendEventInTransaction(tx, event) };
       });
       if (!claimed) return;
+      if (memberEvent)
+        await deps.events.notify(memberEvent.threadId, memberEvent.seq).catch(() => undefined);
       if (claimed === "fired" || claimed === "checked") {
         if (nextRunAt) await deps.jobs.enqueue(routineWakeupJob(routine.id, nextRunAt));
-        await publishRoutineTiming(deps.events, routine, direct, activeAfterClaim);
+        if (!member) await publishRoutineTiming(deps.events, routine, direct, activeAfterClaim);
         return;
       }
       if ("cancelledEvents" in claimed && claimed.cancelledEvents) {
@@ -1861,19 +1881,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
         getLogger().info("routine.coalesced", { "routine.id": routine.id, "run.id": claimed.id });
       }
       try {
-        if (!claimed.coalesced)
-          await deps.events.append({
-            spaceId: routine.spaceId,
-            threadId: thread.id,
-            botId: bot.id,
-            type: "routine.fired",
-            runId: claimed.id,
-            payload: { routineId: routine.id, scheduledFor },
-          });
+        if (!member && !claimed.coalesced) await deps.events.append(firedEvent(claimed.id));
       } catch {
         // Best effort: the run is already queued.
       }
-      if (thread.id !== direct.id || claimed.coalesced) {
+      if (!member && (thread.id !== direct.id || claimed.coalesced)) {
         await publishRoutineTiming(deps.events, routine, direct, activeAfterClaim);
       }
       if (oneShot) {
