@@ -9,11 +9,11 @@ import type {
 import type { PrismaClient } from "@rakazo/db";
 import { z } from "zod";
 import type { CloudRegistration } from "./cloud-t3-mcp.js";
+import type { T3RunnableProvider } from "./t3-model-catalog.js";
 import {
   formatT3ModelContext,
   parseT3RunnableProviders,
   T3_CAPABILITIES_TOOL,
-  type T3RunnableProvider,
 } from "./t3-model-catalog.js";
 import { t3ToolPayload } from "./t3-thread-binding.js";
 import { truncateUtf8 } from "./utf8.js";
