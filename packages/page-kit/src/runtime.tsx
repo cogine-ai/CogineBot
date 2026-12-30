@@ -17,7 +17,7 @@ import {
   PAGE_KIT_MODULE,
 } from "./components.js";
 import { ErrorBoundary, ErrorPanel, ErrorTitle } from "./kit/boundary.js";
-import { pageLinkHandlers } from "./kit/controls.js";
+import { capturePageLink } from "./kit/controls.js";
 import { helpers, kit } from "./kit/index.js";
 import { PageLanguage } from "./kit/labels.js";
 import type { PlotProps } from "./kit/plot.js";
@@ -140,11 +140,9 @@ function mount(boot: PageBoot) {
   reportHeight();
   const host =
     document.getElementById("root") ?? document.body.appendChild(document.createElement("div"));
-  // Keep both listeners on the React root so stopPropagation alone still allows links.
-  const links = pageLinkHandlers();
-  host.addEventListener("click", links.capture, true);
+  // After the viewer guard and before any authored document or React handlers.
+  document.addEventListener("click", capturePageLink, true);
   const root = createRoot(host);
-  host.addEventListener("click", links.open);
   if (boot.citeLabel && document.documentElement.hasAttribute("data-reply"))
     installPageSelection(host, boot.citeLabel);
   let Page: PageComponent;

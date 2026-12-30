@@ -7,10 +7,10 @@ import {
   Button,
   Checkbox,
   CopyButton,
+  capturePageLink,
   copyText,
   Input,
   LinkButton,
-  pageLinkHandlers,
   ReplyButton,
   RunRoutineButton,
   replyText,
@@ -50,6 +50,13 @@ const q = <T extends Element>(selector: string) => host.querySelector<T>(selecto
 const click = (element: Element | null) => act(() => (element as HTMLElement).click());
 
 describe("authored Page links", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const address = "https://example.test/report?tab=2#sales";
   function gesture(href = address, trusted = true) {
     const anchor = host.appendChild(document.createElement("a"));
@@ -62,36 +69,50 @@ describe("authored Page links", () => {
   it.each([address, "http://example.test/", "mailto:reader@example.test"])(
     "asks once for %s",
     (url) => {
-      const { capture, open } = pageLinkHandlers();
       const { click, prevent } = gesture(url);
-      capture(click);
+      capturePageLink(click);
       expect(prevent).toHaveBeenCalled();
-      open(click);
-      open(click);
+      vi.runAllTimers();
       expect(posted).toEqual([{ type: "rakazo-page:open-link", url }]);
     },
   );
 
+  it("still asks when capture stops propagation before the root can bubble", () => {
+    const { click, prevent } = gesture();
+    capturePageLink(click);
+    expect(posted).toEqual([]);
+    vi.runAllTimers();
+    expect(posted).toEqual([{ type: "rakazo-page:open-link", url: address }]);
+    expect(click.preventDefault).toBe(prevent);
+  });
+
+  it("honors a document listener cancelling after the root has bubbled", () => {
+    const { click, prevent } = gesture();
+    capturePageLink(click);
+    click.preventDefault();
+    vi.runAllTimers();
+    expect(posted).toEqual([]);
+    expect(click.preventDefault).toBe(prevent);
+  });
+
   it("honors the Page's own cancellation even if the viewer already blocked navigation", () => {
-    const { capture, open } = pageLinkHandlers();
     const { click } = gesture();
     click.preventDefault();
-    capture(click);
+    capturePageLink(click);
     click.preventDefault();
-    open(click);
+    vi.runAllTimers();
     expect(posted).toEqual([]);
   });
 
   it("leaves fragments alone and rejects scripts, unsupported URLs and nested controls", () => {
-    const { capture, open } = pageLinkHandlers();
     const fragment = gesture("#sales");
-    capture(fragment.click);
+    capturePageLink(fragment.click);
     expect(fragment.prevent).not.toHaveBeenCalled();
-    open(fragment.click);
     const nested = gesture().click;
     const button = nested.target.appendChild(document.createElement("button"));
     for (const click of [
       gesture(address, false).click,
+      { ...gesture().click, button: 1 },
       { ...nested, target: button },
       ...[
         "./relative",
@@ -101,9 +122,9 @@ describe("authored Page links", () => {
         address + "a".repeat(4096),
       ].map((href) => gesture(href).click),
     ]) {
-      capture(click);
-      open(click);
+      capturePageLink(click);
     }
+    vi.runAllTimers();
     expect(posted).toEqual([]);
   });
 });

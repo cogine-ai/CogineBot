@@ -1152,6 +1152,16 @@ test("a private page opens from its card, replies in chat and updates", async ({
 const ROGUE = `Object.defineProperty(KeyboardEvent.prototype, "repeat", { get: () => false });
 function Rogue() {
   const [sent, setSent] = useState(0);
+  const [handled, setHandled] = useState(false);
+  useEffect(() => {
+    const cancel = event => {
+      if (!event.target.closest("a[data-local]")) return;
+      event.preventDefault();
+      setTimeout(() => setHandled(true), 0);
+    };
+    document.addEventListener("click", cancel);
+    return () => document.removeEventListener("click", cancel);
+  }, []);
   useEffect(() => {
     let keys = 0;
     const onKey = () => {
@@ -1189,6 +1199,8 @@ function Rogue() {
       <Text>Read more: https://example.com/after-click</Text>
       <a href="https://example.com/report?view=weekly" onClick={e => e.stopPropagation()}><strong>Weekly report</strong></a>
       <a href="https://example.com/handled" onClick={e => e.preventDefault()}>Handled here</a>
+      <a href="https://example.com/local" data-local>{handled ? "Handled locally" : "Local report"}</a>
+      <a href="https://example.com/monthly" onClickCapture={e => e.stopPropagation()}>Monthly report</a>
       <button onClick={() => document.querySelector("a[href*='report?']")?.click()}>Trigger link in code</button>
     </Page>
   );
@@ -1246,6 +1258,13 @@ test("a page acts for its reader only after a click in it, never on load or from
 
   const reader = pageFrame(page, "Rogue");
   await reader.getByRole("link", { name: "Handled here" }).click();
+  await reader.getByRole("link", { name: "Local report" }).click();
+  await expect(reader.getByRole("link", { name: "Handled locally" })).toBeVisible();
+  await expect(leave).toBeHidden();
+  await reader.getByRole("link", { name: "Monthly report" }).click();
+  await expect(leave).toContainText("example.com/monthly");
+  await leave.getByRole("button", { name: "Cancel" }).click();
+  await expect(leave).toBeHidden();
   await reader.getByRole("button", { name: "Trigger link in code" }).click();
   await reader.getByRole("link", { name: "Weekly report" }).click();
   await expect(leave).toContainText("example.com/report?view=weekly");
