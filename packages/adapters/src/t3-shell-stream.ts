@@ -10,12 +10,13 @@ import { parseT3EventsOrigin, readT3EventsToken, T3TokenUnavailable } from "./t3
 import { handleExternalT3PushObservation, parseExternalTimestamp } from "./t3-external-signals.js";
 import { createT3ModelContextReader } from "./t3-model-catalog.js";
 import { applyT3PushObservation } from "./t3-thread-binding.js";
+import type { T3ThreadReader } from "./t3-thread-poll.js";
 import { requestT3WatchRead } from "./t3-thread-poll.js";
+import type { T3Observation } from "./t3-thread-wake.js";
 import {
   isT3TerminalStatus,
   readT3ThreadObservation,
   T3_INTERRUPT_CONFIRM_MS,
-  type T3Observation,
 } from "./t3-thread-wake.js";
 
 const REQUEST_ID = "1";
@@ -371,12 +372,13 @@ class ShellConnection {
       return;
     }
     if (!onExternalThread || this.serverIds.length === 0) return;
-    if (this.lastExternalSignature.get(threadId) === next) return;
+    const externalKey = JSON.stringify([isSnapshot, metaParsed.data.updatedAt ?? null, next]);
+    if (this.lastExternalSignature.get(threadId) === externalKey) return;
     if (this.lastExternalSignature.size >= MAX_EXTERNAL_SIGNATURES) {
       const oldest = this.lastExternalSignature.keys().next().value;
       if (oldest !== undefined) this.lastExternalSignature.delete(oldest);
     }
-    this.lastExternalSignature.set(threadId, next);
+    this.lastExternalSignature.set(threadId, externalKey);
     const meta: T3ExternalThreadMeta = {
       isSnapshot,
       updatedAt: parseExternalTimestamp(metaParsed.data.updatedAt),
@@ -498,7 +500,7 @@ export async function listT3ShellTargets(
           ? {
               OR: [
                 ...(boundServerIds.length > 0 ? [{ id: { in: boundServerIds } }] : []),
-                { endpoint: { startsWith: parsedTrustedOrigin } },
+                { endpoint: { startsWith: parsedTrustedOrigin, mode: "insensitive" } },
               ],
             }
           : { id: { in: boundServerIds } }),
@@ -557,6 +559,7 @@ export function startT3PushWatcher(
   deps: T3ModelCatalogDeps & {
     jobs: JobPublisher;
     events: Pick<ThreadEvents, "append" | "notify">;
+    readThread?: T3ThreadReader;
     processReadyCutoff?: Date;
   },
 ): T3ShellStream {

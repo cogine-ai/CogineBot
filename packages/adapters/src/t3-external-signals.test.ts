@@ -13,6 +13,7 @@ import {
   T3_EXTERNAL_DIGEST_MAX_CHARS,
   T3_EXTERNAL_SIGNAL_DEBOUNCE_MS,
 } from "./t3-external-signals.js";
+import type { T3ThreadReader } from "./t3-thread-poll.js";
 import type { T3Observation } from "./t3-thread-wake.js";
 
 type StoredSignal = {
@@ -183,6 +184,14 @@ function makeHarness(init: {
               if (where.deletionPending === false && bot.deletionPending === true) return false;
               if (where.computerSwitching === false && bot.computerSwitching === true) return false;
               if (where.NOT && bot.teamAccessKey && bot.sharedChat) return false;
+              if (
+                where.name &&
+                typeof where.name === "object" &&
+                "equals" in (where.name as object)
+              ) {
+                const targetName = String((where.name as { equals: string }).equals).toLowerCase();
+                if (bot.name.trim().toLowerCase() !== targetName) return false;
+              }
               if (where.id && typeof where.id === "object") {
                 if (
                   "in" in (where.id as object) &&
@@ -203,7 +212,13 @@ function makeHarness(init: {
               }
               return true;
             })
-            .sort((a, b) => a.id.localeCompare(b.id))
+            .sort((a, b) => {
+              const pinDiff = Number(b.pinned ?? false) - Number(a.pinned ?? false);
+              if (pinDiff !== 0) return pinDiff;
+              const createdDiff = (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0);
+              if (createdDiff !== 0) return createdDiff;
+              return a.id.localeCompare(b.id);
+            })
             .map((bot) => ({
               ...bot,
               pinned: bot.pinned ?? false,
@@ -227,10 +242,30 @@ function makeHarness(init: {
               if (!server.endpoint) return false;
             }
             if (server.transport === "stdio") return false;
+            if (Array.isArray(where.OR)) {
+              const matchesOr = (where.OR as Array<Record<string, unknown>>).some((branch) => {
+                if (branch.id && typeof branch.id === "object" && "in" in (branch.id as object)) {
+                  return (branch.id as { in: string[] }).in.includes(server.id);
+                }
+                if (
+                  branch.endpoint &&
+                  typeof branch.endpoint === "object" &&
+                  "startsWith" in (branch.endpoint as object)
+                ) {
+                  const prefix = String(
+                    (branch.endpoint as { startsWith: string }).startsWith,
+                  ).toLowerCase();
+                  return (server.endpoint ?? "").toLowerCase().startsWith(prefix);
+                }
+                return false;
+              });
+              if (!matchesOr) return false;
+            }
             return true;
           })
           .map((server) => ({
             ...server,
+            enabled: server.enabled ?? true,
             botScope: server.botScope ?? "all",
             assignments: server.assignments ?? [],
           }));
@@ -310,7 +345,27 @@ function makeHarness(init: {
     $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
   } as unknown as PrismaClient;
 
-  return { prisma, jobs, signals, runs, queuedByKey };
+  const readThread = vi.fn<T3ThreadReader>(async (binding) => ({
+    ok: true as const,
+    data: {
+      thread: {
+        threadId: binding.t3ThreadId,
+        title: `Session ${binding.t3ThreadId}`,
+        status: "completed",
+        latestRunId: `run-${binding.t3ThreadId}`,
+        activeRunId: null,
+      },
+      items: [
+        {
+          position: 1,
+          createdBy: "assistant",
+          text: `Finished ${binding.t3ThreadId} with all unit checks passing.`,
+        },
+      ],
+    },
+  }));
+
+  return { prisma, jobs, signals, runs, queuedByKey, readThread };
 }
 
 function completedObs(id: string, overrides: Partial<T3Observation> = {}): T3Observation {
@@ -327,8 +382,8 @@ function completedObs(id: string, overrides: Partial<T3Observation> = {}): T3Obs
 }
 
 describe("external T3 sessions -> signal-pool", () => {
-  it("enforces compact <= 250-char redacted pre-digests and stable dedupe keys", () => {
-    const longReply = `${"x".repeat(260)} sk-1234567890abcdef123456 tail-summary-end`;
+  it("enforces compact <= 250-char redacted pre-digests and preserves tail past 2,000 chars", () => {
+    const longReply = `${"x".repeat(2_200)} sk-1234567890abcdef123456 FINAL-RESULT`;
     const summary = buildExternalT3SignalSummary({
       threadId: "demo-thread-1",
       title: "Fix\u202e\nlayout",
@@ -337,7 +392,7 @@ describe("external T3 sessions -> signal-pool", () => {
     });
     expect(summary.length).toBeLessThanOrEqual(T3_EXTERNAL_DIGEST_MAX_CHARS);
     expect(summary).toContain("[external] Fix layout (completed)");
-    expect(summary).toContain("tail-summary-end");
+    expect(summary).toContain("FINAL-RESULT");
     expect(summary).not.toContain("\u202e");
     expect(summary).not.toContain("\n");
     expect(summary).not.toContain("sk-1234567890abcdef123456");
@@ -441,7 +496,7 @@ describe("external T3 sessions -> signal-pool", () => {
     expect(h.signals.every((sig) => sig.botId === "bot-chief")).toBe(true);
     expect(h.signals.every((sig) => sig.trusted === false && sig.source === "t3")).toBe(true);
     expect(h.signals.every((sig) => sig.summary.length <= T3_EXTERNAL_DIGEST_MAX_CHARS)).toBe(true);
-    expect(h.signals[0]?.summary).toContain("feat: update demo item 1");
+    expect(h.signals[0]?.summary).toContain("Finished demo-ext-1");
     expect(h.queuedByKey.size).toBe(1);
     const drainJob = h.queuedByKey.get(signalPoolDrainJobKey("bot-chief"));
     expect(drainJob?.availableAt?.getTime()).toBe(
@@ -770,5 +825,215 @@ describe("external T3 sessions -> signal-pool", () => {
     });
     expect(result).toEqual({ scannedComputers: 3, enqueued: 3, deduplicated: 0 });
     expect(h.signals.map((s) => s.botId)).toEqual(["bot-1", "bot-2", "bot-3"]);
+  });
+
+  it("truncates oversized message fields per row instead of failing the whole Cloud T3 scan", async () => {
+    const runningIdentity = cloudIdentity("bot-big", "comp-big").id;
+    const h = makeHarness({
+      bots: [
+        {
+          id: "bot-big",
+          spaceId: "space-1",
+          userId: "user-1",
+          name: "Chief",
+          computer: {
+            id: "comp-big",
+            kind: "docker",
+            scope: "dedicated",
+            homeKey: "bot-big",
+            userId: "user-1",
+            spaceId: "space-1",
+            controlHolder: "none",
+            stopRequestedAt: null,
+            state: "running",
+            providerRef: "ctr-big",
+          },
+        },
+      ],
+      servers: [
+        {
+          id: runningIdentity,
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: cloudEndpoint,
+          transport: "streamable_http",
+          enabled: true,
+        },
+      ],
+    });
+    const connector = {
+      execute: vi.fn(async function* () {
+        yield {
+          type: "result" as const,
+          data: {
+            threads: [
+              { id: 12345 }, // malformed sibling row should not fail other rows
+              {
+                id: "demo-oversized",
+                title: "Long output session",
+                status: "completed",
+                latestRunId: "r-big",
+                activeRunId: null,
+                latestVisibleMessage: {
+                  role: "assistant",
+                  text: `${"a".repeat(2_500)} TAIL-OK`,
+                },
+                updatedAt: "2026-12-30T10:09:00.000Z",
+              },
+            ],
+          },
+        };
+      }),
+    };
+    const sandbox = { supportsCloudT3: vi.fn(async () => true) } as unknown as SandboxProvider;
+
+    const result = await scanCloudT3ExternalSessions({
+      prisma: h.prisma,
+      jobs: h.jobs,
+      connector,
+      sandbox,
+      mode: "full-access",
+      processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+      now: new Date("2026-12-30T10:10:00.000Z"),
+    });
+    expect(result).toEqual({ scannedComputers: 1, enqueued: 1, deduplicated: 0 });
+    expect(h.signals[0]?.summary).toContain("TAIL-OK");
+    expect(h.signals[0]?.summary.length).toBeLessThanOrEqual(T3_EXTERNAL_DIGEST_MAX_CHARS);
+  });
+
+  it("selects Chief even when 50+ pinned or team bots precede it", async () => {
+    const bots: FakeBot[] = Array.from({ length: 55 }, (_, i) => ({
+      id: `bot-pin-${String(i).padStart(2, "0")}`,
+      spaceId: "space-1",
+      userId: "user-1",
+      name: `Pinned ${i}`,
+      pinned: true,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
+    }));
+    bots.push({
+      id: "bot-chief-unpinned",
+      spaceId: "space-1",
+      userId: "user-1",
+      name: "Chief",
+      pinned: false,
+      createdAt: new Date(Date.UTC(2026, 5, 1)),
+    });
+    const h = makeHarness({ bots, servers: [] });
+    const chosen = await resolveT3ExternalTargetBot(h.prisma, {
+      id: "srv-1",
+      spaceId: "space-1",
+      userId: "user-1",
+      botScope: "all",
+    });
+    expect(chosen?.id).toBe("bot-chief-unpinned");
+  });
+
+  it("excludes bindings on disabled registrations and fails closed on disabled secondary tenants or failed readThread", async () => {
+    // 1) Disabled registration A holds a binding for thread T on the same origin as enabled B.
+    const hBound = makeHarness({
+      bots: [{ id: "bot-chief", spaceId: "space-1", userId: "user-1", name: "Chief" }],
+      servers: [
+        {
+          id: "srv-disabled-bound",
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: "https://T3.EXAMPLE.TEST/mcp",
+          enabled: false,
+        },
+        {
+          id: "srv-enabled",
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: "https://t3.example.test/mcp",
+          enabled: true,
+        },
+      ],
+      bindings: [{ serverId: "srv-disabled-bound", t3ThreadId: "demo-bound-disabled" }],
+    });
+    const now = new Date("2026-12-30T10:10:00.000Z");
+    const boundRes = await handleExternalT3PushObservation(
+      hBound,
+      { serverIds: ["srv-enabled"] },
+      "demo-bound-disabled",
+      completedObs("bound-disabled"),
+      {
+        trustedOrigin: "https://t3.example.test",
+        isSnapshot: false,
+        updatedAt: now,
+        processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+        now,
+      },
+    );
+    expect(boundRes).toEqual({ enqueued: 0, skippedBound: 1 });
+    expect(hBound.readThread).not.toHaveBeenCalled();
+
+    // 2) Secondary tenant disabled their registration on the same origin -> still fails closed.
+    const hDisabledTenant = makeHarness({
+      bots: [{ id: "bot-a", spaceId: "space-a", userId: "user-a", name: "Chief" }],
+      servers: [
+        {
+          id: "srv-a",
+          spaceId: "space-a",
+          userId: "user-a",
+          endpoint: "https://t3.example.test/mcp",
+          enabled: true,
+        },
+        {
+          id: "srv-b-disabled",
+          spaceId: "space-b",
+          userId: "user-b",
+          endpoint: "https://T3.EXAMPLE.TEST/mcp",
+          enabled: false,
+        },
+      ],
+    });
+    const tenantRes = await handleExternalT3PushObservation(
+      hDisabledTenant,
+      { serverIds: ["srv-a"] },
+      "demo-other-tenant",
+      completedObs("other"),
+      {
+        trustedOrigin: "https://t3.example.test",
+        isSnapshot: false,
+        updatedAt: now,
+        processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+        now,
+      },
+    );
+    expect(tenantRes).toEqual({ enqueued: 0, skippedBound: 0 });
+    expect(hDisabledTenant.readThread).not.toHaveBeenCalled();
+
+    // 3) Single registered tenant cannot authorize readThread for an absent user's thread -> fails closed.
+    const hUnauthorized = makeHarness({
+      bots: [{ id: "bot-a", spaceId: "space-a", userId: "user-a", name: "Chief" }],
+      servers: [
+        {
+          id: "srv-a",
+          spaceId: "space-a",
+          userId: "user-a",
+          endpoint: "https://t3.example.test/mcp",
+          enabled: true,
+        },
+      ],
+    });
+    hUnauthorized.readThread.mockResolvedValueOnce({
+      ok: false as const,
+      reason: "Thread not found for this account",
+    } as never);
+    const unauthRes = await handleExternalT3PushObservation(
+      hUnauthorized,
+      { serverIds: ["srv-a"] },
+      "demo-foreign-thread",
+      completedObs("foreign", { latestMessage: { role: "assistant", text: "PRIVATE-CONTENT" } }),
+      {
+        trustedOrigin: "https://t3.example.test",
+        isSnapshot: false,
+        updatedAt: now,
+        processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+        now,
+      },
+    );
+    expect(unauthRes).toEqual({ enqueued: 0, skippedBound: 0 });
+    expect(hUnauthorized.signals).toHaveLength(0);
   });
 });

@@ -24,8 +24,9 @@ import {
 import { enqueueBotSignal } from "./signal-pool.js";
 import { parseT3EventsOrigin } from "./t3-environment.js";
 import { findBoundT3ServerIds, t3ToolPayload } from "./t3-thread-binding.js";
+import type { T3ThreadReader } from "./t3-thread-poll.js";
 import type { T3Observation } from "./t3-thread-wake.js";
-import { isT3TerminalStatus } from "./t3-thread-wake.js";
+import { isT3TerminalStatus, readT3ThreadObservation } from "./t3-thread-wake.js";
 
 export const T3_EXTERNAL_SIGNAL_DEBOUNCE_MS = 60_000;
 export const T3_EXTERNAL_LOOKBACK_MS = 15 * 60_000;
@@ -35,6 +36,7 @@ export const T3_EXTERNAL_SCAN_LIMIT = 20;
 const T3_EXTERNAL_SCAN_TIMEOUT_MS = 5_000;
 const T3_EXTERNAL_SCAN_PAGE_SIZE = 50;
 const T3_EXTERNAL_SCAN_MAX_PAGES = 100;
+const T3_EXTERNAL_SCAN_MAX_PASS_MS = 25_000;
 
 const WAITING_EXTERNAL_STATUSES = new Set(["waiting_input", "waiting", "blocked"]);
 
@@ -43,7 +45,7 @@ const externalThreadRowSchema = z
     threadId: z.string().min(1).max(200).optional(),
     id: z.string().min(1).max(200).optional(),
     environmentId: z.string().min(1).max(200).nullish(),
-    title: z.string().max(400).nullish(),
+    title: z.string().nullish(),
     status: z.string().min(1).max(64).nullish(),
     latestRunId: z.string().min(1).max(512).nullish(),
     activeRunId: z.string().min(1).max(512).nullish(),
@@ -51,34 +53,32 @@ const externalThreadRowSchema = z
     pendingRuntimeRequest: z
       .object({
         id: z.string().min(1).max(200).optional(),
-        kind: z.string().max(64).optional(),
+        kind: z.string().optional(),
         blocking: z.boolean().optional(),
       })
       .nullish(),
     latestVisibleMessage: z
       .object({
         role: z.string().max(32).optional(),
-        text: z.string().max(2_000).optional(),
+        text: z.string().optional(),
       })
       .nullish(),
-    latestCommitTitle: z.string().max(300).nullish(),
+    latestCommitTitle: z.string().nullish(),
     updatedAt: z.string().max(128).nullish(),
     deletedAt: z.unknown().optional(),
   })
   .passthrough();
 
-const externalThreadListSchema = z
-  .object({
-    threads: z.array(externalThreadRowSchema),
-  })
-  .passthrough();
-
-function sanitizeExternalField(raw: string | null | undefined, maxChars: number): string {
+function cleanExternalText(raw: string | null | undefined): string {
   if (typeof raw !== "string") return "";
-  const cleaned = redactSecretText(raw)
+  return redactSecretText(raw)
     .replace(/[\r\n\p{Bidi_Control}\p{Cc}]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function sanitizeExternalField(raw: string | null | undefined, maxChars: number): string {
+  const cleaned = cleanExternalText(raw);
   if (cleaned.length <= maxChars) return cleaned;
   return `${cleaned.slice(0, Math.max(0, maxChars - 1))}…`;
 }
@@ -135,7 +135,7 @@ export function buildExternalT3SignalSummary(input: {
   if (!detailSource) return head.slice(0, T3_EXTERNAL_DIGEST_MAX_CHARS);
   const remaining = T3_EXTERNAL_DIGEST_MAX_CHARS - head.length - 2;
   if (remaining <= 8) return head.slice(0, T3_EXTERNAL_DIGEST_MAX_CHARS);
-  const cleanedFull = sanitizeExternalField(detailSource, 2_000);
+  const cleanedFull = cleanExternalText(detailSource);
   if (!cleanedFull) return head.slice(0, T3_EXTERNAL_DIGEST_MAX_CHARS);
   const detail =
     cleanedFull.length <= remaining
@@ -170,40 +170,66 @@ export async function resolveT3ExternalTargetBot(
     server.botScope === "selected" ? (server.assignments?.map((item) => item.botId) ?? []) : null;
   if (allowedBotIds && allowedBotIds.length === 0) return undefined;
 
-  const bots = await runAsSystem("resolve controller Bot for external T3 signal", () =>
+  const baseWhere = {
+    spaceId: server.spaceId,
+    userId: server.userId,
+    archivedAt: null,
+    deletionPending: false,
+    NOT: [{ AND: [{ teamAccessKey: { not: null } }, { sharedChat: true }] }],
+    ...(allowedBotIds ? { id: { in: allowedBotIds } } : {}),
+  };
+  const botSelect = {
+    id: true,
+    spaceId: true,
+    userId: true,
+    name: true,
+    pinned: true,
+    createdAt: true,
+    teamAccessKey: true,
+    sharedChat: true,
+  } as const;
+  const isEligiblePersonalBot = (bot: {
+    spaceId: string;
+    userId: string;
+    teamAccessKey: string | null;
+    sharedChat: boolean;
+  }) =>
+    bot.spaceId === server.spaceId &&
+    bot.userId === server.userId &&
+    !(bot.teamAccessKey && bot.sharedChat);
+
+  const chiefCandidates = await runAsSystem("resolve Chief Bot for external T3 signal", () =>
     prisma.bot.findMany({
       where: {
-        spaceId: server.spaceId,
-        userId: server.userId,
-        archivedAt: null,
-        deletionPending: false,
-        ...(allowedBotIds ? { id: { in: allowedBotIds } } : {}),
+        ...baseWhere,
+        name: { equals: "chief", mode: "insensitive" },
       },
       orderBy: [{ pinned: "desc" }, { createdAt: "asc" }, { id: "asc" }],
-      select: {
-        id: true,
-        spaceId: true,
-        userId: true,
-        name: true,
-        pinned: true,
-        createdAt: true,
-        teamAccessKey: true,
-        sharedChat: true,
-      },
-      take: 50,
+      select: botSelect,
+      take: 5,
     }),
   );
-
-  const personalBots = bots.filter(
-    (bot) =>
-      bot.spaceId === server.spaceId &&
-      bot.userId === server.userId &&
-      !(bot.teamAccessKey && bot.sharedChat),
+  const chief = chiefCandidates.find(
+    (bot) => isEligiblePersonalBot(bot) && bot.name.trim().toLowerCase() === "chief",
   );
+  if (chief) {
+    return { id: chief.id, spaceId: chief.spaceId, userId: chief.userId };
+  }
+
+  const fallbackCandidates = await runAsSystem(
+    "resolve fallback controller Bot for external T3 signal",
+    () =>
+      prisma.bot.findMany({
+        where: baseWhere,
+        orderBy: [{ pinned: "desc" }, { createdAt: "asc" }, { id: "asc" }],
+        select: botSelect,
+        take: 10,
+      }),
+  );
+  const personalBots = fallbackCandidates.filter(isEligiblePersonalBot);
   if (personalBots.length === 0) return undefined;
-  const chief = personalBots.find((bot) => bot.name.trim().toLowerCase() === "chief");
   const pinned = personalBots.find((bot) => bot.pinned);
-  const chosen = chief ?? pinned ?? personalBots[0]!;
+  const chosen = pinned ?? personalBots[0]!;
   return { id: chosen.id, spaceId: chosen.spaceId, userId: chosen.userId };
 }
 
@@ -265,6 +291,7 @@ export async function handleExternalT3PushObservation(
   deps: {
     prisma: Pick<PrismaClient, "bot" | "botSignal" | "mcpServer" | "t3ThreadBinding">;
     jobs: Pick<JobPublisher, "enqueue">;
+    readThread?: T3ThreadReader;
   },
   target: { serverIds: readonly string[] },
   threadId: string,
@@ -301,44 +328,57 @@ export async function handleExternalT3PushObservation(
     return { enqueued: 0, skippedBound: 0 };
   }
 
-  // Hard mutual exclusion: if ANY server on this trusted origin has ANY binding row
-  // for this threadId, the thread is Bot-managed and must never enter the external channel.
-  const boundServerIds = await findBoundT3ServerIds(deps.prisma, target.serverIds, threadId);
+  // Load ALL registrations at the trusted origin (including disabled ones) so neither disabled
+  // bindings nor disabled secondary tenants can bypass mutual exclusion or tenant isolation.
+  const candidateServers = await runAsSystem(
+    "load all T3 MCP servers at trusted origin for external signals",
+    () =>
+      deps.prisma.mcpServer.findMany({
+        where: {
+          transport: { not: "stdio" },
+          endpoint: { not: null },
+          OR: [
+            { id: { in: [...target.serverIds] } },
+            { endpoint: { startsWith: trustedOrigin, mode: "insensitive" } },
+          ],
+        },
+        orderBy: [{ id: "asc" }],
+        select: {
+          id: true,
+          spaceId: true,
+          userId: true,
+          enabled: true,
+          endpoint: true,
+          botScope: true,
+          assignments: { select: { botId: true } },
+        },
+      }),
+  );
+
+  const sameOriginServers = candidateServers.filter((server) => {
+    const origin = URL.parse(server.endpoint ?? "")?.origin;
+    return Boolean(origin && origin === trustedOrigin);
+  });
+  const allOriginServerIds = [
+    ...new Set([...target.serverIds, ...sameOriginServers.map((server) => server.id)]),
+  ];
+
+  // Hard mutual exclusion: if ANY registration on this trusted origin (enabled or disabled)
+  // holds a binding row for this threadId, the thread is Bot-managed and must never enter external.
+  const boundServerIds = await findBoundT3ServerIds(deps.prisma, allOriginServerIds, threadId);
   if (boundServerIds.size > 0) {
     return { enqueued: 0, skippedBound: boundServerIds.size };
   }
 
-  const servers = await runAsSystem("load enabled T3 MCP servers for external signals", () =>
-    deps.prisma.mcpServer.findMany({
-      where: {
-        id: { in: [...target.serverIds] },
-        enabled: true,
-        transport: { not: "stdio" },
-        endpoint: { not: null },
-      },
-      orderBy: [{ id: "asc" }],
-      select: {
-        id: true,
-        spaceId: true,
-        userId: true,
-        endpoint: true,
-        botScope: true,
-        assignments: { select: { botId: true } },
-      },
-    }),
-  );
-
-  const trustedServers = servers.filter((server) => {
-    const origin = URL.parse(server.endpoint ?? "")?.origin;
-    return Boolean(origin && origin === trustedOrigin);
-  });
-  if (trustedServers.length === 0) {
+  if (sameOriginServers.length === 0) {
     return { enqueued: 0, skippedBound: 0 };
   }
 
-  // Fail closed if multiple distinct (spaceId, userId) tenants share the same trusted origin:
-  // an origin-wide push event does not establish which tenant owns an unbound thread.
-  const tenantKeys = new Set(trustedServers.map((server) => `${server.spaceId}:${server.userId}`));
+  // Fail closed if multiple distinct (spaceId, userId) tenants have registrations (enabled or
+  // disabled) on the same trusted origin: an origin-wide push event does not identify the tenant.
+  const tenantKeys = new Set(
+    sameOriginServers.map((server) => `${server.spaceId}:${server.userId}`),
+  );
   if (tenantKeys.size > 1) {
     getLogger().warn("Skipping unbound T3 external push on multi-tenant shared origin", {
       tenantCount: tenantKeys.size,
@@ -346,8 +386,13 @@ export async function handleExternalT3PushObservation(
     return { enqueued: 0, skippedBound: 0 };
   }
 
+  const enabledTrustedServers = sameOriginServers.filter((server) => server.enabled);
+  if (enabledTrustedServers.length === 0) {
+    return { enqueued: 0, skippedBound: 0 };
+  }
+
   // Single unambiguous owner on this trusted origin; route once even if duplicate registrations exist.
-  const primaryServer = trustedServers[0]!;
+  const primaryServer = enabledTrustedServers[0]!;
   const targetBot = await resolveT3ExternalTargetBot(deps.prisma, primaryServer);
   if (!targetBot) {
     return { enqueued: 0, skippedBound: 0 };
@@ -355,13 +400,37 @@ export async function handleExternalT3PushObservation(
   if (targetBot.spaceId !== primaryServer.spaceId || targetBot.userId !== primaryServer.userId) {
     return { enqueued: 0, skippedBound: 0 };
   }
+
+  // Treat the origin-wide subscribeShell push frame strictly as an untrusted wakeup hint.
+  // Authorize and read the thread using the target owner's own MCP registration before enqueuing
+  // so the privileged events token never exposes another tenant's thread content.
+  if (!deps.readThread) {
+    return { enqueued: 0, skippedBound: 0 };
+  }
+  const verified = await deps
+    .readThread({
+      id: `external:${primaryServer.id}:${threadId}`,
+      spaceId: primaryServer.spaceId,
+      userId: primaryServer.userId,
+      botId: targetBot.id,
+      serverId: primaryServer.id,
+      t3ThreadId: threadId,
+      environmentId: options.environmentId ?? null,
+    })
+    .catch(() => ({ ok: false as const, reason: "readThread failed" }));
+  const verifiedObservation = verified.ok
+    ? readT3ThreadObservation({ source: "read", read: verified.data })
+    : undefined;
+  if (!verifiedObservation || !isT3ReportableExternalStatus(verifiedObservation)) {
+    return { enqueued: 0, skippedBound: 0 };
+  }
+
   const outcome = await enqueueExternalT3Signal(deps, {
     targetBot,
     serverId: primaryServer.id,
     threadId,
-    observation,
+    observation: verifiedObservation,
     environmentId: options.environmentId,
-    latestCommitTitle: options.latestCommitTitle,
     debounceMs: options.debounceMs,
     now,
   });
@@ -417,6 +486,7 @@ export async function scanCloudT3ExternalSessions(deps: {
   debounceMs?: number;
   pageSize?: number;
   maxPages?: number;
+  maxPassMs?: number;
   now?: Date;
   signal?: AbortSignal;
 }): Promise<{ scannedComputers: number; enqueued: number; deduplicated: number }> {
@@ -431,6 +501,8 @@ export async function scanCloudT3ExternalSessions(deps: {
   const baseSignal = deps.signal ?? new AbortController().signal;
   const pageSize = Math.max(1, deps.pageSize ?? T3_EXTERNAL_SCAN_PAGE_SIZE);
   const maxPages = Math.max(1, deps.maxPages ?? T3_EXTERNAL_SCAN_MAX_PAGES);
+  const maxPassMs = Math.max(1_000, deps.maxPassMs ?? T3_EXTERNAL_SCAN_MAX_PASS_MS);
+  const passDeadlineMs = Date.now() + maxPassMs;
 
   let scannedComputers = 0;
   let enqueued = 0;
@@ -438,7 +510,7 @@ export async function scanCloudT3ExternalSessions(deps: {
   let cursorBotId: string | undefined;
 
   for (let page = 0; page < maxPages; page += 1) {
-    if (baseSignal.aborted) break;
+    if (baseSignal.aborted || Date.now() >= passDeadlineMs) break;
     const bots = await runAsSystem("find running dedicated Cloud T3 computers", () =>
       deps.prisma.bot.findMany({
         where: {
@@ -485,7 +557,7 @@ export async function scanCloudT3ExternalSessions(deps: {
     if (bots.length === 0) break;
 
     for (const bot of bots) {
-      if (baseSignal.aborted) break;
+      if (baseSignal.aborted || Date.now() >= passDeadlineMs) break;
       if (bot.teamAccessKey && bot.sharedChat) continue;
       const computer = bot.computer;
       if (!computer?.providerRef) continue;
@@ -527,15 +599,20 @@ export async function scanCloudT3ExternalSessions(deps: {
         });
         if (!supported) continue;
 
+        const remainingPassMs = passDeadlineMs - Date.now();
+        if (remainingPassMs <= 0) break;
         const payload = await listCloudThreadsOnce(
           deps.connector,
           server,
           adapterCtx,
-          T3_EXTERNAL_SCAN_TIMEOUT_MS,
+          Math.min(T3_EXTERNAL_SCAN_TIMEOUT_MS, remainingPassMs),
         );
         scannedComputers += 1;
-        const parsed = externalThreadListSchema.safeParse(payload);
-        if (!parsed.success || parsed.data.threads.length === 0) continue;
+        const rawThreads =
+          payload && typeof payload === "object" && !Array.isArray(payload)
+            ? (payload as { threads?: unknown }).threads
+            : undefined;
+        if (!Array.isArray(rawThreads) || rawThreads.length === 0) continue;
 
         const existingBindings = await runAsSystem("load bound Cloud T3 thread IDs", () =>
           deps.prisma.t3ThreadBinding.findMany({
@@ -545,7 +622,10 @@ export async function scanCloudT3ExternalSessions(deps: {
         );
         const boundThreadIds = new Set(existingBindings.map((row) => row.t3ThreadId));
 
-        for (const row of parsed.data.threads) {
+        for (const rawRow of rawThreads) {
+          const parsedRow = externalThreadRowSchema.safeParse(rawRow);
+          if (!parsedRow.success) continue;
+          const row = parsedRow.data;
           if (row.deletedAt != null) continue;
           const threadId = (row.threadId ?? row.id ?? "").trim();
           if (!threadId || boundThreadIds.has(threadId)) continue;

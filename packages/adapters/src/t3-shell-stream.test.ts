@@ -425,19 +425,85 @@ describe("T3 push stream", () => {
     });
   });
 
-  it("includes enabled trusted-origin MCP servers in listT3ShellTargets even without bot bindings", async () => {
+  it("includes enabled trusted-origin MCP servers case-insensitively in listT3ShellTargets even without bot bindings", async () => {
+    const findMany = vi.fn(async () => [
+      { id: "srv-trusted", endpoint: "https://t3.example.test/mcp" },
+      { id: "srv-upper", endpoint: "https://T3.EXAMPLE.TEST/mcp" },
+      { id: "srv-other", endpoint: "https://other.example.test/mcp" },
+    ]);
     const prisma = {
       t3ThreadBinding: { findMany: vi.fn(async () => []) },
-      mcpServer: {
-        findMany: vi.fn(async () => [
-          { id: "srv-trusted", endpoint: "https://t3.example.test/mcp" },
-          { id: "srv-other", endpoint: "https://other.example.test/mcp" },
-        ]),
-      },
+      mcpServer: { findMany },
     } as unknown as PrismaClient;
     const targets = await listT3ShellTargets(prisma, "https://t3.example.test");
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: expect.arrayContaining([
+            { endpoint: { startsWith: "https://t3.example.test", mode: "insensitive" } },
+          ]),
+        }),
+      }),
+    );
     expect(targets).toEqual([
-      { origin: "https://t3.example.test", serverIds: ["srv-trusted"], threadIds: [] },
+      {
+        origin: "https://t3.example.test",
+        serverIds: ["srv-trusted", "srv-upper"],
+        threadIds: [],
+      },
     ]);
+  });
+
+  it("does not let a snapshot without updatedAt suppress a subsequent live update for the same external thread", async () => {
+    const externalSeen: Array<{ threadId: string; isSnapshot: boolean; updatedAt: Date | null }> =
+      [];
+    await setup(
+      (send) => {
+        send([
+          {
+            kind: "snapshot",
+            snapshot: {
+              snapshotSequence: 20,
+              threads: [
+                thread("t-ext-retry", {
+                  status: "completed",
+                  activeRunId: null,
+                  latestRunId: "r-same",
+                }),
+              ],
+            },
+          },
+          { kind: "synchronized" },
+          {
+            kind: "thread.updated",
+            sequence: 21,
+            location: "active",
+            thread: thread("t-ext-retry", {
+              status: "completed",
+              activeRunId: null,
+              latestRunId: "r-same",
+              updatedAt: "2026-12-30T10:15:00.000Z",
+            }),
+          },
+        ]);
+      },
+      {
+        onExternalThread: async (_target, threadId, _obs, meta) => {
+          externalSeen.push({
+            threadId,
+            isSnapshot: meta.isSnapshot,
+            updatedAt: meta.updatedAt,
+          });
+        },
+      },
+    );
+    await vi.waitFor(() => expect(externalSeen).toHaveLength(2));
+    expect(externalSeen[0]).toEqual({
+      threadId: "t-ext-retry",
+      isSnapshot: true,
+      updatedAt: null,
+    });
+    expect(externalSeen[1]?.isSnapshot).toBe(false);
+    expect(externalSeen[1]?.updatedAt?.toISOString()).toBe("2026-12-30T10:15:00.000Z");
   });
 });

@@ -288,10 +288,17 @@ async function main() {
   const cloudAgent = createCloudAgentConnection();
   // Watched T3 threads use push when an events session is configured.
   const t3ExternalReadyCutoff = new Date();
+  const readT3Thread = createT3ThreadReader({
+    prisma,
+    connector: mcp,
+    cloudMode: cloudT3.mode,
+    signal: shutdown.signal,
+  });
   const t3Push = startT3PushWatcher({
     prisma,
     jobs,
     events,
+    readThread: readT3Thread,
     processReadyCutoff: t3ExternalReadyCutoff,
     tokenFile: process.env.T3_EVENTS_TOKEN_FILE?.trim() || undefined,
     catalogOrigin: process.env.T3_EVENTS_ORIGIN?.trim(),
@@ -300,7 +307,6 @@ async function main() {
     allowPrivateEndpoint,
   });
   const memoryStore = new MarkdownMemoryStore(prisma);
-  const readT3Thread = createT3ThreadReader({ prisma, connector: mcp, cloudMode: cloudT3.mode });
   const t3SessionController = createT3SessionController({
     prisma,
     jobs,
@@ -445,8 +451,8 @@ async function main() {
     notifications,
     leadership: createPostgresReconciliationLeadership(pool),
     reconcileCloudAgents: () => reconcileCloudAgents({ prisma, jobs, cloudAgent }),
-    reconcileT3Watches: async () => {
-      await reconcileT3ThreadWatches({ prisma, jobs });
+    reconcileT3Watches: () => reconcileT3ThreadWatches({ prisma, jobs }),
+    reconcileCloudT3ExternalSessions: async () => {
       await scanCloudT3ExternalSessions({
         prisma,
         jobs,
