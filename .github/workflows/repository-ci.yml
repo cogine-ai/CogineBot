@@ -75,7 +75,7 @@ jobs:
       - run: node scripts/check-repository.mjs
       - run: bash scripts/lint-workflows.sh
       - run: node scripts/check-arch.mjs
-      - run: node --test scripts/check-arch.test.mjs scripts/ci-router.test.mjs scripts/ci-slot.test.mjs
+      - run: node --test scripts/check-arch.test.mjs scripts/test-changed.test.mjs scripts/ci-router.test.mjs scripts/ci-slot.test.mjs
       - name: Route checks from the PR diff
         id: route
         run: node scripts/ci-router.mjs
