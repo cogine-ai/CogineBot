@@ -27,11 +27,21 @@ describe("isBillingExhaustedError", () => {
     ).toBe(true);
     expect(isBillingExhaustedError("Your credit balance is too low to access this API")).toBe(true);
     expect(isBillingExhaustedError("402 Payment Required")).toBe(true);
+    expect(
+      isBillingExhaustedError(
+        'opencode-go API error (429): {"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (weekly, resets in 4d 5h). To keep going now, turn on Use balance at https://opencode.ai/workspace/example/go"}',
+      ),
+    ).toBe(true);
   });
 
   it("does not trip on transient errors or unrelated numbers", () => {
     expect(isBillingExhaustedError(null)).toBe(false);
     expect(isBillingExhaustedError("429: rate_limit_error: slow down")).toBe(false);
+    expect(
+      isBillingExhaustedError(
+        'opencode-go API error (429): {"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (5-hour, resets in 1h 20m)."}',
+      ),
+    ).toBe(false);
     expect(
       isBillingExhaustedError("Transaction API error: Unable to start a transaction in time"),
     ).toBe(false);

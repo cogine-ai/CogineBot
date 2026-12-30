@@ -466,6 +466,47 @@ describe("run failure diagnostics", () => {
     expect(isBillingExhaustedError(details)).toBe(true);
   });
 
+  it("classifies multi-day usage limit errors as spending limits without leaking provider URLs", () => {
+    const weekly =
+      'opencode-go API error (429): {"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (weekly, resets in 4d 5h). To keep going now, turn on Use balance at https://opencode.ai/workspace/example/go"}';
+    const normalizedWeekly = normalizeRunError(weekly);
+    expect(normalizedWeekly).toMatchObject({
+      summary: "Your model provider reached its weekly spending limit.",
+      kind: "spending",
+    });
+    expect(normalizedWeekly.summary).not.toContain("http");
+    expect(isBillingExhaustedError(weekly)).toBe(true);
+
+    const monthlyWrapped =
+      '429: {"error":{"type":"rate_limit_error","message":"Monthly usage limit exceeded"}}';
+    expect(normalizeRunError(monthlyWrapped)).toMatchObject({
+      summary: "Your model provider reached its monthly spending limit.",
+      kind: "spending",
+    });
+    expect(isBillingExhaustedError(monthlyWrapped)).toBe(true);
+  });
+
+  it("keeps short rolling usage windows and per-minute limits distinct from billing exhaustion", () => {
+    const fiveHour =
+      'opencode-go API error (429): {"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (5-hour, resets in 1h 20m). To keep going now, turn on Use balance at https://opencode.ai/workspace/example/go"}';
+    expect(normalizeRunError(fiveHour)).toMatchObject({
+      summary: "Your model provider reached its spending limit.",
+      kind: "spending",
+    });
+    expect(isBillingExhaustedError(fiveHour)).toBe(false);
+
+    const perMinute = '429: {"message":"Usage limit reached per minute"}';
+    expect(normalizeRunError(perMinute)).toMatchObject({
+      summary: "Your model provider is rate limiting requests. Try again shortly.",
+      kind: "rate",
+    });
+    expect(isBillingExhaustedError(perMinute)).toBe(false);
+
+    const invalidParam = '400: {"message":"Invalid usage_limit parameter"}';
+    expect(normalizeRunError(invalidParam).summary).toBe("The model provider returned an error.");
+    expect(isBillingExhaustedError(invalidParam)).toBe(false);
+  });
+
   it("classifies 402 insufficient balance errors stably without request_id noise in the summary", () => {
     const first =
       '402: {"message":"Insufficient Balance (request_id: 2b34912f-4c22-4a22-9111-000000000001)","type":"insufficient_balance_error","param":null,"code":"insufficient_balance_error"}';

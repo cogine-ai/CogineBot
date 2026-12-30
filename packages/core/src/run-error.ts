@@ -135,9 +135,15 @@ type RunErrorKind =
 const COMPUTER_DIAGNOSTIC_RE =
   /^(?:The computer (?:is unavailable\.|did not start\. Try again\.|needs recovery\b|changed while its files were being saved\. Try again\.)|The computer's stop could not be confirmed\.|Computer (?:is busy\.?|cannot start new processes:|memory limit exhausted\b|storage is full\b|container could not start a new process\.|provider changed while starting\b)|Could not (?:prepare Team Computer folders\b|reach the sandbox supervisor\b)|Not enough storage to write the workspace file\.|Isolated project execution unavailable\b|sandbox (?:[a-z0-9_-]+ is not running\b|(?:provision|observation|action|file (?:listing|read|write)|screen (?:mode|release)|terminal|input|stop|destroy|health check|resource reclaim) failed:)|OCI runtime exec failed:)/i;
 
+const USAGE_LIMIT_EXHAUSTED_RE =
+  /\bgousagelimiterror\b|\busage[_ ]limit[_ ](?:reached|exceeded|exhausted|error)\b|\busage[_ ]limit\b[^.!?\n]{0,24}\b(?:reached|exceed(?:ed)?|exhaust(?:ed)?)\b|\b(?:reached|exceed(?:ed)?|exhaust(?:ed)?)\b[^.!?\n]{0,24}\busage[_ ]limit\b/i;
+
+const SHORT_WINDOW_RATE_RE = /\bper (?:second|sec|minute|min)\b/i;
+
 /**
  * Classify unrecoverable provider credit/balance exhaustion errors (such as HTTP 402
- * `insufficient_balance_error` or `insufficient_quota`) that should stop autonomous retries.
+ * `insufficient_balance_error`, `insufficient_quota`, or multi-day weekly/monthly usage
+ * limit exhaustion) that should stop autonomous retries.
  */
 export function isBillingExhaustedError(error: string | null | undefined): boolean {
   if (!error) return false;
@@ -150,6 +156,13 @@ export function isBillingExhaustedError(error: string | null | undefined): boole
     text.includes("credit balance is too low") ||
     text.includes("credits depleted") ||
     text.includes("out of credits")
+  ) {
+    return true;
+  }
+  if (
+    USAGE_LIMIT_EXHAUSTED_RE.test(text) &&
+    /\b(?:weekly|monthly)\b/.test(text) &&
+    !SHORT_WINDOW_RATE_RE.test(text)
   ) {
     return true;
   }
@@ -301,12 +314,18 @@ export function normalizeRunError(
     summary = translate("{provider} took too long to respond. Try again.", { provider });
   } else if (
     /rate[_ -]limit|too many requests/i.test(signals) &&
-    !/insufficient[_ ]quota/i.test(signals)
+    !/insufficient[_ ]quota/i.test(signals) &&
+    !(
+      USAGE_LIMIT_EXHAUSTED_RE.test(signals) &&
+      /\b(?:daily|weekly|monthly)\b/i.test(signals) &&
+      !SHORT_WINDOW_RATE_RE.test(signals)
+    )
   ) {
     kind = "rate";
     summary = translate("{provider} is rate limiting requests. Try again shortly.", { provider });
   } else if (
     status === 402 ||
+    (USAGE_LIMIT_EXHAUSTED_RE.test(signals) && !SHORT_WINDOW_RATE_RE.test(signals)) ||
     /\b(?:quota|insufficient[_ ](?:quota|credits?|funds|balance)|credit[_ ]balance|credits[_ ]depleted|out[_ ]of[_ ]credits|payment[_ ]required)\b|(?:key|credit|spend|spending|budget|billing)[\s\S]{0,40}(?:limit|exceed|exhaust|insufficient)|(?:limit|insufficient)[\s\S]{0,30}(?:credit|spend|budget|balance)/i.test(
       signals,
     )
