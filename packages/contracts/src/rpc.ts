@@ -250,6 +250,10 @@ import {
 import {
   PAGE_LIST_MAX_LIMIT,
   PAGE_LIST_QUERY_MAX_LENGTH,
+  PageCommentInputSchema,
+  PageCommentStateSchema,
+  PageCommentsSchema,
+  PageCommentTargetSchema,
   PageDetailSchema,
   PageHistorySchema,
   PageInputIdSchema,
@@ -1800,6 +1804,9 @@ export const appContract = {
         }),
       )
       .output(PageDetailSchema),
+    comments: oc.input(PageCommentTargetSchema).output(PageCommentsSchema),
+    addComment: oc.input(PageCommentInputSchema).output(PageCommentsSchema),
+    setCommentResolved: oc.input(PageCommentStateSchema).output(PageCommentsSchema),
     versions: oc
       .input(z.strictObject({ pageId: PageInputIdSchema, before: PageVersionSchema.optional() }))
       .output(PageHistorySchema),
