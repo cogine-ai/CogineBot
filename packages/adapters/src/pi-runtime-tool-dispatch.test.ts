@@ -1550,7 +1550,8 @@ describe("Pi connector tool dispatch", () => {
       type: "text",
       text: MISSING_TOOL_FINAL_RESPONSE_ERROR,
     });
-    expect(events.at(-1)).toEqual({ type: "done" });
+    expect(events).toContainEqual({ type: "text", text: "I will check the destination first." });
+    expect(events.at(-1)).toEqual({ type: "done", text: "" });
   });
 
   it("keeps FYI bot-message wakes silent when the model produces nothing", async () => {

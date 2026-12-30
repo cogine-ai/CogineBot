@@ -4,7 +4,7 @@ import {
   computerStateRequiresRecovery,
   currentComputerStatus,
 } from "@rakazo/contracts";
-import { createComputerHeartbeat, formatFileSize } from "@rakazo/core";
+import { createComputerHeartbeat, formatFileSize, memberComputerAccessDenied } from "@rakazo/core";
 import { router, useIsFocused, useLocalSearchParams, useNavigation } from "expo-router";
 import * as ScreenOrientation from "expo-screen-orientation";
 import type { RefObject } from "react";
@@ -312,17 +312,7 @@ export default function Computer() {
     return {
       ...controller,
       onRequestError(error: unknown) {
-        // A missing path or a lost write lease alone doesn't withdraw read access.
-        const failure = error as {
-          status?: number;
-          data?: { memberAccessDenied?: boolean; reason?: string };
-        } | null;
-        if (
-          failure?.status === 401 ||
-          failure?.data?.memberAccessDenied ||
-          (failure?.status === 403 && failure.data?.reason === "space_forbidden")
-        )
-          controller.handleAccessError(error);
+        if (memberComputerAccessDenied(error)) controller.handleAccessError(error);
       },
       start(input?: { paused?: boolean }) {
         heartbeat?.dispose();

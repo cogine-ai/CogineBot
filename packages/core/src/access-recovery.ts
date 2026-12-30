@@ -1,5 +1,18 @@
 import { loadFailureKind } from "./load-failure.js";
 
+/** A missing file or a lost write lease alone does not withdraw read access. */
+export function memberComputerAccessDenied(error: unknown): boolean {
+  const failure = error as {
+    status?: number;
+    data?: { memberAccessDenied?: boolean; reason?: string };
+  } | null;
+  return (
+    failure?.status === 401 ||
+    failure?.data?.memberAccessDenied === true ||
+    (failure?.status === 403 && failure.data?.reason === "space_forbidden")
+  );
+}
+
 export type AccessRecoveryState =
   | "session_expired"
   | "space_forbidden"

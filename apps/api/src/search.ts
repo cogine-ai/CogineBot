@@ -348,7 +348,25 @@ export async function querySpaceSearch(
     });
   }
 
-  return [...conversationHits, ...contentHits].slice(0, SEARCH_LIMIT);
+  const hits = [...conversationHits, ...contentHits].slice(0, SEARCH_LIMIT);
+  // Message searches can outlive the grant that supplied a private routine's prompt.
+  const privateRoutines = hits.flatMap(({ routineId, memberGrant }) =>
+    routineId && memberGrant
+      ? [{ id: routineId, memberThread: { userId: actor.userId, memberGrant } }]
+      : [],
+  );
+  if (!privateRoutines.length) return hits;
+  const current = await prisma.routine.findMany({
+    where: {
+      spaceId: actor.spaceId,
+      userId: actor.userId,
+      bot: { archivedAt: null },
+      OR: privateRoutines,
+    },
+    select: { id: true },
+  });
+  const visible = new Set(current.map(({ id }) => id));
+  return hits.filter((hit) => !hit.routineId || !hit.memberGrant || visible.has(hit.routineId));
 }
 
 function pushMessageHits(

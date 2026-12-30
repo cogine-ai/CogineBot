@@ -5,6 +5,7 @@ import {
   ComputerStorageRecoverySchema,
   computerImageMimeType,
 } from "@rakazo/contracts";
+import { memberComputerAccessDenied } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
 import { ArrowLeft, Download, File, Folder, Upload } from "lucide-react";
 import {
@@ -39,6 +40,7 @@ import { errorText } from "../../lib/user-error";
 import { ComputerStorageButton } from "./ComputerStorage";
 
 type Entry = ComputerFileEntry;
+type FileSession = { uploading: boolean; denied?: boolean };
 type Preview =
   | { path: string; kind: "text"; content: string }
   | { path: string; kind: "image"; bytes: Uint8Array; mimeType: string };
@@ -71,14 +73,19 @@ export function FilesApp({
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const scopeKey = useSyncExternalStore(subscribeRpcRecoveryScope, rpcRecoveryScopeKey);
-  const uploadOwner = useRef<{ uploading: boolean } | null>(null);
+  const session = useRef<FileSession | null>(null);
+  const [denial, setDenial] = useState<string | null>(null);
   const visibility = useRef<object | null>(null);
   useLayoutEffect(() => {
-    uploadOwner.current = { uploading: false };
+    session.current = { uploading: false };
+    setDenial(null);
+    setPath("");
+    setEntries(null);
+    setPreview(null);
     setError(null);
     setBusy(false);
     return () => {
-      uploadOwner.current = null;
+      session.current = null;
     };
   }, [botId, memberGrant, scopeKey]);
   useLayoutEffect(() => {
@@ -90,8 +97,26 @@ export function FilesApp({
   const input = useRef<HTMLInputElement>(null);
   const loadGeneration = useRef(0);
 
+  const dismissDenied = useCallback(
+    (owner: FileSession, cause: unknown) => {
+      if (memberGrant && memberComputerAccessDenied(cause)) owner.denied = true;
+      if (owner !== session.current) return true;
+      if (!owner.denied) return false;
+      // Invalidate all outstanding requests, including previews and downloads.
+      session.current = null;
+      setPreview(null);
+      setPath("");
+      setEntries(null);
+      setDenial(errorText(cause));
+      return true;
+    },
+    [memberGrant],
+  );
+
   const load = useCallback(
     async (target: string) => {
+      const owner = session.current;
+      if (!owner) return;
       const generation = ++loadGeneration.current;
       setError(null);
       try {
@@ -101,36 +126,42 @@ export function FilesApp({
           path: target,
           source,
         });
-        if (generation !== loadGeneration.current) return;
+        if (owner !== session.current || generation !== loadGeneration.current) return;
         setEntries(sortEntries(listed));
         setPath(target);
         setPreview(null);
       } catch (cause) {
-        if (generation !== loadGeneration.current) return;
+        if (dismissDenied(owner, cause) || generation !== loadGeneration.current) return;
         setError({ message: errorText(cause, t`Could not list files`) });
       }
     },
-    [botId, memberGrant, source, t],
+    [botId, memberGrant, source, t, dismissDenied],
   );
 
   useEffect(() => {
-    setPath("");
-    setEntries(null);
-    setPreview(null);
-    setError(null);
     void load("");
-  }, [load]);
+  }, [load, scopeKey]);
 
   useEffect(() => {
-    if (!visible || preview) return;
+    const owner = session.current;
+    if (!owner || !visible || preview || denial) return;
     let cancelled = false;
     const refresh = async () => {
       if (document.visibilityState !== "visible") return;
       const generation = loadGeneration.current;
       const listed = await rpc.computer
         .files({ ...(memberGrant && { memberGrant }), botId, path, source })
-        .catch(() => null);
-      if (cancelled || !listed || generation !== loadGeneration.current) return;
+        .catch((cause) => {
+          dismissDenied(owner, cause);
+          return null;
+        });
+      if (
+        cancelled ||
+        owner !== session.current ||
+        !listed ||
+        generation !== loadGeneration.current
+      )
+        return;
       const next = sortEntries(listed);
       setEntries((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next));
     };
@@ -143,10 +174,13 @@ export function FilesApp({
       window.clearInterval(timer);
       unsubscribe();
     };
-  }, [botId, memberGrant, path, preview, source, visible]);
+  }, [botId, memberGrant, path, preview, source, visible, denial, dismissDenied, scopeKey]);
 
   async function open(entry: Entry) {
     if (entry.kind === "dir") return load(entry.path);
+    const owner = session.current;
+    if (!owner) return;
+    const generation = ++loadGeneration.current;
     setError(null);
     try {
       const mimeType = computerImageMimeType(entry.path);
@@ -157,6 +191,7 @@ export function FilesApp({
           path: entry.path,
           source,
         });
+        if (owner !== session.current || generation !== loadGeneration.current) return;
         setPreview({
           path: entry.path,
           kind: "image",
@@ -170,14 +205,18 @@ export function FilesApp({
           path: entry.path,
           source,
         });
+        if (owner !== session.current || generation !== loadGeneration.current) return;
         setPreview({ path: entry.path, kind: "text", content: file.content });
       }
     } catch (cause) {
+      if (dismissDenied(owner, cause) || generation !== loadGeneration.current) return;
       setError({ message: errorText(cause, t`Could not open file`) });
     }
   }
 
   async function download(target: string) {
+    const owner = session.current;
+    if (!owner) return;
     setError(null);
     try {
       const file = await rpc.computer.downloadFile({
@@ -186,18 +225,20 @@ export function FilesApp({
         path: target,
         source,
       });
+      if (owner !== session.current) return;
       downloadArtifactBytes(
         basename(target),
         computerImageMimeType(target) ?? "application/octet-stream",
         decodeArtifactBase64(file.contentBase64),
       );
     } catch (cause) {
+      if (dismissDenied(owner, cause)) return;
       setError({ message: errorText(cause, t`Could not download file`) });
     }
   }
 
   async function upload(files: FileList | File[]) {
-    const owner = uploadOwner.current;
+    const owner = session.current;
     if (!owner || owner.uploading) return;
     owner.uploading = true;
     setBusy(true);
@@ -205,14 +246,15 @@ export function FilesApp({
     const scope = captureRpcRecoveryScope();
     const originalVisibility = visibility.current;
     const sameScope = () => isRpcRecoveryScopeCurrent(scope);
-    const current = () => owner === uploadOwner.current && sameScope();
+    const current = () => owner === session.current && sameScope();
     try {
       for (const file of Array.from(files)) {
         if (file.size > ATTACHMENT_MAX_BYTES) {
           throw new Error(t`File is too large to upload.`);
         }
         const contentBase64 = await readFileAsBase64(file);
-        if (!sameScope()) return;
+        // A queued upload survives closing Files, but never a change of account or access.
+        if (!sameScope() || owner.denied) return;
         await rpc.computer.uploadFile({
           ...(memberGrant && { memberGrant }),
           botId,
@@ -222,7 +264,7 @@ export function FilesApp({
       }
       if (current()) await load(path);
     } catch (cause) {
-      if (!current()) return;
+      if (!current() || dismissDenied(owner, cause)) return;
       if (cause instanceof ORPCError && cause.code === "COMPUTER_STORAGE_FULL") {
         const recovery = ComputerStorageRecoverySchema.safeParse(cause.data);
         if (recovery.success && recovery.data.botId === botId) {
@@ -249,6 +291,12 @@ export function FilesApp({
     void upload(event.dataTransfer.files);
   }
 
+  if (denial)
+    return (
+      <div role="alert" className="px-3 py-2 text-destructive">
+        {denial}
+      </div>
+    );
   const location = preview?.path ?? path;
   return (
     <fieldset

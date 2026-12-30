@@ -164,6 +164,8 @@ describe("computer control leases", () => {
       where: {
         id: "computer-id",
         controlLeaseId: "lease-1",
+        controlBotId: "bot",
+        controlLeaseExpiresAt: new Date("2026-01-01T00:00:00.000Z"),
         state: "running",
         stopRequestedAt: null,
       },

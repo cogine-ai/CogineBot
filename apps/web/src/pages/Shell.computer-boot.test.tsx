@@ -383,23 +383,68 @@ async function openPanelAndStartComputer() {
   expect(bootCalls).toEqual(["chief"]);
 }
 
+function renderFiles(grant?: string) {
+  return act(async () => {
+    root.render(
+      <MemberToolGrant.Provider value={grant}>
+        <FilesApp botId={chief.id} canUpload={false} savedOnly visible />
+      </MemberToolGrant.Provider>,
+    );
+  });
+}
+
 it("keeps storage diagnostics out of private computer files when the grant changes", async () => {
-  const files = (grant?: string) =>
-    act(async () => {
-      root.render(
-        <MemberToolGrant.Provider value={grant}>
-          <FilesApp botId={chief.id} canUpload={false} savedOnly visible />
-        </MemberToolGrant.Provider>,
-      );
-    });
-  await files();
+  await renderFiles();
   expect(button("Storage")).toBeTruthy();
-  await files("private-grant");
+  await renderFiles("private-grant");
   expect(container.querySelector('[aria-label="Storage"]')).toBeNull();
   expect(callsTo("computer.files").at(-1)?.[1]).toMatchObject({
     memberGrant: "private-grant",
     source: "saved",
   });
+});
+
+it("drops private file previews on a denied download but not a missing file", async () => {
+  const denied = { status: 404, data: { memberAccessDenied: true } };
+  let failure: unknown = { status: 404 };
+  boundary.call.mockImplementation(async (path: string) => {
+    if (path === "computer.files") return [{ path: "plan.txt", kind: "file", size: 10 }];
+    if (path === "computer.readFile") return { content: "Private details" };
+    if (path === "computer.downloadFile") throw failure;
+  });
+  await renderFiles("private-grant");
+  await click(container.querySelector<HTMLElement>("li button")!);
+  await click(button("Download"));
+  expect(container.querySelector("pre")?.textContent).toBe("Private details");
+  failure = denied;
+  await click(button("Download"));
+  expect(container.querySelector('[role="alert"]')).toBeTruthy();
+  expect(container.textContent).not.toContain("Private details");
+  expect(container.textContent).not.toContain("plan.txt");
+});
+
+it("ignores a previous grant's late preview and file access denial", async () => {
+  const preview = deferred<{ content: string }>();
+  const download = deferred<never>();
+  boundary.call.mockImplementation(async (path: string, input: { memberGrant: string }) => {
+    if (path === "computer.files") return [{ path: "plan.txt", kind: "file", size: 10 }];
+    if (path === "computer.readFile")
+      return input.memberGrant === "old" ? preview.promise : { content: "Updated plan" };
+    if (path === "computer.downloadFile") return download.promise;
+  });
+  await renderFiles("old");
+  await click(button("Download plan.txt"));
+  await click(container.querySelector<HTMLElement>("li button")!);
+  await renderFiles("renewed");
+  await click(container.querySelector<HTMLElement>("li button")!);
+  await act(async () => {
+    preview.resolve({ content: "Old plan" });
+    download.reject(
+      Object.assign(new Error(), { status: 403, data: { reason: "space_forbidden" } }),
+    );
+  });
+  expect(container.querySelector("pre")?.textContent).toBe("Updated plan");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
 });
 
 it("refreshes private computer control from a transcript card without takeover events", async () => {

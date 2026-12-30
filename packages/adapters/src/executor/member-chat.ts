@@ -507,7 +507,7 @@ export async function executeMemberTurn(
     context,
   )) {
     if (event.type === "text") text += event.text;
-    if (event.type === "done" && event.text) text = event.text;
+    if (event.type === "done" && event.text !== undefined) text = event.text;
     if (text) control.onWork();
     if (scripted && event.type === "tool")
       await executeTool(event.name, event.args, event.executionId);

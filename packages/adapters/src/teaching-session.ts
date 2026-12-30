@@ -305,7 +305,12 @@ async function finalizeTeachingRecording(
       where: { id: skillId },
       data: {
         status: "draft",
-        recording: recording as never,
+        // A draft can survive a grant change. Keep its publication authority out of
+        // the public recording returned by parseRecording.
+        recording: {
+          ...recording,
+          ...(actor.memberGrant && { draftGrant: actor.memberGrant }),
+        } as never,
         playbook: playbook as never,
         stoppedAt: new Date(),
       },
@@ -493,6 +498,12 @@ async function emitSkillDraftMessages(
     // Reacquire the original grant after the provider releases screen control.
     const skill = await lockRecording(tx, draft.id, actor);
     if (skill.status !== "draft") return null;
+    // A delayed expiry can retry a missed publication only under the original grant.
+    if (
+      skill.memberThreadId &&
+      (skill.recording as { draftGrant?: string } | null)?.draftGrant !== actor.memberGrant
+    )
+      return null;
     let created = await findSkillDraftMessage(tx, threadId, skill.id);
     if (!created) {
       const blocks = skillDraftBlocks(skill);

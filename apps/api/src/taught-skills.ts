@@ -57,6 +57,7 @@ import {
   privateToolThread,
   type ThreadEvents,
 } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
 
 type SkillActor = Actor & { memberGrant?: string };
 export interface TaughtSkillsDeps {
@@ -359,7 +360,8 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       const expiresAt = new Date(startedAt.getTime() + teachRecordingTtlMs());
       const computer = bot.computer;
       if (!computer) throw new IsolationError();
-      const { row, control } = await deps.prisma
+      const threadId = bot.thread?.id;
+      const { row, control, started } = await deps.prisma
         .$transaction(async (tx) => {
           await tx.$executeRaw`SELECT id FROM bots WHERE id = ${botId} FOR UPDATE`;
           if (actor.memberGrant && memberThreadId)
@@ -394,7 +396,22 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
               playbook: buildPlaybookFromRecording(goal, []) as never,
             },
           });
-          return { row, control };
+          if (!threadId) return { row, control };
+          // Publish under the same grant and locks as the lease and recording.
+          const target = { spaceId: actor.spaceId, threadId, botId };
+          if (!control.extended) {
+            await appendEventInTransaction(tx, {
+              ...target,
+              type: "computer.takeover.granted",
+              payload: { holder: "user", reason: "teaching" },
+            });
+          }
+          const started = await appendEventInTransaction(tx, {
+            ...target,
+            type: "skill.teaching.started",
+            payload: { skillId: row.id, goal },
+          });
+          return { row, control, started };
         })
         .catch((error: unknown) => {
           if (error instanceof ORPCError) throw error;
@@ -407,32 +424,18 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           }
           throw error;
         });
-      await scheduleComputerControlExpiry(
-        deps.jobs,
-        computer.id,
-        control.leaseId,
-        control.expiresAt,
-      );
-      await deps.jobs.enqueue(skillTeachingExpireJob(row.id, expiresAt));
-      if (!control.extended && bot.thread) {
-        await deps.events.append({
-          spaceId: actor.spaceId,
-          threadId: bot.thread.id,
-          botId,
-          type: "computer.takeover.granted",
-          payload: { holder: "user", reason: "teaching" },
-        });
+      if (started) await deps.events.notify(started.threadId, started.seq);
+      // Both deadlines are durable. The reconciler retries missed publications.
+      const scheduled = await Promise.allSettled([
+        scheduleComputerControlExpiry(deps.jobs, computer.id, control.leaseId, control.expiresAt),
+        deps.jobs.enqueue(skillTeachingExpireJob(row.id, expiresAt)),
+      ]);
+      for (const result of scheduled) {
+        if (result.status === "rejected")
+          getLogger().error("teaching expiry enqueue", result.reason);
       }
+      if (actor.memberGrant) await getOwnedSkill(deps, actor, row.id);
       const withSnapshot = await captureTeachingSnapshot(deps, actor, bot, row);
-      if (bot.thread) {
-        await deps.events.append({
-          spaceId: actor.spaceId,
-          threadId: bot.thread.id,
-          botId: bot.id,
-          type: "skill.teaching.started",
-          payload: { skillId: row.id, goal },
-        });
-      }
       return skillAfterMutation(deps, actor, withSnapshot);
     },
 

@@ -28,6 +28,7 @@ export function TeachCaptureOverlay({
     const overlay = rootRef.current;
     if (!overlay) return;
     const target: HTMLDivElement = overlay;
+    const skillId = skill.id;
 
     function enqueueInput(task: () => Promise<void>) {
       void enqueueTeachComputerInput(botId, task);
@@ -50,7 +51,7 @@ export function TeachCaptureOverlay({
         ...(memberGrant && { memberGrant }),
         botId,
         kind: "pointer",
-        payload: { x, y, button, type },
+        payload: { x, y, button, type, skillId },
       });
     }
 
@@ -59,7 +60,7 @@ export function TeachCaptureOverlay({
         ...(memberGrant && { memberGrant }),
         botId,
         kind: "key",
-        payload: { key },
+        payload: { key, skillId },
       });
     }
 
@@ -68,7 +69,7 @@ export function TeachCaptureOverlay({
         ...(memberGrant && { memberGrant }),
         botId,
         kind: "scroll",
-        payload: { direction, amount },
+        payload: { direction, amount, skillId },
       });
     }
 
@@ -167,7 +168,7 @@ export function TeachCaptureOverlay({
       target.removeEventListener("contextmenu", onContextMenu);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [botId, enabled, height, skill, width]);
+  }, [botId, enabled, height, memberGrant, skill, width]);
 
   if (!enabled || !skill || skill.status !== "recording") return null;
 

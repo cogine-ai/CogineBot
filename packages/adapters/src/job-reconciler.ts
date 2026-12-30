@@ -6,6 +6,7 @@ import {
   routineWakeupJob,
   runContinueJob,
   runQuotaResumeJob,
+  skillTeachingExpireJob,
 } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { runQuotaWaitStateSchema } from "@rakazo/contracts";
@@ -163,6 +164,7 @@ export function createJobReconciler(
   let routineCursor: Cursor | undefined;
   let controlCursor: ControlCursor | undefined;
   let controlScanDeadline: Date | undefined;
+  let recordingCursor: string | undefined;
 
   const reconcileRoutineRetries = async (now: Date) => {
     // Finish the due cohort before admitting newly due work. A failed publication
@@ -308,6 +310,33 @@ export function createJobReconciler(
         getLogger().error("stuck work reconciliation", error);
       }
       if (!(await reconcileRoutineRetries(now))) return;
+      // A recording can outlive the control lease if either expiry publication was lost.
+      // Page independently so a stuck recording cannot starve later ones.
+      try {
+        const expired = await deps.prisma.taughtSkill.findMany({
+          where: {
+            status: "recording",
+            expiresAt: { lte: now },
+            ...(recordingCursor && { id: { gt: recordingCursor } }),
+          },
+          select: { id: true },
+          orderBy: { id: "asc" },
+          take: batchSize,
+        });
+        recordingCursor = expired.length === batchSize ? expired.at(-1)?.id : undefined;
+        const replaceLockedBefore = new Date(now.getTime() - ABANDONED_QUEUED_LOCK_MS);
+        await publishAll(
+          expired.map(({ id }) =>
+            deps.jobs.enqueue({
+              ...skillTeachingExpireJob(id, now),
+              keepExisting: true,
+              replaceLockedBefore,
+            }),
+          ),
+        );
+      } catch (error) {
+        getLogger().error("teaching expiry reconciliation", error);
+      }
       const runCursorFilter = runCursor
         ? {
             OR: [

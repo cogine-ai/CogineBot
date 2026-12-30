@@ -339,7 +339,12 @@ export async function expireComputerControl(
   // Deny API input before touching the provider. Retaining the lease ID makes a
   // failed provider revocation recoverable by the job retry or reconciler.
   const claimed = await deps.prisma.computer.updateMany({
-    where: leaseClaim,
+    // Teaching can extend the current lease without replacing its ID.
+    where: {
+      ...leaseClaim,
+      controlBotId: botId,
+      controlLeaseExpiresAt: computer.controlLeaseExpiresAt,
+    },
     data: { controlHolder: "none" },
   });
   if (claimed.count !== 1) return false;
