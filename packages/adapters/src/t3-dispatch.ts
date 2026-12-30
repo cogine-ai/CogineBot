@@ -67,8 +67,18 @@ export function withoutEmptyOptionalArgs(args: Json, schema: unknown): Json {
 
 export type T3LaunchArgsOptions = {
   hasGit?: boolean;
+};
+
+export type T3LaunchModelSelectionOptions = {
   runnableProviders?: readonly T3RunnableProvider[];
   preferredModel?: { provider?: string; model?: string };
+  /**
+   * Whether the target T3 project already has a default model configured (`defaultModelSelection`
+   * non-null in `t3_project_list`). Autofill when `modelSelection` is omitted ONLY runs when this
+   * is explicitly `false` (confirmed no default, or scratch launch), so a project's configured
+   * default model is never silently overridden.
+   */
+  projectHasDefaultModel?: boolean;
 };
 
 function modelSelectionSchemaProperties(schema: unknown): Json | undefined {
@@ -101,12 +111,19 @@ function normalizeProviderField(
   return matched.driverKind ?? matched.providerInstanceId;
 }
 
-function resolveT3ModelSelection(
+/**
+ * Normalize or autofill `t3_thread_launch` `modelSelection` BEFORE approval so the approval
+ * request (`effectRequest`) records the exact provider, instanceId, and model that will run.
+ *
+ * Returns a replacement `modelSelection` object only when normalization/autofill applies; returns
+ * `undefined` when the caller's arguments should stay untouched.
+ */
+export function resolveT3LaunchModelSelection(
   current: unknown,
   schema: unknown,
-  runnableProviders: readonly T3RunnableProvider[] | undefined,
-  preferredModel: { provider?: string; model?: string } | undefined,
+  options?: T3LaunchModelSelectionOptions,
 ): Json | undefined {
+  const runnableProviders = options?.runnableProviders;
   if (!runnableProviders?.length) return undefined;
   const props = modelSelectionSchemaProperties(schema);
   if (!props) return undefined;
@@ -166,15 +183,16 @@ function resolveT3ModelSelection(
     return next;
   }
 
-  // Case 2: Caller omitted modelSelection (or passed an empty object when required); fill only
-  // when there is a single unambiguous match (preferring the Bot's own configured model, or the
-  // sole runnable model in the catalog).
+  // Case 2: Caller omitted modelSelection (or passed an empty object). Autofill ONLY when the
+  // target project is confirmed to have no default model (`projectHasDefaultModel === false`),
+  // and only when there is a single unambiguous catalog match.
+  if (options?.projectHasDefaultModel !== false) return undefined;
   if (current !== undefined && !(isPlainObject(current) && Object.keys(current).length === 0)) {
     return undefined;
   }
   const candidates: Array<{ provider: T3RunnableProvider; model: string }> = [];
-  const prefModel = preferredModel?.model?.trim() ?? "";
-  const prefProvider = preferredModel?.provider?.trim() ?? "";
+  const prefModel = options.preferredModel?.model?.trim() ?? "";
+  const prefProvider = options.preferredModel?.provider?.trim() ?? "";
   if (prefModel) {
     const targets = new Set<string>([prefModel]);
     if (prefProvider && !prefModel.includes("/")) {
@@ -206,21 +224,12 @@ function resolveT3ModelSelection(
 
 export function t3LaunchArgs(args: Json, schema: unknown, options?: T3LaunchArgsOptions): Json {
   const cleaned = withoutEmptyOptionalArgs(args, schema);
-  const resolvedModelSelection = resolveT3ModelSelection(
-    cleaned.modelSelection,
-    schema,
-    options?.runnableProviders,
-    options?.preferredModel,
-  );
-  const withModel = resolvedModelSelection
-    ? { ...cleaned, modelSelection: resolvedModelSelection }
-    : cleaned;
-  if (withModel.workspaceStrategy || withModel.scratch === true) return withModel;
+  if (cleaned.workspaceStrategy || cleaned.scratch === true) return cleaned;
   if (options?.hasGit === false && supportsRootWorkspace(schema)) {
-    return { ...withModel, workspaceStrategy: { type: "root" } };
+    return { ...cleaned, workspaceStrategy: { type: "root" } };
   }
-  if (!supportsNewWorktree(schema)) return withModel;
-  return { ...withModel, workspaceStrategy: { type: "worktree", baseRef: "HEAD" } };
+  if (!supportsNewWorktree(schema)) return cleaned;
+  return { ...cleaned, workspaceStrategy: { type: "worktree", baseRef: "HEAD" } };
 }
 
 function supportsRootWorkspace(schema: unknown): boolean {

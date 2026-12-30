@@ -30,6 +30,7 @@ export type CloudT3ProjectInfo = {
   title: string;
   workspaceRoot: string;
   hasGit: boolean;
+  hasDefaultModel?: boolean;
 };
 
 export type CloudT3EnvSnapshot = {
@@ -48,6 +49,7 @@ const projectListSchema = z
           title: z.string().max(200).optional(),
           workspaceRoot: z.string().min(1).max(1024),
           repositoryIdentity: z.unknown().optional(),
+          defaultModelSelection: z.unknown().optional(),
           deletedAt: z.unknown().optional(),
         })
         .passthrough(),
@@ -73,6 +75,7 @@ export function parseCloudT3Projects(payload: unknown): CloudT3ProjectInfo[] {
   for (const project of parsed.data.projects) {
     if (project.deletedAt != null) continue;
     if (!isAllowedCloudT3ProjectRoot(project.workspaceRoot)) continue;
+    const hasDefaultModelField = Object.hasOwn(project, "defaultModelSelection");
     projects.push({
       id: project.id,
       title: (project.title?.trim() || project.workspaceRoot.split("/").at(-1) || project.id).slice(
@@ -81,6 +84,12 @@ export function parseCloudT3Projects(payload: unknown): CloudT3ProjectInfo[] {
       ),
       workspaceRoot: project.workspaceRoot,
       hasGit: project.repositoryIdentity !== null && project.repositoryIdentity !== undefined,
+      ...(hasDefaultModelField
+        ? {
+            hasDefaultModel:
+              project.defaultModelSelection !== null && project.defaultModelSelection !== undefined,
+          }
+        : {}),
     });
   }
   return projects;

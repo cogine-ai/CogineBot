@@ -806,6 +806,7 @@ import {
 import type { T3AttachmentSource } from "./t3-attachment-source.js";
 import {
   buildT3LosslessEnvelopePrompt,
+  resolveT3LaunchModelSelection,
   T3_LAUNCH_TOOL,
   T3_SEND_TOOL,
   t3LaunchArgs,
@@ -6290,6 +6291,34 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ) {
             const { prompt: promptText, ...rest } = args;
             updateT3LaunchArgs({ ...rest, message: promptText });
+          }
+          if (
+            !isApprovedReplay &&
+            viaConnector &&
+            connectorTool?.route?.connectorId === "mcp" &&
+            connectorTool.route.toolName === T3_LAUNCH_TOOL &&
+            dedicatedT3 &&
+            connectorTool.route.resourceId === dedicatedT3 &&
+            cloudT3Env?.runnableProviders?.length
+          ) {
+            const matchedLaunchProject =
+              typeof args.projectId === "string" && cloudT3Env.projects.length
+                ? resolveCloudT3Project(cloudT3Env.projects, args.projectId).project
+                : undefined;
+            const projectHasDefaultModel =
+              args.scratch === true ? false : matchedLaunchProject?.hasDefaultModel;
+            const resolvedModelSelection = resolveT3LaunchModelSelection(
+              args.modelSelection,
+              connectorTool.inputSchema,
+              {
+                runnableProviders: cloudT3Env.runnableProviders,
+                preferredModel: { provider: runModelProvider, model: runModelId },
+                ...(projectHasDefaultModel !== undefined ? { projectHasDefaultModel } : {}),
+              },
+            );
+            if (resolvedModelSelection) {
+              updateT3LaunchArgs({ ...args, modelSelection: resolvedModelSelection });
+            }
           }
           const launchMessageKey =
             typeof args.message === "string"
@@ -11911,13 +11940,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   : undefined;
               dispatchCall.args =
                 connectorCall.route?.toolName === T3_LAUNCH_TOOL
-                  ? t3LaunchArgs(args, connectorTool?.inputSchema, {
-                      ...(launchProject ? { hasGit: launchProject.hasGit } : {}),
-                      ...(cloudT3Env?.runnableProviders?.length
-                        ? { runnableProviders: cloudT3Env.runnableProviders }
-                        : {}),
-                      preferredModel: { provider: runModelProvider, model: runModelId },
-                    })
+                  ? t3LaunchArgs(
+                      args,
+                      connectorTool?.inputSchema,
+                      launchProject ? { hasGit: launchProject.hasGit } : undefined,
+                    )
                   : withoutEmptyOptionalArgs(args, connectorTool?.inputSchema);
             }
             if (
