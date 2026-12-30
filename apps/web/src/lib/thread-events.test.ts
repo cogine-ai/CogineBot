@@ -459,6 +459,29 @@ describe("thread event reduction", () => {
     expect(next).toBe(cleared);
   });
 
+  it("rejects in-flight receipts after a missed clear and a multi-page refresh", () => {
+    const old = { ...snapshot([message("before", [], 9)], 9), cursor: 15, clearGeneration: 1 };
+    const fresh = { ...snapshot([message("after", [], 29)], 29), cursor: 30, clearGeneration: 2 };
+    const { snapshot: current } = reconcileRefreshedThread(old, fresh, null, true);
+    const page = {
+      threadId: old.threadId,
+      olderCursor: 5,
+      messages: [
+        {
+          ...message("old receipt", [], 5),
+          cancelledActions: [{ effectId: "write", state: "succeeded" as const }],
+        },
+      ],
+    };
+    const late = prependThreadMessagePage(current, page, old.cursor);
+    expect(late?.messages.map((m) => m.id)).toEqual(["after"]);
+    expect(late?.olderCursor).toBe(29);
+    const valid = { ...page, messages: [message("earlier", [], 28)], olderCursor: 28 };
+    expect(
+      prependThreadMessagePage(current, valid, fresh.cursor)?.messages.map((m) => m.id),
+    ).toEqual(["earlier", "after"]);
+  });
+
   it("merges a refreshed recent page with loaded history and drops stale live messages", () => {
     const previous = snapshot(
       [

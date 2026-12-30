@@ -59,6 +59,16 @@ it("drops loaded receipts across a clear even when the new history spans multipl
   expect(mergeThreadHistory(old, recent, true)).toEqual(recent);
 });
 
+it("remembers the page boundary through further refreshes of the same generation", () => {
+  const before = { ...page(5, 10), clearGeneration: 1, cursor: 15 };
+  const after = { ...page(22, 25), clearGeneration: 2, cursor: 30 };
+  const current = mergeThreadHistory(before, after, true);
+  const refreshed = mergeThreadHistory(current, { ...after, cursor: 35 });
+  expect(protectObservedThreadPage(refreshed, page(1, 4), 15)).toBeNull();
+  expect(protectObservedThreadPage(refreshed, page(17, 21), 30)).not.toBeNull();
+  expect(mergeThreadHistory(refreshed, before)).toBe(refreshed);
+});
+
 describe("thread windows", () => {
   it("opens an older page without showing the gap to the latest messages", () => {
     const opened = openThreadWindow(latest(), page(25, 124));

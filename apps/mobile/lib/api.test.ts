@@ -5725,6 +5725,37 @@ describe("mobile cleared takeover history barrier", () => {
     const empty = { ...snapshot(), cursor: 30 };
     expect(applyMobileThreadEvent(empty, { ...oldCard(), seq: 24 })).toBe(empty);
   });
+  it("rejects in-flight receipts after a missed clear and a multi-page refresh", () => {
+    const old = {
+      ...snapshot([mobileMessage("before", [], 9)], 9),
+      cursor: 15,
+      clearGeneration: 1,
+    };
+    const fresh = {
+      ...snapshot([mobileMessage("after", [], 29)], 29),
+      cursor: 30,
+      clearGeneration: 2,
+    };
+    const current = mergeMobileSnapshot(old, fresh, true);
+    const page = {
+      threadId: old.threadId,
+      olderCursor: 5,
+      messages: [
+        {
+          ...mobileMessage("old receipt", [], 5),
+          cancelledActions: [{ effectId: "write", state: "succeeded" as const }],
+        },
+      ],
+    };
+    const late = prependMobileMessagePage(current, page, old.cursor);
+    expect(late?.messages.map((m) => m.id)).toEqual(["after"]);
+    expect(late?.olderCursor).toBe(29);
+    const valid = { ...page, messages: [mobileMessage("earlier", [], 28)], olderCursor: 28 };
+    expect(
+      prependMobileMessagePage(current, valid, fresh.cursor)?.messages.map((m) => m.id),
+    ).toEqual(["earlier", "after"]);
+  });
+
   it("keeps its clear barrier across fresh pages without dropping post-clear history", () => {
     const cleared = applyMobileThreadEvent(snapshot(), { type: "thread.cleared", seq: 20 })!;
     const page = { ...snapshot([mobileMessage("recent", [], 9)], 9), cursor: 30 };

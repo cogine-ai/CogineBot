@@ -10,6 +10,9 @@ export interface ThreadHistory<TMessage extends MessageIdentity> {
   threadId: string;
   messages: readonly TMessage[];
   clearGeneration?: number;
+  cursor?: number;
+  /** Client-only lower bound for page reads when a snapshot reveals a missed clear. */
+  historyPageFloor?: number;
   olderCursor: number | null;
 }
 
@@ -40,12 +43,15 @@ export function mergeThreadHistory<
   if (
     previous.clearGeneration !== undefined &&
     recent.clearGeneration !== undefined &&
-    previous.clearGeneration !== recent.clearGeneration &&
-    (previous.messages.some((message) => message.cancelledActions) ||
-      recent.messages.some((message) => message.cancelledActions))
+    previous.clearGeneration !== recent.clearGeneration
   ) {
-    return previous.clearGeneration > recent.clearGeneration ? previous : recent;
+    if (previous.clearGeneration > recent.clearGeneration) return previous;
+    // A receipt can be on an older in-flight page, absent from both snapshots.
+    // The snapshot cursor bounds page reads, not the sequence of the actual clear event.
+    return recent.cursor === undefined ? recent : { ...recent, historyPageFloor: recent.cursor };
   }
+  if (previous.historyPageFloor !== undefined)
+    recent = { ...recent, historyPageFloor: previous.historyPageFloor };
   if (
     recent.messages.some((message) =>
       message.cancelledActions?.some((action) => action.state === "unknown"),
@@ -79,6 +85,8 @@ export function protectObservedThreadPage<
 ): TPage | null {
   if (current && current.threadId !== page.threadId) return null;
   if (clearSeq !== undefined && requestCursor < clearSeq) return null;
+  if (current?.historyPageFloor !== undefined && requestCursor < current.historyPageFloor)
+    return null;
   const known = new Map(current?.messages.map((message) => [message.id, message]));
   return {
     ...page,
