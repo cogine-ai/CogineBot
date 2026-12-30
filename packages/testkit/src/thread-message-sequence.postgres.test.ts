@@ -417,6 +417,9 @@ describe.skipIf(!enabled)("message sequence metadata through the authenticated t
     });
     const scope = { ...target, userId: actor.userId, status: "cancelled" };
     const task = await prisma.task.create({ data: { ...scope, prompt: "Write" } });
+    onTestFinished(async () => {
+      await prisma.task.delete({ where: { id: task.id } });
+    });
     const { id: runId } = await prisma.run.create({
       data: { ...scope, taskId: task.id, trigger: "user", sourceMessageId: messageId },
     });

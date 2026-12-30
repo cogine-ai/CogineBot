@@ -495,6 +495,22 @@ describe("thread event reduction", () => {
         })?.messages[0]?.cancelledActions,
       ).toEqual(actions.length ? actions : undefined);
       expect(reduceThreadSnapshot(snapshot([]), update)?.messages).toEqual([]);
+
+      // An older-page request saw "unknown" before the receipt arrived, but
+      // the browser only receives its response after a new latest-page read.
+      const unloaded = reduceThreadSnapshot(head, update)!;
+      const refreshed = reconcileRefreshedThread(
+        unloaded,
+        { ...head, cursor: 113 },
+        null,
+        true,
+      ).snapshot;
+      const page = { threadId: head.threadId, messages: [source], olderCursor: null };
+      const delayed = prependThreadMessagePage(refreshed, page, head.cursor)!;
+      expect(delayed.messages[0]?.id).toBe(source.id);
+      expect(delayed.messages[0]?.cancelledActions).toEqual(actions.length ? actions : undefined);
+      expect(delayed.messages).toHaveLength(101);
+      expect(delayed.cursor).toBe(113);
     },
   );
 

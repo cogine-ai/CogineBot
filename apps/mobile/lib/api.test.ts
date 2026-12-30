@@ -5770,6 +5770,17 @@ describe("mobile cleared takeover history barrier", () => {
         })?.messages[0]?.cancelledActions,
       ).toEqual(actions.length ? actions : undefined);
       expect(applyMobileThreadEvent(snapshot([]), update)?.messages).toEqual([]);
+
+      // An older-page request saw "unknown" before the receipt arrived, but
+      // the browser only receives its response after a new latest-page read.
+      const unloaded = applyMobileThreadEvent(head, update)!;
+      const refreshed = mergeMobileSnapshot(unloaded, { ...head, cursor: 113 }, true);
+      const page = { threadId: head.threadId, messages: [source], olderCursor: null };
+      const delayed = prependMobileMessagePage(refreshed, page, head.cursor)!;
+      expect(delayed.messages[0]?.id).toBe(source.id);
+      expect(delayed.messages[0]?.cancelledActions).toEqual(actions.length ? actions : undefined);
+      expect(delayed.messages).toHaveLength(101);
+      expect(delayed.cursor).toBe(113);
     },
   );
 

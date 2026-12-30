@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   appendNewerThreadPage,
+  applyCancelledActionEvent,
   forwardProbeAfterPage,
   leaveThreadWindow,
   mergeThreadHistory,
@@ -45,6 +46,41 @@ it("keeps a confirmed connector result when a slower snapshot or page has the sa
     confirmed.messages[0]?.cancelledActions,
   );
   expect(mergeThreadHistory(confirmed, { ...pending, messages: [] }).messages).toEqual([]);
+});
+
+it("retains a terminal receipt only for an older page in flight and drops it on clear", () => {
+  const current = { ...latest(), clearGeneration: 1 };
+  const cancelledActions = [{ effectId: "order", state: "failed" as const }];
+  const event = { type: "run.cancelled", seq: 8, payload: { messageId: "m1", cancelledActions } };
+  const pending = applyCancelledActionEvent(current, event);
+  const older = { ...page(1, 1), messages: [{ id: "m1", role: "user" }] };
+  expect(applyCancelledActionEvent(pending, { ...event, seq: 6 })).toBe(pending);
+  expect(protectObservedThreadPage(pending, older, 7)?.messages[0]).toMatchObject({
+    cancelledActions,
+  });
+  expect(protectObservedThreadPage(pending, older, 8)?.messages[0]).not.toHaveProperty(
+    "cancelledActions",
+  );
+  const cleared = applyCancelledActionEvent(pending, { type: "thread.cleared", seq: 9 });
+  expect(protectObservedThreadPage(cleared, older, 7, 9)).toBeNull();
+  const missed = mergeThreadHistory(pending, { ...current, cursor: 10, clearGeneration: 2 }, true);
+  expect(protectObservedThreadPage(missed, older, 7)).toBeNull();
+  expect(protectObservedThreadPage(missed, older, 10)?.messages[0]).not.toHaveProperty(
+    "cancelledActions",
+  );
+});
+
+it("rejects stale pages when unseen receipts exceed the replay window", () => {
+  let current = latest();
+  for (let seq = 8; seq <= 108; seq++) {
+    current = applyCancelledActionEvent(current, {
+      type: "thread.meta",
+      seq,
+      payload: { messageId: `m${seq}`, cancelledActions: [] },
+    });
+  }
+  expect(protectObservedThreadPage(current, page(0, 100), 7)).toBeNull();
+  expect(protectObservedThreadPage(current, page(0, 100), 108)).not.toBeNull();
 });
 
 it("drops loaded receipts across a clear even when the new history spans multiple pages", () => {

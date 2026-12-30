@@ -4,16 +4,28 @@ import { ThreadMessageSchema } from "@rakazo/contracts";
 interface MessageIdentity {
   cancelledActions?: ThreadMessage["cancelledActions"];
   id: string;
+  role?: string;
   seq?: number;
 }
+
+type ActionUpdate = {
+  id: string;
+  seq: number;
+  actions: NonNullable<ThreadMessage["cancelledActions"]>;
+};
+
+// Keep at most one page of changes. A request older than an evicted update
+// must retry instead of admitting stale history.
+const MAX_UNSEEN_ACTIONS = 100;
 
 export interface ThreadHistory<TMessage extends MessageIdentity> {
   threadId: string;
   messages: readonly TMessage[];
   clearGeneration?: number;
   cursor?: number;
-  /** Client-only lower bound for page reads when a snapshot reveals a missed clear. */
+  /** Client-only lower bound for reads after a missed clear or an evicted action. */
   historyPageFloor?: number;
+  unseenActions?: readonly ActionUpdate[];
   olderCursor: number | null;
 }
 
@@ -36,33 +48,63 @@ function keepConfirmedActions<T extends MessageIdentity>(
   };
 }
 
+function applyActionUpdate<T extends MessageIdentity>(source: T, update: ActionUpdate): T {
+  return keepConfirmedActions(
+    {
+      ...source,
+      cancelledActions: update.actions.length ? update.actions : undefined,
+      observedEventSeq: update.seq,
+    },
+    source,
+  );
+}
+
 /** A stopped action belongs to its visible source, independently of newer run activity. */
 export function applyCancelledActionEvent<
-  T extends {
-    messages: readonly (MessageIdentity & { role: string; observedEventSeq?: number })[];
+  T extends ThreadHistory<MessageIdentity & { observedEventSeq?: number }> & {
+    observedClearSeq?: number;
   },
 >(snapshot: T, event: { type: string; seq?: number; payload?: Record<string, unknown> }): T {
+  const seq = event.seq;
+  if (seq === undefined) return snapshot;
+  if (event.type === "thread.cleared" && snapshot.unseenActions?.length) {
+    const newer = snapshot.unseenActions.filter((update) => update.seq > seq);
+    return newer.length === snapshot.unseenActions.length
+      ? snapshot
+      : { ...snapshot, unseenActions: newer };
+  }
   if (
     (event.type !== "thread.meta" && event.type !== "run.cancelled") ||
-    event.seq === undefined ||
     typeof event.payload?.messageId !== "string"
   )
     return snapshot;
   const id = event.payload.messageId;
-  const source = snapshot.messages.find((message) => message.id === id);
-  if (source?.role !== "user" || event.seq <= (source.observedEventSeq ?? -1)) return snapshot;
   const actions = ThreadMessageSchema.shape.cancelledActions.safeParse(
     event.payload.cancelledActions,
   );
   if (!actions.success || !actions.data) return snapshot;
-  const updated = keepConfirmedActions(
-    {
-      ...source,
-      cancelledActions: actions.data.length ? actions.data : undefined,
-      observedEventSeq: event.seq,
-    },
-    source,
-  );
+  const update = { id, seq, actions: actions.data };
+  const source = snapshot.messages.find((message) => message.id === id);
+  if (!source) {
+    // An older page may already be in flight when the stream overtakes it.
+    // Retain only the projected state, never invent a message from an event.
+    const pending = snapshot.unseenActions ?? [];
+    if (
+      seq <= (snapshot.observedClearSeq ?? -1) ||
+      seq <= (snapshot.historyPageFloor ?? -1) ||
+      pending.some((item) => item.id === id && item.seq >= seq)
+    )
+      return snapshot;
+    const unseenActions = pending.filter((item) => item.id !== id);
+    unseenActions.push(update);
+    if (unseenActions.length > MAX_UNSEEN_ACTIONS) {
+      const oldest = unseenActions.sort((a, b) => a.seq - b.seq).shift()!;
+      return { ...snapshot, unseenActions, historyPageFloor: oldest.seq };
+    }
+    return { ...snapshot, unseenActions };
+  }
+  if (source.role !== "user" || seq <= (source.observedEventSeq ?? -1)) return snapshot;
+  const updated = applyActionUpdate(source, update);
   return {
     ...snapshot,
     messages: snapshot.messages.map((row) => (row === source ? updated : row)),
@@ -86,6 +128,13 @@ export function mergeThreadHistory<
   }
   if (previous.historyPageFloor !== undefined)
     recent = { ...recent, historyPageFloor: previous.historyPageFloor };
+  if (previous.unseenActions?.length) {
+    const loaded = new Set(recent.messages.map((message) => message.id));
+    recent = {
+      ...recent,
+      unseenActions: previous.unseenActions.filter((item) => !loaded.has(item.id)),
+    };
+  }
   if (
     recent.messages.some((message) =>
       message.cancelledActions?.some((action) => action.state === "unknown"),
@@ -122,13 +171,16 @@ export function protectObservedThreadPage<
   if (current?.historyPageFloor !== undefined && requestCursor < current.historyPageFloor)
     return null;
   const known = new Map(current?.messages.map((message) => [message.id, message]));
+  const pending = current?.unseenActions;
   return {
     ...page,
     messages: page.messages.map((message) => {
       const observed = known.get(message.id);
-      return observed && (observed.observedEventSeq ?? -1) > requestCursor
-        ? observed
-        : { ...keepConfirmedActions(message, observed), observedEventSeq: requestCursor };
+      if (observed && (observed.observedEventSeq ?? -1) > requestCursor) return observed;
+      const update = pending?.find((item) => item.id === message.id);
+      if (message.role === "user" && update && update.seq > requestCursor)
+        return applyActionUpdate(message, update);
+      return { ...keepConfirmedActions(message, observed), observedEventSeq: requestCursor };
     }),
   };
 }
