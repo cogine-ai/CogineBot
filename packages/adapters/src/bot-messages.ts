@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import type { BotMessageIntent, MessageBlock } from "@rakazo/contracts";
+import { BOT_NAME_MAX_LENGTH } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
   BOT_MESSAGE_MAX_LENGTH,
@@ -457,13 +458,16 @@ export async function loadPeerReport(
 
 const MAX_SUGGESTED_BOTS = 12;
 
-function sanitizeSuggestedBotName(name: string): string {
-  let out = "";
-  for (let i = 0; i < name.length && out.length < 60; i += 1) {
-    const code = name.charCodeAt(i);
-    out += code < 32 || code === 127 ? " " : name[i]!;
+function formatSuggestedBotEntry(candidate: { id: string; name: string }): string {
+  let clean = "";
+  for (let i = 0; i < candidate.name.length; i += 1) {
+    const code = candidate.name.charCodeAt(i);
+    clean += code < 32 || code === 127 ? " " : candidate.name[i]!;
   }
-  return out.trim();
+  const trimmed = clean.trim();
+  if (!trimmed) return "";
+  if (trimmed.length <= BOT_NAME_MAX_LENGTH) return trimmed;
+  return `${trimmed.slice(0, BOT_NAME_MAX_LENGTH)}... (id: ${candidate.id})`;
 }
 
 export function formatUnknownBotError(
@@ -483,14 +487,12 @@ export function formatUnknownBotError(
     if (confidential && confidential.size === 1 && !confidential.has(candidate.id)) return false;
     return true;
   });
-  const names = [
-    ...new Set(
-      deliverable.map((candidate) => sanitizeSuggestedBotName(candidate.name)).filter(Boolean),
-    ),
+  const entries = [
+    ...new Set(deliverable.map((candidate) => formatSuggestedBotEntry(candidate)).filter(Boolean)),
   ];
-  if (names.length === 0) return base;
-  const shown = names.slice(0, MAX_SUGGESTED_BOTS);
-  const more = names.length - shown.length;
+  if (entries.length === 0) return base;
+  const shown = entries.slice(0, MAX_SUGGESTED_BOTS);
+  const more = entries.length - shown.length;
   const suffix = more > 0 ? ` (+${more} more)` : "";
   const separator = base.endsWith(".") ? " " : ". ";
   return `${base}${separator}Available bots in this space: ${shown.join(", ")}${suffix}.`;

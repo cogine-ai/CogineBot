@@ -418,6 +418,26 @@ describe("messaging another bot", () => {
         message: "hello",
       }),
     ).toEqual({ ok: false, error: "no bot found with that id or name" });
+
+    // Preserve full valid names up to 80 chars, and include bot ID when an oversized name is truncated.
+    const longValidName = "A".repeat(75);
+    const oversizedName = "B".repeat(95);
+    const longHarness = deps({
+      bots: [
+        { id: "bot-sender", name: "Researcher", title: "", thread: { id: "thread-sender" } },
+        { id: "bot-75", name: longValidName, title: "", thread: { id: "thread-75" } },
+        { id: "bot-95", name: oversizedName, title: "", thread: { id: "thread-95" } },
+      ],
+    });
+    const longSent = await messageBot(longHarness.deps, run, sender, {
+      bot_id: "bot-missing",
+      message: "hello",
+    });
+    expect(longSent.ok).toBe(false);
+    if (!longSent.ok) {
+      expect(longSent.error).toContain(longValidName);
+      expect(longSent.error).toContain("(id: bot-95)");
+    }
   });
 
   it("never lists unrelated teammates when an unknown target is requested on a confidential turn", async () => {
