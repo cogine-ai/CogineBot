@@ -235,8 +235,6 @@
       "packages/auth/src/oidc.test.ts": 1,
       "packages/chat-ui/src/markdown.mermaid.web.test.tsx": 1,
       "packages/db/src/database-restore.test.ts": 3,
-      "packages/db/src/groups.test.ts": 2,
-      "packages/db/src/repos.test.ts": 1,
       "packages/ui-web/src/avatar-activity/avatar-activity.test.tsx": 1
     },
     "test-source-grep": {
