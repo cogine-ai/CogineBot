@@ -311,6 +311,13 @@ function makeHarness(init: {
               if (!(where.serverId as { in: string[] }).in.includes(binding.serverId)) return false;
             }
             if (where.t3ThreadId && binding.t3ThreadId !== where.t3ThreadId) return false;
+            if (Array.isArray(where.OR)) {
+              const matchesOr = (where.OR as Array<Record<string, unknown>>).some(
+                (branch) =>
+                  branch.serverId === binding.serverId && branch.t3ThreadId === binding.t3ThreadId,
+              );
+              if (!matchesOr) return false;
+            }
             return true;
           })
           .map((binding) => ({ serverId: binding.serverId, t3ThreadId: binding.t3ThreadId }));
@@ -374,7 +381,7 @@ function makeHarness(init: {
     },
   }));
 
-  return { prisma, jobs, signals, runs, queuedByKey, readThread };
+  return { prisma, jobs, signals, runs, bindings, queuedByKey, readThread };
 }
 
 function completedObs(id: string, overrides: Partial<T3Observation> = {}): T3Observation {
@@ -1164,5 +1171,77 @@ describe("external T3 sessions -> signal-pool", () => {
       "t3:external:srv-1:demo-pending-twice:run-same:pending:req-1",
       "t3:external:srv-1:demo-pending-twice:run-same:pending:req-2",
     ]);
+  });
+
+  it("drops stale t3:external signals at drain time if the thread became bound in the meantime", async () => {
+    const h = makeHarness({
+      bots: [{ id: "bot-chief", spaceId: "space-1", userId: "user-1", name: "Chief" }],
+      servers: [
+        {
+          id: "srv-1",
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: "https://t3.example.test/mcp",
+        },
+      ],
+    });
+    const now = new Date("2026-12-30T10:10:00.000Z");
+
+    for (const threadId of ["demo-taken-over", "demo-still-external"]) {
+      await handleExternalT3PushObservation(
+        h,
+        { serverIds: ["srv-1"] },
+        threadId,
+        completedObs(threadId, { title: `Thread ${threadId}` }),
+        {
+          trustedOrigin: "https://t3.example.test",
+          isSnapshot: false,
+          updatedAt: now,
+          processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+          now,
+        },
+      );
+    }
+    expect(h.signals).toHaveLength(2);
+
+    // Before the 60s debounce drains, Chief takes over `demo-taken-over` (creating a binding).
+    h.bindings.push({ serverId: "srv-1", t3ThreadId: "demo-taken-over", watching: true });
+
+    const mixedDrain = await processSignalPoolDrain(
+      { prisma: h.prisma, jobs: h.jobs },
+      { botId: "bot-chief", spaceId: "space-1", userId: "user-1" },
+      { now: new Date("2026-12-30T10:11:00.000Z") },
+    );
+    expect(mixedDrain.action).toBe("enqueued");
+    if (mixedDrain.action === "enqueued") {
+      expect(mixedDrain.count).toBe(1);
+    }
+    expect(h.runs).toHaveLength(1);
+    expect(h.signals.every((sig) => sig.status === "processed")).toBe(true);
+
+    // If ALL pending signals in a batch became bound before drain, skip waking Chief completely.
+    await handleExternalT3PushObservation(
+      h,
+      { serverIds: ["srv-1"] },
+      "demo-all-bound",
+      completedObs("demo-all-bound", { title: "Taken over before drain" }),
+      {
+        trustedOrigin: "https://t3.example.test",
+        isSnapshot: false,
+        updatedAt: new Date("2026-12-30T10:12:00.000Z"),
+        processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+        now: new Date("2026-12-30T10:12:00.000Z"),
+      },
+    );
+    h.bindings.push({ serverId: "srv-1", t3ThreadId: "demo-all-bound", watching: true });
+
+    const droppedDrain = await processSignalPoolDrain(
+      { prisma: h.prisma, jobs: h.jobs },
+      { botId: "bot-chief", spaceId: "space-1", userId: "user-1" },
+      { now: new Date("2026-12-30T10:13:00.000Z") },
+    );
+    expect(droppedDrain).toEqual({ action: "dropped", count: 1, hasMore: false });
+    expect(h.runs).toHaveLength(1);
+    expect(h.signals.every((sig) => sig.status === "processed")).toBe(true);
   });
 });

@@ -821,8 +821,122 @@ export function boundToolResult(
   } catch {
     /* Deep or oversized metadata requires an explicit budget failure. */
   }
+  // When protected IDs across a large array (e.g. a multi-turn MCP thread timeline) exceed even
+  // controlMetadata, compact the middle of oversized arrays while preserving intact head/tail
+  // elements (never slicing any single protected ID or cursor string).
+  try {
+    const shortenedBase = shortenToolResultText(source, Math.max(0, size - overhead), tool, {
+      afterUse: tool.afterUse,
+    });
+    const compacted = compactOversizedStructuredArrays(
+      shortenedBase,
+      Math.max(0, size - overhead),
+      tool.afterUse ? OMITTED_AFTER_USE : OMITTED_BEFORE_USE,
+    );
+    if (compacted !== undefined) {
+      const candidate = wrap(JSON.parse(compacted));
+      if (JSON.stringify(candidate).length <= size) return encode(candidate);
+    }
+  } catch {
+    /* Fall through to explicit budget_error when even compacted arrays cannot fit. */
+  }
   // A genuinely tiny context cannot contain even its evidence reference.
   return encode({ contextTruncated: true, error: "budget_error", ...evidence });
+}
+
+function compactOversizedStructuredArrays(
+  source: string,
+  size: number,
+  marker: string,
+): string | undefined {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(source);
+  } catch {
+    return undefined;
+  }
+  if (!payload || typeof payload !== "object") return undefined;
+  const embedded: Array<{ parent: Record<string, unknown>; value: unknown }> = [];
+  const arrays: unknown[][] = [];
+  const pending: Array<{ value: unknown; depth: number }> = [{ value: payload, depth: 0 }];
+  while (pending.length) {
+    const current = pending.pop()!;
+    if (current.depth > 64) return undefined;
+    const value = current.value;
+    if (!value || typeof value !== "object") continue;
+    if (Array.isArray(value)) arrays.push(value);
+    for (const [key, child] of Object.entries(value)) {
+      if (key === "text" && typeof child === "string" && "type" in value && value.type === "text") {
+        try {
+          const parsed = JSON.parse(child);
+          if (parsed && typeof parsed === "object") {
+            embedded.push({ parent: value as Record<string, unknown>, value: parsed });
+            pending.push({ value: parsed, depth: current.depth + 1 });
+            continue;
+          }
+        } catch {
+          /* Non-JSON text is ordinary evidence. */
+        }
+      }
+      if (child && typeof child === "object") {
+        pending.push({ value: child, depth: current.depth + 1 });
+      }
+    }
+  }
+  if (arrays.length === 0) return undefined;
+  const encode = () => {
+    for (let index = embedded.length - 1; index >= 0; index--) {
+      embedded[index]!.parent.text = JSON.stringify(embedded[index]!.value);
+    }
+    return JSON.stringify(payload);
+  };
+  const omittedByArray = new WeakMap<unknown[], number>();
+  const isOmissionMarker = (item: unknown): item is { omittedItems: number; notice: string } =>
+    Boolean(
+      item &&
+        typeof item === "object" &&
+        !Array.isArray(item) &&
+        typeof (item as { omittedItems?: unknown }).omittedItems === "number" &&
+        (item as { notice?: unknown }).notice === marker,
+    );
+  let encoded = encode();
+  let compactedAny = false;
+  for (let pass = 0; pass < 16 && encoded.length > size; pass++) {
+    let largest: unknown[] | undefined;
+    let largestBytes = 0;
+    for (const candidate of arrays) {
+      const realCount = candidate.reduce<number>(
+        (count, item) => count + (isOmissionMarker(item) ? 0 : 1),
+        0,
+      );
+      if (realCount <= 1) continue;
+      const bytes = JSON.stringify(candidate).length;
+      if (bytes > largestBytes) {
+        largest = candidate;
+        largestBytes = bytes;
+      }
+    }
+    if (!largest) break;
+    const realItems = largest.filter((item) => !isOmissionMarker(item));
+    const priorOmitted = omittedByArray.get(largest) ?? 0;
+    const keepTotal = realItems.length > 2 ? Math.max(2, Math.floor(realItems.length / 2)) : 1;
+    const keepHead = keepTotal >= 3 ? 1 : 0;
+    const keepTail = keepTotal - keepHead;
+    const droppedCount = realItems.length - keepHead - keepTail;
+    if (droppedCount <= 0) break;
+    const totalOmitted = priorOmitted + droppedCount;
+    omittedByArray.set(largest, totalOmitted);
+    largest.splice(
+      0,
+      largest.length,
+      ...realItems.slice(0, keepHead),
+      { omittedItems: totalOmitted, notice: marker },
+      ...realItems.slice(realItems.length - keepTail),
+    );
+    compactedAny = true;
+    encoded = encode();
+  }
+  return compactedAny ? encoded : undefined;
 }
 
 /** Preserve exact controls and their structure, including JSON embedded in MCP text parts. */
