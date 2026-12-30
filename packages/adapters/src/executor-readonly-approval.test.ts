@@ -1014,6 +1014,59 @@ describe("private routine suggestions", () => {
   );
 });
 
+function ownerChat(f: ReturnType<typeof fixture>) {
+  Object.assign(f.runRecord, { sourceMessageId: "owner-message" });
+  f.prisma.thread.findUniqueOrThrow.mockImplementation(async () => ({
+    id: f.runRecord.threadId,
+    groupId: null,
+    botId: f.runRecord.botId,
+    userId: f.runRecord.userId,
+  }));
+  f.prisma.message.findUnique.mockResolvedValue({
+    role: "user",
+    authorUserId: f.runRecord.userId,
+    blocks: [{ kind: "text", text: "Please share the preview." }],
+    steeringMessages: [],
+  });
+}
+
+it.each(["owner", "group", "shared", "background"])(
+  "scopes live tool recall to private owner turns (%s)",
+  async (kind) => {
+    const f = fixture({
+      trigger: kind === "background" ? "routine" : "user",
+      prompt: "Check invoices",
+      existingBotMemory: `Juniper invoices need a receipt.\n${"x".repeat(34000)}`,
+    });
+    ownerChat(f);
+    Object.assign(f.runRecord, { origin: "human" });
+    const bot = await f.prisma.bot.findUniqueOrThrow();
+    const owned = {
+      ...bot,
+      userId: f.runRecord.userId,
+      ...(kind === "shared" ? { teamAccessKey: "team", sharedChat: true } : {}),
+    };
+    f.prisma.bot.findUniqueOrThrow.mockResolvedValue(owned);
+    if (kind === "group") {
+      f.prisma.thread.findUniqueOrThrow.mockImplementation(async () => ({
+        id: f.runRecord.threadId,
+        groupId: "group",
+        botId: null,
+        userId: f.runRecord.userId,
+      }));
+      Object.assign(f.prisma.chatGroup, {
+        findUnique: vi.fn(async () => ({ name: "Test", members: [{ bot: owned }] })),
+      });
+    }
+    f.setCalls([]);
+    await f.run();
+    const request = f.runtimeRun.mock.calls[0]![0];
+    expect(request.instructions).not.toContain("Juniper invoices");
+    if (kind === "owner") expect(request.recallToolMemory?.("Juniper")).toContain("need a receipt");
+    else expect(request.recallToolMemory).toBeUndefined();
+  },
+);
+
 describe("attaching T3 session files", () => {
   const t3ReadRoute = {
     connectorId: "mcp",
@@ -1021,22 +1074,6 @@ describe("attaching T3 session files", () => {
     resourceId: "server-t3",
     resourceRevision: 1,
   };
-
-  function ownerChat(f: ReturnType<typeof fixture>) {
-    Object.assign(f.runRecord, { sourceMessageId: "owner-message" });
-    f.prisma.thread.findUniqueOrThrow.mockImplementation(async () => ({
-      id: f.runRecord.threadId,
-      groupId: null,
-      botId: f.runRecord.botId,
-      userId: f.runRecord.userId,
-    }));
-    f.prisma.message.findUnique.mockResolvedValue({
-      role: "user",
-      authorUserId: f.runRecord.userId,
-      blocks: [{ kind: "text", text: "Please share the preview." }],
-      steeringMessages: [],
-    });
-  }
 
   it("keeps channel requests from reading attachments under the Bot owner's identity", async () => {
     const t3Attachments = vi.fn<T3AttachmentSource>().mockResolvedValue({

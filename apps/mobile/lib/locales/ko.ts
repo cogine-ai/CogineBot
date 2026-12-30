@@ -628,6 +628,13 @@ export const KO_MESSAGES: Record<string, string> = {
   Refresh: "새로고침",
   "Run history": "실행 기록",
   "Showing saved chats.": "저장된 채팅을 표시합니다.",
+  "This image is too large. Send a smaller version.":
+    "이미지가 너무 큽니다. 더 작은 이미지를 보내세요.",
+  "Too many images for this model. Send fewer images or switch models.":
+    "이 모델의 이미지 개수 제한을 초과했습니다. 이미지를 줄이거나 모델을 변경하세요.",
+  "This model cannot read images. Choose a model that supports images.":
+    "이 모델은 이미지를 읽을 수 없습니다. 이미지를 지원하는 모델을 선택하세요.",
+  "Image input is not configured for this model.": "이 모델에 이미지 입력이 설정되지 않았습니다.",
   "The model provider returned an error.": "모델 제공업체에서 오류를 반환했습니다.",
   "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.":
     "화면 인계가 아직 열려 있습니다. 준비되면 위 카드에서 제어권을 넘겨받거나 작업을 중지하세요.",
@@ -1524,6 +1531,7 @@ export const KO_MESSAGES: Record<string, string> = {
   Starting: "시작 중",
   "Starting…": "시작하는 중…",
   Stop: "중지",
+  "Stop this run?": "이 실행을 중지할까요?",
   Submit: "확인",
   "Switching…": "전환 중…",
   "Take control": "제어권 가져오기",

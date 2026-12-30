@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 export const HTML_VIEWER_PATH = "/html-viewer.html";
 
 const PREVIEW_GUARD = `<meta name="referrer" content="no-referrer"><script>
-document.addEventListener("click", (event) => {
+window.addEventListener("click", (event) => {
   const target = event.target;
   const link = target instanceof Element ? target.closest("a[href]") : null;
   if (!link) return;

@@ -562,7 +562,7 @@ import {
   needsOAuthProbe,
   parseMcpServerToolArgs,
 } from "./mcp-server-tool.js";
-import { loadAgentMemoryDocuments, renderAgentMemoryContext } from "./memory-context.js";
+import { loadAgentMemoryDocuments, prepareAgentMemoryContext } from "./memory-context.js";
 import type { MemoryProviderResolver } from "./memory-provider-factory.js";
 import {
   appendMemoryFact,
@@ -13084,14 +13084,30 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   redact: (value) => redactSecrets(value, runSecrets),
                 }).catch(() => undefined)
               : undefined;
-          const signalPoolFleetThreads: CloudT3ThreadSummary[] = cloudSignalReadFleet
-            ? signalPoolReadTargets.map((target) => ({
-                threadId: target.t3ThreadId,
-                title: target.title || "Untitled",
-                status: target.status,
-                origin: target.origin,
-              }))
-            : [];
+          const resolveT3ToolPrefix = (serverId: string): string => {
+            const match = discovered.find(
+              (tool) =>
+                tool.route?.connectorId === "mcp" &&
+                tool.route.resourceId === serverId &&
+                (tool.route.toolName === "t3_thread_read" ||
+                  tool.route.toolName === "t3_thread_list"),
+            );
+            if (match?.route?.toolName && match.name.endsWith(match.route.toolName)) {
+              const prefix = match.name.slice(0, -match.route.toolName.length);
+              if (prefix) return prefix;
+            }
+            return serverId;
+          };
+          const signalPoolFleetThreads: CloudT3ThreadSummary[] =
+            cloudSignalReadFleet && dedicatedT3
+              ? signalPoolReadTargets.map((target) => ({
+                  threadId: target.t3ThreadId,
+                  toolPrefix: resolveT3ToolPrefix(dedicatedT3),
+                  title: target.title || "Untitled",
+                  status: target.status,
+                  origin: target.origin,
+                }))
+              : [];
           const allT3FleetThreads = [
             ...signalPoolFleetThreads,
             ...(cloudT3Env?.threads ?? []),
@@ -13111,6 +13127,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
             // so durable memory writes and other provenance-sensitive actions follow tainted gates.
             trust.state.tainted = true;
           }
+          const memory = prepareAgentMemoryContext(
+            memoryDocuments,
+            runSecrets,
+            undefined,
+            undefined,
+            {
+              groupChat: Boolean(thread.groupId),
+              recallFor:
+                privateOwnerChat && !scopedTask && !scripted && !turnState.blob
+                  ? ownerTaskPrompt
+                  : undefined,
+            },
+          );
           const compiledContext = compileRunContext({
             stable: {
               role: botRoleOf(bot.role),
@@ -13123,9 +13152,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               messagingContext,
               redactedMemoryContext:
                 [
-                  renderAgentMemoryContext(memoryDocuments, runSecrets, undefined, undefined, {
-                    groupChat: Boolean(thread.groupId),
-                  }),
+                  memory.text,
                   thread.botId === bot.id && run.trigger === "user" && !messagingChannelRun
                     ? await ownerTeamNotes(deps.prisma, bot, runSecrets)
                     : "",
@@ -13398,6 +13425,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     },
                     pageToolSecrets: () => runSecrets,
                     ...(memoryDocuments.length > 0 ? { memoryDocuments } : {}),
+                    recallToolMemory: memory.recallToolMemory,
                     ...(activeSubagentProjectSlugs.length > 0
                       ? { memoryProjectSlugs: activeSubagentProjectSlugs }
                       : {}),

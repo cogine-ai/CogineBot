@@ -44,6 +44,7 @@ export type CloudT3ProjectInfo = {
 export type CloudT3ThreadSummary = {
   threadId: string;
   projectId?: string;
+  toolPrefix?: string;
   title: string;
   status: string;
   origin: "bot" | "external";
@@ -67,6 +68,7 @@ export type CloudT3EnvSnapshot = {
 
 type CachedCloudT3EnvSnapshot = Omit<CloudT3EnvSnapshot, "threads"> & {
   rawThreads?: ParsedT3ThreadRow[];
+  threadToolPrefix?: string;
 };
 
 const threadListItemSchema = z
@@ -185,13 +187,25 @@ function parseRawT3Threads(payload: unknown): ParsedT3ThreadRow[] {
   return [...active, ...rest].slice(0, T3_ROSTER_MAX_THREADS);
 }
 
+function t3ToolPrefixFromName(
+  toolName: string | undefined,
+  suffix: string = T3_THREAD_LIST_TOOL,
+): string | undefined {
+  if (!toolName?.endsWith(suffix) || toolName.length <= suffix.length) {
+    return undefined;
+  }
+  return toolName.slice(0, -suffix.length);
+}
+
 function tagT3Threads(
   rows: readonly ParsedT3ThreadRow[],
   boundThreadIds?: ReadonlySet<string>,
+  toolPrefix?: string,
 ): CloudT3ThreadSummary[] {
   return rows.slice(0, T3_ROSTER_MAX_THREADS).map((row) => ({
     threadId: row.threadId,
     ...(row.projectId ? { projectId: row.projectId } : {}),
+    ...(toolPrefix ? { toolPrefix } : {}),
     title: row.title,
     status: row.status,
     origin: boundThreadIds?.has(row.threadId) ? "bot" : "external",
@@ -236,6 +250,7 @@ export function formatT3FleetVolatileContext(
   for (const thread of threads.slice(0, T3_ROSTER_MAX_THREADS)) {
     const entry = JSON.stringify({
       id: clean(thread.threadId, 120),
+      ...(thread.toolPrefix ? { tool: clean(thread.toolPrefix, 80) } : {}),
       ...(thread.projectId ? { p: clean(thread.projectId, 80) } : {}),
       t: clean(thread.title || "Untitled", T3_ROSTER_MAX_TITLE_CHARS),
       s: clean(thread.status || "unknown", 32),
@@ -250,7 +265,10 @@ export function formatT3FleetVolatileContext(
 }
 
 const envCache = new Map<string, CachedCloudT3EnvSnapshot>();
-const threadListCache = new Map<string, { rows: ParsedT3ThreadRow[]; cachedAtMs: number }>();
+const threadListCache = new Map<
+  string,
+  { rows: ParsedT3ThreadRow[]; toolPrefix?: string; cachedAtMs: number }
+>();
 
 export function clearCloudT3EnvCache(): void {
   envCache.clear();
@@ -334,18 +352,23 @@ export async function readT3FleetThreads(deps: {
 }): Promise<CloudT3ThreadSummary[]> {
   const key = threadListCacheKey(deps.serverId, deps.context);
   const nowMs = performance.now();
-  if (!deps.forceRefresh) {
-    const cached = threadListCache.get(key);
-    if (cached && nowMs - cached.cachedAtMs < CLOUD_T3_ENV_CACHE_TTL_MS) {
-      return tagT3Threads(cached.rows, deps.boundThreadIds);
-    }
-  }
   const threadListTool = deps.discoveredTools.find(
     (tool) =>
       tool.route?.connectorId === "mcp" &&
       tool.route.resourceId === deps.serverId &&
       tool.route.toolName === T3_THREAD_LIST_TOOL,
   );
+  const resolvedToolPrefix = t3ToolPrefixFromName(threadListTool?.name) ?? deps.serverId;
+  if (!deps.forceRefresh) {
+    const cached = threadListCache.get(key);
+    if (cached && nowMs - cached.cachedAtMs < CLOUD_T3_ENV_CACHE_TTL_MS) {
+      return tagT3Threads(
+        cached.rows,
+        deps.boundThreadIds,
+        cached.toolPrefix ?? resolvedToolPrefix,
+      );
+    }
+  }
   if (!threadListTool) return [];
   try {
     const raw = await runConnectorRead(
@@ -358,8 +381,12 @@ export async function readT3FleetThreads(deps: {
     const payload = t3ToolPayload(raw);
     if (payload === undefined) return [];
     const rows = parseRawT3Threads(payload);
-    setBoundedCacheEntry(threadListCache, key, { rows, cachedAtMs: performance.now() });
-    return tagT3Threads(rows, deps.boundThreadIds);
+    setBoundedCacheEntry(threadListCache, key, {
+      rows,
+      toolPrefix: resolvedToolPrefix,
+      cachedAtMs: performance.now(),
+    });
+    return tagT3Threads(rows, deps.boundThreadIds, resolvedToolPrefix);
   } catch {
     return [];
   }
@@ -388,11 +415,17 @@ export async function readCloudT3EnvSnapshot(deps: {
   if (!deps.forceRefresh) {
     const cached = envCache.get(key);
     if (cached && nowMs - cached.cachedAtMs < CLOUD_T3_ENV_CACHE_TTL_MS) {
-      const { rawThreads, ...rest } = cached;
+      const { rawThreads, threadToolPrefix, ...rest } = cached;
       return {
         ...rest,
         ...(includeThreads && rawThreads
-          ? { threads: tagT3Threads(rawThreads, deps.boundThreadIds) }
+          ? {
+              threads: tagT3Threads(
+                rawThreads,
+                deps.boundThreadIds,
+                threadToolPrefix ?? deps.serverId,
+              ),
+            }
           : {}),
       };
     }
@@ -480,10 +513,14 @@ export async function readCloudT3EnvSnapshot(deps: {
         threadListTool && threadsPayload !== undefined
           ? parseRawT3Threads(threadsPayload)
           : undefined,
+      threadToolPrefix: threadListTool
+        ? (t3ToolPrefixFromName(threadListTool.name) ?? deps.serverId)
+        : undefined,
     };
   };
 
-  let { projects, modelContext, runnableProviders, rawThreads } = await attemptRead(false);
+  let { projects, modelContext, runnableProviders, rawThreads, threadToolPrefix } =
+    await attemptRead(false);
   if (projects.length === 0 && deps.retryOnEmpty && !deps.context.signal.aborted) {
     try {
       await delay(deps.retryDelayMs ?? CLOUD_T3_ENV_RETRY_DELAY_MS, undefined, {
@@ -496,16 +533,20 @@ export async function readCloudT3EnvSnapshot(deps: {
     if (retry.projects.length > 0) projects = retry.projects;
     if (retry.modelContext) modelContext = retry.modelContext;
     if (retry.runnableProviders?.length) runnableProviders = retry.runnableProviders;
-    if (retry.rawThreads !== undefined) rawThreads = retry.rawThreads;
+    if (retry.rawThreads !== undefined) {
+      rawThreads = retry.rawThreads;
+      threadToolPrefix = retry.threadToolPrefix ?? threadToolPrefix;
+    }
   }
   if (projects.length === 0 && !modelContext && !rawThreads?.length) return undefined;
 
   const cachedAtMs = performance.now();
+  const resolvedToolPrefix = threadToolPrefix ?? deps.serverId;
   const cachedSnapshot: CachedCloudT3EnvSnapshot = {
     projects,
     ...(modelContext ? { modelContext } : {}),
     ...(runnableProviders?.length ? { runnableProviders } : {}),
-    ...(rawThreads !== undefined ? { rawThreads } : {}),
+    ...(rawThreads !== undefined ? { rawThreads, threadToolPrefix: resolvedToolPrefix } : {}),
     cachedAtMs,
   };
   if (projects.length > 0) {
@@ -514,6 +555,7 @@ export async function readCloudT3EnvSnapshot(deps: {
   if (rawThreads !== undefined) {
     setBoundedCacheEntry(threadListCache, threadListCacheKey(deps.serverId, deps.context), {
       rows: rawThreads,
+      toolPrefix: resolvedToolPrefix,
       cachedAtMs,
     });
   }
@@ -521,7 +563,9 @@ export async function readCloudT3EnvSnapshot(deps: {
     projects,
     ...(modelContext ? { modelContext } : {}),
     ...(runnableProviders?.length ? { runnableProviders } : {}),
-    ...(rawThreads !== undefined ? { threads: tagT3Threads(rawThreads, deps.boundThreadIds) } : {}),
+    ...(rawThreads !== undefined
+      ? { threads: tagT3Threads(rawThreads, deps.boundThreadIds, resolvedToolPrefix) }
+      : {}),
     cachedAtMs,
   };
 }

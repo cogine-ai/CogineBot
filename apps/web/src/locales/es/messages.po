@@ -4016,6 +4016,19 @@ msgstr "Cambios de horario"
 msgid "Notifications"
 msgstr "Notificaciones"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "Ocultar los detalles de las notificaciones en este navegador"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "Ocultar los detalles de las notificaciones en la aplicación de escritorio"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "Nueva notificación"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr ""
@@ -6553,6 +6566,22 @@ msgstr "Envía <0>{0}</0> a la línea desde tu app de chat en un plazo de 10 min
 
 msgid "Showing saved chats."
 msgstr "Se muestran los chats guardados."
+
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "La imagen es demasiado grande. Envía una versión más pequeña."
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "Demasiadas imágenes para este modelo. Envía menos imágenes o cambia de modelo."
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "Este modelo no puede leer imágenes. Elige uno que las admita."
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "La entrada de imágenes no está configurada para este modelo."
 
 msgid "The model provider returned an error."
 msgstr "El proveedor de modelos devolvió un error."
@@ -11122,3 +11151,7 @@ msgstr "Estado de OAuth no disponible"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "Accesible"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "¿Detener esta ejecución?"

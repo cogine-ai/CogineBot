@@ -4016,6 +4016,19 @@ msgstr "Перенос встреч"
 msgid "Notifications"
 msgstr "Уведомления"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "Скрывать содержимое уведомлений в этом браузере"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "Скрывать содержимое уведомлений в настольном приложении"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "Новое уведомление"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr ""
@@ -6553,6 +6566,22 @@ msgstr "Отправьте <0>{0}</0> из приложения для чата 
 
 msgid "Showing saved chats."
 msgstr "Показаны сохранённые чаты."
+
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "Изображение слишком большое. Отправьте уменьшенную версию."
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "Слишком много изображений для этой модели. Отправьте меньше изображений или смените модель."
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "Эта модель не распознаёт изображения. Выберите модель с поддержкой изображений."
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "Для этой модели не настроен ввод изображений."
 
 msgid "The model provider returned an error."
 msgstr "Поставщик моделей вернул ошибку."
@@ -11178,3 +11207,7 @@ msgstr "Статус OAuth недоступен"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "Доступен"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "Остановить этот запуск?"

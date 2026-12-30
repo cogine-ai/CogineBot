@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  hasRunErrorDetails,
   isBillingExhaustedError,
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   MODEL_CONTEXT_TOO_SMALL_ERROR,
+  MODEL_IMAGE_INPUT_ERROR,
+  MODEL_IMAGE_INPUT_UNKNOWN,
   MODEL_NETWORK_RETRY_EXHAUSTED_ERROR,
   MODEL_OUTPUT_CUT_ERROR,
   MODEL_OUTPUT_LIMIT_ERROR,
@@ -10,6 +13,77 @@ import {
   sanitizeRunErrorDetails,
   VERBATIM_TOOL_RESULT_TOO_LARGE_ERROR,
 } from "./run-error.js";
+
+describe("actionable image errors", () => {
+  const size = "This image is too large. Send a smaller version.";
+  const count = "Too many images for this model. Send fewer images or switch models.";
+  it.each([
+    ['400: {"error":{"message":"Image exceeds the 5 MB limit."}}', size],
+    ["413: Image is too large: https://example.test/ref", size],
+    ["image exceeds 5 MB maximum: 6315820 bytes > 5242880 bytes", size],
+    ['{"error":{"code":"image_too_large","message":"Invalid request."}}', size],
+    ["Too many images in the request", count],
+    ["This model requires at most 4 images.", count],
+    ["This model accepts no more than 4 images.", count],
+    ["You cannot send more than 4 images.", count],
+    ["The configured model image limit is 2, but required context contains 3 images.", count],
+    [
+      "The configured model image limit is 1, but the prompt contains 2 non-screenshot images.",
+      count,
+    ],
+    ["This model does not support image inputs.", MODEL_IMAGE_INPUT_ERROR],
+    [
+      '400: {"error":{"message":"Image inputs are not supported for this model."}}',
+      MODEL_IMAGE_INPUT_ERROR,
+    ],
+    [
+      "The configured model image limit is 0, but required context contains 2 images.",
+      MODEL_IMAGE_INPUT_ERROR,
+    ],
+    [MODEL_IMAGE_INPUT_UNKNOWN, MODEL_IMAGE_INPUT_UNKNOWN],
+    [MODEL_IMAGE_INPUT_ERROR, MODEL_IMAGE_INPUT_ERROR],
+  ])("translates only known guidance for %s", (raw, summary) => {
+    const failure = normalizeRunError(raw, (text) => `translated:${text}`);
+    expect(failure.summary).toBe(`translated:${summary}`);
+    expect(failure.details).toBe(sanitizeRunErrorDetails(raw));
+    expect(hasRunErrorDetails(failure)).toBe(raw !== summary);
+  });
+
+  it.each([
+    "Image processing failed.",
+    "413: Payload too large",
+    "500: Image too large",
+    "403: Too many images",
+    "Unsupported image format",
+    "This model does not support image generation.",
+    '400: {"message":"Bad request","metadata":{"note":"Image too large"}}',
+    '400: {"input":"Too many images"}',
+    "The model accepts at most 4 images per month but none are available.",
+    '400: {"error":{"message":"This comparison requires more than 1 image."}}',
+    "Please provide more than 2 images.",
+  ])("does not infer a fix for %s", (raw) => {
+    expect(normalizeRunError(raw).summary).toBe("The model provider returned an error.");
+  });
+
+  it.each([
+    ["401: Image too large", "auth"],
+    ["429: Too many images", "rate"],
+    ["402: Image too large", "credit"],
+    ["504: Image too large", "timeout"],
+  ])("keeps higher priority recovery for %s", (raw, kind) => {
+    expect(normalizeRunError(raw).kind).toBe(kind);
+  });
+
+  it("keeps private diagnostics separate and hides only empty or repeated details", () => {
+    const failure = normalizeRunError("400: Image too large. password=example-only");
+    expect(failure.summary).toBe(size);
+    expect(failure.details).not.toContain("example-only");
+    expect(hasRunErrorDetails(failure)).toBe(true);
+    expect(hasRunErrorDetails(normalizeRunError(""))).toBe(false);
+    expect(hasRunErrorDetails(normalizeRunError(MODEL_OUTPUT_CUT_ERROR))).toBe(false);
+    expect(hasRunErrorDetails(normalizeRunError("platform_model_forbidden"))).toBe(true);
+  });
+});
 
 it("shows a computer startup failure with its diagnostic available in details", () => {
   const details =

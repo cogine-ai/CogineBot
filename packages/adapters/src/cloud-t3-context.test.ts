@@ -727,8 +727,9 @@ describe("cloud-t3-context", () => {
     });
     expect(snap1?.projects).toHaveLength(1);
     expect(snap1?.threads?.[0]?.origin).toBe("external");
+    expect(snap1?.threads?.[0]?.toolPrefix).toBe("mcp__ct3__");
 
-    // Cache hit re-tags origin without re-calling t3_thread_list.
+    // Cache hit re-tags origin without re-calling t3_thread_list and preserves toolPrefix.
     const snap2 = await readCloudT3EnvSnapshot({
       connector,
       discoveredTools: [projectListTool, threadListTool],
@@ -739,6 +740,20 @@ describe("cloud-t3-context", () => {
     });
     expect(threadListCalls).toBe(1);
     expect(snap2?.threads?.[0]?.origin).toBe("bot");
+    expect(snap2?.threads?.[0]?.toolPrefix).toBe("mcp__ct3__");
+
+    const multiServerRoster = formatT3FleetVolatileContext([
+      ...(snap2?.threads ?? []),
+      {
+        threadId: "demo-ext-other",
+        toolPrefix: "mcp__local_t3__",
+        title: "Local IDE session",
+        status: "running",
+        origin: "external",
+      },
+    ]);
+    expect(multiServerRoster).toContain('"tool":"mcp__ct3__"');
+    expect(multiServerRoster).toContain('"tool":"mcp__local_t3__"');
 
     // includeThreads: false omits threads even on a warm cache hit.
     const snapNoThreads = await readCloudT3EnvSnapshot({

@@ -4016,6 +4016,19 @@ msgstr "Program değişiklikleri"
 msgid "Notifications"
 msgstr "Bildirimler"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "Bu tarayıcıda bildirim ayrıntılarını gizle"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "Masaüstü uygulamasında bildirim ayrıntılarını gizle"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "Yeni bildirim"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr ""
@@ -6553,6 +6566,22 @@ msgstr "Sohbet uygulamanızdan bağlamak istediğiniz hatta 10 dakika içinde <0
 
 msgid "Showing saved chats."
 msgstr "Kaydedilmiş sohbetler gösteriliyor."
+
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "Bu görsel çok büyük. Daha küçük bir sürüm gönderin."
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "Bu model için çok fazla görsel var. Daha az görsel gönderin veya modeli değiştirin."
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "Bu model görselleri okuyamıyor. Görselleri destekleyen bir model seçin."
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "Bu model için görsel girişi yapılandırılmamış."
 
 msgid "The model provider returned an error."
 msgstr "Model sağlayıcısı bir hata döndürdü."
@@ -11122,3 +11151,7 @@ msgstr "OAuth durumu kullanılamıyor"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "Erişilebilir"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "Bu çalıştırma durdurulsun mu?"

@@ -101,6 +101,7 @@ import { withSerializableRetry } from "./serializable-retry.js";
 import type { ImageAdmissionConfiguration, ImageAdmissionRun } from "./thread-image-admission.js";
 import { assertImageInputStatus, resolveThreadImageInput } from "./thread-image-admission.js";
 import { loadMessagePage } from "./thread-message-pages.js";
+import { readWorkbenchQuestions } from "./workbench-questions.js";
 
 export type ThreadTarget =
   | {
@@ -2121,6 +2122,7 @@ export async function stopThreadRuns(
   },
   actor: Actor,
   target: ThreadTarget,
+  question?: { runId: string; messageId: string },
 ) {
   const stopped = await deps.prisma.$transaction(async (tx) => {
     await lockRoutineRetryThread(tx, target.threadId);
@@ -2130,13 +2132,33 @@ export async function stopThreadRuns(
       await tx.$queryRaw`SELECT id FROM threads WHERE id = ${target.threadId} FOR UPDATE`;
       if (target.kind === "bot" && target.checkMode) await assertPrivateBotMode(tx, target.botId);
     }
-    await revokePendingRoutineRetries(tx, { spaceId: actor.spaceId, threadId: target.threadId });
+    // Answers and new pauses take the same thread lock. An old card cannot
+    // stop a resumed run or a different question from its next pause.
+    if (question) {
+      if (target.kind !== "bot" || target.memberGrant) throw new IsolationError();
+      const [current] = await readWorkbenchQuestions(tx, actor, {
+        threadId: target.threadId,
+        botId: target.botId,
+        runId: question.runId,
+      });
+      if (!current?.canStop || current.messageId !== question.messageId)
+        throw new ORPCError("CONFLICT");
+    } else {
+      await revokePendingRoutineRetries(tx, { spaceId: actor.spaceId, threadId: target.threadId });
+    }
     const cancelled = await tx.run.updateManyAndReturn({
       where: {
         threadId: target.threadId,
         ...(target.kind === "bot" &&
           target.sharedChat && { userId: actor.userId, memberGrant: target.memberGrant }),
-        status: { in: [...ACTIVE_RUN_STATUSES] },
+        ...(question
+          ? {
+              id: question.runId,
+              userId: actor.userId,
+              spaceId: actor.spaceId,
+              status: "waiting_input",
+            }
+          : { status: { in: [...ACTIVE_RUN_STATUSES] } }),
       },
       data: { status: "cancelled", completedAt: new Date() },
       select: {
@@ -2150,8 +2172,9 @@ export async function stopThreadRuns(
         sourceMessageId: true,
       },
     });
+    if (question && !cancelled.length) throw new ORPCError("CONFLICT");
     await clearEndedRunState(tx, cancelled);
-    if (target.kind === "bot" && target.memberGrant && cancelled.length) {
+    if ((question || (target.kind === "bot" && target.memberGrant)) && cancelled.length) {
       await tx.task.updateMany({
         where: { id: { in: cancelled.map((run) => run.taskId) } },
         data: { status: "cancelled" },
@@ -2162,6 +2185,7 @@ export async function stopThreadRuns(
       where: {
         botId: { in: target.kind === "bot" ? [target.botId] : target.memberBotIds },
         message: { threadId: target.threadId },
+        ...(question && { runId: question.runId }),
       },
     });
     // Snapshot teardown coordinates before commit. Once cancellation becomes
