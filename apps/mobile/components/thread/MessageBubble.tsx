@@ -87,6 +87,7 @@ type MessageBubbleProps = {
   artifactDescriptions: ReadonlyMap<string, string>;
   botId: string;
   botName?: string;
+  memberChat?: boolean;
   bots: MobileBot[];
   groupId?: string;
   message: MobileMessage;
@@ -290,6 +291,7 @@ function MessagePart({
   artifactDescriptions,
   botId,
   botName,
+  memberChat,
   bots,
   groupId,
   message,
@@ -1049,7 +1051,7 @@ function MessagePart({
             block={block}
             actionProps={actionProps}
             onOpen={
-              !readOnly && computerBotId
+              !readOnly && !memberChat && computerBotId
                 ? () =>
                     router.push({
                       pathname: "/taught-skill",

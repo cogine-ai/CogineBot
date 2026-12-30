@@ -11,15 +11,19 @@ export async function listRoutineRuns(
   before?: RoutineRunCursor,
   memberGrant?: string,
 ): Promise<RoutineHistory> {
-  const routine = await prisma.routine.findFirst({
-    where: {
-      id: routineId,
-      ...privateToolScope(actor, memberGrant),
-      spaceId: actor.spaceId,
-      userId: actor.userId,
-      bot: { archivedAt: null },
+  const where = {
+    id: routineId,
+    ...privateToolScope(actor, memberGrant),
+    spaceId: actor.spaceId,
+    userId: actor.userId,
+    bot: {
+      archivedAt: null,
+      ...(memberGrant && { sharedChat: false, teamAccessKey: { not: null } }),
     },
-    select: { botId: true },
+  };
+  const routine = await prisma.routine.findFirst({
+    where,
+    select: { botId: true, memberThreadId: true },
   });
   if (!routine) throw new ORPCError("NOT_FOUND");
 
@@ -29,6 +33,7 @@ export async function listRoutineRuns(
       botId: routine.botId,
       spaceId: actor.spaceId,
       userId: actor.userId,
+      ...(routine.memberThreadId && { threadId: routine.memberThreadId }),
       ...(before
         ? {
             AND: {
@@ -72,6 +77,13 @@ export async function listRoutineRuns(
         ORDER BY m."runId", m."createdAt" DESC, m.id DESC
       `)
     : [];
+  if (memberGrant) {
+    const current = await prisma.routine.findFirst({
+      where: { ...where, botId: routine.botId, memberThreadId: routine.memberThreadId },
+      select: { id: true },
+    });
+    if (!current) throw new ORPCError("NOT_FOUND");
+  }
   const replyByRun = new Map(messages.map((message) => [message.runId, message.id]));
   return {
     nextCursor,

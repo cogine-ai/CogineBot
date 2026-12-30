@@ -596,6 +596,7 @@ export function ShellPage() {
   const [teachBusy, setTeachBusy] = useState(false);
   const [computer, setComputer] = useState<ComputerStatus | null>(null);
   const computerRef = useRef<ComputerStatus | null>(null);
+  const memberControlRead = useRef(0);
   const threadRefreshEpoch = useRef(0);
   const groupRefreshEpoch = useRef(0);
   const savedGroupUpdates = useRef(new Map<string, Group>());
@@ -5715,6 +5716,8 @@ export function ShellPage() {
       const client = isCurrent
         ? createSpaceRpc(selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null, isCurrent)
         : rpc;
+      // An earlier heartbeat may still report the holder from before takeover or release.
+      const controlRead = privateGrant ? ++memberControlRead.current : undefined;
       const before = computerRef.current;
       const status = await client.computer.status({
         ...(privateGrant && { memberGrant: privateGrant }),
@@ -5726,7 +5729,10 @@ export function ShellPage() {
         (privateGrant && snapshotRef.current?.memberGrant !== privateGrant)
       )
         return;
-      if (!privateGrant || computerRef.current === before) {
+      if (
+        !privateGrant ||
+        (controlRead === memberControlRead.current && computerRef.current === before)
+      ) {
         commitComputer(status);
         cacheComputerFor(targetBotId, { computer: status });
       }
@@ -5969,6 +5975,7 @@ export function ShellPage() {
       intervalMs: () => (computerRef.current?.state === "stopping" ? 2000 : 60_000),
       ping: async (signal) => {
         const requestEpoch = visibilityEpoch;
+        const controlRead = memberControlRead.current;
         const current = () => !signal.aborted && requestEpoch === visibilityEpoch && presented();
         if (!current()) return;
         const observation =
@@ -5990,7 +5997,11 @@ export function ShellPage() {
           if (current()) recheckQueued = false;
           throw error;
         }
-        if (!current() || status.botId !== heartbeatBotId) {
+        if (
+          !current() ||
+          status.botId !== heartbeatBotId ||
+          controlRead !== memberControlRead.current
+        ) {
           observation?.settle(false);
           return;
         }

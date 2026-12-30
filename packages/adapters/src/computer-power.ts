@@ -6,6 +6,7 @@ import type {
 } from "@rakazo/adapter-kit";
 import { SandboxUnsafeStopError } from "@rakazo/adapter-kit";
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
+import { computerStatusRecipients } from "./computer-save-status.js";
 import type { ParkedComputerLeases } from "./computer-workspace.js";
 import {
   ComputerCheckpointChangedError,
@@ -221,14 +222,11 @@ export async function checkpointComputerBeforeStop(
 
 export async function publishComputerPowerStatus(
   deps: { prisma: PrismaClient; events: ThreadEvents },
-  computer: { id: string; spaceId: string },
+  computer: { id: string; spaceId: string; scope?: string },
   status: "stopped" | "suspended" | "needs_recovery" | "quarantined" | "error",
   suspensionReason?: "active_limit" | null,
 ): Promise<void> {
-  const bots = await deps.prisma.bot.findMany({
-    where: { computerId: computer.id },
-    select: { id: true, thread: { select: { id: true } } },
-  });
+  const bots = await computerStatusRecipients(deps.prisma, computer);
   for (const bot of bots) {
     if (!bot.thread) continue;
     await deps.events.append({

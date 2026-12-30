@@ -21,7 +21,6 @@ import {
   confirmComputerStop,
   inspectComputerPower,
   markClaimedComputerStop,
-  powerProvider,
   stoppedComputerControl,
 } from "./computer-power.js";
 import { toComputerRef } from "./computer-support.js";
@@ -111,6 +110,14 @@ async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
     controlLeaseId: null,
     stopRequestedAt: null,
   };
+  if (!providerRef && state === "suspending") {
+    if (!isAbandonedLifecycleClaim(machine.updatedAt)) return;
+    await deps.prisma.computer.updateMany({
+      where: { ...guard, updatedAt: machine.updatedAt },
+      data: { state: "stopped", memberCleanup: null, ...stoppedComputerControl },
+    });
+    return;
+  }
   if (state === "stopped" || state === "suspended" || (state === "error" && !providerRef)) {
     await deps.prisma.computer.updateMany({
       where: guard,
@@ -124,6 +131,7 @@ async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
   }
 
   // Never export a partially restored workspace over the last good save.
+  if (state === "quarantined" && !providerRef) return;
   const claim = { ...guard, updatedAt: machine.updatedAt };
   let requested = false;
   let gone = false;
@@ -173,7 +181,18 @@ async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
 export async function reconcileMemberComputers(deps: CleanupDeps) {
   return runAsSystem("finish revoked private computer stops and retirements", async () => {
     const rows = await deps.prisma.computer.findMany({
-      where: { scope: "member", memberCleanup: { not: null } },
+      where: {
+        scope: "member",
+        memberCleanup: { not: null },
+        // Unidentified resources remain fenced until an operator supplies a
+        // reference. They must not occupy every slot in the cleanup batch.
+        NOT: {
+          memberCleanup: "stop",
+          state: "quarantined",
+          providerRef: null,
+          controlLeaseId: null,
+        },
+      },
       orderBy: { updatedAt: "asc" },
       take: 20,
     });
@@ -206,12 +225,11 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
         const claim = await deps.prisma.computer.updateMany({ where, data: { state: "retiring" } });
         if (!claim.count) continue;
         if (providerRef) {
-          const ref = toComputerRef(machine);
-          const provider = powerProvider(deps.sandbox, ref);
-          if (!provider) continue;
-          await provider.destroy(
-            ref,
+          await confirmComputerStop(
+            deps.sandbox,
+            toComputerRef(machine),
             { spaceId, userId, operationId: id, traceId: id, signal: new AbortController().signal },
+            "destroy",
             { retireWorkspace: true },
           );
         }

@@ -606,6 +606,7 @@ export async function sleepComputerIfIdle(
         })
       : await settle(deps.prisma);
   if (settled.count === 1) {
+    if (withdrawn) return;
     await publishComputerPowerStatus(deps, computer, state, pauseReason);
     if (pauseReason) await notifyWorkspaceSaveChanged(deps, computer);
   } else if (stopRequired) throw new ComputerCheckpointChangedError();

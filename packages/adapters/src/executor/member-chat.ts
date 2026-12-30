@@ -94,7 +94,6 @@ export async function executeMemberTurn(
             OR: [{ memberThreadId: null }, { memberThreadId: threadId, userId }],
           },
           orderBy: { updatedAt: "desc" },
-          take: 20,
           select: { name: true, goal: true, playbook: true, memberThreadId: true },
         },
         userId: true,

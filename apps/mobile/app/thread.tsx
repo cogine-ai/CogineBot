@@ -2908,9 +2908,19 @@ function Thread({
   );
 
   const openComputer = useCallback(
-    (id: string, botName: string) =>
-      router.push({ pathname: "/computer", params: { botId: id, name: botName } }),
-    [router],
+    (id: string, botName: string) => {
+      const grant = snap?.memberGrant;
+      if (
+        memberChat &&
+        (!grant || snap?.sharedChat || id !== botId || snapRef.current?.memberGrant !== grant)
+      )
+        return;
+      router.push({
+        pathname: "/computer",
+        params: { botId: id, name: botName, ...(grant && { memberGrant: grant }) },
+      });
+    },
+    [router, botId, memberChat, snap?.memberGrant, snap?.sharedChat],
   );
 
   const speak = useCallback(

@@ -9,6 +9,7 @@ import {
   localArtifactPath,
   piSessionsRoot,
   piSessionUserRoot,
+  publishComputerPowerStatus,
   reconcileMemberComputers,
 } from "@rakazo/adapters";
 import type {
@@ -35,6 +36,7 @@ import {
   requiresTeamAccess,
 } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { notifyWorkspaceSaveChanged } from "../../../packages/adapters/src/computer-save-status.js";
 import { TransientModelError } from "../../../packages/adapters/src/model-output-recovery.js";
 import { discardBotIntroFromCreate } from "../../../packages/testkit/src/discard-bot-intro.js";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
@@ -1364,6 +1366,67 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn };
   }
 
+  it("runs an explicitly requested private skill beyond the advertised catalog", async () => {
+    const { spaceId, userId, openPrivate, runPrivateTurn } = await memberComputerFixture();
+    const target = await openPrivate();
+    const { id: memberThreadId } = await handles.prisma.thread.findFirstOrThrow({
+      where: { userId, memberBotId: target.botId },
+    });
+    const skill = { spaceId, userId, botId: target.botId, memberThreadId, status: "saved" };
+    await handles.prisma.taughtSkill.create({
+      data: {
+        ...skill,
+        goal: "Organize notes",
+        name: "Organize notes",
+        updatedAt: new Date(0),
+        playbook: { steps: ["Group the cards by topic"] },
+      },
+    });
+    await handles.prisma.taughtSkill.createMany({
+      data: Array.from({ length: 20 }, (_, index) => ({ ...skill, goal: `New skill ${index}` })),
+    });
+    let prompt = "";
+    await runPrivateTurn(target, "Run Organize notes", async function* (request) {
+      prompt = request.prompt;
+      yield { type: "text", text: "Done." };
+    });
+    expect(prompt).toContain("Group the cards by topic");
+  });
+
+  it("rejects a private history read if its grant rotates during the query", async () => {
+    const { spaceId, userId, cookie, change, openPrivate } = await memberComputerFixture();
+    const { botId, memberGrant } = await openPrivate();
+    const { id: memberThreadId } = await handles.prisma.thread.findFirstOrThrow({
+      where: { userId, memberBotId: botId },
+    });
+    const { id: routineId } = await handles.prisma.routine.create({
+      data: { spaceId, userId, botId, memberThreadId, name: "Timer", prompt: "Check", crons: [] },
+    });
+    const history = (grant = memberGrant) =>
+      request("routines/history", { routineId, memberGrant: grant }, cookie, spaceId);
+    expect((await history()).status).toBe(200);
+    const runs = handles.prisma.run;
+    const find = runs.findMany.bind(runs);
+    let fresh: string | undefined;
+    const rotate = async () => {
+      await change({ kind: "pause" });
+      await change({ kind: "resume" });
+      fresh = (await call<ThreadSnapshot>("threads/get", { botId }, cookie, spaceId)).memberGrant;
+    };
+    const read = vi.spyOn(runs, "findMany").mockImplementationOnce((args) => {
+      const result = find(args);
+      return rotate().then(() => result) as typeof result;
+    });
+    try {
+      expect((await history()).status).toBe(404);
+      expect(fresh).toBeTruthy();
+      expect(fresh).not.toBe(memberGrant);
+      expect((await history(fresh)).status).toBe(200);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("withholds a private skill if access ends during the expiry check", async () => {
     const { spaceId, userId, cookie, change, openPrivate } = await memberComputerFixture();
     const { botId, memberGrant } = await openPrivate();
@@ -1591,6 +1654,74 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     } finally {
       prepare.mockRestore();
       destroy.mockRestore();
+    }
+  });
+
+  it("sends power and save events only to the active member chat", async () => {
+    const { spaceId, cookie, openPrivate, machine, change } = await memberComputerFixture();
+    const input = await openPrivate();
+    await call("computer/status", input, cookie, spaceId);
+    const computer = await machine();
+    const events = createThreadEvents(handles.prisma);
+    const append = vi.spyOn(events, "append");
+    const emit = async () => {
+      const deps = { prisma: handles.prisma, events };
+      await publishComputerPowerStatus(deps, computer, "suspended");
+      await notifyWorkspaceSaveChanged(deps, computer);
+    };
+    await emit();
+    const target = {
+      botId: input.botId,
+      threadId: computer.memberThreadId,
+      type: "computer.status",
+    };
+    expect(append.mock.calls.map(([event]) => event)).toMatchObject([
+      { ...target, payload: { status: "suspended" } },
+      { ...target, payload: { workspaceSaveChanged: true } },
+    ]);
+    await change({ kind: "pause" });
+    await emit();
+    expect(append).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["booting", "suspending"])(
+    "settles a withdrawn %s claim with no allocated resource",
+    async (state) => {
+      const { spaceId, cookie, openPrivate, machine, change } = await memberComputerFixture();
+      await call("computer/status", await openPrivate(), cookie, spaceId);
+      const { id } = await machine();
+      await handles.prisma.computer.update({ where: { id }, data: { state } });
+      await change({ kind: "pause" });
+      await reconcilePrivateComputers();
+      expect(await machine()).toMatchObject({ memberCleanup: "stop", state });
+      await handles.prisma.computer.update({ where: { id }, data: { updatedAt: new Date(0) } });
+      await reconcilePrivateComputers();
+      await reconcilePrivateComputers();
+      expect(await machine()).toMatchObject({
+        state: "stopped",
+        providerRef: null,
+        memberCleanup: null,
+      });
+      expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(false);
+    },
+  );
+
+  it("keeps an interrupted cloud allocation fenced without a provider lookup key", async () => {
+    const { spaceId, cookie, openPrivate, machine, change } = await memberComputerFixture();
+    await call("computer/status", await openPrivate(), cookie, spaceId);
+    const { id } = await machine();
+    try {
+      await handles.prisma.computer.update({
+        where: { id },
+        data: { kind: "daytona", state: "booting", updatedAt: new Date(0) },
+      });
+      await change({ kind: "pause" });
+      await reconcilePrivateComputers();
+      await reconcilePrivateComputers();
+      expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: "stop" });
+      expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(true);
+    } finally {
+      await handles.prisma.computer.delete({ where: { id } });
     }
   });
 

@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { isIP, SocketAddress } from "node:net";
 import path from "node:path";
-import { MAX_DESKTOP_DISPLAY, screenPorts } from "@rakazo/core/node/desktop-runtime";
+import {
+  MAX_DESKTOP_DISPLAY,
+  sanitizeIdentifier,
+  screenPorts,
+} from "@rakazo/core/node/desktop-runtime";
 import type Docker from "dockerode";
 
 export const COMPUTER_IMAGE = process.env.RAKAZO_COMPUTER_IMAGE ?? "rakazo/computer:local";
@@ -480,14 +484,7 @@ export function containerCreateOptions(input: ComputerCreateInput) {
   };
 }
 
-export function sanitizeIdentifier(botId: string) {
-  const safe = botId.replace(/[^a-zA-Z0-9_.-]/g, "").slice(0, 40);
-  return safe || "box";
-}
-
-export function containerNameFor(botId: string) {
-  return `rakazo-bot-${sanitizeIdentifier(botId)}`;
-}
+export { containerNameFor, sanitizeIdentifier } from "@rakazo/core/node/desktop-runtime";
 
 export function computerNetworkNameFor(botId: string) {
   // Keep distinct botIds on distinct networks even when sanitization collapses

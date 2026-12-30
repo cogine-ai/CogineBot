@@ -64,7 +64,7 @@ describe("routine history", () => {
         userId: actor.userId,
         bot: { archivedAt: null },
       },
-      select: { botId: true },
+      select: { botId: true, memberThreadId: true },
     });
     expect(runs).not.toHaveBeenCalled();
     expect(messages).not.toHaveBeenCalled();

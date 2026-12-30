@@ -403,6 +403,7 @@ it("keeps storage diagnostics out of private computer files when the grant chang
 });
 
 it("refreshes private computer control from a transcript card without takeover events", async () => {
+  vi.useFakeTimers();
   const memberGrant = "private-grant";
   const initial = bootstrap();
   initial.bots[0] = {
@@ -428,10 +429,12 @@ it("refreshes private computer control from a transcript card without takeover e
   };
   boundary.bootstrap.mockResolvedValue({ ...initial, thread });
   const fallback = boundary.call.getMockImplementation()!;
-  boundary.call.mockImplementation((path, ...args) => {
-    if (path === "threads.get") return Promise.resolve(thread);
+  boundary.call.mockImplementation(async (path, ...args) => {
+    if (path === "threads.get") return thread;
     if (path === "computer.release") currentComputer = status(chief.id, "running");
-    return fallback(path, ...args);
+    const result = await fallback(path, ...args);
+    if (path === "spaces.list") result.current.bots = initial.bots;
+    return result;
   });
   await render();
   await click(container.querySelector<HTMLElement>('[data-testid="computer-card-open"]')!);
@@ -440,9 +443,40 @@ it("refreshes private computer control from a transcript card without takeover e
   await act(async () => firstBoot.resolve(currentComputer));
   const chrome = document.querySelector<HTMLElement>('[data-testid="computer-chrome"]')!;
   expect(chrome.textContent).toContain("Watching");
-  await click(button("Take control", chrome));
+  const changeControl = async (label: string) => {
+    const previous = { ...currentComputer };
+    const heartbeat = deferred<ComputerStatus>();
+    const refresh = deferred<ComputerStatus>();
+    const call = boundary.call.getMockImplementation()!;
+    let pending = false;
+    let changed = false;
+    let refreshing = false;
+    boundary.call.mockImplementation((path, ...args) => {
+      if (path === "computer.takeover" || path === "computer.release") changed = true;
+      if (path === "computer.status" && changed) {
+        refreshing = true;
+        return refresh.promise;
+      }
+      if (path === "computer.status" && args[1]?.signal) {
+        pending = true;
+        return heartbeat.promise;
+      }
+      return call(path, ...args);
+    });
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(pending).toBe(true);
+      await click(button(label, chrome));
+      expect(refreshing).toBe(true);
+      await act(async () => heartbeat.resolve(previous));
+      await act(async () => refresh.resolve(currentComputer));
+    } finally {
+      boundary.call.mockImplementation(call);
+    }
+  };
+  await changeControl("Take control");
   expect(chrome.textContent).toContain("You have control");
-  await click(button("I’m done", chrome));
+  await changeControl("I’m done");
   expect(chrome.textContent).toContain("Watching");
   for (const [, input] of callsTo("computer.status")) {
     expect(input).toEqual({ botId: chief.id, memberGrant });

@@ -9,6 +9,8 @@ import type { ArtifactStore, ManagedConnectorProvider } from "@rakazo/adapter-ki
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
 import {
   ComputerBusyError,
+  createBackgroundJobHandlers,
+  createRunExecutor,
   FakeSandboxProvider,
   LocalAgentHomeStore,
   provisionComputer,
@@ -3345,6 +3347,68 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
         where: { id: botId },
         data: { sharedChat: false, teamAccessKey: null },
       });
+    }
+  });
+
+  it("fires private timers under the member's policies and skips shared intervals without a chat open", async () => {
+    const prisma = runtime!.prisma;
+    const botId = id("bot-a");
+    const threadId = id("timer-thread");
+    const routineId = id("private-timer");
+    const memberGrant = id("timer-grant");
+    const viewer = { spaceId: spaceA, userId: userB };
+    const jobs = { enqueue: vi.fn(async () => undefined) };
+    const deps = { prisma, jobs, events: createThreadEvents(prisma) };
+    const executor = createRunExecutor(deps as unknown as Parameters<typeof createRunExecutor>[0]);
+    const handlers = createBackgroundJobHandlers({
+      ...deps,
+      executor,
+    } as unknown as Parameters<typeof createBackgroundJobHandlers>[0]);
+    const fire = async () => {
+      const due = new Date(Date.now() - 2_000);
+      await owner.prisma.routine.update({ where: { id: routineId }, data: { nextRunAt: due } });
+      await handlers["routine.wakeup"]({ routineId, scheduledFor: due.toISOString() });
+      const row = await owner.prisma.routine.findUniqueOrThrow({ where: { id: routineId } });
+      expect(row.nextRunAt!.getTime()).toBeGreaterThan(due.getTime());
+      return owner.prisma.run.findMany({ where: { routineId, status: "queued" } });
+    };
+    try {
+      await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: id("share") } });
+      await owner.prisma.thread.create({
+        data: { id: threadId, ...viewer, memberBotId: botId, memberGrant },
+      });
+      await owner.prisma.routine.create({
+        data: {
+          ...viewer,
+          id: routineId,
+          botId,
+          memberThreadId: threadId,
+          active: true,
+          name: "Private timer",
+          prompt: "Read my notes.",
+          crons: ["0 8 * * *"],
+        },
+      });
+      expect(await fire()).toMatchObject([{ ...viewer, threadId, memberGrant }]);
+      await owner.prisma.run.updateMany({ where: { routineId }, data: { status: "completed" } });
+      await owner.prisma.bot.update({
+        where: { id: botId },
+        data: { sharedChat: true, teamAccessKey: id("shared-mode") },
+      });
+      expect(await fire()).toEqual([]);
+      await owner.prisma.bot.update({
+        where: { id: botId },
+        data: { sharedChat: false, teamAccessKey: id("private-mode") },
+      });
+      const fresh = await fire();
+      expect(fresh).toMatchObject([{ ...viewer, threadId, memberGrant: expect.any(String) }]);
+      expect(fresh[0]!.memberGrant).not.toBe(memberGrant);
+    } finally {
+      await owner.prisma.bot.update({
+        where: { id: botId },
+        data: { sharedChat: false, teamAccessKey: null },
+      });
+      await owner.prisma.thread.deleteMany({ where: { id: threadId } });
     }
   });
 

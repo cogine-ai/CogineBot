@@ -1,6 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { TERMINAL_SERVER_PROGRAM } from "./terminal-server.js";
+
+export function sanitizeIdentifier(botId: string) {
+  const safe = botId.replace(/[^a-zA-Z0-9_.-]/g, "").slice(0, 40);
+  return safe || "box";
+}
+
+export function containerNameFor(botId: string) {
+  return `rakazo-bot-${sanitizeIdentifier(botId)}`;
+}
+
 // Each live Chrome needs a private debugger port. This is the TCP address-space
 // boundary, not a product limit on bots or saved browser profiles.
 export const MAX_DESKTOP_DISPLAY = 65535 - 9221;

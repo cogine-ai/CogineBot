@@ -218,7 +218,7 @@ export function createAbandonedBootRecovery(deps: { prisma: PrismaClient; events
           ...abandonedBootWhere(now),
           updatedAt: { lte: new Date(now.getTime() - BOOT_CLAIM_STALE_MS) },
         },
-        select: { id: true, spaceId: true, state: true, updatedAt: true },
+        select: { id: true, spaceId: true, scope: true, state: true, updatedAt: true },
         orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
         take: 25,
       });
@@ -286,6 +286,13 @@ export async function quarantineAbandonedComputerOperation(
   }
   const lease = context?.screenLeaseId ? parseScreenLeaseId(context.screenLeaseId) : null;
   const { id, state, kind, providerRef, screenGeneration, updatedAt } = computer;
+  // A private boot on these providers either records a lookup key before
+  // allocation or runs in memory. Never infer shutdown from an unknown cloud ID.
+  const unallocated =
+    state === "booting" &&
+    !providerRef &&
+    !computer.stopRequestedAt &&
+    (kind === "fake" || kind === "docker" || kind === "e2b");
   const marked = await prisma.computer.updateMany({
     where: {
       id,
@@ -294,11 +301,12 @@ export async function quarantineAbandonedComputerOperation(
       providerRef,
       screenGeneration,
       updatedAt,
+      ...(unallocated && { scope: "member", memberCleanup: "stop" }),
       stopRequestedAt: computer.stopRequestedAt,
       ...heldByNobodyElse(lease),
     },
     data: {
-      state: "quarantined",
+      ...(unallocated ? { state: "stopped", memberCleanup: null } : { state: "quarantined" }),
       stopRequestedAt: null,
       ...(starting ? { restorePending: true } : {}),
       ...stoppedComputerControl,
@@ -377,11 +385,11 @@ export async function provisionComputer(
       : context.botId
         ? { bots: { some: { id: context.botId, archivedAt: null, computerSwitching: false } } }
         : {};
-  if (
-    existing.scope === "member" &&
-    ((await deps.sandbox.provisionKind?.()) ?? deps.sandbox.describe().id) === "desktop"
-  )
-    throw new ComputerBusyError();
+  const memberProvider =
+    existing.scope === "member"
+      ? ((await deps.sandbox.provisionKind?.()) ?? deps.sandbox.describe().id)
+      : undefined;
+  if (memberProvider === "desktop") throw new ComputerBusyError();
   await guardComputerBoot(deps.prisma, existing, context);
   if (existing.controlLeaseId && !hasActiveComputerControl(existing)) {
     await expireComputerControl(deps, existing.id, existing.controlLeaseId);
@@ -586,6 +594,9 @@ export async function provisionComputer(
   // worker that observed the same stamp could also claim and provision.
   const observedStamp = reclaimStamp ?? suspendStamp ?? existing.updatedAt;
   let claimStamp = new Date(Math.max(Date.now(), observedStamp.getTime() + 1));
+  // Cleanup must know which provider was about to allocate, even if the route
+  // changed after the member's empty computer was created.
+  const bootKind = !existing.providerRef && memberProvider ? memberProvider : existing.kind;
   const claimed = await deps.prisma.computer.updateMany({
     where: {
       id: computerId,
@@ -597,6 +608,7 @@ export async function provisionComputer(
     },
     data: {
       state: "booting",
+      ...(bootKind !== existing.kind && { kind: bootKind }),
       updatedAt: claimStamp,
       ...(!existing.providerRef ? { restorePending: true } : {}),
     },
@@ -609,7 +621,7 @@ export async function provisionComputer(
     workspaceSaveProgress: Prisma.DbNull,
   };
   let recoveryStarted = false;
-  let claimRef = previousRef;
+  let claimRef = { ...previousRef, kind: bootKind };
   let fallbackRef = previousRef;
   let fallbackAuthority: string | null | undefined = existing.providerAuthority;
   const authorityFor = (ref: ComputerRef) => deps.sandbox.providerAuthority?.(ref.kind);

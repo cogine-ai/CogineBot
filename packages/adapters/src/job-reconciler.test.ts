@@ -219,26 +219,29 @@ describe("createJobReconciler", () => {
     expect(leadership.tryAcquire).toHaveBeenCalledTimes(2);
   });
 
-  it("continues recovering queued Runs while one group teardown pass is in flight", async () => {
-    const pending = deferred();
-    const reconcileGroupRunTeardowns = vi.fn(() => pending.promise);
-    const { jobs, enqueue } = publisher();
-    const reconciler = createJobReconciler({
-      prisma: fakePrisma([{ id: "run-waiting", status: "queued", updatedAt: new Date() }]),
-      jobs,
-      reconcileGroupRunTeardowns,
-    });
+  it.each(["reconcileGroupRunTeardowns", "reconcileComputerUpdates"] as const)(
+    "continues recovering queued runs during a slow %s pass",
+    async (operation) => {
+      const pending = deferred();
+      const cleanup = vi.fn(() => pending.promise);
+      const { jobs, enqueue } = publisher();
+      const reconciler = createJobReconciler({
+        prisma: fakePrisma([{ id: "run-waiting", status: "queued", updatedAt: new Date() }]),
+        jobs,
+        [operation]: cleanup,
+      });
 
-    try {
-      await reconciler.reconcileOnce();
-      await reconciler.reconcileOnce();
-      expect(reconcileGroupRunTeardowns).toHaveBeenCalledTimes(1);
-      expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ name: "run.continue" }));
-    } finally {
-      pending.resolve();
-      await reconciler.stop();
-    }
-  });
+      try {
+        await reconciler.reconcileOnce();
+        await reconciler.reconcileOnce();
+        expect(cleanup).toHaveBeenCalledTimes(1);
+        expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ name: "run.continue" }));
+      } finally {
+        pending.resolve();
+        await reconciler.stop();
+      }
+    },
+  );
 
   it("recovers runs, retries and expired control while an active-limit scan is pending", async () => {
     const pending = deferred();

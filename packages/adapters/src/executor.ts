@@ -183,6 +183,7 @@ import {
   claimRunQuotaResume,
   claimWorkPoolOwnerNotification,
   createSpaceForMember,
+  currentDbContext,
   currentInheritedApprovalConnection,
   effectiveMemoryScope,
   ensureMemberChat,
@@ -1503,24 +1504,115 @@ export function createRunExecutor(deps: ExecutorDeps) {
     async wakeRoutine(routineId: string, scheduledFor: string) {
       const scheduledAt = new Date(scheduledFor);
       if (!Number.isFinite(scheduledAt.getTime())) return;
-      const routine = await deps.prisma.routine.findUnique({
-        where: { id: routineId },
-      });
-      if (!routine?.active || routine.nextRunAt?.getTime() !== scheduledAt.getTime()) return;
+      const readRoutine = () => deps.prisma.routine.findUnique({ where: { id: routineId } });
+      const visible = await readRoutine();
+      // A closed private chat hides its routine from the worker. Read only the
+      // owner's schedule until private access is restored, never the instructions.
+      const actor = currentDbContext();
+      const schedule =
+        visible ??
+        (actor?.kind === "tenant"
+          ? await runAsSystem("resolve a hidden private timer for its scheduled owner", () =>
+              deps.prisma.routine.findUnique({
+                where: {
+                  id: routineId,
+                  spaceId: actor.spaceId,
+                  userId: actor.userId,
+                  memberThreadId: { not: null },
+                },
+                select: {
+                  id: true,
+                  spaceId: true,
+                  userId: true,
+                  botId: true,
+                  memberThreadId: true,
+                  active: true,
+                  nextRunAt: true,
+                  crons: true,
+                  timezone: true,
+                  intervalBased: true,
+                },
+              }),
+            )
+          : null);
+      if (!schedule?.active || schedule.nextRunAt?.getTime() !== scheduledAt.getTime()) return;
       if (await deferFutureRoutine(deps.jobs, routineId, scheduledAt, deps.routineClock)) return;
       const bot = await deps.prisma.bot.findUnique({
-        where: { id: routine.botId },
-        include: { thread: true },
+        where: { id: schedule.botId },
+        include: { thread: !schedule.memberThreadId },
       });
-      if (bot?.archivedAt) {
+      if (!bot) return;
+      const updateSchedule = (args: Prisma.RoutineUpdateManyArgs) =>
+        visible
+          ? deps.prisma.routine.updateMany(args)
+          : runAsSystem("update the scheduled owner's hidden private timer", () =>
+              deps.prisma.routine.updateMany({
+                ...args,
+                where: {
+                  ...args.where,
+                  userId: schedule.userId,
+                  spaceId: schedule.spaceId,
+                  memberThreadId: schedule.memberThreadId,
+                },
+              }),
+            );
+      if (bot.archivedAt) {
         // Archiving pauses a bot's routines; re-pause one that slipped back to active.
-        await deps.prisma.routine.updateMany({
-          where: { id: routine.id, active: true },
+        await updateSchedule({
+          where: { id: schedule.id, active: true },
           data: { active: false, nextRunAt: null, latestRunId: null, autoCompletedRunId: null },
         });
         return;
       }
-      if (!bot?.thread) return;
+      // A schedule with no valid parseable cron among its crons (e.g. a
+      // legacy row accepted before cron validation was added) fires the
+      // already-due run once, then nextRunAt stays null and the routine
+      // pauses rather than crash-looping the wakeup job.
+      const oneShot = isOneShotRoutineCrons(schedule.crons);
+      const nextRunAt = oneShot
+        ? null
+        : nextRoutineOccurrence(
+            schedule.crons,
+            scheduledAt,
+            deps.routineClock?.() ?? new Date(),
+            schedule.timezone,
+            schedule.intervalBased,
+          );
+      const activeAfterClaim = oneShot || nextRunAt !== null;
+      const member =
+        schedule.memberThreadId && !bot.sharedChat && bot.teamAccessKey
+          ? await ensureMemberChat(deps.prisma, schedule, bot.id, { allowShared: false }).catch(
+              (error) => {
+                if (error instanceof IsolationError) return null;
+                throw error;
+              },
+            )
+          : null;
+      if (schedule.memberThreadId && member?.thread.id !== schedule.memberThreadId) {
+        // Advance a dormant personal timer without sending it to the team or replaying it later.
+        const skipped = await updateSchedule({
+          where: {
+            id: schedule.id,
+            memberThreadId: schedule.memberThreadId,
+            active: true,
+            nextRunAt: scheduledAt,
+          },
+          data: { nextRunAt, active: nextRunAt !== null },
+        });
+        if (skipped.count && nextRunAt)
+          await deps.jobs.enqueue(routineWakeupJob(schedule.id, nextRunAt));
+        return;
+      }
+      const direct = member?.thread ?? bot.thread;
+      if (!direct) return;
+      const routine = visible ?? (await readRoutine());
+      if (
+        !routine?.active ||
+        routine.nextRunAt?.getTime() !== scheduledAt.getTime() ||
+        routine.memberThreadId !== schedule.memberThreadId ||
+        routine.botId !== bot.id
+      )
+        return;
       const groupOrigin = {
         spaceId: routine.spaceId,
         group: { archivedAt: null, members: { some: { botId: bot.id } } },
@@ -1553,46 +1645,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         return;
       }
-      // A schedule with no valid parseable cron among its crons (e.g. a
-      // legacy row accepted before cron validation was added) fires the
-      // already-due run once, then nextRunAt stays null and the routine
-      // pauses rather than crash-looping the wakeup job.
-      const oneShot = isOneShotRoutineCrons(routine.crons);
-      const nextRunAt = oneShot
-        ? null
-        : nextRoutineOccurrence(
-            routine.crons,
-            scheduledAt,
-            deps.routineClock?.() ?? new Date(),
-            routine.timezone,
-            routine.intervalBased,
-          );
-      const activeAfterClaim = oneShot || nextRunAt !== null;
-      const member =
-        routine.memberThreadId && !bot.sharedChat && bot.teamAccessKey
-          ? await ensureMemberChat(deps.prisma, routine, bot.id, { allowShared: false }).catch(
-              (error) => {
-                if (error instanceof IsolationError) return null;
-                throw error;
-              },
-            )
-          : null;
-      if (routine.memberThreadId && member?.thread.id !== routine.memberThreadId) {
-        // Advance a dormant personal timer without sending it to the team or replaying it later.
-        const skipped = await deps.prisma.routine.updateMany({
-          where: {
-            id: routine.id,
-            memberThreadId: routine.memberThreadId,
-            active: true,
-            nextRunAt: scheduledAt,
-          },
-          data: { nextRunAt, active: nextRunAt !== null },
-        });
-        if (skipped.count && nextRunAt)
-          await deps.jobs.enqueue(routineWakeupJob(routine.id, nextRunAt));
-        return;
-      }
-      const thread = member?.thread ?? targetThread ?? bot.thread;
+      const thread = member?.thread ?? targetThread ?? direct;
       // Fetch outside the transaction. The claim below rejects stale checks after an edit.
       let reading: Awaited<ReturnType<typeof checkWebpage>> | undefined;
       if (routine.watchUrl) {
@@ -1765,12 +1818,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
       if (!claimed) return;
       if (claimed === "fired" || claimed === "checked") {
         if (nextRunAt) await deps.jobs.enqueue(routineWakeupJob(routine.id, nextRunAt));
-        await publishRoutineTiming(
-          deps.events,
-          routine,
-          member?.thread ?? bot.thread,
-          activeAfterClaim,
-        );
+        await publishRoutineTiming(deps.events, routine, direct, activeAfterClaim);
         return;
       }
       if ("cancelledEvents" in claimed && claimed.cancelledEvents) {
@@ -1810,13 +1858,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
       } catch {
         // Best effort: the run is already queued.
       }
-      if ((!member && thread.id !== bot.thread.id) || claimed.coalesced) {
-        await publishRoutineTiming(
-          deps.events,
-          routine,
-          member?.thread ?? bot.thread,
-          activeAfterClaim,
-        );
+      if (thread.id !== direct.id || claimed.coalesced) {
+        await publishRoutineTiming(deps.events, routine, direct, activeAfterClaim);
       }
       if (oneShot) {
         try {

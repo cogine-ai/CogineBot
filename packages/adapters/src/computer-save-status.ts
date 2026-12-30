@@ -13,7 +13,7 @@ import {
 import { getLogger } from "@rakazo/logging";
 
 type SaveStatusDeps = { prisma: PrismaClient; events?: ThreadEvents };
-type SaveTarget = { id: string; spaceId: string };
+type SaveTarget = { id: string; spaceId: string; scope?: string };
 
 export class WorkspaceSaveDiskSpaceError extends WorkspaceTooLargeError {
   constructor() {
@@ -48,7 +48,22 @@ const failureText: Record<WorkspaceSaveFailureReason, string> = {
   storage_failed: "The workspace could not be stored.",
 };
 
-function saveBots(prisma: Pick<PrismaClient, "bot">, computer: SaveTarget) {
+export async function computerStatusRecipients(
+  prisma: Pick<PrismaClient, "bot" | "thread">,
+  computer: SaveTarget,
+) {
+  if (computer.scope === "member") {
+    const thread = await prisma.thread.findFirst({
+      where: {
+        spaceId: computer.spaceId,
+        memberComputer: { id: computer.id, scope: "member", memberCleanup: null },
+        memberGrant: { not: null },
+        memberBot: { archivedAt: null, sharedChat: false, teamAccessKey: { not: null } },
+      },
+      select: { id: true, memberBotId: true },
+    });
+    return thread?.memberBotId ? [{ id: thread.memberBotId, thread }] : [];
+  }
   return prisma.bot.findMany({
     where: { computerId: computer.id, spaceId: computer.spaceId, archivedAt: null },
     select: { id: true, thread: { select: { id: true } } },
@@ -60,15 +75,18 @@ export async function notifyWorkspaceSaveChanged(deps: SaveStatusDeps, computer:
   if (!deps.events) return;
   const events = deps.events;
   try {
-    const bots = await saveBots(deps.prisma, computer);
+    const bots = await computerStatusRecipients(deps.prisma, computer);
     if (bots.length === 0) return;
-    const memberships = await deps.prisma.chatGroupMember.findMany({
-      where: {
-        bot: { computerId: computer.id, spaceId: computer.spaceId, archivedAt: null },
-        group: { spaceId: computer.spaceId, archivedAt: null },
-      },
-      select: { botId: true, group: { select: { thread: { select: { id: true } } } } },
-    });
+    const memberships =
+      computer.scope === "member"
+        ? []
+        : await deps.prisma.chatGroupMember.findMany({
+            where: {
+              bot: { computerId: computer.id, spaceId: computer.spaceId, archivedAt: null },
+              group: { spaceId: computer.spaceId, archivedAt: null },
+            },
+            select: { botId: true, group: { select: { thread: { select: { id: true } } } } },
+          });
     const targets = [
       ...bots.map((bot) => ({ botId: bot.id, thread: bot.thread })),
       ...memberships.map(({ botId, group }) => ({ botId, thread: group.thread })),
@@ -125,7 +143,7 @@ export async function recordWorkspaceSaveFailure(
   try {
     const notices = await withTransactionRetry(() =>
       deps.prisma.$transaction(async (tx) => {
-        const candidates = deps.events ? await saveBots(tx, computer) : [];
+        const candidates = deps.events ? await computerStatusRecipients(tx, computer) : [];
         const threadIds = candidates.flatMap(({ thread }) => (thread ? [thread.id] : []));
         // Match takeover/Stop's Thread → Computer lock order.
         const lockedThreads = new Set(
@@ -160,7 +178,7 @@ export async function recordWorkspaceSaveFailure(
         );
         const recipients = [];
         if (lockedThreads.size > 0) {
-          for (const bot of await saveBots(tx, computer)) {
+          for (const bot of await computerStatusRecipients(tx, computer)) {
             const threadId = bot.thread?.id;
             if (!threadId || !lockedThreads.has(threadId) || notifiedThreads.has(threadId))
               continue;

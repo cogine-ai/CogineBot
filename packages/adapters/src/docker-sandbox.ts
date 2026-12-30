@@ -35,6 +35,7 @@ import {
   ManagedWorkspaceFullSchema,
 } from "@rakazo/contracts";
 import { boundedSandboxCommandTimeoutMs, resolveSupervisorToken } from "@rakazo/core";
+import { containerNameFor } from "@rakazo/core/node/desktop-runtime";
 import { outgoingCorrelationHeaders } from "@rakazo/logging";
 import { Agent, fetch as gitFetch } from "undici";
 import {
@@ -336,9 +337,21 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   async provision(
-    request: { botId: string; homePath: string; scope?: "dedicated" | "team" },
+    request: Parameters<SandboxProvider["provision"]>[0],
     context: AdapterContext,
   ): Promise<ComputerRef> {
+    // The supervisor can locate the container by name if the process exits
+    // after creation but before the response with the container ID arrives.
+    if (request.isolatedOnly && !request.providerRef && request.beforeWorkspaceReplacement) {
+      const name = containerNameFor(request.botId);
+      await request.beforeWorkspaceReplacement({
+        id: name,
+        botId: request.botId,
+        kind: "docker",
+        providerRef: name,
+      });
+      context.signal.throwIfAborted();
+    }
     const res = await fetch(this.url("/computers"), {
       method: "POST",
       headers: { ...this.headers(context, request.botId), "content-type": "application/json" },

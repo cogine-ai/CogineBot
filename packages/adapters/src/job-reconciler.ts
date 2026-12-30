@@ -150,6 +150,7 @@ export function createJobReconciler(
   let reconciling: Promise<void> | undefined;
   let reconcilingGroupRunTeardowns: Promise<void> | undefined;
   let reconcilingActiveLimits: Promise<void> | undefined;
+  let reconcilingComputerUpdates: Promise<void> | undefined;
   let reconcilingCloudT3ExternalSessions: Promise<void> | undefined;
   let lastCompletedAt = Date.now();
   let nextAuditPruneAt = 0;
@@ -229,6 +230,14 @@ export function createJobReconciler(
             reconcilingGroupRunTeardowns = undefined;
           });
       }
+      if (!reconcilingComputerUpdates && deps.reconcileComputerUpdates) {
+        reconcilingComputerUpdates = Promise.resolve()
+          .then(deps.reconcileComputerUpdates)
+          .catch((error) => getLogger().error("computer maintenance reconciliation", error))
+          .finally(() => {
+            reconcilingComputerUpdates = undefined;
+          });
+      }
       if (!reconcilingActiveLimits && deps.reconcileComputerActiveLimits) {
         reconcilingActiveLimits = Promise.resolve()
           .then(deps.reconcileComputerActiveLimits)
@@ -254,7 +263,6 @@ export function createJobReconciler(
           deps.reconcileSignalPools,
           deps.reconcileUsageChecks,
           deps.reconcilePrivateReminders,
-          deps.reconcileComputerUpdates,
           deps.reconcileAbandonedBoots,
           deps.reconcileNativeEvents,
           async () => {
@@ -752,6 +760,7 @@ export function createJobReconciler(
       timer = undefined;
       await reconciling?.catch(() => undefined);
       await reconcilingGroupRunTeardowns;
+      await reconcilingComputerUpdates;
       await reconcilingActiveLimits;
       await reconcilingCloudT3ExternalSessions;
       await deps.leadership?.release();
