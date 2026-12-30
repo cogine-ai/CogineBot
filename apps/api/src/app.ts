@@ -93,7 +93,8 @@ import {
   RunJobPublisher,
   RunStarter,
   reconcileCloudAgents,
-  reconcileComputerMaintenance,
+  reconcileComputerUpdates,
+  reconcileMemberComputers,
   reconcilePendingSignals,
   removePiUserSessions,
   ScriptedAgentRuntime,
@@ -779,8 +780,9 @@ async function buildApp(
         reconcileSignalPools: async () => {
           await reconcilePendingSignals({ prisma, jobs });
         },
-        reconcileComputerUpdates: () =>
-          reconcileComputerMaintenance({ prisma, sandbox, home, jobs, events }),
+        reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
+        reconcileMemberComputers: () =>
+          reconcileMemberComputers({ prisma, sandbox, home, jobs, events }),
         reconcileAbandonedBoots: createAbandonedBootRecovery({ prisma, events }),
         reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
         reconcileGroupRunTeardowns: groupRunTeardowns.reconcile,

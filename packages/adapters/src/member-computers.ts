@@ -24,7 +24,6 @@ import {
   stoppedComputerControl,
 } from "./computer-power.js";
 import { toComputerRef } from "./computer-support.js";
-import { reconcileComputerUpdates } from "./computer-update.js";
 import type { LocalAgentHomeStore } from "./home.js";
 
 type Dependencies = { prisma: PrismaClient; sandbox: SandboxProvider };
@@ -76,20 +75,6 @@ export async function computerBot(
 }
 
 type CleanupDeps = Parameters<typeof sleepComputerIfIdle>[0] & { home: LocalAgentHomeStore };
-
-export async function reconcileComputerMaintenance(deps: CleanupDeps) {
-  const failures: unknown[] = [];
-  for (const reconcile of [reconcileComputerUpdates, reconcileMemberComputers]) {
-    try {
-      await reconcile(deps);
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1)
-    throw new AggregateError(failures, "Computer updates and private computer cleanup both failed");
-}
 
 async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
   const { id, state, providerRef, screenGeneration, spaceId, userId } = machine;
@@ -250,10 +235,9 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
           where: {
             id,
             memberCleanup,
-            ...(memberCleanup === "stop" && {
-              screenGeneration: machine.screenGeneration,
-              updatedAt: machine.updatedAt,
-            }),
+            ...(memberCleanup === "retire"
+              ? { state: "retiring" }
+              : { screenGeneration: machine.screenGeneration, updatedAt: machine.updatedAt }),
           },
           data: { updatedAt: new Date(), ...(memberCleanup === "retire" && { state: "retired" }) },
         });

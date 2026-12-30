@@ -1,6 +1,11 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import { disabledBuiltinToolSet, MessageBlock } from "@rakazo/contracts";
-import { memoryWriteNeedsApproval, redactSecrets, toolResultTaintsRun } from "@rakazo/core";
+import {
+  memoryWriteNeedsApproval,
+  redactSecrets,
+  runReadsThreadHistory,
+  toolResultTaintsRun,
+} from "@rakazo/core";
 import {
   ComputerLimitError,
   IsolationError,
@@ -157,16 +162,18 @@ export async function executeMemberTurn(
   const memory = shared ? null : await deps.memory.read({ scope: "bot", botId }, context);
   const bot = teamDefinition(definition);
   const blocks = MessageBlock.array().parse(source.blocks);
-  const previous = await deps.prisma.message.findMany({
-    where: {
-      threadId,
-      ...(source.seq !== undefined && { seq: { lt: source.seq } }),
-      role: { in: ["user", "bot"] },
-    },
-    orderBy: { seq: "desc" },
-    take: 40,
-    select: { role: true, blocks: true, authorUserId: true },
-  });
+  const previous = runReadsThreadHistory(run.trigger)
+    ? await deps.prisma.message.findMany({
+        where: {
+          threadId,
+          ...(source.seq !== undefined && { seq: { lt: source.seq } }),
+          role: { in: ["user", "bot"] },
+        },
+        orderBy: { seq: "desc" },
+        take: 40,
+        select: { role: true, blocks: true, authorUserId: true },
+      })
+    : [];
   const prior = previous.reverse().map((m) => ({
     role: m.role,
     author: m.authorUserId,
@@ -459,6 +466,7 @@ export async function executeMemberTurn(
     pluginLine: undefined,
     agentSkillsLine: undefined,
     taughtSkillsLine: taughtSkillCatalog(savedSkills),
+    disabledBuiltinTools: disabled,
   })
     .filter(Boolean)
     .join("\n\n");

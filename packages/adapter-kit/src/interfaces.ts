@@ -146,7 +146,7 @@ export interface SandboxProvider {
       isolatedOnly?: boolean;
       /** Allocate a distinct local workspace when the previous reference cannot be reused. */
       isolateWorkspaceGeneration?: boolean;
-      /** Persist restore intent before replacing workspace bytes under an existing reference. */
+      /** Persist restore intent before replacement. Pass the lookup key if known before allocation. */
       beforeWorkspaceReplacement?: (candidate?: ComputerRef) => Promise<void>;
     },
     context: AdapterContext,

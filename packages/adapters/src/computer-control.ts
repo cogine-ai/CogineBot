@@ -10,6 +10,7 @@ import { getLogger } from "@rakazo/logging";
 import { canTrustComputerGoneError, powerProvider } from "./computer-power.js";
 import { toComputerRef } from "./computer-support.js";
 import { isSandboxGoneError } from "./e2b-sandbox.js";
+import { withAbort } from "./web-ssrf.js";
 
 export const DEFAULT_TAKEOVER_LEASE_MS = 15 * 60 * 1000;
 
@@ -204,7 +205,13 @@ export async function revokeScreenControl(
   try {
     const provider = deps.sandbox && powerProvider(deps.sandbox, ref);
     if (deps.sandbox && !provider) throw new Error("The original computer provider is unavailable");
-    await provider?.setScreenControl?.(ref, false, context, leaseId);
+    if (provider?.setScreenControl) {
+      context.signal.throwIfAborted();
+      await withAbort(
+        Promise.resolve(provider.setScreenControl(ref, false, context, leaseId)),
+        context.signal,
+      );
+    }
   } catch (error) {
     if (!isSandboxGoneError(error)) throw error;
     if (opts?.clearGoneRef === false) return;
@@ -279,7 +286,7 @@ export async function expireComputerControl(
         traceId: "computer.control-expire",
         spaceId: computer.spaceId,
         userId: computer.userId,
-        signal: new AbortController().signal,
+        signal: AbortSignal.timeout(10_000),
       };
       try {
         await revokeScreenControl(deps, computer, context, leaseId);
@@ -339,7 +346,7 @@ export async function expireComputerControl(
       spaceId: computer.spaceId,
       userId: computer.userId,
       botId,
-      signal: new AbortController().signal,
+      signal: AbortSignal.timeout(10_000),
     };
     await revokeScreenControl(deps, computer, context, leaseId);
   }

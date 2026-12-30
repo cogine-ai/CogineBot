@@ -414,12 +414,7 @@ export class CreateOSSandboxProvider implements SandboxProvider {
   }
 
   async provision(
-    request: {
-      botId: string;
-      homePath: string;
-      providerRef?: string;
-      providerKind?: ComputerRef["kind"];
-    },
+    request: Parameters<SandboxProvider["provision"]>[0],
     context: AdapterContext,
   ): Promise<ComputerRef> {
     if (request.providerRef && request.providerKind === "createos") {
@@ -444,6 +439,7 @@ export class CreateOSSandboxProvider implements SandboxProvider {
       }
     }
 
+    if (request.isolatedOnly) await request.beforeWorkspaceReplacement?.();
     const created = await this.postJson<CreateOSView>(
       "/v1/sandboxes",
       {

@@ -104,6 +104,7 @@ describe("private member execution", () => {
       expect(input.model.id).toBe("personal-default");
       expect(input.fallbackModels).toBeUndefined();
       expect(input.instructions).toContain("Use short replies.");
+      expect(input.instructions).not.toContain("stageNote");
       expect(input.history).toEqual([{ role: "assistant", content: "Earlier private answer" }]);
       expect(input.tools.map((t) => t.name).sort()).toEqual([
         "read_file",

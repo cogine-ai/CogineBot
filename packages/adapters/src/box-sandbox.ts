@@ -155,12 +155,7 @@ export class BoxSandboxProvider implements SandboxProvider {
   }
 
   async provision(
-    request: {
-      botId: string;
-      homePath: string;
-      providerRef?: string;
-      providerKind?: ComputerRef["kind"];
-    },
+    request: Parameters<SandboxProvider["provision"]>[0],
     context: AdapterContext,
   ): Promise<ComputerRef> {
     const reconnecting = request.providerRef && request.providerKind === "box";
@@ -176,11 +171,7 @@ export class BoxSandboxProvider implements SandboxProvider {
   }
 
   private async provisionOnce(
-    request: {
-      botId: string;
-      providerRef?: string;
-      providerKind?: ComputerRef["kind"];
-    },
+    request: Parameters<SandboxProvider["provision"]>[0],
     context: AdapterContext,
   ): Promise<ComputerRef> {
     if (request.providerRef && request.providerKind === "box") {
@@ -207,6 +198,7 @@ export class BoxSandboxProvider implements SandboxProvider {
       }
     }
 
+    if (request.isolatedOnly) await request.beforeWorkspaceReplacement?.();
     const created = await this.client.create(
       {
         createBoxRequest: {

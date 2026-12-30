@@ -148,12 +148,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   }
 
   async provision(
-    request: {
-      botId: string;
-      homePath: string;
-      providerRef?: string;
-      providerKind?: ComputerRef["kind"];
-    },
+    request: Parameters<SandboxProvider["provision"]>[0],
     _context: AdapterContext,
   ): Promise<ComputerRef> {
     const id = request.providerKind === "daytona" ? request.providerRef : undefined;
@@ -181,6 +176,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
       }
       assertCurrent();
       if (id) _context.signal.throwIfAborted();
+      if (request.isolatedOnly) await request.beforeWorkspaceReplacement?.();
       const sandbox = await this.client.create(
         {
           ...(this.snapshotName ? { snapshot: this.snapshotName } : {}),

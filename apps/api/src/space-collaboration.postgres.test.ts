@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { routineRetryJob } from "@rakazo/adapter-kit";
 import {
+  DaytonaSandboxProvider,
   expireComputerControl,
   LocalAgentHomeStore,
   localArtifactPath,
   piSessionsRoot,
   piSessionUserRoot,
+  provisionComputer,
   publishComputerPowerStatus,
   reconcileMemberComputers,
   refreshStaleBoot,
@@ -971,6 +973,15 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       await change(false);
       const open = () => call<ThreadSnapshot>("threads/get", { botId }, memberCookie, spaceId);
       const { threadId, memberGrant } = await open();
+      if (scenario === "retry") {
+        const sent = await call<{ runId: string }>(
+          "threads/send",
+          { botId, memberGrant, text: "Unrelated private discussion" },
+          memberCookie,
+          spaceId,
+        );
+        await expectCompleted([sent.runId]);
+      }
       const { id: routineId } = await call<{ id: string }>(
         "routines/create",
         {
@@ -1007,6 +1018,10 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       try {
         await handles.executor.wakeRoutine(routineId, due.toISOString());
         await handles.awaitIdle!();
+        if (scenario === "retry")
+          expect(
+            runtime.mock.calls.find(([request]) => request.threadId === threadId)?.[0].history,
+          ).toEqual([]);
       } finally {
         runtime.mockRestore();
       }
@@ -1030,8 +1045,17 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         where: { id: source.id },
         data: { routineRetryAt: due },
       });
-      await handles.jobs.enqueue({ ...routineRetryJob(source.id, due), replaceKey: undefined });
-      await handles.awaitIdle!();
+      const retry = vi.spyOn(handles.runtime, "run");
+      try {
+        await handles.jobs.enqueue({ ...routineRetryJob(source.id, due), replaceKey: undefined });
+        await handles.awaitIdle!();
+        if (scenario === "retry")
+          expect(
+            retry.mock.calls.find(([request]) => request.threadId === threadId)?.[0].history,
+          ).toEqual([]);
+      } finally {
+        retry.mockRestore();
+      }
       const retries = await handles.prisma.run.findMany({ where: { retryOfRunId: source.id } });
       if (scenario === "reopened") {
         expect(await handles.prisma.run.findUnique({ where: { id: source.id } })).toMatchObject({
@@ -1200,8 +1224,17 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(await handles.prisma.routine.findUnique({ where: { id: routine.id } })).toMatchObject({
       memberThreadId: first.threadId,
     });
-    const { runId } = await use<{ runId: string }>("routines/testRun", { routineId: routine.id });
-    await expectCompleted([runId]);
+    const preview = vi.spyOn(handles.runtime, "run");
+    let runId: string;
+    try {
+      ({ runId } = await use<{ runId: string }>("routines/testRun", { routineId: routine.id }));
+      await expectCompleted([runId]);
+      expect(preview.mock.calls.find(([request]) => request.runId === runId)?.[0].history).toEqual(
+        [],
+      );
+    } finally {
+      preview.mockRestore();
+    }
     expect(await handles.prisma.run.findUnique({ where: { id: runId } })).toMatchObject({
       threadId: first.threadId,
       memberGrant: first.memberGrant,
@@ -1818,6 +1851,46 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(false);
     },
   );
+
+  it("does not report a lost cloud creation response as a confirmed stop", async () => {
+    const { spaceId, userId, cookie, openPrivate, machine, change } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/status", target, cookie, spaceId);
+    const { id } = await machine();
+    const create = vi.fn().mockRejectedValue(new Error("Lost create response"));
+    const sandbox = new DaytonaSandboxProvider({ apiKey: "test-key" }, { create, get: vi.fn() });
+    try {
+      await expect(
+        provisionComputer(
+          {
+            ...handles,
+            sandbox,
+            home: new LocalAgentHomeStore(dataDir, handles.prisma),
+            events: createThreadEvents(handles.prisma),
+          },
+          id,
+          {
+            ...target,
+            spaceId,
+            userId,
+            operationId: id,
+            traceId: id,
+            signal: new AbortController().signal,
+          },
+        ),
+      ).rejects.toThrow("Lost create response");
+      expect(create).toHaveBeenCalledOnce();
+      await change({ kind: "pause" });
+      await reconcilePrivateComputers();
+      expect(await machine()).toMatchObject({
+        state: "quarantined",
+        memberCleanup: "stop",
+        providerRef: null,
+      });
+    } finally {
+      await handles.prisma.computer.deleteMany({ where: { id } });
+    }
+  });
 
   it.each(["withdraw", "scan first", "retire directly"])(
     "keeps an interrupted cloud allocation fenced without a provider lookup key (%s)",

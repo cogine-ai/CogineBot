@@ -683,6 +683,27 @@ export async function provisionComputer(
     if (target) claimRef = target;
     restorePending = true;
   };
+  let pendingAllocation = false;
+  const beforeWorkspaceReplacement = async (candidate?: ComputerRef) => {
+    if (candidate || existing.scope !== "member") return markRestorePending(candidate);
+    // A cloud create can succeed even when its response never reaches us. The
+    // previous instance's key cannot identify a replacement after a reconnect.
+    const marked = await deps.prisma.computer.updateMany({
+      where: { ...bootClaim(), ...linked, stopRequestedAt: null },
+      data: {
+        providerRef: null,
+        providerAuthority: null,
+        restorePending: true,
+        updatedAt: claimStamp,
+      },
+    });
+    if (marked.count !== 1) throw new ComputerBusyError();
+    claimRef = { ...claimRef, providerRef: null };
+    fallbackRef = claimRef;
+    fallbackAuthority = null;
+    restorePending = true;
+    pendingAllocation = true;
+  };
   const provision = async (providerRef?: string) => {
     const ref = await deps.sandbox.provision(
       {
@@ -693,10 +714,11 @@ export async function provisionComputer(
         providerRef,
         providerKind: existing.kind as ComputerRef["kind"],
         isolateWorkspaceGeneration: true,
-        beforeWorkspaceReplacement: markRestorePending,
+        beforeWorkspaceReplacement,
       },
       context,
     );
+    pendingAllocation = false;
     const providerAuthority = authorityFor(ref);
     provisioned = providerAuthority ? { ...ref, providerAuthority } : ref;
     // A withdrawn boot may never reach restore. Record its new resource before provider setup.
@@ -961,7 +983,7 @@ export async function provisionComputer(
       }
     }
     const state =
-      unsafe || rollbackError || (claimState === "restoring" && !rolledBack)
+      pendingAllocation || unsafe || rollbackError || (claimState === "restoring" && !rolledBack)
         ? "quarantined"
         : damaged || recoveryStarted
           ? "needs_recovery"
@@ -988,7 +1010,12 @@ export async function provisionComputer(
             : rolledBack && existing.runningSince
               ? { runningSince: null }
               : {}),
-          ...(unsafe || rollbackError || damaged || recoveryStarted || claimState === "restoring"
+          ...(pendingAllocation ||
+          unsafe ||
+          rollbackError ||
+          damaged ||
+          recoveryStarted ||
+          claimState === "restoring"
             ? { restorePending: true, ...stoppedComputerControl }
             : {}),
           ...((damaged || rollbackError) && provisioned

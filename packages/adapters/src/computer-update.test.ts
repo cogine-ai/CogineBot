@@ -8,7 +8,7 @@ import {
 } from "./computer-update.js";
 
 import { createRunSandbox } from "./host-aware-sandbox.js";
-import { reconcileComputerMaintenance } from "./member-computers.js";
+import { reconcileMemberComputers } from "./member-computers.js";
 
 vi.mock("./computer-lifecycle.js", async (original) => ({
   ...(await original<typeof ComputerLifecycleModule>()),
@@ -69,22 +69,22 @@ function fixture(status = "queued") {
   return { row, computer, computerUpdate, deps, jobs };
 }
 describe("background computer maintenance", () => {
-  it("reports both failures if an update and private cleanup fail together", async () => {
+  it("retains a timed-out control lease and proceeds to the next withdrawn computer", async () => {
     const { deps, computer, jobs } = fixture();
-    const update = new Error("queue unavailable");
-    const cleanup = new Error("cannot load withdrawn computers");
-    jobs.enqueue.mockRejectedValueOnce(update);
-    Object.assign(computer, { findMany: vi.fn().mockRejectedValueOnce(cleanup) });
-
-    await expect(
-      reconcileComputerMaintenance(deps as Parameters<typeof reconcileComputerMaintenance>[0]),
-    ).rejects.toMatchObject({ errors: [update, cleanup] });
-  });
-
-  it("settles withdrawn computers even if a queued update cannot be published", async () => {
-    const { deps, computer, jobs } = fixture();
+    const blocked = {
+      id: "slow",
+      homeKey: "member-slow",
+      kind: "fake",
+      providerRef: "slow-screen",
+      controlLeaseId: "lease",
+      controlBotId: null,
+      memberCleanup: "stop",
+      state: "stopped",
+    };
     Object.assign(computer, {
+      findUnique: async () => blocked,
       findMany: async () => [
+        blocked,
         {
           id: "private",
           homeKey: "member-private",
@@ -94,13 +94,31 @@ describe("background computer maintenance", () => {
         },
       ],
     });
-    const failure = new Error("queue unavailable");
-    jobs.enqueue.mockRejectedValueOnce(failure);
-    await expect(
-      reconcileComputerMaintenance(deps as Parameters<typeof reconcileComputerMaintenance>[0]),
-    ).rejects.toBe(failure);
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    Object.assign(deps, {
+      sandbox: {
+        setScreenControl: () => {
+          queueMicrotask(() => deadline.abort());
+          return new Promise<void>(() => {});
+        },
+      },
+    });
+    try {
+      await reconcileMemberComputers(deps as Parameters<typeof reconcileMemberComputers>[0]);
+      expect(timeout).toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
+    expect(jobs.enqueue).toHaveBeenCalledOnce();
+    expect(computer.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ controlLeaseId: null }) }),
+    );
     expect(computer.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { state: "stopped", memberCleanup: null } }),
+      expect.objectContaining({
+        where: expect.objectContaining({ id: "private" }),
+        data: { state: "stopped", memberCleanup: null },
+      }),
     );
   });
 
