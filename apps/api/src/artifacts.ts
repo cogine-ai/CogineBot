@@ -462,21 +462,22 @@ export async function listArtifactVersions(
 
 type ArtifactMember = { id: string; storageKey: string; botId: string | null };
 
+export async function beginMemberChatErasure(prisma: PrismaClient, userId: string) {
+  // Retire the thread to queue its computer in the same commit as revocation.
+  // Keep the chat and file records until cleanup can proceed.
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: userId }, data: { memberChatErasurePending: true } });
+    await tx.$executeRaw`UPDATE threads
+      SET "memberGrant" = NULL, "retiredMemberBotId" = "memberBotId", "memberBotId" = NULL
+      WHERE "userId" = ${userId} AND "memberBotId" IS NOT NULL`;
+    await tx.teamReader.deleteMany({ where: { userId } });
+  });
+}
+
 export async function eraseMemberChats(
   { prisma, artifacts }: { prisma: PrismaClient; artifacts: ArtifactStore },
   userId: string,
 ) {
-  const where = {
-    userId,
-    OR: [{ memberBotId: { not: null } }, { retiredMemberBotId: { not: null } }],
-  };
-  // Commit revocation before touching storage. A failed erasure can be retried
-  // without allowing new grants or showing references to already removed files.
-  await prisma.$transaction(async (tx) => {
-    await tx.user.update({ where: { id: userId }, data: { memberChatErasurePending: true } });
-    await tx.thread.updateMany({ where, data: { memberGrant: null } });
-    await tx.teamReader.deleteMany({ where: { userId } });
-  });
   const files = await prisma.artifact.findMany({
     where: { userId, memberThreadId: { not: null } },
     select: { id: true, spaceId: true, storageKey: true, botId: true },
@@ -489,7 +490,7 @@ export async function eraseMemberChats(
   }
   // A process can exit after writing private bytes but before committing their file row.
   await artifacts.removeMemberUploads(userId);
-  await prisma.thread.deleteMany({ where });
+  await prisma.thread.deleteMany({ where: { userId, retiredMemberBotId: { not: null } } });
 }
 
 // Delete each blob before its row, and the root only while it has no versions.

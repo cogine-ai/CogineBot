@@ -4839,7 +4839,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     }
   });
 
-  it("keeps private computer cleanup when the last organization member deletes their account", async () => {
+  async function accountComputerFixture(maintainer: "owner" | "guest") {
     const creator = await signup();
     const guest = await signup();
     const { spaceId, userId } = await call<Actor>("me", {}, creator);
@@ -4848,28 +4848,87 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const { id: botId } = await call<Bot>(
       "bots/create",
       { name: "Planner", audience: "everyone", computerMode: "dedicated" },
-      creator,
+      maintainer === "owner" ? creator : guest,
+      spaceId,
     );
     const target = { spaceId, botId };
     const { revision } = await call<BotAudience>("bots/audience", target, creator);
     await call(
       "bots/changeAudience",
-      {
-        ...target,
-        revision,
-        change: { kind: "mode", sharedChat: false },
-      },
+      { ...target, revision, change: { kind: "mode", sharedChat: false } },
       creator,
     );
+    const viewer = maintainer === "owner" ? guest : creator;
     const { memberGrant, threadId } = await call<ThreadSnapshot>(
       "threads/get",
       { botId },
-      guest,
+      viewer,
       spaceId,
     );
-    await call("computer/status", { botId, memberGrant }, guest, spaceId);
-    const { id } = await handles.prisma.computer.update({
+    await call("computer/status", { botId, memberGrant }, viewer, spaceId);
+    const { id } = await handles.prisma.computer.findUniqueOrThrow({
       where: { memberThreadId: threadId },
+    });
+    return { creator, guest, spaceId, userId, botId, memberGrant, threadId, id };
+  }
+
+  it.each(["quarantined", "stopped", "running"])(
+    "handles account deletion after a team bot handoff with a %s private computer",
+    async (state) => {
+      const { creator, guest, spaceId, userId, botId, memberGrant, threadId, id } =
+        await accountComputerFixture("guest");
+      const { userId: guestId } = await call<Actor>("me", {}, guest);
+      const { id: personalId } = await call<Bot>("bots/create", { name: "Personal" }, creator);
+      const machine = () => handles.prisma.computer.findUnique({ where: { id } });
+      const update = (data: { kind: string; state: string; providerRef: string | null }) =>
+        handles.prisma.computer.update({ where: { id }, data });
+      await call("spaces/removeMember", { spaceId, userId: guestId }, guest, spaceId);
+      expect(
+        (await call<BotAudience>("bots/audience", { spaceId, botId }, creator)).maintainerId,
+      ).toBe(userId);
+      if (state === "quarantined") {
+        await update({ kind: "createos", state, providerRef: null });
+        expect((await eraseAccount(creator)).status).toBe(409);
+        expect(await call<ThreadSnapshot>("threads/get", { botId }, creator)).toMatchObject({
+          memberGrant,
+          threadId,
+        });
+        expect(await machine()).toMatchObject({ memberThreadId: threadId });
+        expect(await handles.prisma.user.findUnique({ where: { id: userId } })).toMatchObject({
+          memberChatErasurePending: false,
+        });
+        // An operator confirms there is no live resource.
+        await update({ kind: "fake", state: "stopped", providerRef: null });
+      }
+      if (state === "running") {
+        const providerRef = randomUUID();
+        await update({ kind: "fake", state, providerRef });
+        const destroy = vi
+          .spyOn(handles.sandbox, "destroy")
+          .mockRejectedValueOnce(new Error("offline"));
+        try {
+          expect((await eraseAccount(creator)).status).toBe(409);
+          expect(await machine()).toMatchObject({ providerRef, memberCleanup: "retire" });
+          expect(await handles.prisma.thread.findUnique({ where: { id: threadId } })).toMatchObject(
+            {
+              memberGrant: null,
+            },
+          );
+        } finally {
+          destroy.mockRestore();
+        }
+      }
+      expect(await handles.prisma.bot.findUnique({ where: { id: personalId } })).not.toBeNull();
+      expect((await eraseAccount(creator)).status).toBe(200);
+      expect(await machine()).toBeNull();
+      expect(await handles.prisma.user.findUnique({ where: { id: userId } })).toBeNull();
+    },
+  );
+
+  it("keeps private computer cleanup when the last organization member deletes their account", async () => {
+    const { creator, guest, spaceId, userId, botId, id } = await accountComputerFixture("owner");
+    await handles.prisma.computer.update({
+      where: { id },
       data: { kind: "createos", state: "quarantined", providerRef: null },
     });
     const machine = () => handles.prisma.computer.findUnique({ where: { id } });

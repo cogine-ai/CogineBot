@@ -63,7 +63,6 @@ function setup(options: Partial<AuthEnv> = {}) {
     },
     spaceMember: { findFirst: vi.fn(async () => ({ id: "existing-space" })) },
     member: { findMany: vi.fn(async () => []) },
-    computer: { findFirst: vi.fn(async () => null) },
     messagingIdentity: { deleteMany: vi.fn(async () => ({})) },
     organization: { deleteMany: vi.fn(async () => ({})) },
   };

@@ -351,6 +351,10 @@ async function hasMemberComputers(tx: Prisma.TransactionClient, spaceIds: string
   return pending !== null;
 }
 
+export function soleOrganizationMember(userId: string) {
+  return { every: { userId }, some: { userId } };
+}
+
 /** Account deletion cascades through all Spaces. Keep new Spaces and private
  * allocations out until the transaction has either deleted the org or aborted. */
 export async function lockOrganizationSpacesForDeletion(

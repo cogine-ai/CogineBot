@@ -13,6 +13,7 @@ import {
   requireComputerRecoveryProvider,
 } from "./computer-lifecycle.js";
 import {
+  computerRecoveryProviderUnavailable,
   confirmComputerStop,
   inspectComputerPower,
   markClaimedComputerStop,
@@ -154,14 +155,38 @@ async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
     await recordWithdrawnComputerGone(deps.prisma, machine, state, stopRequestedAt);
 }
 
+function retirementBlocker(machine: Computer) {
+  if (
+    !machine.providerRef &&
+    (machine.stopRequestedAt || ["booting", "restoring", "quarantined"].includes(machine.state))
+  )
+    return "unconfirmed";
+  if (
+    (["booting", "suspending", "restoring", "retiring"].includes(machine.state) ||
+      machine.stopRequestedAt) &&
+    !isAbandonedLifecycleClaim(machine.updatedAt)
+  )
+    return "busy";
+  return null;
+}
+
+export function canRetireMemberComputer(sandbox: SandboxProvider, machine: Computer) {
+  return (
+    !retirementBlocker(machine) &&
+    (!machine.providerRef || !computerRecoveryProviderUnavailable(sandbox, toComputerRef(machine)))
+  );
+}
+
 // The queue lives on the old computer row. A later allocation gets a new id,
 // home and provider reference even if this deletion needs several attempts.
-export async function reconcileMemberComputers(deps: CleanupDeps) {
+export async function reconcileMemberComputers(deps: CleanupDeps, retiringIds?: string[]) {
   return runAsSystem("finish revoked private computer stops and retirements", async () => {
     const rows = await deps.prisma.computer.findMany({
       where: {
         scope: "member",
-        memberCleanup: { not: null },
+        ...(retiringIds
+          ? { id: { in: retiringIds }, memberCleanup: "retire" }
+          : { memberCleanup: { not: null } }),
         // Unidentified resources remain fenced until an operator supplies a
         // reference. They must not occupy every slot in the cleanup batch.
         NOT: {
@@ -171,7 +196,7 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
         },
       },
       orderBy: { updatedAt: "asc" },
-      take: 20,
+      take: retiringIds?.length ?? 20,
     });
     for (let machine of rows) {
       const { id, spaceId, userId, memberCleanup, homeKey } = machine;
@@ -187,20 +212,12 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
           continue;
         }
         if (memberCleanup !== "retire" || machine.memberThreadId) continue;
-        if (
-          !machine.providerRef &&
-          (machine.stopRequestedAt ||
-            ["booting", "restoring", "quarantined"].includes(machine.state))
-        ) {
+        const blocker = retirementBlocker(machine);
+        if (blocker === "unconfirmed") {
           await quarantineAbandonedComputerOperation(deps.prisma, machine);
           continue;
         }
-        if (
-          (["booting", "suspending", "restoring", "retiring"].includes(machine.state) ||
-            machine.stopRequestedAt) &&
-          !isAbandonedLifecycleClaim(machine.updatedAt)
-        )
-          continue;
+        if (blocker) continue;
         requireComputerRecoveryProvider(deps.sandbox, machine);
         machine = await resolveMemberAllocation(deps, machine);
         const { providerRef } = machine;
@@ -281,6 +298,6 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
         });
       }
     }
-    await reconcileMissingAllocations(deps);
+    if (!retiringIds) await reconcileMissingAllocations(deps);
   });
 }
