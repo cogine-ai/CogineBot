@@ -1038,6 +1038,39 @@ it("waits for the Bot profile before loading creator routines on retry", async (
   expect(state.rpc.mock.calls.filter(([p]) => p === "routines/list")).toHaveLength(1);
 });
 
+it.each(["bots/get", "routines/list"])(
+  "clears private tools and routine names when %s denies access on return",
+  async (route) => {
+    let failure: number | undefined;
+    state.rpc.mockImplementation(async (procedure) => {
+      if (procedure === route && failure) {
+        throw Object.assign(new Error("Access changed"), { status: failure });
+      }
+      if (procedure === "routines/list") return [routine];
+      if (procedure === "bots/teamMemory")
+        return { revision: 1, content: "Team rule", editable: false, suggestions: [] };
+      return { ...bot, chatAccess: { kind: "member", grant: "g", sharedChat: false } };
+    });
+    await render();
+    expect(container.textContent).toContain("Morning review");
+    expect(container.textContent).toContain("Computer");
+    expect(container.textContent).toContain("Team rule");
+    failure = 503;
+    await refocus();
+    expect(container.textContent).toContain("Computer");
+    expect(container.textContent).toContain("Try again.");
+    failure = 404;
+    await refocus();
+    expect(container.textContent).not.toMatch(
+      /Collect useful references|Morning review|Computer|Team rule/,
+    );
+    expect(container.textContent).toContain("Try again.");
+    failure = undefined;
+    await act(async () => button("Try again.").click());
+    expect(container.textContent).toContain("Morning review");
+  },
+);
+
 it.each([true, false])(
   "opens only the member’s private tools and gates Space owner withdrawal (%s)",
   async (canWithdraw) => {

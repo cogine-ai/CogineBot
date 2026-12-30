@@ -725,7 +725,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           includeMembers: true,
           botId: input.botId,
         });
-        if (!found) throw new IsolationError();
+        if (!found) throw new ORPCError("NOT_FOUND");
         return found;
       }),
       create: newWork.bots.create.handler(async ({ context, input }) => {

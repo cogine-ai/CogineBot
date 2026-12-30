@@ -39,7 +39,7 @@ import { createNotificationSettingsReturn } from "../lib/notification-settings-r
 import { registerPushToken } from "../lib/push";
 import { deviceTimeZone, routineRowDetail, sortRoutinesByNextRun } from "../lib/routine";
 import { spaceRequestContext } from "../lib/space-request-context";
-import { errorText } from "../lib/user-error";
+import { errorText, memberAccessDenied } from "../lib/user-error";
 
 type ProfileBot = MobileBot & Pick<Bot, "description" | "spaceId">;
 
@@ -90,7 +90,7 @@ function Profile({
   const permissionRequest = useRef(0);
   const notificationEnabled = useRef(false);
   const settingsReturn = useRef<NotificationSettingsReturn | null>(null);
-  const name = bot?.name.trim() || nameParam?.trim() || t("Bot");
+  const name = bot?.name.trim() || (!botError && nameParam?.trim()) || t("Bot");
   const timeZone = deviceTimeZone();
   const current = useCallback(
     () => mounted.current && focused.current && isMobileScopeCurrent(scope),
@@ -103,6 +103,19 @@ function Profile({
       settingsReturn.current?.cancel();
     };
   }, []);
+
+  const clearUnavailableProfile = useCallback(
+    (error: unknown) => {
+      // Invalidate reads started before the denial, including a pending routine refresh.
+      lifetime.current += 1;
+      settingsReturn.current?.cancel();
+      setBot(null);
+      setRoutines(null);
+      setRoutinesError(null);
+      setBotError(errorText(error, t("Could not load bot")));
+    },
+    [t],
+  );
 
   const loadBot = useCallback(async () => {
     const request = ++botRequest.current;
@@ -126,6 +139,8 @@ function Profile({
         next.spaceId !== requestContext.headers["x-rakazo-space-id"]
       )
         throw new Error(t("Could not load bot"));
+      // A newer profile may no longer use the grant of an in-flight routines read.
+      routinesRequest.current += 1;
       const overlapped = saves % 2 === 1 || saves !== notifySaves.current;
       if (!overlapped) {
         notificationEnabled.current = next.notifyOnFinish;
@@ -137,9 +152,11 @@ function Profile({
       setBotError(null);
       return next;
     } catch (error) {
-      if (eligible()) setBotError(errorText(error, t("Could not load bot")));
+      if (!eligible()) return;
+      if (memberAccessDenied(error)) clearUnavailableProfile(error);
+      else setBotError(errorText(error, t("Could not load bot")));
     }
-  }, [botId, current, readOnly, scope, t]);
+  }, [botId, clearUnavailableProfile, current, readOnly, scope, t]);
 
   const loadRoutines = useCallback(
     async (memberGrant?: string) => {
@@ -160,10 +177,12 @@ function Profile({
         setRoutines(sortRoutinesByNextRun(next));
         setRoutinesError(null);
       } catch (error) {
-        if (eligible()) setRoutinesError(errorText(error, t("Could not load routines")));
+        if (!eligible()) return;
+        if (memberGrant && memberAccessDenied(error)) clearUnavailableProfile(error);
+        else setRoutinesError(errorText(error, t("Could not load routines")));
       }
     },
-    [botId, current, scope, t],
+    [botId, clearUnavailableProfile, current, scope, t],
   );
 
   const loadProfile = useCallback(async () => {
@@ -326,7 +345,7 @@ function Profile({
     } catch (error) {
       if (current()) {
         setBotError(errorText(error, t("Could not save bot")));
-        void loadBot();
+        void loadProfile();
       }
     }
   }

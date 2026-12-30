@@ -1271,7 +1271,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     ).toBe(0);
     expect((await request("computer/status", input, memberCookie, spaceId)).ok).toBe(false);
     expect((await request("skills/list", input, memberCookie, spaceId)).ok).toBe(false);
-    expect((await request("routines/list", input, memberCookie, spaceId)).ok).toBe(false);
+    expect((await request("routines/list", input, memberCookie, spaceId)).status).toBe(404);
     expect(
       await handles.prisma.computer.count({
         where: { id: before.id, memberThreadId: { not: null } },
@@ -1319,15 +1319,20 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     });
     await expectCompleted([fired.id]);
     expect(await use("skills/list", fresh)).toMatchObject([{ id: teaching.id, status: "saved" }]);
+    const runs = () => handles.prisma.run.count({ where: { routineId: routine.id } });
+    const beforeDenied = await runs();
     for (const memberGrant of [undefined, first.memberGrant]) {
-      const denied = await request(
-        "routines/remove",
-        { routineId: routine.id, memberGrant },
-        memberCookie,
-        spaceId,
-      );
-      expect(denied.ok).toBe(false);
+      for (const action of ["testRun", "remove"]) {
+        const denied = await request(
+          `routines/${action}`,
+          { routineId: routine.id, memberGrant },
+          memberCookie,
+          spaceId,
+        );
+        expect(denied.status, action).toBe(404);
+      }
     }
+    expect(await runs()).toBe(beforeDenied);
     expect(await use("routines/list", fresh)).toMatchObject([{ id: routine.id }]);
     await use("routines/remove", { ...fresh, routineId: routine.id });
     expect(await use("routines/list", fresh)).toEqual([]);
@@ -2696,6 +2701,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       data: { runId, status: "running", fence: staleRun.leaseFence },
     });
     await publish(false);
+    expect((await request("bots/get", target, memberCookie, owner.spaceId)).status).toBe(404);
     expect(await memberCall("artifacts/remove", { artifactId: legacy.id })).toEqual({ ok: true });
     expect(await handles.prisma.artifact.findUnique({ where: { id: legacy.id } })).toBeNull();
     expect(await handles.prisma.artifact.findUnique({ where: { id: file.id } })).not.toBeNull();

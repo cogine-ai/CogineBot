@@ -1471,6 +1471,10 @@ it("shows a historical Routine without loading model credentials or exposing wri
   ).toBe(false);
 });
 
+const completedRoutineHistory = {
+  runs: [{ id: "run", status: "completed", createdAt: 0, messageId: "message" }],
+};
+
 it.each(["update", "history"])(
   "dismisses private routine content when %s loses access and ignores late responses",
   async (source) => {
@@ -1483,9 +1487,7 @@ it.each(["update", "history"])(
       if (procedure === "routines/update") return saving.promise;
       if (procedure === "routines/history") {
         if (rejected) throw Object.assign(new Error("Not found"), { status: 404 });
-        return {
-          runs: [{ id: "run", status: "completed", createdAt: 0, messageId: "message" }],
-        };
+        return completedRoutineHistory;
       }
       return normal(procedure, input);
     });
@@ -1506,6 +1508,41 @@ it.each(["update", "history"])(
       await act(async () => saving.reject(Object.assign(new Error("Forbidden"), { status: 403 })));
     }
     expect(container.textContent).not.toMatch(/Review|View chat|Late reply|Run history|Pause/);
+  },
+);
+
+it.each([
+  ["Run now", "routines/testRun"],
+  ["Delete routine", "routines/remove"],
+])(
+  "keeps a private routine retryable on 503 but clears it on 404 from %s",
+  async (action, route) => {
+    state.params.memberGrant = "current-grant";
+    const normal = state.rpc.getMockImplementation()!;
+    state.rpc.mockImplementation(async (procedure: string, input: unknown) => {
+      if (procedure === "routines/history") return completedRoutineHistory;
+      if (procedure === route) {
+        const status = routineRequests(route).length === 1 ? 503 : 404;
+        throw Object.assign(new Error("Unavailable"), { status });
+      }
+      return normal(procedure, input);
+    });
+    await act(async () => root.render(<RoutineDetail />));
+    const confirm = async () => {
+      await act(async () => button(action).click());
+      await act(async () => state.alert.mock.lastCall?.[2][1].onPress());
+    };
+    await confirm();
+    expect(container.textContent).toContain("Review");
+    expect(button("View chat")).toBeTruthy();
+    await confirm();
+    expect(routineRequests(route).map(([, input]) => input.memberGrant)).toEqual([
+      "current-grant",
+      "current-grant",
+    ]);
+    expect(container.textContent).not.toMatch(
+      /Review|View chat|Run history|Pause|Run now|Delete routine/,
+    );
   },
 );
 

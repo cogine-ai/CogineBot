@@ -175,12 +175,20 @@ export function createRoutineRoutes({
   refreshExpiredCredential,
   repos,
   routineTestTarget,
-  procedures: { authed, newWork },
+  procedures,
 }: RouterBindings) {
-  function pageRunError(error: unknown): never {
-    if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
-    throw error;
-  }
+  // The grant can expire during a write as well as during the initial lookup.
+  const routineAccess = (builder: typeof procedures.authed) =>
+    builder.use(async ({ next }) => {
+      try {
+        return await next();
+      } catch (error) {
+        if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+        throw error;
+      }
+    });
+  const authed = routineAccess(procedures.authed);
+  const newWork = routineAccess(procedures.newWork);
 
   async function pagePreview(
     db: Prisma.TransactionClient,
@@ -527,12 +535,7 @@ export function createRoutineRoutes({
           memberGrant: input.memberGrant,
         });
       }
-      try {
-        await repos.getBot(context.actor, input.botId, { includeArchived: true });
-      } catch (error) {
-        if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
-        throw error;
-      }
+      await repos.getBot(context.actor, input.botId, { includeArchived: true });
       return listRoutinesDto(deps, context.actor, input.botId, { includeArchived: true });
     }),
     create: authed.routines.create.handler(createRoutine),
@@ -846,9 +849,9 @@ export function createRoutineRoutes({
       return { ok: true as const };
     }),
     previewPageRun: authed.routines.previewPageRun.handler(({ context, input }) =>
-      routineTestTarget(context.actor, input.routineId)
-        .then((target) => pagePreview(deps.prisma, context.actor, input, target))
-        .catch(pageRunError),
+      routineTestTarget(context.actor, input.routineId).then((target) =>
+        pagePreview(deps.prisma, context.actor, input, target),
+      ),
     ),
     runFromPage: newWork.routines.runFromPage.handler(({ context, input }) =>
       queueManualRun(
@@ -856,7 +859,7 @@ export function createRoutineRoutes({
         input.routineId,
         `page-routine:${input.pageId}:${input.version}:${input.routineId}:${input.revision}`,
         input,
-      ).catch(pageRunError),
+      ),
     ),
     testRun: newWork.routines.testRun.handler(({ context, input }) =>
       queueManualRun(

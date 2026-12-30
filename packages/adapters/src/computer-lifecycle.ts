@@ -664,6 +664,11 @@ export async function provisionComputer(
     ...claimRef,
     maintenanceId: existing.maintenanceId ?? null,
   });
+  // Withdrawal hides the row from the caller but preserves this boot's claim for cleanup.
+  const settleClaim = <T>(write: () => PromiseLike<T>) =>
+    existing.scope === "member"
+      ? runAsSystem("settle the claimed private computer boot after access changes", write)
+      : write();
   const recordRestoreState = async (candidate?: ComputerRef, pending = true) => {
     if (!candidate && restorePending === pending) return;
     const target = candidate
@@ -671,7 +676,8 @@ export async function provisionComputer(
       : undefined;
     const providerAuthority = candidate && authorityFor(candidate);
     const marked = await deps.prisma.computer.updateMany({
-      where: { ...bootClaim(), stopRequestedAt: null },
+      // A worker can still see a retired row. Never reserve a replacement on a withdrawn grant.
+      where: { ...bootClaim(), ...(existing.scope === "member" && linked), stopRequestedAt: null },
       data: {
         ...target,
         ...(providerAuthority ? { providerAuthority } : {}),
@@ -723,7 +729,8 @@ export async function provisionComputer(
         onAllocationDiscarded: async (reference) => {
           if (existing.scope !== "member" || reference !== claimRef.providerRef)
             throw new ComputerBusyError();
-          await clearProviderRef("discarded");
+          // A confirmed deletion must survive revocation. Keep any new allocation tenant-scoped.
+          await settleClaim(() => clearProviderRef("discarded"));
         },
       },
       context,
@@ -954,11 +961,6 @@ export async function provisionComputer(
     return ref;
   } catch (error) {
     await finishRestoreRenewal?.();
-    // Withdrawal hides the row from the caller but preserves this boot's claim for cleanup.
-    const recordFailure = <T>(write: () => PromiseLike<T>) =>
-      existing.scope === "member"
-        ? runAsSystem("settle the claimed private computer boot after access changes", write)
-        : write();
     // A failed reconnect never owns an existing workspace, even if setup failed.
     const unsafe = isSandboxUnsafeStop(error);
     const damaged = isSandboxDamaged(error);
@@ -976,7 +978,7 @@ export async function provisionComputer(
             ? { providerAuthority: provisioned.providerAuthority }
             : {}),
         };
-        await recordFailure(() =>
+        await settleClaim(() =>
           markClaimedComputerStop(deps.prisma, bootClaim(), cleanup, candidate),
         );
         claimRef = target;
@@ -1060,7 +1062,7 @@ export async function provisionComputer(
               : {}),
         },
       };
-      const recorded = await recordFailure(() => deps.prisma.computer.updateMany(failure));
+      const recorded = await settleClaim(() => deps.prisma.computer.updateMany(failure));
       if (
         recorded.count === 1 &&
         state === "running" &&
