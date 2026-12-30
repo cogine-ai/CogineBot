@@ -191,6 +191,7 @@ describe("website trust across Bot assignments", () => {
       "does not apply to this delegated, peer, webhook, or signal run",
     );
     expect(peerOrSignal).toContain("pause for owner review or be denied");
+    expect(peerOrSignal).not.toContain("scheduled routine");
 
     const disabled = formatWebsiteAccessInstruction({
       allowAllWebsites: false,

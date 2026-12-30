@@ -615,7 +615,7 @@ export function formatWebsiteAccessInstruction(input: {
 }): string {
   const accessLine =
     input.allowAllWebsites && !input.mayUseSpaceWebsiteAccess
-      ? "Space setting “Allow access to all websites” is on, but it does not apply to this delegated, peer, webhook, or signal run; calling web_fetch on an unapproved site will pause for owner review or be denied. Work from the provided content or defer live web verification to your own scheduled routine."
+      ? "Space setting “Allow access to all websites” is on, but it does not apply to this delegated, peer, webhook, or signal run; calling web_fetch on an unapproved site will pause for owner review or be denied. Work from the provided content instead of calling web_fetch on unapproved sites."
       : `Space setting “Allow access to all websites” is ${input.allowAllWebsites ? "on" : "off"}. It applies to unauthenticated web_fetch reads. Webhook runs still cannot ask for access to new websites.`;
   return [
     accessLine,
