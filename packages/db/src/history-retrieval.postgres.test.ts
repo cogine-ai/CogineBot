@@ -736,4 +736,61 @@ postgres("history retrieval (PostgreSQL)", () => {
       (await searchHistory(prisma, crossScope, { ...query, botId: undefined })).messages,
     ).toEqual([]);
   });
+
+  it("validates inputs before querying, omits confidential peer blocks, caps offsets, and honors AbortSignal", async () => {
+    await expect(
+      searchHistory(prisma, scope, { query: "canary", before: "invalid" }),
+    ).rejects.toThrow("Invalid history date");
+    await expect(searchHistory(prisma, scope, { query: "canary", limit: 0 })).rejects.toThrow();
+    await expect(
+      searchHistory(prisma, scope, { query: "canary", beforeSeq: -1 }),
+    ).rejects.toThrow();
+    await expect(searchHistory(prisma, scope, { query: " " })).rejects.toThrow();
+
+    // Confidential peer blocks must be excluded from real PostgreSQL full-text search.
+    const secretToken = "zxqconfidentialtoken991";
+    await pool.query(
+      `INSERT INTO messages (id, "threadId", seq, role, "createdAt", blocks) VALUES
+        ('conf-hidden', $1, 90101, 'user', '2026-01-02T00:00:00Z', $2::jsonb),
+        ('conf-visible', $1, 90102, 'user', '2026-01-02T00:00:01Z', $3::jsonb)`,
+      [
+        scope.threadId,
+        JSON.stringify([
+          {
+            kind: "bot_message_received",
+            fromBotId: "peer-bot",
+            fromBotName: "Peer",
+            text: `secret ${secretToken}`,
+            confidential: true,
+          },
+        ]),
+        JSON.stringify([{ kind: "text", text: `public ${secretToken}` }]),
+      ],
+    );
+    const searchRes = await searchHistory(prisma, scope, { query: secretToken });
+    expect(searchRes.messages.map((m) => m.messageId)).toEqual(["conf-visible"]);
+
+    // Offset cap marks coverage as partial + capped without claiming exhaustion when rows remain past 10,000.
+    await pool.query(
+      `INSERT INTO messages (id, "threadId", seq, role, "createdAt", blocks)
+       SELECT 'filler-extra-' || n, $1, 90200 + n, 'user', '2026-01-02T00:01:00Z',
+         '[{"kind":"text","text":"filler exchange extra"}]'::jsonb
+       FROM generate_series(1, 5) n`,
+      [scope.threadId],
+    );
+    const capped = await searchHistory(prisma, scope, {
+      query: "filler",
+      limit: 1,
+      offset: 10_000,
+    });
+    expect(capped.coverage).toMatchObject({ status: "partial", capped: true });
+    expect(capped.nextSearch).toBeNull();
+
+    // Aborted signal stops readHistory before running neighbor or linked queries.
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      readHistory(prisma, { ...scope, signal: controller.signal }, { messageId: "conf-visible" }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
 });
