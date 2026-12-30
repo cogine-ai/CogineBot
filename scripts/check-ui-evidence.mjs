@@ -42,7 +42,6 @@ const groups = [
   ["message-jump-*/**/b31-jump-*.png"],
   ["team-computer-*/**/b41-*.png"],
   ["team-computer-*/**/b42-*.png"],
-  ["billing-paywall-*/**/*.png"],
   ["chat-copy-*/**/*.png"],
   ["input-accessibility-*/**/*.png"],
   ["knowledge-panel-*/**/85-knowledge-memory-conflict.png"],

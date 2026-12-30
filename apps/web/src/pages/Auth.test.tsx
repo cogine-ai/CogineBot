@@ -2,7 +2,7 @@
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { authClient } from "../lib/auth";
 import type { AuthCapabilities } from "../lib/auth-capabilities";
@@ -274,7 +274,6 @@ it("navigates to /sign-up?verify=email when restricted signup requires mailbox v
     error: null,
   } as never);
   let latestPath = "";
-  const { Route, Routes, useLocation } = await import("react-router-dom");
   function LocationProbe() {
     const loc = useLocation();
     latestPath = `${loc.pathname}${loc.search}${loc.hash}`;
