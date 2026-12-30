@@ -43,7 +43,6 @@ const groups = [
   ["team-computer-*/**/b41-*.png"],
   ["team-computer-*/**/b42-*.png"],
   ["computer-storage-*/**/computer-storage-*.png"],
-  ["chat-reliability-*/**/b43-*.png"],
   ["computer-update-*/**/computer-stop-*.png"],
   ["computer-update-*/**/computer-save-*.png"],
   ["computer-update-*/**/computer-active-limit-*.png"],
