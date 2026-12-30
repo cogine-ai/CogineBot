@@ -47,6 +47,22 @@ const handoff: BotExchange = {
 };
 
 describe("mobile workbench", () => {
+  it("targets the exact question only when stopping is available", () => {
+    expect(projectWorkbench(work).pending[0]?.stopTarget).toBeUndefined();
+    const enabled = { ...question, canStop: true };
+    expect(projectWorkbench({ ...work, questions: [enabled] }).pending[0]?.stopTarget).toEqual({
+      botId: "a",
+      runId: "run",
+      messageId: "m",
+    });
+    expect(
+      projectWorkbench({
+        ...work,
+        questions: [{ ...enabled, blocks: [{ kind: "ask", input: "secret", text: "Private" }] }],
+      }).pending[0]?.stopTarget,
+    ).toBeUndefined();
+  });
+
   it("keeps the home count consistent with the visible requests", async () => {
     const call = vi.fn().mockResolvedValue({ ...work, questions: [question, question] });
     expect(await readPendingCount(call)).toBe(1);

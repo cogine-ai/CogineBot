@@ -199,6 +199,7 @@ export function useWorkResource<T>(
   async function mutate<R>(
     write: (call: WorkRequest) => Promise<R>,
     onSuccess?: (result: R) => void,
+    failureTitle?: string,
   ) {
     if (writing.current || !mounted.current || !isMobileScopeCurrent(owner)) return;
     writing.current = true;
@@ -220,7 +221,8 @@ export function useWorkResource<T>(
         // A competing answer can arrive before React renders the busy state.
         if (cause instanceof Error && "status" in cause && cause.status === 409)
           setRevision((n) => n + 1);
-        Alert.alert(message);
+        if (failureTitle) Alert.alert(failureTitle, message);
+        else Alert.alert(message);
       }
     } finally {
       writing.current = false;

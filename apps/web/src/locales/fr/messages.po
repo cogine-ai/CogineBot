@@ -11122,3 +11122,7 @@ msgstr "État OAuth indisponible"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "Accessible"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "Arrêter cette exécution ?"

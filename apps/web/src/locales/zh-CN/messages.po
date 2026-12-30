@@ -11400,3 +11400,7 @@ msgstr "OAuth 授权状态暂不可用"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "服务可达"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "停止本次运行？"

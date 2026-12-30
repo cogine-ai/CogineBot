@@ -1551,6 +1551,7 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   Starting: "Iniciando",
   "Starting…": "Iniciando…",
   Stop: "Parar",
+  "Stop this run?": "Parar esta execução?",
   Submit: "Enviar",
   "Switching…": "Alternando…",
   "Take control": "Assumir controle",

@@ -1540,6 +1540,7 @@ export const TR_MESSAGES: Record<string, string> = {
   Starting: "Başlıyor",
   "Starting…": "Başlatılıyor…",
   Stop: "Durdur",
+  "Stop this run?": "Bu çalıştırma durdurulsun mu?",
   Submit: "Gönder",
   "Switching…": "Geçiliyor…",
   "Take control": "Kontrolü devral",

@@ -11122,3 +11122,7 @@ msgstr "OAuth की स्थिति उपलब्ध नहीं है"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "संपर्क हो गया"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "यह रन रोकें?"

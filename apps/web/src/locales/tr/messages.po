@@ -11122,3 +11122,7 @@ msgstr "OAuth durumu kullanılamıyor"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "Erişilebilir"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "Bu çalıştırma durdurulsun mu?"

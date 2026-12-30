@@ -1560,6 +1560,7 @@ export const ES_MESSAGES: Record<string, string> = {
   Starting: "Iniciando",
   "Starting…": "Iniciando…",
   Stop: "Detener",
+  "Stop this run?": "¿Detener esta ejecución?",
   Submit: "Enviar",
   "Switching…": "Cambiando…",
   "Take control": "Tomar el control",

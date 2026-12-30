@@ -1593,6 +1593,7 @@ export const RU_MESSAGES: Record<string, string> = {
   Starting: "Запуск",
   "Starting…": "Запуск…",
   Stop: "Остановить",
+  "Stop this run?": "Остановить этот запуск?",
   Submit: "Отправить",
   "Switching…": "Переключение…",
   "Take control": "Взять управление",
