@@ -61,6 +61,29 @@ describe("sandbox idle", () => {
     },
   );
 
+  it("waits for a private save still reporting progress when withdrawal retries", async () => {
+    const h = idleHarness();
+    const claim = new Date(Date.now() - 61 * 60_000);
+    Object.assign(h.computer, {
+      scope: "member",
+      memberCleanup: "stop",
+      state: "suspending",
+      updatedAt: claim,
+      workspaceSaveProgress: {
+        claimAt: claim.toISOString(),
+        observedAt: new Date().toISOString(),
+        progress: null,
+      },
+    });
+    await sleepComputerIfIdle(h.deps, h.computer.id, undefined, h.computer.screenGeneration);
+    expect(h.sandbox.stop).not.toHaveBeenCalled();
+    expect(h.computer).toMatchObject({
+      state: "suspending",
+      updatedAt: claim,
+      memberCleanup: "stop",
+    });
+  });
+
   it("keeps a withdrawn desktop's pending release when an old idle job arrives", async () => {
     const h = idleHarness();
     Object.assign(h.computer, {

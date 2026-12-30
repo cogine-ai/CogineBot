@@ -4747,6 +4747,8 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     await save(past, new Date());
     expect(await status()).toMatchObject({ powerState: "stopping", canReset: false });
     expect((await reset()).status).toBe(409);
+    await expect(boot()).rejects.toMatchObject({ name: "ComputerBusyError" });
+    expect(await machine()).toMatchObject({ providerRef, state: "suspending", updatedAt: past });
     await save(past, past);
     const lease = await handles.prisma.computerExecutionLease.create({
       data: {

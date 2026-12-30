@@ -1279,6 +1279,53 @@ describe("DaytonaSandboxProvider", () => {
     expect(fixture.stop).toHaveBeenCalledWith(120);
   });
 
+  it("reopens the same workspace after another process stops the desktop", async () => {
+    const f = sharedRemoteDaytonaFixture();
+    const api = new DaytonaSandboxProvider({ apiKey: "test-key" }, f.client);
+    const worker = new DaytonaSandboxProvider({ apiKey: "test-key" }, f.client);
+    const request = {
+      botId: "bot",
+      homePath: "/unused",
+      providerKind: "daytona" as const,
+      providerRef: "daytona-box",
+    };
+    const first = await api.provision(request, context);
+    await api.prepare(first, context);
+    await worker.stop(first, context);
+    const preview = { view: "stream" as const, onlyIfRunning: true };
+    await expect(api.connectScreen(first, preview, context)).resolves.toMatchObject({ url: null });
+    expect(f.remote.get(first.id)).toBe("stopped");
+
+    const reopened = await api.provision(request, context);
+    await api.prepare(reopened, context);
+    expect(Buffer.from(await api.readFile(reopened, "note.txt", context)).toString()).toBe(
+      "workspace-preserved",
+    );
+    expect(reopened).toMatchObject({ providerRef: first.id, fresh: false, started: true });
+    expect(f.create).not.toHaveBeenCalled();
+  });
+
+  it("leaves a missing desktop closed during preview and replaces it only on open", async () => {
+    const f = sharedRemoteDaytonaFixture();
+    const api = new DaytonaSandboxProvider({ apiKey: "test-key" }, f.client);
+    const request = {
+      botId: "bot",
+      homePath: "/unused",
+      providerKind: "daytona" as const,
+      providerRef: "daytona-box",
+    };
+    const first = await api.provision(request, context);
+    f.remote.delete(first.id);
+    await expect(
+      api.connectScreen(first, { view: "stream", onlyIfRunning: true }, context),
+    ).resolves.toMatchObject({ url: null });
+    expect(f.create).not.toHaveBeenCalled();
+    await expect(api.provision(request, context)).resolves.toMatchObject({
+      providerRef: "daytona-replacement",
+      fresh: true,
+    });
+  });
+
   it("reconnects stopped sandboxes and replaces missing ones", async () => {
     const existing = daytonaFixture({ id: "existing", state: "stopped" });
     const provider = new DaytonaSandboxProvider({ apiKey: "test-key" }, existing.client);
@@ -1511,7 +1558,10 @@ function daytonaFixture(options: { id?: string; state?: string; prepareFails?: b
     }
     return [...entries.values()];
   });
-  const start = vi.fn(async () => undefined);
+  const start = vi.fn(async () => {
+    Reflect.set(sandbox, "state", "started");
+    return undefined;
+  });
   const stop = vi.fn(async () => undefined);
   const deleteSandbox = vi.fn(async () => undefined);
   const expireSignedPreviewUrl = vi.fn(async () => undefined);

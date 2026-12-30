@@ -176,7 +176,6 @@ export class DaytonaSandboxProvider implements SandboxProvider {
           if (this.boxes.has(id) || this.connections.has(id)) {
             throw new Error("Daytona connection was invalidated during teardown");
           }
-          this.forget(id);
         }
       }
       assertCurrent();
@@ -251,14 +250,8 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     context: AdapterContext,
   ): Promise<ScreenSession> {
     if (!request.onlyIfRunning) return this.desktops.connectScreen(computer, request, context);
-    const sandbox = await withAbort(
-      this.client.get(computer.providerRef || computer.id),
-      context.signal,
-    );
-    if (
-      sandbox.id !== (computer.providerRef || computer.id) ||
-      sandbox.state !== SandboxState.STARTED
-    ) {
+    const sandbox = await withAbort(this.retainedSandbox(computer), context.signal);
+    if (sandbox?.state !== SandboxState.STARTED) {
       return { url: null, mimeType: "text/html", close: async () => undefined };
     }
     return this.desktops.connectScreen(
@@ -403,7 +396,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     return { id: observation.frameId, createdAt: observation.capturedAt };
   }
 
-  // A missing instance has no screen to release. Errors inside a live desktop still need a retry.
+  // A missing instance has no screen. Errors inside a live desktop still need a retry.
   private async retainedSandbox(computer: ComputerRef) {
     const id = computer.providerRef || computer.id;
     let sandbox: Sandbox;
@@ -526,9 +519,9 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     };
   }
 
+  // Explicit opens must observe stops by another API or worker process. Only
+  // operations within an open workspace can reuse an unverified SDK handle.
   private async connect(id: string, signal?: AbortSignal): Promise<DaytonaConnection> {
-    const existing = this.boxes.get(id);
-    if (existing) return { sandbox: existing };
     const pending = this.connections.get(id);
     if (pending) {
       pending.signals.add(signal);
@@ -548,8 +541,10 @@ export class DaytonaSandboxProvider implements SandboxProvider {
       if (this.connections.get(id) !== connection) {
         throw new Error("Daytona connection was invalidated during teardown");
       }
+      if (sandbox.id !== id) throw new SandboxUnavailableError();
       const started = sandbox.state !== SandboxState.STARTED;
       if (started) {
+        this.forget(id);
         // A shared connection may still have another caller that needs this start.
         if (![...signals].some((caller) => !caller?.aborted)) signal?.throwIfAborted();
         await sandbox.start(120);
@@ -564,6 +559,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
         if (this.connections.get(id) !== connection) {
           throw new Error("Daytona connection was invalidated during teardown");
         }
+        if (isUnrecoverableDaytonaError(error)) this.forget(id);
         throw error;
       })
       .finally(() => {
@@ -575,7 +571,8 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   }
 
   private async box(computer: ComputerRef): Promise<Sandbox> {
-    return (await this.connect(computer.providerRef || computer.id)).sandbox;
+    const id = computer.providerRef || computer.id;
+    return this.boxes.get(id) ?? (await this.connect(id)).sandbox;
   }
 
   private beginTeardownOperation(id: string): () => void {
@@ -605,6 +602,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
       .filter(([key]) => key.startsWith(`${id}:`))
       .map(([, preview]) => preview);
     this.computerOperations.delete(id);
+    this.connections.delete(id);
     this.forget(id);
     if (existing) return { sandbox: existing, previews };
     try {
@@ -746,7 +744,6 @@ export class DaytonaSandboxProvider implements SandboxProvider {
 
   private forget(id: string): void {
     this.boxes.delete(id);
-    this.connections.delete(id);
     this.workspaceRoots.delete(id);
     this.prepared.delete(id);
     this.preparations.delete(id);

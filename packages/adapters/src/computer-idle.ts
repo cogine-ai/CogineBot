@@ -18,6 +18,7 @@ import {
   scheduleComputerActiveLimit,
 } from "./computer-active-limit.js";
 import { expireComputerControl, hasActiveComputerControl } from "./computer-control.js";
+import { currentWorkspaceSaveProgress, memberSaveFence } from "./computer-lifecycle.js";
 import {
   checkpointComputerBeforeStop,
   isSandboxUnsafeStop,
@@ -266,7 +267,8 @@ export async function sleepComputerIfIdle(
         (withdrawn || activeSince) &&
           row.state === "suspending" &&
           !row.stopRequestedAt &&
-          Date.now() - row.updatedAt.getTime() >= ABANDONED_ACTIVE_LIMIT_CLAIM_MS,
+          Date.now() - row.updatedAt.getTime() >= ABANDONED_ACTIVE_LIMIT_CLAIM_MS &&
+          (row.scope !== "member" || currentWorkspaceSaveProgress(row) === undefined),
       )
     );
   };
@@ -461,6 +463,7 @@ export async function sleepComputerIfIdle(
     where: {
       id: computerId,
       ...withdrawalGuard,
+      ...memberSaveFence(computer),
       state: computer.state,
       maintenanceId: null,
       providerRef: computer.providerRef,
@@ -645,6 +648,7 @@ function loadComputer(prisma: PrismaClient, computerId: string) {
       homeRevisionAt: true,
       runningSince: true,
       runningObservedAt: true,
+      workspaceSaveProgress: true,
       stopRequestedAt: true,
       executionRunId: true,
       restorePending: true,

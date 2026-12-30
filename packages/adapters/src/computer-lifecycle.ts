@@ -311,6 +311,16 @@ export function currentWorkspaceSaveProgress(computer: {
   return WorkspaceSaveProgressSchema.nullable().safeParse(saved.progress).data;
 }
 
+// A save may resume between the stale check and a lifecycle write without
+// changing updatedAt. Only claim the suspension whose progress we observed.
+export function memberSaveFence(
+  computer: Pick<Computer, "scope" | "state" | "workspaceSaveProgress">,
+) {
+  return computer.scope === "member" && computer.state === "suspending"
+    ? { workspaceSaveProgress: { equals: computer.workspaceSaveProgress ?? Prisma.DbNull } }
+    : {};
+}
+
 // A lost allocation response requires identification before reset can replace it.
 export function memberComputerResetStatus(computer: {
   state: string;
@@ -392,9 +402,7 @@ export async function quarantineAbandonedComputerOperation(
 
 async function guardComputerBoot(
   prisma: PrismaClient,
-  computer: Parameters<typeof quarantineAbandonedComputerOperation>[1] & {
-    maintenanceId: string | null;
-  },
+  computer: Computer,
   context: AdapterContext,
 ): Promise<void> {
   if (computer.maintenanceId && computer.maintenanceId !== context.operationId) {
@@ -407,7 +415,12 @@ async function guardComputerBoot(
   ) {
     throw new ComputerRecoveryRequiredError();
   }
-  if (computer.stopRequestedAt || computer.state === "restoring") throw new ComputerBusyError();
+  if (
+    computer.stopRequestedAt ||
+    computer.state === "restoring" ||
+    (computer.scope === "member" && currentWorkspaceSaveProgress(computer) !== undefined)
+  )
+    throw new ComputerBusyError();
 }
 
 export { toComputerRef } from "./computer-support.js";
@@ -511,6 +524,7 @@ export async function provisionComputer(
         updatedAt: existing.updatedAt,
         screenGeneration: existing.screenGeneration,
         maintenanceId: existing.maintenanceId,
+        ...memberSaveFence(existing),
         ...heldByNobodyElse(lease),
         stopRequestedAt: null,
         ...linked,
@@ -654,6 +668,7 @@ export async function provisionComputer(
     const live = await requireReusableProvider();
     if (live) return live;
   }
+  const saveFence = memberSaveFence(existing);
   existing = await resolveMemberAllocation(deps, existing, context.signal);
 
   const reconnecting =
@@ -694,6 +709,7 @@ export async function provisionComputer(
     where: {
       id: computerId,
       ...claimWhere,
+      ...saveFence,
       stopRequestedAt: null,
       screenGeneration: existing.screenGeneration,
       maintenanceId: existing.maintenanceId ?? null,
@@ -1574,6 +1590,7 @@ export async function replaceComputer(
   }
 
   // A delayed confirmation must never reset a member computer that has already recovered.
+  const saveFence = memberSaveFence(existing);
   if (member) {
     const reset = memberComputerResetStatus(existing);
     if (reset === "unconfirmed") throw new ComputerRecoveryRequiredError();
@@ -1604,11 +1621,7 @@ export async function replaceComputer(
       updatedAt: existing.updatedAt,
       stopRequestedAt: existing.stopRequestedAt,
       restorePending: existing.restorePending,
-      // Progress can resume after the stale check without changing updatedAt.
-      ...(member &&
-        previousState === "suspending" && {
-          workspaceSaveProgress: { equals: existing.workspaceSaveProgress ?? Prisma.DbNull },
-        }),
+      ...saveFence,
       executionLeases: {
         none: { ...(!member && { botId: { not: botId } }), expiresAt: { gt: now } },
       },
