@@ -6567,6 +6567,22 @@ msgstr "10분 안에 채팅 앱에서 연결할 회선으로 <0>{0}</0>를 보�
 msgid "Showing saved chats."
 msgstr "저장된 채팅을 표시합니다."
 
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "이미지가 너무 큽니다. 더 작은 이미지를 보내세요."
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "이 모델의 이미지 개수 제한을 초과했습니다. 이미지를 줄이거나 모델을 변경하세요."
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "이 모델은 이미지를 읽을 수 없습니다. 이미지를 지원하는 모델을 선택하세요."
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "이 모델에 이미지 입력이 설정되지 않았습니다."
+
 msgid "The model provider returned an error."
 msgstr "모델 제공업체에서 오류를 반환했습니다."
 
