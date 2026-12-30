@@ -782,9 +782,14 @@ describe("computer screen", () => {
     });
   }
 
-  it.each(["Preview plan.txt", "Download plan.txt"])(
-    "dismisses private files immediately when %s loses access before the next poll",
-    async (label) => {
+  it.each([
+    ["Preview plan.txt", 404, { memberAccessDenied: true }],
+    ["Download plan.txt", 404, { memberAccessDenied: true }],
+    ["Preview plan.txt", 403, { reason: "space_forbidden" }],
+    ["Download plan.txt", 403, { reason: "space_forbidden" }],
+  ] as const)(
+    "dismisses private files immediately when %s loses access (%i) before the next poll",
+    async (label, status, data) => {
       vi.useFakeTimers();
       try {
         route.memberGrant = "current-grant";
@@ -795,10 +800,7 @@ describe("computer screen", () => {
         rpc.mockImplementation(async (method: string) => {
           if (method === "computer/status")
             throw Object.assign(new Error("Offline"), { status: 503 });
-          throw Object.assign(new Error("Unavailable"), {
-            status: 404,
-            data: { memberAccessDenied: true },
-          });
+          throw Object.assign(new Error("Unavailable"), { status, data });
         });
         await press(label);
         expect(view.textContent).not.toContain("plan.txt");
@@ -812,17 +814,20 @@ describe("computer screen", () => {
     },
   );
 
-  it("keeps the private directory open when just one file is missing", async () => {
-    route.memberGrant = "current-grant";
-    respondWithFiles(true, () => {
-      throw Object.assign(new Error("Not found"), { status: 404 });
-    });
-    const { view, press } = await openFileList(true);
-    await press("Notes");
-    await press("Preview plan.txt");
-    expect(view.textContent).toContain("plan.txt");
-    expect(view.textContent).toContain("View files");
-  });
+  it.each([404, 403])(
+    "keeps the private directory open for an individual file error (%i)",
+    async (status) => {
+      route.memberGrant = "current-grant";
+      respondWithFiles(true, () => {
+        throw Object.assign(new Error("File unavailable"), { status });
+      });
+      const { view, press } = await openFileList(true);
+      await press("Notes");
+      await press("Preview plan.txt");
+      expect(view.textContent).toContain("plan.txt");
+      expect(view.textContent).toContain("View files");
+    },
+  );
 
   it.each(["computer/status", "computer/screenUrl"])(
     "dismisses a private preview when a later %s poll denies access",
@@ -1271,6 +1276,30 @@ describe("computer screen", () => {
     await settle();
     expect(calls("computer/takeover")).toHaveLength(1);
     expect(view.querySelector("iframe")).toBeNull();
+  });
+
+  it("ends a private takeover on the first denied screen read, even if retries would be offline", async () => {
+    vi.useFakeTimers();
+    try {
+      route.memberGrant = "current-grant";
+      respond(botWorking);
+      const view = await render();
+      expect(view.querySelector("iframe")).not.toBeNull();
+      let reads = 0;
+      rpc.mockImplementation(async (method: string) => {
+        if (method === "computer/status") return botWorking;
+        if (method === "computer/screenUrl")
+          throw Object.assign(new Error("Unavailable"), { status: ++reads === 1 ? 404 : 503 });
+        return {};
+      });
+      await act(async () => takeControlButtons(view)[0]?.click());
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(calls("computer/takeover")).toHaveLength(1);
+      expect(reads).toBe(1);
+      expect(view.querySelector("iframe")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("takes control only from the Take control button", async () => {

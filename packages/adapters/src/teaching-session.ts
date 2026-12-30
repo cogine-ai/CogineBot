@@ -221,7 +221,9 @@ async function lockRecording(tx: Prisma.TransactionClient, skillId: string, acto
     await lockMemberGrant(tx, actor, skill.memberThreadId, actor.memberGrant);
   }
   await tx.$executeRaw`SELECT id FROM taught_skills WHERE id = ${skillId} FOR UPDATE`;
-  return tx.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
+  const current = await tx.taughtSkill.findUnique({ where: { id: skillId } });
+  if (!current) throw new IsolationError();
+  return current;
 }
 
 async function mutateRecording(
@@ -635,7 +637,7 @@ function inputMissesRecording(
 
 export async function recordTeachingInputEvent(
   deps: TeachingSessionDeps,
-  actor: Actor,
+  actor: TeachingActor,
   botId: string,
   mapped: TeachComputerInput,
   expectedComputer?: InteractiveComputerSnapshot,
@@ -674,8 +676,7 @@ export async function recordTeachingInputEvent(
             }),
   });
   const prepared = await deps.prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT id FROM taught_skills WHERE id = ${skill.id} FOR UPDATE`;
-    const current = await tx.taughtSkill.findUniqueOrThrow({ where: { id: skill.id } });
+    const current = await lockRecording(tx, skill.id, actor);
     if (current.status !== "recording") return { kind: "stale" as const };
     if (current.expiresAt && current.expiresAt.getTime() <= Date.now()) {
       return { kind: "expired" as const };
@@ -720,8 +721,7 @@ export async function recordTeachingInputEvent(
     );
   }
   const recorded = await deps.prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT id FROM taught_skills WHERE id = ${skill.id} FOR UPDATE`;
-    const current = await tx.taughtSkill.findUniqueOrThrow({ where: { id: skill.id } });
+    const current = await lockRecording(tx, skill.id, actor);
     if (current.status !== "recording") return "stale" as const;
     if (current.expiresAt && current.expiresAt.getTime() <= Date.now()) return "expired" as const;
     const recording = parseRecording(current.recording);

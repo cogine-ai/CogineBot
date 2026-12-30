@@ -1,6 +1,7 @@
 import type { ComputerMode, ComputerStatus as ContractComputerStatus } from "@rakazo/contracts";
 import { abortableDelay } from "@rakazo/core";
 import { t } from "./i18n";
+import { memberAccessDenied } from "./user-error";
 
 export const COMPUTER_HEARTBEAT_MS = 60_000;
 /**
@@ -31,6 +32,7 @@ export async function readScreenUrl(
   request: () => Promise<{ url: string | null }>,
   options: {
     attempts?: number;
+    member?: boolean;
     delayMs?: number;
     sleep?: (ms: number) => Promise<void>;
     signal?: AbortSignal;
@@ -49,6 +51,7 @@ export async function readScreenUrl(
       lastError = undefined;
     } catch (error) {
       if (options.signal?.aborted) return null;
+      if (options.member && memberAccessDenied(error)) throw error;
       lastError = error;
     }
     if (attempt < attempts) await sleep(delayMs);

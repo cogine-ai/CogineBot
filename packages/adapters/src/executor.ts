@@ -238,6 +238,7 @@ import {
   searchHistory,
   settleReleasedTakeoverCards,
   settleWorkPoolOwnerNotificationPush,
+  teamDefinition,
   withCrossChatHistoryBudget,
   withTransactionRetry,
 } from "@rakazo/db";
@@ -2826,6 +2827,22 @@ export function createRunExecutor(deps: ExecutorDeps) {
           if (finished) {
             endRunAfterFinalization();
             if (result.outcome === "failed") await settleRoutineFailure(finished, failureCause);
+            if (
+              run.trigger === "routine" &&
+              run.memberGrant &&
+              runSendsFinishNotification(run.trigger) &&
+              !finished.continuationRunId
+            ) {
+              const body =
+                result.outcome === "failed"
+                  ? result.error.slice(0, 180)
+                  : completionNotificationPreview(completionNotificationBody("", result.blocks));
+              if (body)
+                await notifyRun(deps, run, {
+                  kind: result.outcome === "failed" ? "failure" : "completion",
+                  body,
+                });
+            }
             trace.setMeta({ member_chat: true });
             trace.finish(result.outcome);
           }
@@ -14945,15 +14962,44 @@ export function createRunExecutor(deps: ExecutorDeps) {
 
 export async function runNotificationsEnabled(
   prisma: PrismaClient,
-  run: { spaceId: string; userId: string; botId: string; threadId: string },
+  run: NoticeTarget,
 ): Promise<boolean> {
   return (await runNotice(prisma, run)).enabled;
 }
 
+type NoticeTarget = {
+  spaceId: string;
+  userId: string;
+  botId: string;
+  threadId: string;
+  memberGrant?: string | null;
+};
+
 async function runNotice(
   prisma: PrismaClient,
-  run: { spaceId: string; userId: string; botId: string; threadId: string },
-): Promise<{ enabled: boolean; groupId: string | null }> {
+  run: NoticeTarget,
+): Promise<{ enabled: boolean; groupId: string | null; memberBotName?: string }> {
+  if (run.memberGrant) {
+    // Finalization may outlive access. Read the published name and preference under the same grant.
+    const bot = await prisma.bot.findFirst({
+      where: {
+        id: run.botId,
+        spaceId: run.spaceId,
+        archivedAt: null,
+        sharedChat: false,
+        teamAccessKey: { not: null },
+        memberThreads: {
+          some: { id: run.threadId, userId: run.userId, memberGrant: run.memberGrant },
+        },
+      },
+      select: { name: true, teamProfile: true, notifyOnFinish: true },
+    });
+    return {
+      enabled: bot?.notifyOnFinish ?? false,
+      groupId: null,
+      memberBotName: bot ? teamDefinition(bot).name : undefined,
+    };
+  }
   const source = await prisma.run.findFirst({
     where: {
       botId: run.botId,
@@ -14975,8 +15021,8 @@ async function runNotice(
 
 async function notifyRun(
   deps: ExecutorDeps,
-  run: { spaceId: string; userId: string; botId: string; threadId: string; trigger: string },
-  message: NotificationMessage,
+  run: NoticeTarget & { trigger: string },
+  message: NotificationMessage | { kind: "completion" | "failure"; body: string },
 ): Promise<boolean> {
   if (
     !deps.notifications ||
@@ -14993,6 +15039,15 @@ async function notifyRun(
     return null;
   });
   if (!notice?.enabled) return false;
+  if (!("title" in message)) {
+    if (!notice.memberBotName) return false;
+    message = {
+      ...message,
+      title: `${notice.memberBotName} ${message.kind === "failure" ? "failed" : "finished"}`,
+      botId: run.botId,
+      threadId: run.threadId,
+    };
+  }
   return deps.notifications
     .send(notice.groupId ? { ...message, groupId: notice.groupId } : message, {
       operationId: "notify",

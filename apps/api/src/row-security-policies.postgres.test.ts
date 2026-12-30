@@ -212,6 +212,48 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     },
   );
 
+  it("plans rollback before allocation cleanup is installed and detects retained receipts after it", async () => {
+    const plan = async () => {
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        [
+          "--import",
+          "tsx",
+          fileURLToPath(new URL("./cli/row-security.ts", import.meta.url)),
+          "verify",
+          "--plan-rollback",
+        ],
+        {
+          env: { ...process.env, DATABASE_URL: runtimeUrl, REALTIME_DATABASE_URL: runtimeUrl },
+          timeout: 15_000,
+        },
+      );
+      return stdout.trim();
+    };
+    await owner.pool.query("CREATE SCHEMA later_cleanup_fixture");
+    await owner.pool.query(
+      "ALTER TABLE public.computer_allocation_cleanups SET SCHEMA later_cleanup_fixture",
+    );
+    try {
+      await expect(verifyRuntimeDatabase(runtime!.prisma)).rejects.toThrow("policies");
+      expect(await plan()).toContain("rollback-writers=standard");
+    } finally {
+      await owner.pool.query(
+        "ALTER TABLE later_cleanup_fixture.computer_allocation_cleanups SET SCHEMA public",
+      );
+      await owner.pool.query("DROP SCHEMA later_cleanup_fixture");
+    }
+    const lookupRef = id("allocation");
+    await owner.prisma.computerAllocationCleanup.create({
+      data: { lookupRef, kind: "fake", homeKey: id("home") },
+    });
+    try {
+      expect(await plan()).toContain("rollback-writers=member-tools");
+    } finally {
+      await owner.prisma.computerAllocationCleanup.delete({ where: { lookupRef } });
+    }
+  }, 40_000);
+
   it("keeps bot credential mutations scoped and preserves a write when audit insertion fails", async () => {
     const botId = id("bot-a");
     const { botSecrets } = await auditRouterFor(userA, spaceA);

@@ -6,6 +6,7 @@ import {
   databaseUrls,
   describeRowSecurityPolicies,
   hasUnconfirmedComputerStops,
+  Prisma,
   requiresT3ControlRecovery,
   requiresTeamAccess,
   runAsSystem,
@@ -147,12 +148,16 @@ async function main(): Promise<void> {
         // A previous scheduler interprets a private routine as an ordinary bot routine.
         // Even without row policies, both returning writers must understand these rows.
         if (schema?.tools && !toolsTarget) {
+          // PostgreSQL resolves every referenced table before evaluating the OR branches.
+          const cleanup = status.tables.some(
+            (table) => table.model === "ComputerAllocationCleanup",
+          );
           const [tools] = await runAsSystem(
             "check for private tools before rollback",
             () => prisma.$queryRaw<Array<{ present: boolean }>>`
               SELECT EXISTS (SELECT FROM public.routines WHERE "memberThreadId" IS NOT NULL)
                 OR EXISTS (SELECT FROM public.taught_skills WHERE "memberThreadId" IS NOT NULL)
-                OR EXISTS (SELECT FROM public.computer_allocation_cleanups)
+                OR ${cleanup ? Prisma.sql`EXISTS (SELECT FROM public.computer_allocation_cleanups)` : false}
                 OR EXISTS (SELECT FROM public.computers WHERE scope = 'member') AS present`,
           );
           if (tools?.present) {

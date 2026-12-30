@@ -268,7 +268,7 @@ export default function Computer() {
                   { signal },
                 )
               : Promise.resolve({ url: null }),
-          { attempts, signal },
+          { attempts, signal, member: Boolean(memberGrant) },
         ),
       onStatus: (status) => {
         if (!current()) return;
@@ -315,9 +315,13 @@ export default function Computer() {
         // A missing path or a lost write lease alone doesn't withdraw read access.
         const failure = error as {
           status?: number;
-          data?: { memberAccessDenied?: boolean };
+          data?: { memberAccessDenied?: boolean; reason?: string };
         } | null;
-        if (failure?.status === 401 || failure?.data?.memberAccessDenied)
+        if (
+          failure?.status === 401 ||
+          failure?.data?.memberAccessDenied ||
+          (failure?.status === 403 && failure.data?.reason === "space_forbidden")
+        )
           controller.handleAccessError(error);
       },
       start(input?: { paused?: boolean }) {

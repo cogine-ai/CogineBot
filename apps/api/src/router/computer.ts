@@ -144,27 +144,28 @@ async function releaseComputerControl(
     }
     return;
   }
-  if (memberGrant) {
-    // Serialize with skills/start. A lesson must not extend a lease being released.
-    const { id, memberThreadId } = bot.computer;
-    if (!memberThreadId) throw new IsolationError();
-    const claimed = await deps.prisma.$transaction(async (tx) => {
+  // Serialize with skills/start. A lesson must not extend a lease being released.
+  const { id, memberThreadId } = bot.computer;
+  const claimed = await deps.prisma.$transaction(async (tx) => {
+    if (memberGrant) {
+      if (!memberThreadId) throw new IsolationError();
       await lockMemberGrant(tx, actor, memberThreadId, memberGrant);
-      return tx.computer.updateMany({
-        where: {
-          id,
-          memberThreadId,
-          controlLeaseId,
-          controlBotId,
-          controlHolder: "user",
-          memberThread: { privateSkills: { none: { status: "recording" } } },
-        },
-        // Keep the token for provider revocation and for retry on failure.
-        data: { controlHolder: "none", controlLeaseExpiresAt: new Date() },
-      });
+    } else {
+      await tx.$executeRaw`SELECT id FROM bots WHERE id = ${botId} FOR UPDATE`;
+    }
+    const recording = await tx.taughtSkill.findFirst({
+      where: { botId, memberThreadId, status: "recording" },
+      select: { id: true },
     });
-    if (!claimed.count) return;
-  }
+    if (recording) return false;
+    const result = await tx.computer.updateMany({
+      where: { id, memberThreadId, controlLeaseId, controlBotId, controlHolder: "user" },
+      // Keep the token for provider revocation and for retry on failure.
+      data: { controlHolder: "none", controlLeaseExpiresAt: new Date() },
+    });
+    return result.count === 1;
+  });
+  if (!claimed) return;
   await revokeScreenControl(
     deps,
     bot.computer,
@@ -519,7 +520,11 @@ export function createComputerRoutes({
       ) {
         throw mapComputerCheckpointError(new ComputerRecoveryRequiredError());
       }
+      const busyStates = ["booting", "suspending", "restoring", "quarantined"];
       if (bot.computer.scope === "member") {
+        // Only the active lifecycle operation can replace its provisional provider reference.
+        if (busyStates.includes(bot.computer.state))
+          throw mapComputerCheckpointError(new ComputerCheckpointChangedError());
         try {
           bot.computer = await resolveMemberAllocation(deps, bot.computer);
         } catch (error) {
@@ -533,7 +538,7 @@ export function createComputerRoutes({
           ...previous,
           state: {
             equals: previous.state,
-            notIn: ["booting", "suspending", "restoring", "quarantined"],
+            notIn: busyStates,
           },
           executionLeases: {
             none: { botId: { not: bot.id }, expiresAt: { gt: now } },
@@ -1028,7 +1033,12 @@ export function createComputerRoutes({
                 }),
         ...(skillId ? { skillId } : {}),
       };
-      const outcome = await taughtSkills.recordInput(context.actor, bot.id, mapped, computer);
+      const outcome = await taughtSkills.recordInput(
+        { ...context.actor, memberGrant: input.memberGrant },
+        bot.id,
+        mapped,
+        computer,
+      );
       if (outcome === "stale") {
         if (skillId && !sensitive)
           throw new ORPCError("CONFLICT", { message: "The teaching session changed" });

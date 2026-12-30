@@ -21,6 +21,7 @@ import { memberComputerKind } from "../member-computers.js";
 import { renderAgentMemoryContext } from "../memory-context.js";
 import { appendMemoryFact, correctMemoryFact, RememberCorrectionInput } from "../memory-tools.js";
 import { inferScript } from "../scripted-runtime.js";
+import { stripNoResponseReply } from "../silent-reply.js";
 import { taughtSkillCatalog, withInvokedSkill } from "../teaching-session.js";
 import {
   memberWorkspace,
@@ -530,6 +531,15 @@ export async function executeMemberTurn(
           );
       }
     }
+  }
+  if (run.trigger === "routine") {
+    text = stripNoResponseReply(text, []).assembled;
+    if (!text.trim())
+      return {
+        outcome: "completed" as const,
+        blocks: attachments,
+        markUnread: !!attachments.length,
+      };
   }
   if (!text.trim() && !attachments.length) throw new Error("No private chat reply.");
   return {

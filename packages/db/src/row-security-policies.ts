@@ -864,12 +864,14 @@ function report(
   }: RowSecurityCatalogOptions = {},
 ): RowSecurityPolicyStatus {
   const beforeTeamChats = allowPreTeamConversations && catalog.teamColumnsAbsent;
+  const relations = new Map(catalog.relations.map((relation) => [tableKey(relation), relation]));
   const definitions = ROW_SECURITY_POLICIES.filter(
     ({ schema, table }) =>
+      // The cleanup table commits in a separate migration after the private tool columns.
       !(
         allowPreTeamConversations &&
-        catalog.memberToolsAbsent &&
-        table === "computer_allocation_cleanups"
+        table === "computer_allocation_cleanups" &&
+        (catalog.memberToolsAbsent || !relations.has("public.computer_allocation_cleanups"))
       ) &&
       !(beforeTeamChats && ["team_readers", "team_notes", "team_suggestions"].includes(table)) &&
       !(schema === "cogine_pages" && allowPrePages && !catalog.pageSchemaPresent) &&
@@ -881,7 +883,6 @@ function report(
   const predecessor =
     catalog.memberChatsPending || (allowPreMemberChats && catalog.memberColumnsAbsent);
   const knownTables = new Set(definitions.map(tableKey));
-  const relations = new Map(catalog.relations.map((relation) => [tableKey(relation), relation]));
   const tables = definitions.map((definition): RowSecurityTableStatus => {
     const key = tableKey(definition);
     const relation = relations.get(key);

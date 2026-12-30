@@ -459,7 +459,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       if (skill.status !== "draft" && skill.status !== "saved") {
         throw new ORPCError("BAD_REQUEST", { message: "Skill is not editable yet" });
       }
-      const row = await deps.prisma.taughtSkill.update({
+      const [row] = await deps.prisma.taughtSkill.updateManyAndReturn({
         where: { id: skill.id, ...privateToolScope(actor, actor.memberGrant) },
         data: {
           name: input.name ?? skill.name,
@@ -467,6 +467,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           status: skill.status === "saved" ? "saved" : "draft",
         },
       });
+      if (!row) throw new IsolationError();
       await updateSkillDraftMessage(deps, actor, row, {
         name: row.name,
         playbook: parsePlaybook(row.playbook),
@@ -480,13 +481,14 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       if (skill.status !== "draft" && skill.status !== "saved") {
         throw new ORPCError("BAD_REQUEST", { message: "Finish recording before saving" });
       }
-      const row = await deps.prisma.taughtSkill.update({
+      const [row] = await deps.prisma.taughtSkill.updateManyAndReturn({
         where: { id: skill.id, ...privateToolScope(actor, actor.memberGrant) },
         data: {
           status: "saved",
           name: name ?? (skill.name || skill.goal.slice(0, 80)),
         },
       });
+      if (!row) throw new IsolationError();
       const bot = await teachingTarget(deps.prisma, row);
       await updateSkillDraftMessage(deps, actor, row, {
         name: row.name,
@@ -557,9 +559,10 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           skill.memberThreadId,
         );
       }
-      await deps.prisma.taughtSkill.delete({
+      const removed = await deps.prisma.taughtSkill.deleteMany({
         where: { id: skill.id, ...privateToolScope(actor, actor.memberGrant) },
       });
+      if (!removed.count) throw new IsolationError();
       return { ok: true as const };
     },
 
