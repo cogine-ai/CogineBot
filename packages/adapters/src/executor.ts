@@ -12258,9 +12258,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               };
               const recorded =
                 registered ||
-                (await persistEffectResult(result, connectorOutcome, { value: fallback }).catch(
-                  () => false,
-                ));
+                (await persistEffectResult(result, connectorOutcome, {
+                  value: fallback,
+                  // A newer send can displace this one. Acceptance alone cannot confirm it.
+                  directReceipt: directActionReceipt(),
+                }).catch(() => false));
               if (!recorded) {
                 // Either write may have committed before its reply was lost. Keep the lease
                 // until expiry if we cannot confirm a durable receipt.

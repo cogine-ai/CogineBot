@@ -1030,6 +1030,7 @@ describeIntegration("run executor lifecycle", () => {
     ["structured refusal", "failed"],
     ["flagged refusal", "failed"],
     ["pending", "unknown"],
+    ["displaced", "unknown"],
     ["registered", "succeeded"],
   ] as const)(
     "settles a cancelled T3 send from its actual disposition (%s)",
@@ -1083,11 +1084,15 @@ describeIntegration("run executor lifecycle", () => {
         .mockImplementation(async function* (call) {
           await call.beforeDispatch!();
           await rpc(cookie, "threads/stop", target);
-          if (scenario === "pending") {
-            // A newer T3 stop superseded this send while its receipt was in flight.
+          if (scenario === "pending" || scenario === "displaced") {
+            // A newer T3 stop or send superseded this request while its receipt was in flight.
             await handles.prisma.t3ThreadBinding.update({
               where: { id: binding.id },
-              data: { controlSequence: 2, appliedControlSequence: 2, stoppedAt: new Date() },
+              data: {
+                controlSequence: 2,
+                appliedControlSequence: 2,
+                ...(scenario === "pending" ? { stoppedAt: new Date() } : { runId: "newer" }),
+              },
             });
           }
           const refusal = { error: "private refusal" };
@@ -1097,6 +1102,7 @@ describeIntegration("run executor lifecycle", () => {
             "structured refusal": { structuredContent: refusal },
             "flagged refusal": { isError: true },
             pending: accepted,
+            displaced: accepted,
             registered: accepted,
           };
           yield { type: "result", data: data[scenario] };
@@ -1111,7 +1117,7 @@ describeIntegration("run executor lifecycle", () => {
         expect(dispatch).toHaveBeenCalledOnce();
         expect(dispatch.mock.calls[0]![0].route).toEqual(route);
         expect(jobs.mock.calls.filter(([job]) => job.name === "t3.thread.watch")).toHaveLength(
-          state === "failed" ? 0 : 1,
+          scenario === "pending" || scenario === "registered" ? 1 : 0,
         );
         const current = await handles.prisma.run.findUniqueOrThrow({ where: { id: runId } });
         expect(current.status).toBe("cancelled");
@@ -1125,6 +1131,17 @@ describeIntegration("run executor lifecycle", () => {
         if (scenario === "pending") {
           expect(saved.pendingSend).toMatchObject({ runId: "successor" });
           expect(effect.result).toMatchObject({ verificationPending: true });
+        } else if (scenario === "displaced") {
+          expect(saved.runId).toBe("newer");
+          expect(saved.pendingSend).toBeNull();
+          expect(effect.result).toMatchObject({
+            note: expect.stringContaining("could not register"),
+          });
+          const notices = await handles.prisma.message.findMany({
+            where: { threadId: thread.id, role: "bot" },
+            select: { blocks: true },
+          });
+          expect(JSON.stringify(notices)).toContain("outcome is unknown");
         } else {
           expect(saved.pendingSend).toBeNull();
           expect(saved.runId).toBe(scenario === "registered" ? "successor" : "prior");
