@@ -1172,6 +1172,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     await use("computer/release");
     const observe = vi.spyOn(handles.sandbox, "observe");
     const act = vi.spyOn(handles.sandbox, "act");
+    const release = vi.spyOn(handles.sandbox, "releaseScreen");
     const run = handles.runtime.run.bind(handles.runtime);
     const scripted = vi.spyOn(handles.runtime, "run").mockImplementation((request, context) =>
       run(
@@ -1209,7 +1210,13 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       const screenLeaseId = `${sent.runId}:${lease.fence}`;
       expect(observe.mock.calls.at(-1)?.[1].screenLeaseId).toBe(screenLeaseId);
       expect(act.mock.calls.at(-1)?.[2].screenLeaseId).toBe(screenLeaseId);
+      expect(release).toHaveBeenCalledOnce();
+      expect(release.mock.calls[0]?.[1].screenLeaseId).toBe(screenLeaseId);
+      expect((await machine()).screenGeneration).toBe(
+        observe.mock.calls.at(-1)?.[1].releasedControlGeneration,
+      );
     } finally {
+      release.mockRestore();
       observe.mockRestore();
       act.mockRestore();
       scripted.mockRestore();
@@ -1518,32 +1525,44 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect((await terminal()).status).toBe(403);
   });
 
-  it("keeps the member's terminal connected when another client opens a live cloud desktop", async () => {
-    const { spaceId, cookie, openPrivate, openTerminal, machine } = await memberComputerFixture();
-    const target = await openPrivate();
-    const terminal = await openTerminal(target);
-    const { providerRef } = await machine();
-    const sandbox: SandboxProvider = handles.sandbox;
-    const { billsWhileRunning, inspectPowerState } = sandbox;
-    const provision = vi.spyOn(sandbox, "provision");
-    try {
-      sandbox.billsWhileRunning = () => true;
-      sandbox.inspectPowerState = async (ref) =>
-        ref.providerRef === providerRef ? "running" : "unknown";
-      await call("computer/boot", target, cookie, spaceId);
-      expect((await terminal()).status).toBe(200);
-      sandbox.inspectPowerState = async () => "unknown";
-      expect((await request("computer/boot", target, cookie, spaceId)).status).toBe(409);
-      expect((await terminal()).status).toBe(200);
-      expect(provision).not.toHaveBeenCalled();
-      await call("computer/release", target, cookie, spaceId);
-      expect((await terminal()).status).toBe(403);
-    } finally {
-      provision.mockRestore();
-      sandbox.billsWhileRunning = billsWhileRunning;
-      sandbox.inspectPowerState = inspectPowerState;
-    }
-  });
+  it.each([true, false])(
+    "reopens a member computer only after checking its power (billable=%s)",
+    async (billable) => {
+      const { spaceId, cookie, openPrivate, openTerminal, machine } = await memberComputerFixture();
+      const target = await openPrivate();
+      const terminal = await openTerminal(target);
+      const { providerRef } = await machine();
+      const sandbox: SandboxProvider = handles.sandbox;
+      const { billsWhileRunning, inspectPowerState } = sandbox;
+      const provision = vi.spyOn(sandbox, "provision");
+      try {
+        sandbox.billsWhileRunning = () => billable;
+        sandbox.inspectPowerState = async (ref) =>
+          ref.providerRef === providerRef ? "running" : "unknown";
+        await call("computer/boot", target, cookie, spaceId);
+        expect((await terminal()).status).toBe(200);
+        sandbox.inspectPowerState = async () => "unknown";
+        expect((await request("computer/boot", target, cookie, spaceId)).status).toBe(409);
+        expect((await terminal()).status).toBe(200);
+        await call("computer/release", target, cookie, spaceId);
+        expect((await terminal()).status).toBe(403);
+        expect((await request("computer/boot", target, cookie, spaceId)).status).toBe(409);
+
+        // The provider stopped while the database still says running.
+        sandbox.inspectPowerState = async () => "stopped";
+        await call("computer/boot", { ...target, onlyIfRunning: true }, cookie, spaceId);
+        expect(provision).not.toHaveBeenCalled();
+        await call("computer/boot", target, cookie, spaceId);
+        expect(provision).toHaveBeenCalledOnce();
+        expect(provision.mock.calls[0]?.[0].providerRef).toBe(providerRef);
+        expect(await machine()).toMatchObject({ state: "running", providerRef });
+      } finally {
+        provision.mockRestore();
+        sandbox.billsWhileRunning = billsWhileRunning;
+        sandbox.inspectPowerState = inspectPowerState;
+      }
+    },
+  );
 
   it("keeps the member's terminal connected when a private routine requests files", async () => {
     const { spaceId, cookie, openPrivate, openTerminal } = await memberComputerFixture();
@@ -3909,7 +3928,23 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         spaceId,
       );
       expect(teaching.status).toBe(503);
+      const grants = () =>
+        handles.prisma.event.count({
+          where: { botId: target.botId, type: "computer.takeover.granted" },
+        });
+      const previous = await grants();
+      const takeover = () => request("computer/takeover", target, cookie, spaceId);
+      expect((await takeover()).status).toBe(503);
+      expect(await grants()).toBe(previous);
       expect(await machine()).toMatchObject({ controlLeaseId: null, providerRef: ref.providerRef });
+      sandbox.providerForPower = () => original;
+      const { leaseId } = await use<{ leaseId: string }>("computer/takeover");
+      sandbox.providerForPower = () => undefined;
+      expect((await takeover()).status).toBe(503);
+      expect((await machine()).controlLeaseId).toBe(leaseId);
+      expect(await grants()).toBe(previous + 1);
+      sandbox.providerForPower = () => original;
+      await use("computer/release");
     } finally {
       sandbox.provisionKind = provisionKind;
       sandbox.providerForPower = providerForPower;

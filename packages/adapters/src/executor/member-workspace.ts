@@ -50,20 +50,27 @@ export function memberWorkspace(
     ...baseContext,
     screenLeaseId: screenLeaseIdForRun(null, runId, member.lease.fence),
   };
+  let provisioned: Promise<ComputerRef> | undefined;
   let screenLease: Promise<ComputerExecutionLease> | undefined;
+  let generation: number | undefined;
   async function prepareComputer(use: "files" | "screen") {
     context.signal.throwIfAborted();
     const machine = await privateComputer(deps, context, botId, member.grant);
     if (!machine) throw new Error("Private computer unavailable.");
     const computerId = machine.id;
-    const ref = await provisionComputer(
+    // Parallel tools share one boot. Reconnecting mid-turn invalidates the screen
+    // this run must release. Every tool still verifies its grant and leases below.
+    provisioned ??= provisionComputer(
       deps,
       computerId,
       { ...context, memberGrant: member.grant },
       "bot",
-    );
+    ).catch((error: unknown) => {
+      provisioned = undefined;
+      throw error;
+    });
+    const ref = await provisioned;
     scheduleComputerSleep(deps.jobs, computerId);
-    let lease: ComputerExecutionLease | undefined;
     if (use === "screen") {
       screenLease ??= acquireDedicatedScreenLeaseFence(deps.prisma, {
         computerId,
@@ -76,7 +83,9 @@ export function memberWorkspace(
         screenLease = undefined;
         throw error;
       });
-      lease = await screenLease;
+    }
+    const lease = await screenLease;
+    if (lease) {
       if (lease.computerId !== computerId) throw new IsolationError();
       context.screenLeaseId = screenLeaseIdForRun(lease, runId);
       // Release the lease even if the final authorization check fails.
@@ -114,7 +123,10 @@ export function memberWorkspace(
             },
           },
           providerRef: ref.providerRef,
+          providerAuthority: ref.providerAuthority ?? null,
           kind: ref.kind,
+          maintenanceId: null,
+          restorePending: false,
           state: "running",
           controlHolder: { not: "user" },
           controlLeaseId: null,
@@ -123,7 +135,9 @@ export function memberWorkspace(
         select: { screenGeneration: true },
       });
     const current = await readCurrent();
-    if (!current) throw new IsolationError();
+    if (!current || (generation !== undefined && generation !== current.screenGeneration))
+      throw new IsolationError();
+    generation = current.screenGeneration;
     if (lease) {
       registerScreen(lease, {
         computer: ref,

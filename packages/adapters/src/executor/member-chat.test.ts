@@ -331,8 +331,10 @@ describe("private member execution", () => {
       await Promise.all([
         tool("computer_observe", {}, "retry"),
         tool("computer_observe", {}, "again"),
+        tool("write_file", { path: "notes.md", content: "Hello" }, "notes"),
       ]);
       expect(acquire).toHaveBeenCalledTimes(2);
+      expect(provision).toHaveBeenCalledOnce();
     } finally {
       machine.mockRestore();
       provision.mockRestore();

@@ -450,13 +450,13 @@ export async function provisionComputer(
     if (!existing.providerRef) return;
     const ref = toComputerRef(existing);
     const routeMatches = await matchesComputerProvisionRoute(deps.sandbox, ref, existing.scope);
-    // A live private desktop can outlast the deployment default. Reopening it
-    // during a takeover must also preserve the current screen and terminal URLs.
+    // A manual open must distinguish a live desktop from a stale running row,
+    // even without a takeover. A live desktop can outlast the deployment default.
     const reopen =
       existing.scope === "member" &&
       existing.state === "running" &&
       !existing.restorePending &&
-      (!routeMatches || hasActiveComputerControl(existing));
+      (!routeMatches || controlHolder === "none");
     const needsProof = needsProviderIdentityProof(deps.sandbox, ref);
     if (reopen || (routeMatches && needsProof)) {
       const state = await probeComputerPower(deps.sandbox, ref, context);
@@ -512,6 +512,7 @@ export async function provisionComputer(
     const ref = toComputerRef(existing);
     if (await deps.sandbox.isRunning(ref, context)) {
       context.signal.throwIfAborted();
+      const providerAuthority = deps.sandbox.providerAuthority?.(ref.kind);
       const retained = await deps.prisma.computer.updateMany({
         where: {
           id: computerId,
@@ -524,14 +525,10 @@ export async function provisionComputer(
           maintenanceId: existing.maintenanceId ?? null,
           ...linked,
         },
-        data: {
-          updatedAt: new Date(),
-          ...(deps.sandbox.providerAuthority
-            ? { providerAuthority: deps.sandbox.providerAuthority(ref.kind) }
-            : {}),
-        },
+        data: { updatedAt: new Date(), providerAuthority },
       });
       if (retained.count !== 1) throw new ComputerBusyError();
+      if (providerAuthority) ref.providerAuthority = providerAuthority;
       try {
         await deps.sandbox.prepare(ref, context);
         await ensureComputerWorkspaceLayout(

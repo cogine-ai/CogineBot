@@ -567,7 +567,8 @@ export function createComputerRoutes({
       const bot = await computerBot(deps, context.actor, input);
       if (!bot.computer) throw new IsolationError();
       const ref = bot.computer.providerRef ? toComputerRef(bot.computer) : undefined;
-      const billable = ref && powerProvider(deps.sandbox, ref)?.billsWhileRunning?.(ref) === true;
+      const provider = ref && powerProvider(deps.sandbox, ref);
+      const billable = ref && provider?.billsWhileRunning?.(ref) === true;
       if (input.onlyIfRunning && (billable || bot.computer.state !== "running" || !ref)) {
         return computerStatus(deps, context.actor, input.botId, input.memberGrant);
       }
@@ -578,6 +579,8 @@ export function createComputerRoutes({
         bot.computer.kind !== "desktop" &&
         ref &&
         !billable &&
+        // A dedicated workspace has no layout check that can detect an external stop.
+        (!input.memberGrant || (provider && !provider.inspectPowerState)) &&
         !needsProviderIdentityProof(deps.sandbox, ref) &&
         (await matchesComputerProvisionRoute(deps.sandbox, ref, bot.computer.scope))
       ) {
@@ -966,6 +969,7 @@ export function createComputerRoutes({
         return { leaseId, expiresAt: expiresAt.toISOString() };
       }
       async function reuseTakeover(computer: Computer) {
+        if (memberGrant) requireComputerProvider(deps.sandbox, toControlRef(computer));
         const leaseId = computer.controlLeaseId!;
         // A run may have requested takeover while the user already held control.
         await bindWaitingTakeoverControl(
@@ -1062,9 +1066,14 @@ export function createComputerRoutes({
 
       const leaseId = randomUUID();
       const expiresAt = new Date(Date.now() + takeoverLeaseMs());
-      // A concurrent takeover may only be reused under the same grant.
-      const memberScope = input.memberGrant
+      // Grant control only for the original provider and the desktop we checked.
+      if (memberGrant) requireComputerProvider(deps.sandbox, toControlRef(bot.computer));
+      const memberScope = memberGrant
         ? {
+            kind: bot.computer.kind,
+            providerRef: bot.computer.providerRef,
+            providerAuthority: bot.computer.providerAuthority,
+            stopRequestedAt: null,
             memberCleanup: null,
             memberThread: { memberGrant: input.memberGrant, memberBotId: bot.id },
           }
@@ -1076,6 +1085,7 @@ export function createComputerRoutes({
           restorePending: false,
           maintenanceId: null,
           ...memberScope,
+          ...(memberGrant && { screenGeneration: bot.computer.screenGeneration }),
           controlHolder: { not: "user" },
           controlLeaseId: null,
           // A Dedicated run may request takeover after the snapshot above.
