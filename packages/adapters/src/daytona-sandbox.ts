@@ -28,7 +28,12 @@ import type {
 import { SandboxUnavailableError } from "@rakazo/adapter-kit";
 import { boundedSandboxCommandTimeoutMs } from "@rakazo/core";
 import { screenSessionKey } from "./computer-screens.js";
-import { normalizeWorkspacePath, shellQuote, workspacePath } from "./computer-support.js";
+import {
+  createWithoutLookupKey,
+  normalizeWorkspacePath,
+  shellQuote,
+  workspacePath,
+} from "./computer-support.js";
 import {
   PORTABLE_TRANSFER_BATCH_BYTES,
   shouldSkipPortableWorkspaceFile,
@@ -176,16 +181,17 @@ export class DaytonaSandboxProvider implements SandboxProvider {
       }
       assertCurrent();
       if (id) _context.signal.throwIfAborted();
-      if (request.isolatedOnly) await request.beforeWorkspaceReplacement?.();
-      const sandbox = await this.client.create(
-        {
-          ...(this.snapshotName ? { snapshot: this.snapshotName } : {}),
-          labels: { botId: request.botId, rakazo: "computer" },
-          envVars: { VNC_RESOLUTION: "1280x800" },
-          autoStopInterval: 0,
-          autoDeleteInterval: -1,
-        },
-        { timeout: 120 },
+      const sandbox = await createWithoutLookupKey(request, _context.signal, () =>
+        this.client.create(
+          {
+            ...(this.snapshotName ? { snapshot: this.snapshotName } : {}),
+            labels: { botId: request.botId, rakazo: "computer" },
+            envVars: { VNC_RESOLUTION: "1280x800" },
+            autoStopInterval: 0,
+            autoDeleteInterval: -1,
+          },
+          { timeout: 120 },
+        ),
       );
       this.boxes.set(sandbox.id, sandbox);
       // Return an already-dispatched create's handle so its caller can compensate after Stop.

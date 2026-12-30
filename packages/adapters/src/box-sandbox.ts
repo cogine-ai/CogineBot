@@ -38,7 +38,12 @@ import {
 import { boundedSandboxCommandTimeoutMs } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
 import { boxResponseError, wrapBoxCall } from "./box-errors.js";
-import { normalizeWorkspacePath, shellQuote, workspacePath } from "./computer-support.js";
+import {
+  createWithoutLookupKey,
+  normalizeWorkspacePath,
+  shellQuote,
+  workspacePath,
+} from "./computer-support.js";
 import {
   PORTABLE_TRANSFER_BATCH_BYTES,
   shouldSkipPortableWorkspaceFile,
@@ -200,35 +205,36 @@ export class BoxSandboxProvider implements SandboxProvider {
       }
     }
 
-    if (request.isolatedOnly) await request.beforeWorkspaceReplacement?.();
-    const created = await this.client
-      .create(
-        {
-          createBoxRequest: {
-            ttlSeconds: BOX_TTL_SECONDS,
-            noEnv: true,
-            env: {
-              RAKAZO_BOT_ID: request.botId,
-              RAKAZO_SANDBOX: "computer",
+    const create = () =>
+      this.client
+        .create(
+          {
+            createBoxRequest: {
+              ttlSeconds: BOX_TTL_SECONDS,
+              noEnv: true,
+              env: {
+                RAKAZO_BOT_ID: request.botId,
+                RAKAZO_SANDBOX: "computer",
+              },
             },
           },
-        },
-        { signal: context.signal },
-      )
-      .catch(async (error: unknown) => {
-        const cause =
-          error instanceof SandboxRateLimitError || error instanceof SandboxUnresponsiveError
-            ? error.cause
-            : error;
-        if (
-          request.isolatedOnly &&
-          cause instanceof ResponseError &&
-          [400, 401, 402, 403, 404, 422, 429].includes(cause.response.status)
-        ) {
-          await request.onAllocationResolved?.(null, null);
-        }
-        throw error;
-      });
+          { signal: context.signal },
+        )
+        .catch(async (error: unknown) => {
+          const cause =
+            error instanceof SandboxRateLimitError || error instanceof SandboxUnresponsiveError
+              ? error.cause
+              : error;
+          if (
+            request.isolatedOnly &&
+            cause instanceof ResponseError &&
+            [400, 401, 402, 403, 404, 422, 429].includes(cause.response.status)
+          ) {
+            await request.onAllocationResolved?.(null, null);
+          }
+          throw error;
+        });
+    const created = await createWithoutLookupKey(request, context.signal, create);
     return this.ref(created.box.id, request.botId, true);
   }
 

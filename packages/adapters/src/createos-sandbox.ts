@@ -30,6 +30,7 @@ import {
   boundedComputerActions,
   clampRounded,
   computerObservation,
+  createWithoutLookupKey,
   normalizeWorkspacePath,
   shellQuote,
   workspacePath,
@@ -439,27 +440,28 @@ export class CreateOSSandboxProvider implements SandboxProvider {
       }
     }
 
-    if (request.isolatedOnly) await request.beforeWorkspaceReplacement?.();
-    const created = await this.postJson<CreateOSView>(
-      "/v1/sandboxes",
-      {
-        shape: this.shape,
-        rootfs: this.rootfs,
-        ingress_enabled: true,
-        auto_pause_after_seconds: Math.max(60, Math.ceil(sandboxIdleMs() / 1_000)),
-      },
-      context,
-    ).catch(async (error: unknown) => {
-      // Only a definitive rejection proves that no instance needs to be reclaimed.
-      if (
-        request.isolatedOnly &&
-        error instanceof CreateOSHttpError &&
-        [400, 401, 402, 403, 404, 422, 429].includes(error.status)
-      ) {
-        await request.onAllocationResolved?.(null, null);
-      }
-      throw error;
-    });
+    const create = () =>
+      this.postJson<CreateOSView>(
+        "/v1/sandboxes",
+        {
+          shape: this.shape,
+          rootfs: this.rootfs,
+          ingress_enabled: true,
+          auto_pause_after_seconds: Math.max(60, Math.ceil(sandboxIdleMs() / 1_000)),
+        },
+        context,
+      ).catch(async (error: unknown) => {
+        // Only a definitive rejection proves that no instance needs to be reclaimed.
+        if (
+          request.isolatedOnly &&
+          error instanceof CreateOSHttpError &&
+          [400, 401, 402, 403, 404, 422, 429].includes(error.status)
+        ) {
+          await request.onAllocationResolved?.(null, null);
+        }
+        throw error;
+      });
+    const created = await createWithoutLookupKey(request, context.signal, create);
     if (!created?.id) throw new Error("CreateOS did not return a sandbox id");
     // Hand off the ID before readiness can fail so rollback can confirm deletion or retry.
     return this.ref(created.id, request.botId, true);

@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import type { ComputerAction, ComputerObservation, ComputerRef } from "@rakazo/adapter-kit";
+import type {
+  ComputerAction,
+  ComputerObservation,
+  ComputerRef,
+  SandboxProvider,
+} from "@rakazo/adapter-kit";
 import type { ComputerMode } from "@rakazo/contracts";
 
 // Private runs use their thread's computer even when their bot has a computer of its own.
@@ -11,6 +16,24 @@ export function runsOnComputer(computerId: string) {
       { thread: { memberComputer: { id: computerId } } },
     ],
   };
+}
+
+// Without a lookup key we can rule out an allocation only before dispatch or
+// when the provider explicitly rejects the create. A lost response is ambiguous.
+export async function createWithoutLookupKey<T>(
+  request: Parameters<SandboxProvider["provision"]>[0],
+  signal: AbortSignal,
+  create: () => Promise<T>,
+): Promise<T> {
+  if (request.isolatedOnly) {
+    signal.throwIfAborted();
+    await request.beforeWorkspaceReplacement?.();
+    if (signal.aborted) {
+      await request.onAllocationResolved?.(null, null);
+      throw signal.reason;
+    }
+  }
+  return create();
 }
 
 export function toComputerRef(computer: {

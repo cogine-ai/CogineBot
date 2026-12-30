@@ -3511,7 +3511,10 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       home: new LocalAgentHomeStore(dataDir, handles.prisma),
       events: createThreadEvents(handles.prisma),
     };
-    const boot = (onProgress?: Parameters<typeof provisionComputer>[4]) =>
+    const boot = (
+      onProgress?: Parameters<typeof provisionComputer>[4],
+      signal = new AbortController().signal,
+    ) =>
       provisionComputer(
         deps,
         id,
@@ -3521,7 +3524,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
           userId,
           operationId: id,
           traceId: id,
-          signal: new AbortController().signal,
+          signal,
         },
         "none",
         onProgress,
@@ -3548,39 +3551,52 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     }
   });
 
-  it("clears the allocation key if a private create is cancelled before dispatch", async () => {
-    const create = vi.fn();
-    const sandbox = new E2BSandboxProvider("test-key", {
-      create,
-      connect: vi.fn(),
-      pause: vi.fn(),
-    });
-    const original = sandbox.provision.bind(sandbox);
-    const abort = new AbortController();
-    vi.spyOn(sandbox, "provision").mockImplementationOnce((request, context) =>
-      original(
-        {
-          ...request,
-          beforeWorkspaceReplacement: async (ref) => {
-            await request.beforeWorkspaceReplacement!(ref);
-            abort.abort(new Error("Cancelled before dispatch"));
-          },
-        },
-        { ...context, signal: abort.signal },
-      ),
-    );
-    const { id, boot, machine, change, deps } = await privateBootFixture(sandbox);
-    try {
-      await expect(boot()).rejects.toThrow("Cancelled before dispatch");
-      expect(create).not.toHaveBeenCalled();
-      expect(await machine()).toMatchObject({ providerRef: null });
-      await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
-      await reconcileMemberComputers(deps);
-      expect(await handles.prisma.computer.findUnique({ where: { id } })).toBeNull();
-    } finally {
-      await handles.prisma.computer.deleteMany({ where: { id } });
-    }
-  });
+  it.each(["E2B", "CreateOS", "Box", "Daytona"] as const)(
+    "allows retry and retirement when a private %s create is cancelled before dispatch",
+    async (provider) => {
+      const cancelled = new Error("Cancelled before dispatch");
+      const create = vi.fn().mockRejectedValue(cancelled);
+      const config = { apiKey: "test-key" };
+      const sandbox: SandboxProvider = {
+        E2B: new E2BSandboxProvider(config.apiKey, { create, connect: vi.fn(), pause: vi.fn() }),
+        CreateOS: new CreateOSSandboxProvider({ ...config, fetch: create }),
+        Box: new BoxSandboxProvider(config),
+        Daytona: new DaytonaSandboxProvider(config, { create, get: vi.fn() }),
+      }[provider];
+      const original = sandbox.provision.bind(sandbox);
+      const { id, boot, machine, change, deps } = await privateBootFixture(sandbox);
+      const cancelBoot = () => {
+        const abort = new AbortController();
+        vi.spyOn(sandbox, "provision").mockImplementationOnce((request, context) =>
+          original(
+            {
+              ...request,
+              beforeWorkspaceReplacement: async (ref) => {
+                await request.beforeWorkspaceReplacement!(ref);
+                abort.abort(cancelled);
+              },
+            },
+            context,
+          ),
+        );
+        return boot(undefined, abort.signal);
+      };
+      const fetch =
+        provider === "Box" ? vi.spyOn(globalThis, "fetch").mockImplementation(create) : null;
+      try {
+        await expect(cancelBoot()).rejects.toBe(cancelled);
+        expect(await machine()).toMatchObject({ state: "error", providerRef: null });
+        await expect(cancelBoot()).rejects.toBe(cancelled);
+        expect(create).not.toHaveBeenCalled();
+        await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
+        await reconcileMemberComputers(deps);
+        expect(await handles.prisma.computer.findUnique({ where: { id } })).toBeNull();
+      } finally {
+        fetch?.mockRestore();
+        await handles.prisma.computer.deleteMany({ where: { id } });
+      }
+    },
+  );
 
   async function delayedAllocationFixture() {
     const create = vi.fn().mockRejectedValue(new Error("Lost create response"));
@@ -3918,19 +3934,27 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     }
   });
 
-  it("keeps an ambiguous CreateOS create fenced without a provider ID", async () => {
-    const sandbox = new CreateOSSandboxProvider({
-      apiKey: "test-key",
-      fetch: async () => new Response(null, { status: 503 }),
-    });
-    const { id, boot, machine } = await privateBootFixture(sandbox);
-    try {
-      await expect(boot()).rejects.toThrow();
-      expect(await machine()).toMatchObject({ state: "quarantined", providerRef: null });
-    } finally {
-      await handles.prisma.computer.deleteMany({ where: { id } });
-    }
-  });
+  it.each(["503", "cancellation after dispatch"])(
+    "keeps an ambiguous CreateOS create fenced without a provider ID (%s)",
+    async (failure) => {
+      const abort = new AbortController();
+      const sandbox = new CreateOSSandboxProvider({
+        apiKey: "test-key",
+        fetch: async () => {
+          if (failure === "503") return new Response(null, { status: 503 });
+          abort.abort();
+          throw abort.signal.reason;
+        },
+      });
+      const { id, boot, machine } = await privateBootFixture(sandbox);
+      try {
+        await expect(boot(undefined, abort.signal)).rejects.toThrow();
+        expect(await machine()).toMatchObject({ state: "quarantined", providerRef: null });
+      } finally {
+        await handles.prisma.computer.deleteMany({ where: { id } });
+      }
+    },
+  );
 
   it("retains the CreateOS ID when readiness and rollback both fail", async () => {
     const sandbox = new CreateOSSandboxProvider({
