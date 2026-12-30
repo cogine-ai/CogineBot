@@ -413,6 +413,54 @@ test("a structured Markdown reply renders sections, tables, lists and callouts c
   await captureScreenshot(page, testInfo, "reply-page-structured-markdown");
 });
 
+test("a private Page annotation survives reload, resolution and reopening", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `review-${Date.now()}@example.test`, "password12", "Page Reader");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Weekly report";
+  const passage = "Organic search brought in 240 readers.";
+  const source = `export default function Report() {
+    return <Page title="${title}"><Section heading="Traffic"><Text>${passage}</Text></Section></Page>;
+  }`;
+  await seedPage(page, { botId }, { title, source, reply: "Here is the report." });
+  await page
+    .getByTestId("page-card")
+    .getByRole("button", { name: `Open ${title}` })
+    .click();
+  const frame = pageFrame(page, title);
+  const action = (name: string) => page.getByRole("button", { name, exact: true });
+  const note = "Verify the dates before publishing.";
+  const sends: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/rpc/threads/send")) sends.push(request.url());
+  });
+  await frame
+    .getByText(passage, { exact: true })
+    .click({ clickCount: 3, position: { x: 10, y: 9 } });
+  await frame.getByRole("button", { name: "Annotate" }).click();
+  await page.getByRole("textbox", { name: "Add a comment" }).fill(note);
+  await action("Save annotation").click();
+  // The draft can still show the same text while the saved list is loading.
+  const saved = page.getByRole("article").filter({ hasText: note });
+  const resolve = saved.getByRole("button", { name: "Resolve", exact: true });
+  const reopen = saved.getByRole("button", { name: "Reopen", exact: true });
+  await expect(saved.getByText(note, { exact: true })).toBeVisible();
+  await expect(resolve).toBeVisible();
+  await expect(resolve).toBeEnabled();
+  await expect(action("Remove annotation")).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "page-saved-annotation");
+  await resolve.click();
+  await expect(reopen).toBeVisible();
+  await page.reload();
+  await action("Saved annotations").click();
+  await expect(saved.getByText(note, { exact: true })).toBeVisible();
+  await reopen.click();
+  await expect(resolve).toBeVisible();
+  expect(sends).toEqual([]);
+});
+
 test("a Page reader annotates two passages and sends a single reviewed draft", async ({
   page,
 }, testInfo) => {
@@ -792,6 +840,7 @@ test("a private Page leaves room for macOS window controls in a narrow window", 
 
   const view = page.getByTestId("page-view");
   const close = view.getByRole("button", { name: "Close page" });
+  const annotations = view.getByRole("button", { name: "Saved annotations" });
   const rename = view.getByRole("button", { name: title });
   const download = view.getByRole("button", { name: "Download PDF" });
   const share = view.getByRole("button", { name: "Share", exact: true });
@@ -800,17 +849,28 @@ test("a private Page leaves room for macOS window controls in a narrow window", 
   await captureScreenshot(page, testInfo, "page-macos-narrow-view");
 
   const closeBox = (await close.boundingBox())!;
+  const annotationsBox = (await annotations.boundingBox())!;
   const titleBox = (await rename.boundingBox())!;
   const downloadBox = (await download.boundingBox())!;
   expect(closeBox.x, "close target clears the native window controls").toBeGreaterThanOrEqual(88);
-  expect(closeBox.x + closeBox.width).toBeLessThan(titleBox.x);
+  expect(closeBox.x + closeBox.width).toBeLessThan(annotationsBox.x);
+  expect(annotationsBox.x + annotationsBox.width).toBeLessThan(titleBox.x);
   expect(titleBox.x + titleBox.width).toBeLessThan(downloadBox.x);
+  const textBox = (await rename.getByText(title, { exact: true }).boundingBox())!;
+  expect(textBox.width, "leave room to read the Page title").toBeGreaterThan(48);
   await testInfo.attach("macOS renderer toolbar bounds", {
     contentType: "application/json",
-    body: JSON.stringify({ viewport: page.viewportSize(), closeBox, titleBox, downloadBox }),
+    body: JSON.stringify({
+      viewport: page.viewportSize(),
+      closeBox,
+      annotationsBox,
+      titleBox,
+      textBox,
+      downloadBox,
+    }),
   });
   await expect(close).toBeFocused();
-  for (const next of [rename, download, share]) {
+  for (const next of [annotations, rename, download, share]) {
     await page.keyboard.press("Tab");
     await expect(next).toBeFocused();
   }
@@ -879,8 +939,10 @@ test("a private page opens from its card, replies in chat and updates", async ({
     pageFrame(page, title).getByRole("heading", { name: "Test dashboard", level: 1 }),
   ).toBeVisible();
   await captureScreenshot(page, testInfo, "page-full-screen");
-  // Opening lands on Close; the title and toolbar precede the page's own controls.
+  // Tab through the toolbar in visual order before entering the page.
   await expect(view.getByRole("button", { name: "Close page" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(view.getByRole("button", { name: "Saved annotations" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(view.getByRole("button", { name: title })).toBeFocused();
   await page.keyboard.press("Tab");
@@ -900,7 +962,7 @@ test("a private page opens from its card, replies in chat and updates", async ({
   expect(await page.evaluate(() => (window as Window & { printed?: number }).printed)).toBe(1);
   await page.emulateMedia({ media: "print" });
   await expect(page.locator("body")).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  for (const name of ["Close page", title, "Download PDF", "Share"]) {
+  for (const name of ["Close page", "Saved annotations", title, "Download PDF", "Share"]) {
     await expect(view.getByRole("button", { name })).toBeHidden();
   }
   await expect(page.getByRole("combobox", { name: /^Message/ })).toBeHidden();

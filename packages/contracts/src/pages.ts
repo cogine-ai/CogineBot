@@ -105,6 +105,34 @@ export type PageTextContext = z.infer<typeof PageTextContextSchema>;
 
 export const PageVersionSchema = z.number().int().min(1).max(2_147_483_647);
 
+export const PageCommentTargetSchema = z.strictObject({
+  pageId: PageInputIdSchema,
+  version: PageVersionSchema,
+});
+export type PageCommentTarget = z.infer<typeof PageCommentTargetSchema>;
+
+const noteText = (max: number) =>
+  z
+    .string()
+    .max(max)
+    .regex(/^[^\0\uD800-\uDFFF]*$/u)
+    .trim();
+const passage = {
+  text: noteText(1200).min(1),
+  section: noteText(100),
+  comment: noteText(800).min(1),
+};
+const reviewState = { id: Id, resolved: z.boolean() };
+export const PageCommentInputSchema = PageCommentTargetSchema.extend(passage);
+export type PageCommentInput = z.infer<typeof PageCommentInputSchema>;
+export const PageCommentStateSchema = PageCommentTargetSchema.extend(reviewState);
+export type PageCommentState = z.infer<typeof PageCommentStateSchema>;
+export const PAGE_COMMENT_LIMIT = 100;
+export const PageCommentsSchema = z
+  .array(z.strictObject({ ...passage, ...reviewState }))
+  .max(PAGE_COMMENT_LIMIT);
+export type PageComment = z.infer<typeof PageCommentsSchema>[number];
+
 const PageHistoryHeadSchema = z.strictObject({
   currentVersion: PageVersionSchema,
   title: z.string().max(PAGE_TITLE_MAX_LENGTH),
