@@ -8,15 +8,16 @@
 #   pr-digest --reply ID BODY reply to a review comment thread
 #
 # Exit: 0 green · 10 check failures · 11 open comments · 12 still pending
-#       20 local/remote out of sync · 1 error
+#       13 review evidence needed · 20 out of sync · 21 closed · 1 error
 set -uo pipefail
 
 POLL=${PR_DIGEST_POLL:-30}
 DEADLINE=${PR_DIGEST_DEADLINE:-28800}
 BODY_CHARS=${PR_DIGEST_BODY_CHARS:-600}
 SEEN_DIR=${PR_DIGEST_SEEN_DIR:-$HOME/.cache/pr-digest}
-# How many empty polls to allow before accepting that a PR has no check runs.
-EMPTY_POLLS=${PR_DIGEST_EMPTY_POLLS:-3}
+TOOLS=$(cd "$(dirname "$0")/../../.." && pwd -P) || exit 1
+GATE="$TOOLS/.agents/skills/pr-watch/gate.mjs"
+WATCH_HEAD=""
 SHOW_ALL=0
 
 die() { echo "pr-digest: $*" >&2; exit 1; }
@@ -31,16 +32,6 @@ api() {
     die "gh api request failed (not retried)"
   fi
   printf '%s' "$out"
-}
-
-check_runs() {
-  api --paginate "repos/$1/commits/$2/check-runs?per_page=100" \
-    --jq '.check_runs[] | {name, status, conclusion, html_url}' | jq -s .
-}
-
-commit_statuses() {
-  api --paginate "repos/$1/commits/$2/status?per_page=100" \
-    --jq '.statuses[] | {context, state}' | jq -s .
 }
 
 logs() {
@@ -76,70 +67,55 @@ reply() {
   api "repos/$repo/pulls/$pr/comments/$id/replies" -f body="$body" --jq '"replied \(.id)"'
 }
 
+# Only the independently installed copy can execute. Compare committed bytes
+# without running filters or reading executable modules from the PR worktree.
+verify_install() {
+  local checkout file installed expected
+  checkout=$(git rev-parse --show-toplevel) || die "missing PR checkout"
+  checkout=$(cd "$checkout" && pwd -P) || die "invalid PR checkout"
+  case "$TOOLS/" in "$checkout/"*) die "use trusted tools outside the PR checkout" ;; esac
+  for file in .agents/skills/pr-watch/{pr-digest,gate.mjs} scripts/ci-router.mjs; do
+    installed=$(git hash-object --no-filters "$TOOLS/$file") || die "missing installed $file"
+    expected=$(git rev-parse --verify "$1:$file") || die "cannot verify $file on PR head"
+    [ -n "$expected" ] && [ "$installed" = "$expected" ] || die "trusted installation differs from $file on PR head"
+  done
+}
+
+feedback() {
+  api --paginate "repos/$1/$2/$3/$4?per_page=100" | jq -cs 'add // []'
+}
+
 digest() {
   local pr=$1 repo=$2 viewer=$3
 
   local meta head state mergeable branch
+  local fields=headRefOid,state,mergeable,headRefName,reviewDecision,baseRefName,baseRefOid,changedFiles,isDraft
   meta=$(gh pr view "$pr" --repo "$repo" \
-    --json headRefOid,state,mergeable,headRefName,reviewDecision) || die "no PR $pr"
+    --json "$fields") || die "no PR $pr"
   head=$(jq -r .headRefOid <<<"$meta")
   state=$(jq -r .state <<<"$meta")
   mergeable=$(jq -r .mergeable <<<"$meta")
   branch=$(jq -r .headRefName <<<"$meta")
   local decision; decision=$(jq -r '.reviewDecision // ""' <<<"$meta")
 
-  echo "PR $pr · $branch · $state · $mergeable${decision:+ · $decision}"
-  [ "$state" = "OPEN" ] || { echo "VERDICT $state"; return 0; }
+  echo "PR $pr · $head · $branch · $state · $mergeable${decision:+ · $decision}"
+  [ "$state" = "OPEN" ] || { echo "VERDICT $state"; return 21; }
 
-  # Sync only matters when this checkout is on the PR's branch; inspecting
-  # someone else's PR from elsewhere is not a mismatch worth reporting. An
-  # upstream that will not resolve — a shallow clone, no tracking ref — is
-  # unknown rather than wrong, and must not mask the rest of the verdict.
-  local sync=0 local_sha upstream_sha
-  if [ "$(git branch --show-current 2>/dev/null)" = "$branch" ]; then
-    local_sha=$(git rev-parse HEAD 2>/dev/null || echo "")
-    upstream_sha=$(git rev-parse '@{upstream}' 2>/dev/null || echo "")
-    if { [ -n "$local_sha" ] && [ "$local_sha" != "$head" ]; } ||
-       { [ -n "$upstream_sha" ] && [ "$upstream_sha" != "$head" ]; }; then
-      echo "OUT OF SYNC local=${local_sha:0:8} upstream=${upstream_sha:0:8} pr=${head:0:8}"
-      sync=20
-    fi
+  if [ -n "$WATCH_HEAD" ] && [ "$head" != "$WATCH_HEAD" ]; then
+    echo "VERDICT out-of-sync (head moved during watch)"
+    return 20
   fi
+  WATCH_HEAD=$head
+  verify_install "$head"
 
-  local runs statuses pending failed
-  runs=$(check_runs "$repo" "$head") || die "could not read check runs"
-  statuses=$(commit_statuses "$repo" "$head") || die "could not read commit statuses"
-
-  # Legacy commit statuses gate a PR exactly like check runs do, so they have to
-  # reach the verdict rather than only being printed.
-  pending=$(( $(jq '[.[] | select(.status != "completed")] | length' <<<"$runs") +
-              $(jq '[.[] | select(.state == "pending")] | length' <<<"$statuses") ))
-  failed=$(( $(jq '[.[] | select(.conclusion != null and (.conclusion | test("^(success|neutral|skipped)$") | not))] | length' <<<"$runs") +
-             $(jq '[.[] | select(.state | test("^(failure|error)$"))] | length' <<<"$statuses") ))
-
-  jq -r '"checks " + (if length == 0 then "none"
-    else ([.[].conclusion // "pending"] | group_by(.) | map("\(length) \(.[0])") | join(" · ")) end)' <<<"$runs"
-  jq -r '.[] | select(.state != "success") | "STATUS \(.context) \(.state)"' <<<"$statuses"
-
-  # Report the failed step and skipped successors without inferring whether
-  # tests ran: a test assertion failure can also skip later report steps.
-  if [ "$failed" -gt 0 ]; then
-    while IFS=$'\t' read -r name conclusion url; do
-      local job step_info=""
-      job=${url##*/job/}
-      if [[ $job =~ ^[0-9]+$ ]]; then
-        step_info=$(gh api "repos/$repo/actions/jobs/$job" --jq '
-          (.steps // []) as $s
-          | ([$s[] | select(.conclusion == "failure" or .conclusion == "cancelled")] | first) as $bad
-          | if $bad == null then ""
-            else " · step \"\($bad.name)\" \($bad.conclusion)"
-                 + (if ([$s[] | select(.number > $bad.number and .conclusion == "skipped")] | length) > 0
-                    then " (later steps skipped)" else "" end)
-            end' 2>/dev/null)
-      fi
-      echo "FAIL $name [$conclusion]$step_info"
-      echo "     job=$job $url"
-    done < <(jq -r '.[] | select(.conclusion != null and (.conclusion | test("^(success|neutral|skipped)$") | not)) | [.name,.conclusion,.html_url] | @tsv' <<<"$runs")
+  # A remote-only inspection can report findings but cannot certify readiness.
+  local sync=0 local_sha upstream_sha
+  local_sha=$(git rev-parse HEAD 2>/dev/null || echo "")
+  upstream_sha=$(git rev-parse '@{upstream}' 2>/dev/null || echo "")
+  if [ "$(git branch --show-current 2>/dev/null)" != "$branch" ] ||
+     [ "$local_sha" != "$head" ] || [ "$upstream_sha" != "$head" ]; then
+    echo "OUT OF SYNC local=${local_sha:0:8} upstream=${upstream_sha:0:8} pr=${head:0:8}"
+    sync=20
   fi
 
   # Review bots pad bodies with collapsed sections, HTML markers and badge
@@ -196,7 +172,7 @@ digest() {
   # Inline review threads. One stays open until *you* have replied to it; a bot
   # follow-up confirming your fix must not mark it handled.
   local inline open
-  inline=$(api --paginate "repos/$repo/pulls/$pr/comments?per_page=100" | jq -s 'add // []') \
+  inline=$(feedback "$repo" pulls "$pr" comments) \
     || die "could not read review comments"
   open=$(jq --arg me "$viewer" --argjson n "$BODY_CHARS" "
     $clean_def
@@ -206,19 +182,19 @@ digest() {
            | select([\$mine[] | select(.in_reply_to_id == \$root.id
                         and .created_at > \$root.updated_at)] | length == 0)
            | {key: \"\(.id):\(.updated_at)\", id, author: .user.login, path,
-              line: (.line // .original_line), body: (.body | clean)}]" <<<"$inline")
+              line: (.line // .original_line), body: ((.body // \"\") | clean)}]" <<<"$inline") || die "invalid inline"
 
   # Conversation comments have no threads. One stays open until *you* post a
   # later conversation comment that quotes its permalink; any later post of
   # yours is not enough, and a bot confirming a fix must not close it. Compare
   # against updated_at so an edit after your reply reopens the finding.
   local convo noise_n convo_open
-  convo=$(api --paginate "repos/$repo/issues/$pr/comments?per_page=100" | jq -s 'add // []') \
+  convo=$(feedback "$repo" issues "$pr" comments) \
     || die "could not read conversation comments"
   noise_n=$(jq --arg head "$head" --argjson n "$BODY_CHARS" "
     $clean_def
     $noise_def
-    [.[] | select(noise)] | length" <<<"$convo")
+    [.[] | select(noise)] | length" <<<"$convo") || die "invalid convo"
   convo_open=$(jq --arg head "$head" --arg me "$viewer" --argjson n "$BODY_CHARS" "
     $clean_def
     $noise_def
@@ -235,25 +211,25 @@ digest() {
                      and (.body | links(\$c.html_url)))]
            | length == 0)
        | {key: \"\(.id):\(.updated_at)\", id, author: .user.login,
-          path: \"(conversation)\", line: 0, body: (.body | clean)}]" <<<"$convo")
+          path: \"(conversation)\", line: 0, body: ((.body // \"\") | clean)}]" <<<"$convo") || die "invalid convo"
 
   # A human can request changes in a review summary with no line comment and no
   # conversation comment attached, so that surface has to be read too.
   local reviews review_open
-  reviews=$(api --paginate "repos/$repo/pulls/$pr/reviews?per_page=100" | jq -s 'add // []') \
+  reviews=$(feedback "$repo" pulls "$pr" reviews) \
     || die "could not read reviews"
-  review_open=$(jq --arg me "$viewer" --argjson n "$BODY_CHARS" "
+  review_open=$(jq --argjson n "$BODY_CHARS" "
     $clean_def
     group_by(.user.login)
     | map(sort_by(.submitted_at, .id)
           | map(select(.state == \"APPROVED\" or .state == \"CHANGES_REQUESTED\" or .state == \"DISMISSED\"))
           | last)
-    | [.[] | select(. != null and .user.login != \$me)
-         | select(.state == \"CHANGES_REQUESTED\" and (.body // \"\") != \"\")
+    | [.[] | select(. != null)
+         | select(.state == \"CHANGES_REQUESTED\")
          | {key: \"r\(.id):\(.submitted_at)\", id, author: .user.login,
-            path: \"(review \(.state))\", line: 0, body: (.body | clean)}]" <<<"$reviews")
+            path: \"(review \(.state))\", line: 0, body: ((.body // \"\") | clean)}]" <<<"$reviews") || die "invalid reviews"
 
-  open=$(jq -s 'add' <<<"$open$convo_open$review_open")
+  open=$(jq -es 'add' <<<"$open$convo_open$review_open") || die "invalid comments"
   local open_n seen_file
   open_n=$(jq length <<<"$open")
   echo "comments $(jq length <<<"$inline") inline · $(jq length <<<"$convo") conversation ($noise_n noise) · $(jq length <<<"$reviews") reviews · $open_n awaiting your reply"
@@ -278,23 +254,64 @@ digest() {
     sort -u -o "$seen_file" "$seen_file"
   fi
 
+  local gate runs failed
+  gate=$(printf '%s\n' "$meta" "$inline" "$convo" "$reviews" | jq -cs . | node "$GATE" "$repo" "$pr" "${PR_DIGEST_REVIEW:-}") \
+    || die "incomplete gate observation"
+  jq -er '.lines[]' <<<"$gate" || die "invalid gate"
+  runs=$(jq -ec '.failed' <<<"$gate") || die "invalid runs"
+  failed=$(jq length <<<"$runs")
+  # Report the failed step and skipped successors without inferring whether
+  # tests ran: a test assertion failure can also skip later report steps.
+  if [ "$failed" -gt 0 ]; then
+    while IFS=$'\t' read -r name conclusion url; do
+      local job step_info=""
+      job=${url##*/job/}
+      if [[ $job =~ ^[0-9]+$ ]]; then
+        step_info=$(gh api "repos/$repo/actions/jobs/$job" --jq '
+          (.steps // []) as $s
+          | ([$s[] | select(.conclusion == "failure" or .conclusion == "cancelled")] | first) as $bad
+          | if $bad == null then ""
+            else " · step \"\($bad.name)\" \($bad.conclusion)"
+                 + (if ([$s[] | select(.number > $bad.number and .conclusion == "skipped")] | length) > 0
+                    then " (later steps skipped)" else "" end)
+            end' 2>/dev/null)
+      fi
+      echo "FAIL $name [$conclusion]$step_info"
+      echo "     job=$job $url"
+    done < <(jq -r '.[] | [.name,.conclusion,.html_url] | @tsv' <<<"$runs")
+  fi
+
+  # A provider can finish after the first feedback read without changing
+  # reviewDecision. Never reuse the old receipt across that transition.
+  if [ "$open_n" -eq 0 ] && jq -e '.valid and ([.pending[], .failed[], .blocked[]] | length == 0)' <<<"$gate" >/dev/null; then
+    local latest_inline latest_convo latest_reviews
+    latest_inline=$(feedback "$repo" pulls "$pr" comments) || die "could not re-read inline comments"
+    latest_convo=$(feedback "$repo" issues "$pr" comments) || die "could not re-read conversation"
+    latest_reviews=$(feedback "$repo" pulls "$pr" reviews) || die "could not re-read reviews"
+    if [ "$inline" != "$latest_inline" ] || [ "$convo" != "$latest_convo" ] || [ "$reviews" != "$latest_reviews" ]; then
+      echo "VERDICT open-comments (feedback changed during this observation)"
+      return 11
+    fi
+  fi
+
   # A verdict describes one commit. If the head moved while we were reading,
   # everything above may already be stale. A failed re-read is an error, not
   # an out-of-sync signal — callers must not push to "reconcile" a blind miss.
-  local head_now
-  head_now=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid) \
+  local meta_now
+  meta_now=$(gh pr view "$pr" --repo "$repo" --json "$fields") \
     || die "could not re-read PR $pr head"
-  if [ "$head_now" != "$head" ]; then
-    echo "VERDICT out-of-sync (head moved during this observation)"
+  if [ "$meta_now" != "$meta" ]; then
+    echo "VERDICT out-of-sync (PR changed during this observation)"
     return 20
   fi
 
-  if [ "$sync" -ne 0 ]; then echo "VERDICT out-of-sync"; return 20; fi
+  if [ "$sync" -ne 0 ] || [ "$(git rev-parse HEAD)" != "$head" ]; then echo "VERDICT out-of-sync"; return 20; fi
   if [ "$failed" -gt 0 ]; then echo "VERDICT failures"; return 10; fi
-  if [ "$open_n" -gt 0 ] || [ "$decision" = "CHANGES_REQUESTED" ]; then
+  if [ "$open_n" -gt 0 ] || [ "$decision" = "CHANGES_REQUESTED" ] || jq -e '.blocked | length > 0' <<<"$gate" >/dev/null; then
     echo "VERDICT open-comments"; return 11
   fi
-  if [ "$pending" -gt 0 ]; then echo "VERDICT pending ($pending)"; return 12; fi
+  if jq -e '.pending | length > 0' <<<"$gate" >/dev/null; then echo "VERDICT pending"; return 12; fi
+  if ! jq -e '.valid == true' <<<"$gate" >/dev/null; then echo "VERDICT review-required"; return 13; fi
   echo "VERDICT green"
   return 0
 }
@@ -332,31 +349,15 @@ main() {
   case $viewer in ''|null|\{*) die "could not resolve authenticated user" ;; esac
   [ -n "$pr" ] || pr=$(gh pr view --json number --jq .number 2>/dev/null) || die "no PR for this branch"
 
-  if [ "$watch" -eq 1 ]; then
-    local started=$SECONDS head runs statuses empty=0 left
-    while :; do
-      head=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid) \
-        || die "could not read PR head"
-      runs=$(check_runs "$repo" "$head") || die "could not read check runs"
-      statuses=$(commit_statuses "$repo" "$head") || die "could not read commit statuses"
-      if [ "$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")" = "0" ] &&
-         [ "$(jq '[.[] | select(.state == "pending")] | length' <<<"$statuses")" = "0" ]; then
-        # Nothing outstanding. Wait a few polls before believing a PR that has
-        # reported nothing at all, in case checks are still registering.
-        if [ "$(jq 'length' <<<"$runs")" != "0" ] ||
-           [ "$(jq 'length' <<<"$statuses")" != "0" ] ||
-           [ "$empty" -ge "$EMPTY_POLLS" ]; then
-          break
-        fi
-        empty=$((empty + 1))
-      fi
-      left=$((DEADLINE - (SECONDS - started)))
-      [ "$left" -le 0 ] && break
-      sleep "$(( POLL < left ? POLL : left ))"
-    done
-  fi
-
-  digest "$pr" "$repo" "$viewer"
+  local started=$SECONDS left result
+  while :; do
+    digest "$pr" "$repo" "$viewer"
+    result=$?
+    if [ "$watch" -eq 0 ] || [ "$result" -ne 12 ]; then return "$result"; fi
+    left=$((DEADLINE - (SECONDS - started)))
+    [ "$left" -gt 0 ] || return 12
+    sleep "$(( POLL < left ? POLL : left ))"
+  done
 }
 
 main "$@"

@@ -1,4 +1,4 @@
-import type { PageDetail } from "@rakazo/contracts";
+import type { PageCommentInput, PageDetail } from "@rakazo/contracts";
 
 export type PageSelection = { text: string; section: string };
 export type PageCitation = PageSelection & {
@@ -16,6 +16,10 @@ export function pageCitationRequest(message: unknown): PageSelection | null {
   if (typeof section !== "string" || section.length > 100) return null;
   const clean = singleLine(text);
   return clean ? { text: clean, section: singleLine(section) } : null;
+}
+
+export function pageCommentInput({ page, section, text, comment }: PageCitation): PageCommentInput {
+  return { pageId: page.id, version: page.version, section, text, comment };
 }
 
 export function citationKey({ page, section, text }: PageCitation) {

@@ -1991,6 +1991,10 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Calendar event": "日历事件",
   "Notion events": "Notion 事件",
   "Remove the subscription in Notion separately.": "还需在 Notion 中单独移除订阅。",
+  "If you added a new webhook in Notion, remove only that one.":
+    "如果已在 Notion 添加 Webhook，请只移除这次新建的那条。",
+  "Discard setup": "放弃本次设置",
+  "Discard setup?": "放弃本次设置？",
   "Stop subscription?": "停止订阅？",
   "Waiting for Notion": "等待 Notion 验证请求",
   "Verify in Notion": "前往 Notion 验证",

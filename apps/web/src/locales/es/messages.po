@@ -13,6 +13,26 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: src/pages/shell/PageCitations.tsx
+msgid "Save annotation"
+msgstr "Guardar anotación"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Annotation limit reached"
+msgstr "Se alcanzó el límite de anotaciones"
+
+#: src/components/pages/PageComments.tsx
+msgid "Saved annotations"
+msgstr "Anotaciones guardadas"
+
+#: src/components/pages/PageComments.tsx
+msgid "No saved annotations"
+msgstr "No hay anotaciones guardadas"
+
+#: src/components/pages/PageComments.tsx
+msgid "Resolve"
+msgstr "Resolver"
+
 #: src/pages/Shell.tsx
 msgid "Replies"
 msgstr "Respuestas"

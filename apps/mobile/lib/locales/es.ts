@@ -1921,6 +1921,10 @@ export const ES_MESSAGES: Record<string, string> = {
   "Calendar event": "Evento de calendario",
   "Notion events": "Eventos de Notion",
   "Remove the subscription in Notion separately.": "Elimina también la suscripción en Notion.",
+  "If you added a new webhook in Notion, remove only that one.":
+    "Si añadiste un nuevo webhook en Notion, elimina solo ese.",
+  "Discard setup": "Descartar configuración",
+  "Discard setup?": "¿Descartar la configuración?",
   "Stop subscription?": "¿Detener la suscripción?",
   "Waiting for Notion": "Esperando a Notion",
   "Verify in Notion": "Verificar en Notion",
