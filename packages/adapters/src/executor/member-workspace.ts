@@ -50,7 +50,7 @@ export function memberWorkspace(
     screenLeaseId: screenLeaseIdForRun(null, runId, member.lease.fence),
   };
   let screenLease: Promise<ComputerExecutionLease> | undefined;
-  async function computer(use: "files" | "screen" = "files") {
+  async function prepareComputer(use: "files" | "screen") {
     context.signal.throwIfAborted();
     const machine = await privateComputer(deps, context, botId, member.grant);
     if (!machine) throw new Error("Private computer unavailable.");
@@ -83,42 +83,44 @@ export function memberWorkspace(
     }
     // The grant may have changed while the provider started the computer.
     await authorize();
-    const current = await deps.prisma.computer.findFirst({
-      where: {
-        id: computerId,
-        userId,
-        spaceId,
-        scope: "member",
-        memberThreadId: member.threadId,
-        memberCleanup: null,
-        ...(lease && {
-          executionLeases: {
-            some: { botId, runId, fence: lease.fence, expiresAt: { gt: new Date() } },
-          },
-        }),
-        memberThread: {
-          memberGrant: member.grant,
-          memberBotId: botId,
-          privateSkills: { none: { status: "recording" } },
-          runs: {
-            some: {
-              id: runId,
-              status: "running",
-              memberGrant: member.grant,
-              leaseOwner: member.lease.owner,
-              leaseFence: member.lease.fence,
-              leaseExpiresAt: { gt: new Date() },
+    const readCurrent = () =>
+      deps.prisma.computer.findFirst({
+        where: {
+          id: computerId,
+          userId,
+          spaceId,
+          scope: "member",
+          memberThreadId: member.threadId,
+          memberCleanup: null,
+          ...(lease && {
+            executionLeases: {
+              some: { botId, runId, fence: lease.fence, expiresAt: { gt: new Date() } },
+            },
+          }),
+          memberThread: {
+            memberGrant: member.grant,
+            memberBotId: botId,
+            privateSkills: { none: { status: "recording" } },
+            runs: {
+              some: {
+                id: runId,
+                status: "running",
+                memberGrant: member.grant,
+                leaseOwner: member.lease.owner,
+                leaseFence: member.lease.fence,
+                leaseExpiresAt: { gt: new Date() },
+              },
             },
           },
+          providerRef: ref.providerRef,
+          state: "running",
+          controlHolder: { not: "user" },
+          controlLeaseId: null,
+          stopRequestedAt: null,
         },
-        providerRef: ref.providerRef,
-        state: "running",
-        controlHolder: { not: "user" },
-        controlLeaseId: null,
-        stopRequestedAt: null,
-      },
-      select: { screenGeneration: true },
-    });
+        select: { screenGeneration: true },
+      });
+    const current = await readCurrent();
     if (!current) throw new IsolationError();
     if (lease) {
       registerScreen(lease, {
@@ -127,8 +129,15 @@ export function memberWorkspace(
         retained: { computerId, screenGeneration: current.screenGeneration },
       });
     }
-    return ref;
+    return {
+      ref,
+      assertScreenInput: async () => {
+        if ((await readCurrent())?.screenGeneration !== current.screenGeneration)
+          throw new IsolationError();
+      },
+    };
   }
+  const computer = async () => (await prepareComputer("files")).ref;
   let pendingAttachments = 0;
   return async (name: string, args: Record<string, unknown>, executionId: string) => {
     const rules = (await deps.prisma.actionApprovalRule.findMany({
@@ -138,13 +147,16 @@ export function memberWorkspace(
     const policy = resolveActionApproval({ toolName: name, rules });
     if (policy !== "allow") return { error: "This action is not allowed in this private chat." };
     if (name === "computer_observe")
-      return observationToolResult(await deps.sandbox.observe(await computer("screen"), context));
+      return observationToolResult(
+        await deps.sandbox.observe((await prepareComputer("screen")).ref, context),
+      );
     if (name === "computer_act") {
       const actions = parseComputerActions(args.actions);
+      const { ref, assertScreenInput } = await prepareComputer("screen");
       const result = await deps.sandbox.act(
-        await computer("screen"),
+        ref,
         { actions, observe: true, settleMs: 350 },
-        context,
+        { ...context, assertScreenInput },
       );
       return result.observation
         ? observationToolResult(result.observation)

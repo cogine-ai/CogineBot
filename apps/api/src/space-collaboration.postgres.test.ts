@@ -2116,6 +2116,41 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     }
   });
 
+  it("drops a queued teaching gesture if a new recording starts during display setup", async () => {
+    const { spaceId, cookie, openPrivate } = await memberComputerFixture();
+    const target = await openPrivate();
+    const start = async (goal: string) =>
+      (await call<{ id: string }>("skills/start", { ...target, goal }, cookie, spaceId)).id;
+    const stop = (skillId: string) =>
+      call("skills/stop", { skillId, memberGrant: target.memberGrant }, cookie, spaceId);
+    const scroll = (skillId: string) =>
+      request(
+        "computer/input",
+        { ...target, kind: "scroll", payload: { direction: "up", skillId } },
+        cookie,
+        spaceId,
+      );
+    const first = await start("First task");
+    let second: string | undefined;
+    const send = handles.sandbox.sendInput.bind(handles.sandbox);
+    const delivery = vi
+      .spyOn(handles.sandbox, "sendInput")
+      .mockImplementationOnce(async (...args) => {
+        await stop(first);
+        second = await start("Second task");
+        await send(...args);
+      });
+    try {
+      const stale = await scroll(first);
+      expect(stale.status).toBe(409);
+      expect(second).toBeTruthy();
+      expect((await scroll(second!)).ok).toBe(true);
+    } finally {
+      delivery.mockRestore();
+      if (second) await stop(second);
+    }
+  });
+
   it("denies private input when access ends on the last recording read", async () => {
     const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();
     const target = await openPrivate();
@@ -2440,6 +2475,8 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     ["member", "release"],
     ["creator", "release"],
     ["member", "failure"],
+    ["member", "reuse"],
+    ["creator", "reuse"],
   ])("settles a delayed %s takeover after %s during scheduling", async (scope, action) => {
     const fixture = await memberComputerFixture();
     const { spaceId } = fixture;
@@ -2457,6 +2494,10 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         await enqueue(job);
         await call("computer/release", target, cookie, spaceId);
         return;
+      }
+      if (action === "reuse") {
+        await call("computer/takeover", target, cookie, spaceId);
+        await call("computer/screenUrl", target, cookie, spaceId);
       }
       if (action === "teach") {
         const skill = await call<{ id: string }>(
@@ -2478,8 +2519,9 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         cookie,
         spaceId,
       );
-      if (action === "teach") {
-        expect(skillId).toBeTruthy();
+      if (action !== "release") {
+        expect(response.status).toBe(200);
+        if (action === "teach") expect(skillId).toBeTruthy();
         expect(current.controlHolder).toBe("user");
         await call(
           "computer/input",
@@ -2487,9 +2529,19 @@ describePostgres("Space collaboration through authenticated application HTTP", (
           cookie,
           spaceId,
         );
+        if (action === "failure") {
+          const { id } = await fixture.machine();
+          await handles.prisma.computer.update({
+            where: { id },
+            data: { controlLeaseExpiresAt: new Date(Date.now() - 1_000) },
+          });
+          await createJobReconciler({ prisma: handles.prisma, jobs: handles.jobs }).reconcileOnce();
+          await handles.awaitIdle!();
+          expect((await fixture.machine()).controlLeaseId).toBeNull();
+        }
       } else {
         expect(current.controlHolder).not.toBe("user");
-        expect(response.status).toBe(action === "release" ? 409 : 500);
+        expect(response.status).toBe(409);
         expect(
           await handles.prisma.event.count({
             where: { botId, type: "computer.takeover.granted" },

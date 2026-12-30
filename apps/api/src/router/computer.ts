@@ -10,6 +10,7 @@ import type { ComputerExecutionLease } from "@rakazo/adapters";
 import {
   acquireComputerExecutionLease,
   applyTeachingDesktopInput,
+  assertCurrentComputerInput,
   ComputerBusyError,
   ComputerCheckpointChangedError,
   ComputerRecoveryRequiredError,
@@ -766,8 +767,16 @@ export function createComputerRoutes({
       async function confirmTakeover(
         computerId: string,
         leaseId: string,
+        deadline: Date,
         granted?: { takeoverRequested: boolean },
       ) {
+        try {
+          await scheduleComputerControlExpiry(deps.jobs, computerId, leaseId, deadline);
+        } catch (error) {
+          // The reconciler reschedules persisted deadlines. Another client may already
+          // be using this lease, so a queue failure must not revoke it.
+          getLogger().error("computer control expiry enqueue", error);
+        }
         // Scheduling may outlive a release or a renewal. Serialize publication
         // with release in Thread -> Computer order and return the actual deadline.
         const threadId = bot.thread?.id;
@@ -816,13 +825,7 @@ export function createComputerRoutes({
           },
           (id, seq) => deps.events.notify(id, seq),
         );
-        await scheduleComputerControlExpiry(
-          deps.jobs,
-          computer.id,
-          leaseId,
-          computer.controlLeaseExpiresAt!,
-        );
-        return confirmTakeover(computer.id, leaseId);
+        return confirmTakeover(computer.id, leaseId, computer.controlLeaseExpiresAt!);
       }
       if (hasActiveComputerControl(bot.computer) && bot.computer.controlBotId === bot.id)
         return reuseTakeover(bot.computer);
@@ -950,29 +953,7 @@ export function createComputerRoutes({
         }
         return reuseTakeover(current);
       }
-      try {
-        await scheduleComputerControlExpiry(deps.jobs, bot.computer.id, leaseId, expiresAt);
-      } catch (error) {
-        await deps.prisma.computer.updateMany({
-          // Teaching can retain this ID while extending the lease.
-          where: {
-            id: bot.computer.id,
-            controlBotId: bot.id,
-            controlHolder: "user",
-            controlLeaseId: leaseId,
-            controlLeaseExpiresAt: expiresAt,
-          },
-          data: {
-            controlHolder: "none",
-            controlLeaseId: null,
-            controlLeaseExpiresAt: null,
-            controlBotId: null,
-            controlRunId: dedicatedTakeoverRun?.id ?? null,
-          },
-        });
-        throw error;
-      }
-      const result = await confirmTakeover(bot.computer.id, leaseId, {
+      const result = await confirmTakeover(bot.computer.id, leaseId, expiresAt, {
         takeoverRequested: waitingForTakeover,
       });
       scheduleComputerSleep(deps.jobs, bot.computer.id);
@@ -1052,12 +1033,13 @@ export function createComputerRoutes({
         if (!(await touchInteractiveComputer(deps.prisma, bot.id, computer))) {
           throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
         }
-        await applyTeachingDesktopInput(
-          deps.sandbox,
-          computer,
-          mapped,
-          computerContext(context.actor, bot.id, "input"),
-        );
+        const result = await applyTeachingDesktopInput(deps.sandbox, computer, mapped, {
+          ...computerContext(context.actor, bot.id, "input"),
+          assertScreenInput: () =>
+            assertCurrentComputerInput(deps.prisma, bot.id, computer, input.memberGrant),
+        });
+        if (result === "stale")
+          throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
       }
       scheduleComputerSleep(deps.jobs, computer.id);
       return { ok: true as const };

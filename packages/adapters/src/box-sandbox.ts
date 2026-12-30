@@ -353,10 +353,10 @@ export class BoxSandboxProvider implements SandboxProvider {
   async sendInput(
     computer: ComputerRef,
     input: ComputerInput,
-    _lease: ControlLeaseRef,
+    lease: ControlLeaseRef,
     context: AdapterContext,
   ): Promise<void> {
-    return this.desktops.sendInput(computer, input, context);
+    return this.desktops.sendInput(computer, input, context, lease.leaseId);
   }
   async observe(computer: ComputerRef, context: AdapterContext): Promise<ComputerObservation> {
     return this.desktops.observe(computer, context);

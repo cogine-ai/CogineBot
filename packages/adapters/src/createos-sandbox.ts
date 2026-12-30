@@ -1105,6 +1105,7 @@ print(json.dumps(out))
     context: AdapterContext,
   ): Promise<void> {
     const screenId = await this.resolveScreen(computer, context);
+    await context.assertScreenInput?.();
     const root = `/v1/sandboxes/${encodeURIComponent(computer.providerRef)}/computer`;
     const query = `screen_id=${encodeURIComponent(screenId)}`;
     if (action.kind === "key") {

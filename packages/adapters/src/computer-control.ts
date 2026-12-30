@@ -6,9 +6,10 @@ import {
   runContinueJob,
   type SandboxProvider,
 } from "@rakazo/adapter-kit";
-import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { canTrustComputerGoneError, powerProvider } from "./computer-power.js";
+import { ComputerScreenUnavailableError } from "./computer-screens.js";
 import { toComputerRef } from "./computer-support.js";
 import { isSandboxGoneError } from "./e2b-sandbox.js";
 import { withAbort } from "./web-ssrf.js";
@@ -47,6 +48,74 @@ export type InteractiveComputerSnapshot = {
   controlLeaseId: string | null;
 };
 
+function interactiveComputerWhere(
+  botId: string,
+  computer: InteractiveComputerSnapshot,
+  now: Date,
+  memberGrant?: string,
+  skillId?: string,
+): Prisma.ComputerWhereInput {
+  const recording = skillId
+    ? {
+        some: {
+          id: skillId,
+          status: "recording",
+          memberThreadId: computer.memberThreadId ?? null,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+      }
+    : undefined;
+  return {
+    id: computer.id,
+    state: "running",
+    stopRequestedAt: null,
+    restorePending: false,
+    providerRef: computer.providerRef,
+    screenGeneration: computer.screenGeneration,
+    controlHolder: "user",
+    controlBotId: botId,
+    controlLeaseId: computer.controlLeaseId,
+    controlLeaseExpiresAt: { gt: now },
+    ...(computer.memberThreadId
+      ? {
+          scope: "member",
+          memberThreadId: computer.memberThreadId,
+          memberCleanup: null,
+          memberThread: {
+            memberBotId: botId,
+            memberGrant: memberGrant ?? { not: null },
+            privateSkills: recording,
+          },
+        }
+      : {
+          bots: {
+            some: {
+              id: botId,
+              archivedAt: null,
+              computerSwitching: false,
+              taughtSkills: recording,
+            },
+          },
+        }),
+  };
+}
+
+/** Remote screen setup can outlive both the control lease and the member grant. */
+export async function assertCurrentComputerInput(
+  prisma: PrismaClient,
+  botId: string,
+  computer: InteractiveComputerSnapshot,
+  memberGrant?: string,
+  skillId?: string,
+): Promise<void> {
+  if (!computer.providerRef || !computer.controlLeaseId) throw new ComputerScreenUnavailableError();
+  const current = await prisma.computer.findFirst({
+    where: interactiveComputerWhere(botId, computer, new Date(), memberGrant, skillId),
+    select: { id: true },
+  });
+  if (!current) throw new ComputerScreenUnavailableError();
+}
+
 /** Refresh activity only while the provider and the user's control are still current. */
 export async function touchInteractiveComputer(
   prisma: PrismaClient,
@@ -56,25 +125,7 @@ export async function touchInteractiveComputer(
   if (!computer.providerRef || !computer.controlLeaseId) return false;
   const now = new Date();
   const available = await prisma.computer.updateMany({
-    where: {
-      id: computer.id,
-      state: "running",
-      restorePending: false,
-      providerRef: computer.providerRef,
-      screenGeneration: computer.screenGeneration,
-      controlHolder: "user",
-      controlBotId: botId,
-      controlLeaseId: computer.controlLeaseId,
-      controlLeaseExpiresAt: { gt: now },
-      OR: [
-        { bots: { some: { id: botId, archivedAt: null, computerSwitching: false } } },
-        {
-          scope: "member",
-          memberCleanup: null,
-          memberThread: { memberBotId: botId, memberGrant: { not: null } },
-        },
-      ],
-    },
+    where: interactiveComputerWhere(botId, computer, now),
     data: { updatedAt: now },
   });
   return available.count === 1;

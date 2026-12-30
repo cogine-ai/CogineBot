@@ -134,6 +134,7 @@ async function fixture() {
     lease: string | undefined,
     screen = "a",
     signal?: AbortSignal,
+    controlLeaseId?: string,
   ) =>
     supervisorApp.request(`/computers/computer/${kind}`, {
       method: "POST",
@@ -150,7 +151,7 @@ async function fixture() {
         kind === "actions"
           ? { actions: [{ kind: "key", key: "a" }], observe: false }
           : kind === "input"
-            ? { input: { kind: "key", key: "a" } }
+            ? { input: { kind: "key", key: "a" }, leaseId: controlLeaseId }
             : kind === "browser"
               ? { command: "snapshot" }
               : {},
@@ -510,6 +511,31 @@ describe("screen retention through supervisor routes", () => {
     expect((await f.watch()).status).toBe(200);
     expect(grants(f.commands.slice(start))).toEqual([]);
     expect(f.token()).toBeUndefined();
+  });
+
+  it("keeps an active control session when refreshing its URL fails", async () => {
+    const f = await fixture();
+    expect((await f.grant("control-a")).status).toBe(200);
+    const failure = failedPublication();
+    const refresh = f.grant("control-a");
+    await failure.entered;
+    failure.complete();
+    expect((await refresh).status).toBe(400);
+    expect(f.token()).toBe("control-a");
+  });
+
+  it("only executes input belonging to the current takeover", async () => {
+    const f = await fixture();
+    const input = (token: string) => f.work("input", undefined, "a", undefined, token);
+    expect((await f.grant("control-a", "", 1)).status).toBe(200);
+    expect((await input("control-a")).status).toBe(200);
+    expect((await f.revoke("control-a", "", 1)).status).toBe(200);
+    expect((await f.grant("control-b", "", 2)).status).toBe(200);
+    const before = f.commands.length;
+    expect((await input("control-a")).status).toBe(409);
+    expect((await f.work("actions", undefined)).status).toBe(409);
+    expect(f.commands.slice(before).some((command) => command.includes("xdotool"))).toBe(false);
+    expect((await input("control-b")).status).toBe(200);
   });
 
   it.each(["control-a", "control-b"])(

@@ -22,6 +22,8 @@ export interface AdapterContext {
   runId?: string;
   /** Opaque fence for releasing a graphical screen without tearing down its replacement. */
   screenLeaseId?: string;
+  /** Recheck the originating session after asynchronous screen setup, before dispatching input. */
+  assertScreenInput?: () => Promise<void>;
   /** When releasing a screen after cancel, also stop orphaned browser work on that screen. */
   cancelRunWork?: boolean;
   signal: AbortSignal;
@@ -167,11 +169,11 @@ export type ComputerInput =
       button?: "left" | "right";
       type: "move" | "down" | "up" | "click";
     }
-  | { kind: "clipboard"; text: string };
+  | { kind: "clipboard"; text: string }
+  | { kind: "scroll"; direction: "up" | "down"; amount?: number };
 
 export type ComputerAction =
   | ComputerInput
-  | { kind: "scroll"; direction: "up" | "down"; amount?: number }
   | { kind: "wait"; ms: number }
   | { kind: "open"; path: string }
   | { kind: "launch"; application: string; uri?: string }

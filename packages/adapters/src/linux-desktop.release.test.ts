@@ -425,6 +425,38 @@ describe("LinuxDesktop.releaseScreen", () => {
     },
   );
 
+  it("keeps the active grant when a second client cannot refresh the control URL", async () => {
+    const f = shellHost();
+    const request = { view: "stream", interactive: true, controlToken: "human-a" } as const;
+    const desktop = new LinuxDesktop(f.host);
+    await desktop.connectScreen(computer, request, context);
+    const offline = new LinuxDesktop({
+      ...f.host,
+      screenUrl: async () => {
+        throw new Error("offline");
+      },
+    });
+    await expect(offline.connectScreen(computer, request, context)).rejects.toThrow("offline");
+    expect(readFileSync(f.slot(), "utf8").split("\n")[3]).toBe("human-a");
+  });
+
+  it("fences late grants across control handoffs on the same display", async () => {
+    const f = shellHost();
+    const old = new LinuxDesktop(f.host);
+    const next = new LinuxDesktop(f.host);
+    const a = { ...computer, controlGeneration: 1 };
+    const b = { ...computer, controlGeneration: 2 };
+    const request = { view: "stream", interactive: true, controlToken: "human-a" } as const;
+    await old.connectScreen(a, request, context);
+    await next.setScreenControl(a, false, context, "human-a");
+    await expect(old.connectScreen(a, request, context)).rejects.toThrow();
+    await next.connectScreen(b, { ...request, controlToken: "human-b" }, context);
+    await expect(old.connectScreen(a, request, context)).rejects.toThrow();
+    expect(readFileSync(f.slot(), "utf8").split("\n")[3]).toBe("human-b");
+    await old.setScreenControl(a, false, context, "human-a");
+    expect(readFileSync(f.slot(), "utf8").split("\n")[3]).toBe("human-b");
+  });
+
   it("cleans up a successful grant when publishing its screen URL fails", async () => {
     const f = shellHost();
     const failure = new Error("screen URL unavailable");

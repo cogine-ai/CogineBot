@@ -643,6 +643,27 @@ describe("applyTeachingDesktopInput", () => {
     );
   });
 
+  it("binds scrolling to the human lease and refuses input after release", async () => {
+    const sandbox = { sendInput: vi.fn() };
+    const scroll = { kind: "scroll", direction: "up", amount: 2 } as const;
+    await applyTeachingDesktopInput(sandbox as never, computer, scroll, {} as never);
+    expect(sandbox.sendInput).toHaveBeenCalledWith(
+      expect.anything(),
+      scroll,
+      expect.objectContaining({ leaseId: computer.controlLeaseId, holder: "user" }),
+      expect.anything(),
+    );
+    await expect(
+      applyTeachingDesktopInput(
+        sandbox as never,
+        { ...computer, controlLeaseId: null },
+        scroll,
+        {} as never,
+      ),
+    ).resolves.toBe("stale");
+    expect(sandbox.sendInput).toHaveBeenCalledOnce();
+  });
+
   it("sends browser key names as X11 keysyms", async () => {
     const sandbox = { sendInput: vi.fn(), act: vi.fn() };
     await applyTeachingDesktopInput(

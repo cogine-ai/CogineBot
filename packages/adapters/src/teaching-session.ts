@@ -28,8 +28,13 @@ import {
   type ThreadEvents,
 } from "@rakazo/db";
 import type { InteractiveComputerSnapshot } from "./computer-control.js";
-import { revokeScreenControl, touchInteractiveComputer } from "./computer-control.js";
+import {
+  assertCurrentComputerInput,
+  revokeScreenControl,
+  touchInteractiveComputer,
+} from "./computer-control.js";
 import { scheduleComputerSleep } from "./computer-idle.js";
+import { ComputerScreenUnavailableError } from "./computer-screens.js";
 import { toComputerRef } from "./computer-support.js";
 
 export type TaughtSkillRow = {
@@ -56,10 +61,7 @@ type TeachRecording = {
   controlLeaseId?: string;
 };
 
-export type TeachComputerInput = (
-  | ComputerInput
-  | { kind: "scroll"; direction: "up" | "down"; amount?: number }
-) & {
+export type TeachComputerInput = ComputerInput & {
   sensitive?: boolean;
   skillId?: string;
 };
@@ -608,30 +610,25 @@ export async function applyTeachingDesktopInput(
   },
   mapped: TeachComputerInput,
   context: AdapterContext,
-): Promise<void> {
-  if (!computer.providerRef) return;
+): Promise<"applied" | "stale"> {
+  if (!computer.providerRef || !computer.controlLeaseId) return "stale";
   const lease: ControlLeaseRef = {
-    leaseId: computer.controlLeaseId ?? "lease",
+    leaseId: computer.controlLeaseId,
     holder: "user",
     fence: 0,
   };
-  if (mapped.kind === "scroll") {
-    await sandbox.act(
-      toComputerRef(computer),
-      {
-        actions: [{ kind: "scroll", direction: mapped.direction, amount: mapped.amount }],
-        observe: false,
-      },
-      context,
-    );
-    return;
-  }
   const { skillId: _skillId, ...desktop } = mapped;
   const input: ComputerInput =
     desktop.kind === "key" && desktop.key && !desktop.modifiers?.length
       ? computerInputForDomKey(desktop.key)
       : desktop;
-  await sandbox.sendInput(toComputerRef(computer), input, lease, context);
+  try {
+    await sandbox.sendInput(toComputerRef(computer), input, lease, context);
+    return "applied";
+  } catch (error) {
+    if (error instanceof ComputerScreenUnavailableError) return "stale";
+    throw error;
+  }
 }
 
 function inputMissesRecording(
@@ -719,12 +716,12 @@ export async function recordTeachingInputEvent(
     ) {
       return "stale";
     }
-    await applyTeachingDesktopInput(
-      deps.sandbox,
-      computer,
-      mapped,
-      computerContext(actor, botId, "input"),
-    );
+    const result = await applyTeachingDesktopInput(deps.sandbox, computer, mapped, {
+      ...computerContext(actor, botId, "input"),
+      assertScreenInput: () =>
+        assertCurrentComputerInput(deps.prisma, botId, computer, actor.memberGrant, skill.id),
+    });
+    if (result === "stale") return "stale";
   }
   const recorded = await deps.prisma.$transaction(async (tx) => {
     const current = await lockRecording(tx, skill.id, actor);

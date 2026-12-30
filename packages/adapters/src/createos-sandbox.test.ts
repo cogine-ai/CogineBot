@@ -210,6 +210,26 @@ function createosBotProfile(botId: string) {
 }
 
 describe("CreateOSSandboxProvider", () => {
+  it("does not dispatch a gesture that expired while resolving its display", async () => {
+    const fixture = createosFixture();
+    const target = provider(fixture);
+    const denied = new Error("Control changed");
+    const input = { kind: "key", key: "Enter" } as const;
+    const lease = { leaseId: "control-a", holder: "user", fence: 0 } as const;
+    const guard = {
+      ...context,
+      assertScreenInput: async () => {
+        expect(fixture.execs.length).toBeGreaterThan(0);
+        throw denied;
+      },
+    };
+    await expect(target.sendInput(computer, input, lease, guard)).rejects.toBe(denied);
+    await expect(target.act(computer, { actions: [input], observe: false }, guard)).rejects.toBe(
+      denied,
+    );
+    expect(fixture.calls.some((route) => route.endsWith("/keyboard/press"))).toBe(false);
+  });
+
   it("retains the per-bot interactive screen across a cleanup-only Run handback", async () => {
     const fixture = createosFixture({
       connectionUrl: "https://novnc.sb.createos.sh/vnc.html",

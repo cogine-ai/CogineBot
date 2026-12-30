@@ -38,6 +38,7 @@ import { boundedSandboxCommandTimeoutMs, resolveSupervisorToken } from "@rakazo/
 import { containerNameFor } from "@rakazo/core/node/desktop-runtime";
 import { outgoingCorrelationHeaders } from "@rakazo/logging";
 import { Agent, fetch as gitFetch } from "undici";
+import { ComputerScreenUnavailableError } from "./computer-screens.js";
 import {
   boundedComputerActions,
   clampRounded,
@@ -632,6 +633,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     lease: ControlLeaseRef,
     context: AdapterContext,
   ): Promise<void> {
+    await context.assertScreenInput?.();
     const res = await fetch(this.url(`/computers/${computer.id}/input`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
@@ -640,6 +642,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     });
     if (!res.ok) {
       const detail = await safeBody(res, context.signal);
+      if (res.status === 409) throw new ComputerScreenUnavailableError();
       throw new Error(`sandbox input failed: ${res.status} ${detail}`.trim());
     }
   }
@@ -673,6 +676,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   async act(computer: ComputerRef, request: ComputerActionRequest, context: AdapterContext) {
     const actions = boundedComputerActions(request.actions);
+    await context.assertScreenInput?.();
     const res = await fetch(this.url(`/computers/${computer.id}/actions`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },

@@ -418,6 +418,7 @@ interface PointerInput {
 export type SandboxInput =
   | { kind: "key"; key: string; modifiers?: string[] }
   | PointerInput
+  | { kind: "scroll"; direction: "up" | "down"; amount?: number }
   | { kind: "clipboard"; text: string };
 
 /** Keep the saved home mounted while applying deployment-selected isolation and resolver settings. */
@@ -619,6 +620,10 @@ export function resolveComputerControlEndpoint(input: {
 }
 
 export function xdotoolCommand(input: SandboxInput): string[] {
+  if (input.kind === "scroll") {
+    const repeat = Math.min(Math.max(Math.round(input.amount ?? 3), 1), 20);
+    return ["xdotool", "click", "--repeat", String(repeat), input.direction === "up" ? "4" : "5"];
+  }
   if (input.kind === "key") {
     const key = mapKey(input.key);
     const mods = (input.modifiers ?? []).map(mapKey);
