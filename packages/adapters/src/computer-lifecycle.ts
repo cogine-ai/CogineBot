@@ -13,7 +13,7 @@ import {
   SandboxUnresponsiveError,
 } from "@rakazo/adapter-kit";
 import type { ComputerUpdate } from "@rakazo/contracts";
-import { canResetMemberComputer } from "@rakazo/contracts";
+import { canResetMemberComputer, WorkspaceSaveProgressSchema } from "@rakazo/contracts";
 import { COMPUTER_ACTIVE_RUN_STATUSES, parseScreenLeaseId, screenLeaseId } from "@rakazo/core";
 import type { Computer, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { expireComputerExecutionLeases, Prisma, parseComputerMode, runAsSystem } from "@rakazo/db";
@@ -285,14 +285,48 @@ export function computerStopClaimIsStale(updatedAt?: Date | null): boolean {
   return isAbandonedLifecycleClaim(updatedAt);
 }
 
+// A save keeps the original claim stamp while progress advances independently.
+// A null progress value means the provider is saving without reporting file counts.
+export function currentWorkspaceSaveProgress(computer: {
+  state: string;
+  stopRequestedAt?: Date | null;
+  updatedAt?: Date;
+  workspaceSaveProgress?: unknown;
+}) {
+  const saved = computer.workspaceSaveProgress;
+  if (
+    computer.state !== "suspending" ||
+    computer.stopRequestedAt ||
+    !saved ||
+    typeof saved !== "object" ||
+    !("claimAt" in saved) ||
+    saved.claimAt !== computer.updatedAt?.toISOString() ||
+    !("observedAt" in saved) ||
+    typeof saved.observedAt !== "string" ||
+    !Number.isFinite(Date.parse(saved.observedAt)) ||
+    computerStopClaimIsStale(new Date(saved.observedAt)) ||
+    !("progress" in saved)
+  )
+    return undefined;
+  return WorkspaceSaveProgressSchema.nullable().safeParse(saved.progress).data;
+}
+
 // A lost allocation response requires identification before reset can replace it.
 export function memberComputerResetStatus(computer: {
   state: string;
   providerRef?: string | null;
   stopRequestedAt?: Date | null;
   updatedAt?: Date;
+  workspaceSaveProgress?: unknown;
 }) {
   if (computer.state === "quarantined" && !computer.providerRef) return "unconfirmed";
+  if (computer.state === "suspending" && !computer.stopRequestedAt) {
+    return computer.providerRef &&
+      computerStopClaimIsStale(computer.updatedAt) &&
+      currentWorkspaceSaveProgress(computer) === undefined
+      ? "available"
+      : "busy";
+  }
   const pendingSince =
     computer.stopRequestedAt ?? (computer.state === "restoring" ? computer.updatedAt : null);
   const allowed = pendingSince
@@ -1570,7 +1604,14 @@ export async function replaceComputer(
       updatedAt: existing.updatedAt,
       stopRequestedAt: existing.stopRequestedAt,
       restorePending: existing.restorePending,
-      executionLeases: { none: { botId: { not: botId }, expiresAt: { gt: now } } },
+      // Progress can resume after the stale check without changing updatedAt.
+      ...(member &&
+        previousState === "suspending" && {
+          workspaceSaveProgress: { equals: existing.workspaceSaveProgress ?? Prisma.DbNull },
+        }),
+      executionLeases: {
+        none: { ...(!member && { botId: { not: botId } }), expiresAt: { gt: now } },
+      },
       ...(handBackIdleTakeover
         ? {
             controlHolder: "user" as const,

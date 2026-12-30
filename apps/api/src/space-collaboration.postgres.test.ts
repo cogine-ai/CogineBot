@@ -1548,8 +1548,19 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         expect((await terminal()).status).toBe(403);
         expect((await request("computer/boot", target, cookie, spaceId)).status).toBe(409);
 
-        // The provider stopped while the database still says running.
+        // A stopped provider has no preview. Keep its identity for an explicit Open.
         sandbox.inspectPowerState = async () => "stopped";
+        const screen = vi
+          .spyOn(sandbox, "connectScreen")
+          .mockRejectedValueOnce(
+            Object.assign(new Error("Computer stopped"), { name: "SandboxNotFoundError" }),
+          );
+        try {
+          expect(await call("computer/screenUrl", target, cookie, spaceId)).toEqual({ url: null });
+          expect((await machine()).providerRef).toBe(providerRef);
+        } finally {
+          screen.mockRestore();
+        }
         await call("computer/boot", { ...target, onlyIfRunning: true }, cookie, spaceId);
         expect(provision).not.toHaveBeenCalled();
         await call("computer/boot", target, cookie, spaceId);
@@ -3002,6 +3013,31 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       ).toBe(0);
     } finally {
       schedule.mockRestore();
+    }
+  });
+
+  it("reports a concurrent stop as a takeover conflict without hiding the private chat", async () => {
+    const { spaceId, cookie, openPrivate, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/boot", target, cookie, spaceId);
+    const { id } = await machine();
+    const computers = handles.prisma.computer;
+    const update = computers.updateMany.bind(computers);
+    const grant = vi.spyOn(computers, "updateMany").mockImplementationOnce((args) => {
+      const result = update(args);
+      return computers
+        .update({ where: { id }, data: { state: "suspending", stopRequestedAt: new Date() } })
+        .then(() => result) as typeof result;
+    });
+    try {
+      expect((await request("computer/takeover", target, cookie, spaceId)).status).toBe(409);
+      expect(await machine()).toMatchObject({ controlLeaseId: null });
+      expect(await call("computer/status", target, cookie, spaceId)).toMatchObject({
+        powerState: "stopping",
+      });
+    } finally {
+      grant.mockRestore();
+      await computers.deleteMany({ where: { id } });
     }
   });
 
@@ -4686,6 +4722,51 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         where: { spaceId, userId, scope: "member", memberThreadId: { not: null } },
       }),
     ).toBe(0);
+  });
+
+  it("allows reset after an interrupted private save but protects a live checkpoint", async () => {
+    const { id, target, boot, status, reset, machine } = await privateBootFixture(handles.sandbox);
+    await boot();
+    const { providerRef } = await machine();
+    const save = (claim: Date, observed: Date) =>
+      handles.prisma.computer.update({
+        where: { id },
+        data: {
+          state: "suspending",
+          updatedAt: claim,
+          workspaceSaveProgress: {
+            claimAt: claim.toISOString(),
+            observedAt: observed.toISOString(),
+            progress: { files: 2, bytes: 300 },
+          },
+        },
+      });
+    const past = new Date(0);
+    await save(new Date(), new Date());
+    expect((await reset()).status).toBe(409);
+    await save(past, new Date());
+    expect(await status()).toMatchObject({ powerState: "stopping", canReset: false });
+    expect((await reset()).status).toBe(409);
+    await save(past, past);
+    const lease = await handles.prisma.computerExecutionLease.create({
+      data: {
+        computerId: id,
+        botId: target.botId,
+        runId: "active-screen",
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    expect(await status()).toMatchObject({ powerState: "stopping", canReset: false });
+    expect((await reset()).status).toBe(409);
+    await handles.prisma.computerExecutionLease.update({
+      where: { id: lease.id },
+      data: { expiresAt: past },
+    });
+    expect(await status()).toMatchObject({ powerState: "quarantined", canReset: true });
+    expect(await machine()).toMatchObject({ providerRef, state: "suspending" });
+    expect((await reset()).status).toBe(200);
+    expect(await machine()).toMatchObject({ id, state: "running" });
+    expect((await reset()).status).toBe(409);
   });
 
   it("resets only a failed member computer under the current private grant", async () => {

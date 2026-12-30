@@ -471,6 +471,15 @@ async function computerSessionUrl(
     if (isComputerScreenUnavailable(error)) {
       throw new ORPCError("CONFLICT", { message: error.message });
     }
+    // A stopped private desktop can still hold the member's files. Leave its
+    // reference for explicit Open and let the preview show its normal Open action.
+    if (
+      view === "screen" &&
+      input.memberGrant &&
+      computer.kind !== "e2b" &&
+      isSandboxGoneError(error)
+    )
+      return null;
     return clearGoneSandbox(deps, computer, error);
   });
   if (!session?.url) {
@@ -1107,8 +1116,13 @@ export function createComputerRoutes({
         const current = await deps.prisma.computer.findUnique({
           where: { id: bot.computer.id, ...memberScope },
         });
-        if (!current) throw new IsolationError();
+        if (!current) {
+          if (!memberGrant) throw new IsolationError();
+          // A stop or reset can invalidate the desktop without revoking chat access.
+          await privateToolThread(deps.prisma, actor, botId, memberGrant);
+        }
         if (
+          !current ||
           current.restorePending ||
           !hasActiveComputerControl(current) ||
           current.controlBotId !== bot.id
