@@ -267,7 +267,7 @@ test("web groups keep Vite fixtures and module routes on the dev server", () => 
       return !/\/e2e\/fixtures\/|\/live\.html|\/@fs|\\\.tsx/.test(readFileSync(file, "utf8"));
     }),
   );
-  for (const spec of ["model-settings", "chat-reliability"]) {
+  for (const spec of ["model-settings", "space-settings"]) {
     assert.ok(
       preview.some((job) => job.specs.includes(spec)),
       spec,

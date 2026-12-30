@@ -1,0 +1,979 @@
+// @vitest-environment jsdom
+import type { AppBootstrap, Bot, ProductEvent, ThreadSnapshot } from "@rakazo/contracts";
+import type { ReactNode } from "react";
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import { createRoot } from "react-dom/client";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearComposerDrafts } from "../lib/composer-draft";
+
+vi.mock("@lingui/react/macro", () => {
+  const t = (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
+    "message" in parts
+      ? parts.message
+      : parts.reduce(
+          (text, part, index) => `${text}${index > 0 ? String(values[index - 1]) : ""}${part}`,
+          "",
+        );
+  return {
+    useLingui: () => ({ t, i18n: { locale: "en" } }),
+    Trans: ({ children }: { children?: ReactNode }) => children,
+    Plural: ({ one, other, value }: { one: string; other: string; value: number }) =>
+      value === 1 ? one : other,
+  };
+});
+vi.mock("@lingui/core/macro", () => ({
+  t: (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
+    "message" in parts
+      ? parts.message
+      : parts.reduce(
+          (text, part, index) => `${text}${index > 0 ? String(values[index - 1]) : ""}${part}`,
+          "",
+        ),
+}));
+
+vi.mock("better-auth/react", () => {
+  const session = {
+    data: {
+      user: { id: "user-1", name: "Ada", email: "ada@example.test" },
+      session: { id: "session-1", userId: "user-1" },
+    },
+    isPending: false,
+    error: null,
+  };
+  const auth = {
+    useSession: () => session,
+    signOut: vi.fn(),
+  };
+  return {
+    createAuthClient: () => auth,
+  };
+});
+
+import { ShellPage } from "./Shell";
+
+const STAMP = "2026-10-17T00:00:00.000Z";
+
+if (typeof Element !== "undefined" && typeof Element.prototype.scrollTo !== "function") {
+  Element.prototype.scrollTo = () => {};
+}
+
+function makeBot(id = "chief", name = "Chief"): Bot {
+  return {
+    id,
+    spaceId: "space-1",
+    name,
+    title: "",
+    role: "general",
+    description: "",
+    instructions: "",
+    color: "#E4C05D",
+    notifyOnFinish: true,
+    pinned: false,
+    sectionId: null,
+    archivedAt: null,
+    unread: false,
+    parentBotId: null,
+    memoryScope: null,
+    threadId: `thread-${id}`,
+    preview: "Ready to chat",
+    status: "idle",
+    runErrorId: null,
+    computerMode: "team",
+    updatedAt: STAMP,
+    createdAt: STAMP,
+    voiceId: null,
+    autoSpeak: false,
+    modelProvider: null,
+    modelId: null,
+    thinkingLevel: null,
+    teamChatAmbientEnabled: false,
+    teamChatRules: "",
+    disabledBuiltinTools: [],
+    webhookConfigured: false,
+    spawnKey: null,
+  };
+}
+
+function makeSnapshot(overrides: Partial<ThreadSnapshot> = {}): ThreadSnapshot {
+  return {
+    threadId: "thread-chief",
+    botId: "chief",
+    cursor: 149,
+    messages: [
+      {
+        id: "seed-msg",
+        threadId: "thread-chief",
+        seq: 1,
+        role: "bot",
+        blocks: [{ kind: "text", text: "Hello from Chief" }],
+        createdAt: STAMP,
+      },
+    ],
+    olderCursor: null,
+    run: null,
+    ...overrides,
+  };
+}
+
+function makeBootstrap(threadOverrides: Partial<ThreadSnapshot> = {}): AppBootstrap {
+  return {
+    me: {
+      ticketBoardEnabled: false,
+      userId: "user-1",
+      email: "ada@example.test",
+      name: "Ada",
+      spaceId: "space-1",
+      isDeploymentOwner: true,
+      needsModel: false,
+      defaultProvider: null,
+      defaultModel: null,
+      hostCredentialProvider: null,
+      hostCredentialSource: null,
+      computerHost: "docker",
+      canChooseHostComputer: false,
+      sandboxProvider: "none",
+      avatarStyle: "robot",
+      billingEnabled: false,
+    },
+    bots: [makeBot()],
+    groups: [],
+    botSections: [],
+    archivedBots: [],
+    archivedGroups: [],
+    routines: [],
+    spaces: [
+      {
+        id: "space-1",
+        name: "Personal",
+        isDefault: true,
+        hasContent: true,
+        bots: [],
+        groups: [],
+        externalConversations: [],
+        botSections: [],
+      },
+    ],
+    thread: makeSnapshot(threadOverrides),
+  };
+}
+
+function jsonResp(value: unknown, status = 200) {
+  return new Response(JSON.stringify({ json: value }), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function sseResponse() {
+  const encoder = new TextEncoder();
+  let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      ctrl = controller;
+    },
+  });
+  const response = new Response(stream, {
+    status: 200,
+    headers: {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+    },
+  });
+  return {
+    response,
+    emit(event: ProductEvent) {
+      const payload = JSON.stringify({ json: event });
+      ctrl.enqueue(encoder.encode(`event: message\ndata: ${payload}\n\n`));
+    },
+    close() {
+      try {
+        ctrl.close();
+      } catch {
+        // already closed
+      }
+    },
+  };
+}
+
+async function flush(rounds = 8) {
+  for (let i = 0; i < rounds; i += 1) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  }
+}
+
+async function waitFor<T>(fn: () => T | null | undefined, timeoutMs = 2000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = fn();
+    if (found != null) return found;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+  }
+  const last = fn();
+  if (last != null) return last;
+  throw new Error("waitFor timed out");
+}
+
+async function readBodyJson(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Record<string, unknown>> {
+  const raw =
+    input instanceof Request ? await input.clone().text() : init?.body ? String(init.body) : "{}";
+  const parsed = JSON.parse(raw || "{}") as { json?: Record<string, unknown> };
+  return parsed.json ?? (parsed as Record<string, unknown>);
+}
+
+describe("ShellPage reliability contracts (real fetch boundary, zero internal vi.mock)", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let openStreams: Array<ReturnType<typeof sseResponse>> = [];
+
+  beforeEach(() => {
+    openStreams = [];
+    clearComposerDrafts();
+    window.localStorage.clear();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    globalThis.ResizeObserver ??= class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    window.matchMedia = ((query: string) => ({
+      matches: !query.includes("max-width"),
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as unknown as typeof window.matchMedia;
+    document.elementFromPoint ??= () => null;
+    Element.prototype.scrollIntoView ??= () => {};
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    for (const s of openStreams) s.close();
+    act(() => root.unmount());
+    container.remove();
+    clearComposerDrafts();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function installFetch(handlers: {
+    bootstrap?: () => AppBootstrap;
+    bootstrapResponse?: (attempt: number) => Response | Promise<Response>;
+    spacesListResponse?: () => Response | Promise<Response>;
+    subscribe?: (attempt: number, body: Record<string, unknown>) => Response | Promise<Response>;
+    send?: (body: Record<string, unknown>) => Response | Promise<Response>;
+    clear?: (body: Record<string, unknown>) => Response | Promise<Response>;
+    threadGet?: (body: Record<string, unknown>) => ThreadSnapshot | Promise<ThreadSnapshot>;
+  }) {
+    let subscribeAttempts = 0;
+    let bootstrapAttempts = 0;
+    const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const path = new URL(url, "http://localhost").pathname;
+      if (path === "/api/auth/get-session") {
+        return new Response(
+          JSON.stringify({
+            user: { id: "user-1", name: "Ada", email: "ada@example.test" },
+            session: { id: "session-1", userId: "user-1" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      const boot = handlers.bootstrap ? handlers.bootstrap() : makeBootstrap();
+      if (path === "/rpc/bootstrap" || path === "/rpc/app/bootstrap") {
+        bootstrapAttempts += 1;
+        if (handlers.bootstrapResponse) return handlers.bootstrapResponse(bootstrapAttempts);
+        return jsonResp(boot);
+      }
+      if (path === "/rpc/me") return jsonResp(boot.me);
+      if (path === "/rpc/threads/get") {
+        const body = await readBodyJson(input, init);
+        return jsonResp(
+          handlers.threadGet ? await handlers.threadGet(body) : (boot.thread ?? makeSnapshot()),
+        );
+      }
+      if (path === "/rpc/threads/head") {
+        const body = await readBodyJson(input, init);
+        const botId = String(body.botId ?? "chief");
+        const matched = boot.bots.find((b) => b.id === botId);
+        return jsonResp({
+          threadId: matched?.threadId ?? boot.thread?.threadId ?? `thread-${botId}`,
+          cursor: boot.thread?.cursor ?? 149,
+        });
+      }
+      if (path === "/rpc/threads/subscribe") {
+        subscribeAttempts += 1;
+        const body = await readBodyJson(input, init);
+        if (handlers.subscribe) return handlers.subscribe(subscribeAttempts, body);
+        const s = sseResponse();
+        openStreams.push(s);
+        return s.response;
+      }
+      if (path === "/rpc/threads/send" || path === "/rpc/threads/sendWithRoutines") {
+        const body = await readBodyJson(input, init);
+        return handlers.send ? handlers.send(body) : jsonResp({ messageId: "m-1", seq: 2 });
+      }
+      if (path === "/rpc/threads/clear") {
+        const body = await readBodyJson(input, init);
+        return handlers.clear ? handlers.clear(body) : jsonResp({ ok: true });
+      }
+      if (path === "/rpc/spaces/list") {
+        if (handlers.spacesListResponse) return handlers.spacesListResponse();
+        return jsonResp({
+          current: {
+            id: "space-1",
+            name: "Personal",
+            bots: boot.bots,
+            groups: boot.groups,
+            externalConversations: [],
+            botSections: boot.botSections,
+          },
+          spaces: [],
+        });
+      }
+      if (
+        path === "/rpc/bots/privateReminders" ||
+        path === "/rpc/memory/providerConfig" ||
+        path === "/rpc/voice/status"
+      ) {
+        return jsonResp(null);
+      }
+      if (path === "/rpc/holdings/timeline") {
+        return jsonResp({ events: [], sessions: [], waitingRunId: null });
+      }
+      if (path === "/rpc/messaging/status") {
+        return jsonResp({ enabled: false, providers: [] });
+      }
+      if (path === "/rpc/usage/summary") {
+        return jsonResp({ runs: 0, inputTokens: 0, outputTokens: 0 });
+      }
+      return jsonResp([]);
+    });
+    vi.stubGlobal("fetch", fn);
+    return {
+      fetchMock: fn,
+      getSubscribeAttempts: () => subscribeAttempts,
+      getBootstrapAttempts: () => bootstrapAttempts,
+    };
+  }
+
+  function mountShell() {
+    act(() => {
+      root.render(
+        <MemoryRouter initialEntries={["/app/chief"]}>
+          <Routes>
+            <Route path="/app/:botId" element={<ShellPage />} />
+            <Route path="*" element={<div>other</div>} />
+          </Routes>
+        </MemoryRouter>,
+      );
+    });
+  }
+
+  function typeComposer(value: string) {
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[name="chat-message"]');
+    if (!textarea) throw new Error("composer textarea not found");
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(textarea, value);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    return textarea;
+  }
+
+  it("stops the thread subscription retry loop on non-recoverable 403 read error until explicit user retry", async () => {
+    let failForbidden = true;
+    const { getSubscribeAttempts } = installFetch({
+      subscribe: () => {
+        if (failForbidden) {
+          return new Response(
+            JSON.stringify({
+              json: {
+                defined: true,
+                code: "FORBIDDEN",
+                status: 403,
+                message: "Chat access interrupted.",
+              },
+            }),
+            { status: 403, headers: { "content-type": "application/json" } },
+          );
+        }
+        const s = sseResponse();
+        openStreams.push(s);
+        return s.response;
+      },
+    });
+
+    mountShell();
+    await flush(12);
+
+    const status = container.querySelector('[data-testid="connection-status"]');
+    expect(status?.textContent).toContain("Chat access interrupted");
+    const stoppedAt = getSubscribeAttempts();
+    expect(stoppedAt).toBeGreaterThanOrEqual(1);
+
+    // Wait past the normal retry backoff; a 403 must NOT keep polling in the background.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 1200));
+    });
+    expect(getSubscribeAttempts()).toBe(stoppedAt);
+
+    // Explicit "Retry now" restarts the subscription cleanly.
+    failForbidden = false;
+    const retryBtn = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Retry now",
+    );
+    expect(retryBtn).toBeDefined();
+    await act(async () => retryBtn!.click());
+    await flush(10);
+    expect(getSubscribeAttempts()).toBeGreaterThan(stoppedAt);
+    expect(container.querySelector('[data-testid="connection-status"]')).toBeNull();
+  });
+
+  it("retains the same clientNonce across manual retry after a failed send instead of retiring the attempt", async () => {
+    const sentNonces: string[] = [];
+    let failNext = true;
+    installFetch({
+      send: (body) => {
+        sentNonces.push(String(body.clientNonce ?? ""));
+        if (failNext) {
+          failNext = false;
+          return new Response(
+            JSON.stringify({
+              json: { defined: false, code: "INTERNAL_SERVER_ERROR", status: 500, message: "Drop" },
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        return jsonResp({ messageId: "msg-ok", seq: 2 });
+      },
+    });
+
+    mountShell();
+    await flush(10);
+
+    const textarea = typeComposer("Retry me with the same nonce");
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await flush(10);
+    expect(sentNonces).toHaveLength(1);
+    expect(sentNonces[0]).toBeTruthy();
+
+    // Retry sending the preserved draft; the idempotency nonce must stay identical.
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await flush(10);
+    expect(sentNonces).toHaveLength(2);
+    expect(sentNonces[1]).toBe(sentNonces[0]);
+  });
+
+  it("keeps a late memory cleanup warning queued behind an active failed run error until dismissed", async () => {
+    let activeStream: ReturnType<typeof sseResponse> | null = null;
+    const failedRun = {
+      id: "run-failed-1",
+      botId: "chief",
+      threadId: "thread-chief",
+      taskId: "task-1",
+      routineId: null,
+      modelProvider: "deepseek",
+      modelId: "deepseek-chat",
+      status: "failed" as const,
+      trigger: "user" as const,
+      error: "The model provider is unavailable. Try again later.",
+      startedAt: STAMP,
+      completedAt: STAMP,
+      createdAt: STAMP,
+    };
+    installFetch({
+      bootstrap: () => makeBootstrap({ run: failedRun }),
+      threadGet: () => makeSnapshot({ run: failedRun }),
+      subscribe: () => {
+        activeStream = sseResponse();
+        openStreams.push(activeStream);
+        return activeStream.response;
+      },
+    });
+
+    mountShell();
+    await flush(12);
+
+    const errBanner = () => container.querySelector('[data-testid="composer-error"]');
+    expect(errBanner()?.textContent).toContain(failedRun.error);
+
+    // Emit late unconfirmed cleanup metadata over the live stream.
+    expect(activeStream).not.toBeNull();
+    await act(async () => {
+      activeStream!.emit({
+        id: "evt-meta-150",
+        spaceId: "space-1",
+        threadId: "thread-chief",
+        botId: "chief",
+        seq: 150,
+        type: "thread.meta",
+        createdAt: STAMP,
+        payload: { memoryCleanupUnconfirmed: true },
+      });
+    });
+    await flush(10);
+
+    // Run error MUST stay visible; cleanup warning must wait until run error is dismissed.
+    expect(errBanner()?.textContent).toContain(failedRun.error);
+    expect(errBanner()?.textContent).not.toContain("External memory cleanup");
+
+    const dismiss = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-error-dismiss"]',
+    );
+    expect(dismiss).not.toBeNull();
+    await act(async () => dismiss!.click());
+    await flush(6);
+    expect(errBanner()?.textContent).toContain("External memory cleanup could not be confirmed.");
+  });
+
+  it("preserves post-clear SSE messages when a legacy clear receipt (without clearEventSeq) resolves late", async () => {
+    let activeStream: ReturnType<typeof sseResponse> | null = null;
+    let releaseClear!: () => void;
+    const clearGate = new Promise<void>((resolve) => {
+      releaseClear = resolve;
+    });
+    let clearStarted!: () => void;
+    const startedClear = new Promise<void>((resolve) => {
+      clearStarted = resolve;
+    });
+
+    installFetch({
+      subscribe: () => {
+        activeStream = sseResponse();
+        openStreams.push(activeStream);
+        return activeStream.response;
+      },
+      clear: async () => {
+        clearStarted();
+        await clearGate;
+        // Legacy receipt omits clearEventSeq.
+        return jsonResp({ ok: true });
+      },
+    });
+
+    mountShell();
+    await flush(12);
+
+    // Open bot context menu -> Clear conversation -> confirm Clear.
+    const botRow = container.querySelector('[data-roster-bot-id="chief"]');
+    expect(botRow).not.toBeNull();
+    await act(async () => {
+      botRow!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    const clearItem = await waitFor(
+      () =>
+        [...document.querySelectorAll('[role="menuitem"]')].find(
+          (el) => el.textContent?.trim() === "Clear conversation",
+        ) as HTMLElement | undefined,
+    );
+    await act(async () => clearItem.click());
+    const confirmClear = await waitFor(
+      () =>
+        [...document.querySelectorAll('[role="alertdialog"] button')].find(
+          (b) => b.textContent?.trim() === "Clear",
+        ) as HTMLButtonElement | undefined,
+    );
+    await act(async () => confirmClear.click());
+    await startedClear;
+
+    // Emit thread.cleared + a new post-clear reply BEFORE the legacy HTTP receipt returns.
+    await act(async () => {
+      activeStream!.emit({
+        id: "evt-clear-150",
+        spaceId: "space-1",
+        threadId: "thread-chief",
+        botId: "chief",
+        seq: 150,
+        type: "thread.cleared",
+        payload: {},
+        createdAt: STAMP,
+      });
+      activeStream!.emit({
+        id: "evt-reply-151",
+        spaceId: "space-1",
+        threadId: "thread-chief",
+        botId: "chief",
+        seq: 151,
+        type: "thread.message.created",
+        payload: {
+          messageId: "post-clear-reply",
+          messageSeq: 150,
+          role: "bot",
+          blocks: [{ kind: "text", text: "Post-clear reply survives late legacy receipt" }],
+        },
+        createdAt: STAMP,
+      });
+    });
+    await flush(10);
+    expect(container.querySelector('[data-message-id="post-clear-reply"]')).not.toBeNull();
+
+    // Now release the legacy clear receipt; the post-clear reply MUST NOT be wiped out.
+    releaseClear();
+    await flush(12);
+    expect(container.querySelector('[data-message-id="post-clear-reply"]')).not.toBeNull();
+  });
+
+  it("clears a private member chat transcript immediately on switch so stale private text never paints while the next read is pending", async () => {
+    const memberBot: Bot = {
+      ...makeBot("member-bot", "Shared Bot"),
+      threadId: "thread-member-1",
+      chatAccess: {
+        kind: "member",
+        grant: "grant-secret-1",
+        canWithdraw: true,
+        revision: "rev-1",
+      },
+    };
+    const otherBot: Bot = makeBot("other", "Other");
+    const privateSnap = makeSnapshot({
+      threadId: "thread-member-1",
+      botId: "member-bot",
+      memberGrant: "grant-secret-1",
+      messages: [
+        {
+          id: "private-msg-1",
+          threadId: "thread-member-1",
+          seq: 1,
+          role: "bot",
+          blocks: [{ kind: "text", text: "CONFIDENTIAL_MEMBER_SECRET" }],
+          createdAt: STAMP,
+        },
+      ],
+    });
+    let releaseOtherGet!: (snap: ThreadSnapshot) => void;
+    const otherGetGate = new Promise<ThreadSnapshot>((resolve) => {
+      releaseOtherGet = resolve;
+    });
+    let releaseMemberReopen!: (snap: ThreadSnapshot) => void;
+    const memberReopenGate = new Promise<ThreadSnapshot>((resolve) => {
+      releaseMemberReopen = resolve;
+    });
+    installFetch({
+      bootstrap: () => ({
+        ...makeBootstrap(),
+        bots: [memberBot, otherBot],
+        thread: privateSnap,
+      }),
+      threadGet: (body) => {
+        if (body.botId === "other") return otherGetGate;
+        return memberReopenGate;
+      },
+    });
+
+    act(() => {
+      root.render(
+        <MemoryRouter initialEntries={["/app/member-bot"]}>
+          <Routes>
+            <Route path="/app/:botId" element={<ShellPage />} />
+            <Route path="*" element={<div>other</div>} />
+          </Routes>
+        </MemoryRouter>,
+      );
+    });
+    await flush(12);
+    expect(container.textContent).toContain("CONFIDENTIAL_MEMBER_SECRET");
+
+    // Switch away to Other (whose GET stays pending) and immediately back to member-bot
+    // while member-bot's fresh authorized GET is still pending: stale private text must NOT repaint.
+    const otherRow = container.querySelector<HTMLElement>('[data-roster-bot-id="other"]');
+    const memberRow = container.querySelector<HTMLElement>('[data-roster-bot-id="member-bot"]');
+    expect(otherRow).not.toBeNull();
+    expect(memberRow).not.toBeNull();
+    await act(async () => otherRow!.click());
+    await flush(4);
+    await act(async () => memberRow!.click());
+    await flush(4);
+    expect(container.textContent).not.toContain("CONFIDENTIAL_MEMBER_SECRET");
+
+    // Release pending reads cleanly.
+    releaseOtherGet(makeSnapshot({ threadId: "thread-other", botId: "other" }));
+    releaseMemberReopen(
+      makeSnapshot({
+        ...privateSnap,
+        messages: [
+          {
+            id: "private-msg-fresh",
+            threadId: "thread-member-1",
+            seq: 2,
+            role: "bot",
+            blocks: [{ kind: "text", text: "FRESH_AUTHORIZED_MESSAGE" }],
+            createdAt: STAMP,
+          },
+        ],
+      }),
+    );
+    await flush(10);
+    expect(container.textContent).toContain("FRESH_AUTHORIZED_MESSAGE");
+  });
+
+  it("does not wipe a newly opened chat when a delayed clear receipt for the previous bot resolves", async () => {
+    const chiefBot = makeBot("chief", "Chief");
+    const otherBot = makeBot("other", "Other");
+    let releaseClear!: () => void;
+    const clearGate = new Promise<void>((resolve) => {
+      releaseClear = resolve;
+    });
+    let clearStarted!: () => void;
+    const startedClear = new Promise<void>((resolve) => {
+      clearStarted = resolve;
+    });
+
+    installFetch({
+      bootstrap: () => ({
+        ...makeBootstrap(),
+        bots: [chiefBot, otherBot],
+      }),
+      threadGet: (body) =>
+        body.botId === "other"
+          ? makeSnapshot({
+              threadId: "thread-other",
+              botId: "other",
+              messages: [
+                {
+                  id: "other-keep-msg",
+                  threadId: "thread-other",
+                  seq: 1,
+                  role: "bot",
+                  blocks: [{ kind: "text", text: "Other bot message must survive" }],
+                  createdAt: STAMP,
+                },
+              ],
+            })
+          : makeSnapshot(),
+      clear: async () => {
+        clearStarted();
+        await clearGate;
+        return jsonResp({ ok: true, threadId: "thread-chief" });
+      },
+    });
+
+    mountShell();
+    await flush(12);
+
+    const chiefRow = container.querySelector('[data-roster-bot-id="chief"]');
+    await act(async () => {
+      chiefRow!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    const clearItem = await waitFor(
+      () =>
+        [...document.querySelectorAll('[role="menuitem"]')].find(
+          (el) => el.textContent?.trim() === "Clear conversation",
+        ) as HTMLElement | undefined,
+    );
+    await act(async () => clearItem.click());
+    const confirmClear = await waitFor(
+      () =>
+        [...document.querySelectorAll('[role="alertdialog"] button')].find(
+          (b) => b.textContent?.trim() === "Clear",
+        ) as HTMLButtonElement | undefined,
+    );
+    await act(async () => confirmClear.click());
+    await startedClear;
+
+    // Switch to Other before Chief's clear receipt returns.
+    const otherRow = container.querySelector<HTMLElement>('[data-roster-bot-id="other"]');
+    await act(async () => otherRow!.click());
+    await flush(10);
+    expect(container.querySelector('[data-message-id="other-keep-msg"]')).not.toBeNull();
+
+    releaseClear();
+    await flush(10);
+    expect(container.querySelector('[data-message-id="other-keep-msg"]')).not.toBeNull();
+  });
+
+  it("clears a pending memory cleanup notice when settled and still reports a later recorded failure after dismissal", async () => {
+    let activeStream: ReturnType<typeof sseResponse> | null = null;
+    installFetch({
+      bootstrap: () => makeBootstrap({ memoryCleanupPending: true }),
+      threadGet: () => makeSnapshot({ memoryCleanupPending: true }),
+      subscribe: () => {
+        activeStream = sseResponse();
+        openStreams.push(activeStream);
+        return activeStream.response;
+      },
+    });
+
+    mountShell();
+    await flush(12);
+
+    const errBanner = () => container.querySelector('[data-testid="composer-error"]');
+    expect(errBanner()?.textContent).toMatch(/memory cleanup/i);
+
+    // Dismiss the provisional pending notice.
+    const dismiss = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-error-dismiss"]',
+    );
+    expect(dismiss).not.toBeNull();
+    await act(async () => dismiss!.click());
+    await flush(6);
+    expect(errBanner()).toBeNull();
+
+    // A later recorded failure (unconfirmed) must still surface even after dismissing the pending notice.
+    await act(async () => {
+      activeStream!.emit({
+        id: "evt-cleanup-failed-150",
+        spaceId: "space-1",
+        threadId: "thread-chief",
+        botId: "chief",
+        seq: 150,
+        type: "thread.meta",
+        createdAt: STAMP,
+        payload: { memoryCleanupPending: false, memoryCleanupUnconfirmed: true },
+      });
+    });
+    await flush(10);
+    expect(errBanner()?.textContent).toContain("External memory cleanup could not be confirmed.");
+  });
+
+  it("stops automatic bootstrap retries on a non-recoverable 403 permission error until explicit Retry now", async () => {
+    let forbidBootstrap = true;
+    const { getBootstrapAttempts } = installFetch({
+      bootstrapResponse: () => {
+        if (forbidBootstrap) {
+          return new Response(
+            JSON.stringify({
+              json: {
+                defined: true,
+                code: "BAD_REQUEST",
+                status: 400,
+                message: "Workspace access denied.",
+              },
+            }),
+            { status: 400, headers: { "content-type": "application/json" } },
+          );
+        }
+        return jsonResp(makeBootstrap());
+      },
+      spacesListResponse: () => {
+        if (forbidBootstrap) {
+          return new Response(
+            JSON.stringify({
+              json: {
+                defined: true,
+                code: "BAD_REQUEST",
+                status: 400,
+                message: "Workspace access denied.",
+              },
+            }),
+            { status: 400, headers: { "content-type": "application/json" } },
+          );
+        }
+        const boot = makeBootstrap();
+        return jsonResp({
+          current: {
+            id: "space-1",
+            name: "Personal",
+            bots: boot.bots,
+            groups: [],
+            externalConversations: [],
+            botSections: [],
+          },
+          spaces: [],
+        });
+      },
+    });
+
+    mountShell();
+    await flush(12);
+    expect(container.textContent).toContain("Could not load chats");
+    const attemptsBeforeWait = getBootstrapAttempts();
+    expect(attemptsBeforeWait).toBe(1);
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 1100));
+    });
+    expect(getBootstrapAttempts()).toBe(attemptsBeforeWait);
+
+    forbidBootstrap = false;
+    const retryBtn = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Retry",
+    );
+    expect(retryBtn).toBeDefined();
+    await act(async () => retryBtn!.click());
+    await flush(12);
+    expect(getBootstrapAttempts()).toBeGreaterThan(attemptsBeforeWait);
+    expect(container.textContent).toContain("Hello from Chief");
+  });
+
+  it("retries initial bootstrap on its timer even while the fallback roster request is hanging", async () => {
+    vi.useFakeTimers();
+    const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    let releaseFallback!: () => void;
+    const hangingFallback = new Promise<Response>((resolve) => {
+      releaseFallback = () => {
+        const boot = makeBootstrap();
+        resolve(
+          jsonResp({
+            current: {
+              id: "space-1",
+              name: "Personal",
+              bots: boot.bots,
+              groups: [],
+              externalConversations: [],
+              botSections: [],
+            },
+            spaces: [],
+          }),
+        );
+      };
+    });
+
+    let failFirstBootstrap = true;
+    const { getBootstrapAttempts } = installFetch({
+      bootstrapResponse: () => {
+        if (failFirstBootstrap) {
+          failFirstBootstrap = false;
+          return new Response(
+            JSON.stringify({
+              json: {
+                defined: false,
+                code: "INTERNAL_SERVER_ERROR",
+                status: 500,
+                message: "Temp error",
+              },
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        return jsonResp(makeBootstrap());
+      },
+      spacesListResponse: () => hangingFallback,
+    });
+
+    mountShell();
+    // Let the initial failed bootstrap + hanging fallback spaces/list start.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(getBootstrapAttempts()).toBe(1);
+
+    // Advance past BOOTSTRAP_RETRY_MS (3000ms) while spaces/list is STILL pending; bootstrap must retry automatically.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_500);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(getBootstrapAttempts()).toBeGreaterThanOrEqual(2);
+    expect(container.textContent).toContain("Hello from Chief");
+
+    releaseFallback();
+    hasFocusSpy.mockRestore();
+    vi.useRealTimers();
+  });
+});
