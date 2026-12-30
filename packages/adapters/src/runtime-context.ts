@@ -34,6 +34,7 @@ import {
   resolveCompletionMaxTokens,
 } from "./pi-runtime-limits.js";
 import { withoutThinkingFrom } from "./thinking-signatures.js";
+import type { createToolMemoryView } from "./tool-memory-view.js";
 import {
   isVerbatimMcpResult,
   mcpToolResultRoute,
@@ -168,6 +169,7 @@ export function createRuntimeContextPolicy(
     imageTokens?: ContextBudget["imageTokens"];
     credentialScope?: string;
     reserveFallbackMargin?: boolean;
+    toolMemory?: ReturnType<typeof createToolMemoryView>;
   } = {},
 ) {
   const cache = options.cacheTracker ?? sharedCacheTracker;
@@ -240,7 +242,7 @@ export function createRuntimeContextPolicy(
   // Views remain local to this policy; projection hashes always use their raw messages.
   const rawContexts = new WeakMap<Context, Context>();
   function modelView(ctx: Context): Context {
-    const messages = automatedToolMessages(ctx.messages);
+    const messages = automatedToolMessages(ctx.messages, options.toolMemory?.get);
     for (const [index, message] of messages.entries()) {
       const raw = ctx.messages[index];
       if (message !== raw && message.role === "toolResult" && raw?.role === "toolResult")
@@ -886,6 +888,7 @@ export function createRuntimeContextPolicy(
     return length;
   }
   return {
+    checkpointContext: (view: Context) => rawContexts.get(view) ?? view,
     /**
      * Each model call in a run gets the transcript the previous call was sent, byte for byte,
      * followed by whatever the run appended since. Rewriting an earlier message breaks the
