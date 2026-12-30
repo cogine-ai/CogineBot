@@ -642,6 +642,24 @@ describe("computer screen", () => {
     expect(view.querySelector("[data-keyboard-bar]")).toBeNull();
   });
 
+  it("closes the boot modal if the private status refresh denies access", async () => {
+    route.memberGrant = "current-grant";
+    respond({ ...botWorking, state: "suspended", screenAvailable: false, busyBotName: null });
+    const view = await render();
+    let deny!: (error: Error) => void;
+    const status = new Promise<never>((_, reject) => {
+      deny = reject;
+    });
+    rpc.mockImplementation(async (method: string) => (method === "computer/status" ? status : {}));
+
+    await act(async () => preview(view).click());
+    expect(calls("computer/boot")).toHaveLength(1);
+    expect(view.querySelector("section")?.textContent).toContain("Booting");
+    await act(async () => deny(Object.assign(new Error("Access revoked"), { status: 404 })));
+    expect(view.querySelector("section")).toBeNull();
+    expect(view.textContent).toContain("Access revoked");
+  });
+
   it("explains a runtime-limit pause and resumes without taking control", async () => {
     respond({
       ...botWorking,

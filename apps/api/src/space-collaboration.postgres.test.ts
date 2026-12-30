@@ -1921,15 +1921,21 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       home: new LocalAgentHomeStore(dataDir, handles.prisma),
       events: createThreadEvents(handles.prisma),
     };
-    const boot = () =>
-      provisionComputer(deps, id, {
-        ...target,
-        spaceId,
-        userId,
-        operationId: id,
-        traceId: id,
-        signal: new AbortController().signal,
-      });
+    const boot = (onProgress?: Parameters<typeof provisionComputer>[4]) =>
+      provisionComputer(
+        deps,
+        id,
+        {
+          ...target,
+          spaceId,
+          userId,
+          operationId: id,
+          traceId: id,
+          signal: new AbortController().signal,
+        },
+        "none",
+        onProgress,
+      );
     return { id, homeKey, deps, boot, machine, change };
   }
 
@@ -2027,6 +2033,38 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       await handles.prisma.computer.deleteMany({ where: { id } });
     }
   });
+
+  it.each([false, true])(
+    "keeps restorePending=%s across a failed private Docker resume and retry",
+    async (restorePending) => {
+      const sandbox = new DockerSandboxProvider("http://supervisor.test", "fixture");
+      const { id, boot, machine } = await privateBootFixture(sandbox);
+      await handles.prisma.computer.update({
+        where: { id },
+        data: { state: "suspended", kind: "docker", providerRef: "old-container", restorePending },
+      });
+      const stop = vi.spyOn(sandbox, "stop").mockResolvedValue(undefined);
+      vi.spyOn(sandbox, "releaseScreen").mockResolvedValue(undefined);
+      vi.spyOn(sandbox, "prepare").mockRejectedValueOnce(new Error("Setup interrupted"));
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () =>
+          Response.json({ id: "old-container", resumed: true, started: true }),
+        );
+      try {
+        await expect(boot()).rejects.toThrow("Setup interrupted");
+        expect(stop).toHaveBeenCalledOnce();
+        expect(await machine()).toMatchObject({ providerRef: "old-container", restorePending });
+        const progress = vi.fn();
+        await expect(boot(progress)).resolves.toMatchObject({ providerRef: "old-container" });
+        expect(progress.mock.calls.some(([stage]) => stage === "restoring")).toBe(restorePending);
+        expect(await machine()).toMatchObject({ state: "running", restorePending: false });
+      } finally {
+        fetch.mockRestore();
+        await handles.prisma.computer.deleteMany({ where: { id } });
+      }
+    },
+  );
 
   it("retires a replacement container by name when the supervisor response is lost", async () => {
     const sandbox = new DockerSandboxProvider("http://supervisor.test", "fixture");

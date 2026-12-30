@@ -664,8 +664,8 @@ export async function provisionComputer(
     ...claimRef,
     maintenanceId: existing.maintenanceId ?? null,
   });
-  const markRestorePending = async (candidate?: ComputerRef) => {
-    if (restorePending && !candidate) return;
+  const recordRestoreState = async (candidate?: ComputerRef, pending = true) => {
+    if (!candidate && restorePending === pending) return;
     const target = candidate
       ? { providerRef: candidate.providerRef, kind: candidate.kind }
       : undefined;
@@ -675,13 +675,13 @@ export async function provisionComputer(
       data: {
         ...target,
         ...(providerAuthority ? { providerAuthority } : {}),
-        restorePending: true,
+        restorePending: pending,
         updatedAt: claimStamp,
       },
     });
     if (marked.count !== 1) throw new ComputerBusyError();
     if (target) claimRef = target;
-    restorePending = true;
+    restorePending = pending;
   };
   let pendingAllocation = false;
   const clearProviderRef = async (reason: "replacing" | "discarded") => {
@@ -703,7 +703,7 @@ export async function provisionComputer(
     pendingAllocation = reason === "replacing";
   };
   const beforeWorkspaceReplacement = async (candidate?: ComputerRef) => {
-    if (candidate || existing.scope !== "member") return markRestorePending(candidate);
+    if (candidate || existing.scope !== "member") return recordRestoreState(candidate);
     // A cloud create can succeed even when its response never reaches us. The
     // previous instance's key cannot identify a replacement after a reconnect.
     await clearProviderRef("replacing");
@@ -731,17 +731,17 @@ export async function provisionComputer(
     pendingAllocation = false;
     const providerAuthority = authorityFor(ref);
     provisioned = providerAuthority ? { ...ref, providerAuthority } : ref;
-    // A withdrawn boot may never reach restore. Record its new resource before provider setup.
-    if (
+    // Replace the provisional lookup key and restore flag together. A failure during
+    // setup must leave the next boot with the original intent for this workspace.
+    const resumed =
+      ref.fresh === false && ref.providerRef === providerRef && ref.kind === existing.kind;
+    if (resumed && restorePending !== restoreBeforeProvision) {
+      await recordRestoreState(provisioned, restoreBeforeProvision);
+    } else if (
       existing.scope === "member" &&
       (ref.providerRef !== claimRef.providerRef || ref.kind !== claimRef.kind)
     ) {
-      await markRestorePending(provisioned);
-    }
-    // A provisional lookup key protects cleanup during dispatch. If the same
-    // workspace actually resumed, don't import a saved copy over its live files.
-    if (ref.fresh === false && ref.providerRef === providerRef && ref.kind === existing.kind) {
-      restorePending = restoreBeforeProvision;
+      await recordRestoreState(provisioned);
     }
     runtimeStartedAt = undefined;
     if (
@@ -829,7 +829,7 @@ export async function provisionComputer(
       existing.providerRef !== ref.providerRef ||
       existing.kind !== ref.kind;
     if (replacement) {
-      await markRestorePending();
+      await recordRestoreState();
       await onProgress?.("restoring");
       // Persist the candidate and renew its ownership independently of restore duration.
       const target = { providerRef: ref.providerRef, kind: ref.kind };

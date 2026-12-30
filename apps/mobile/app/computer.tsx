@@ -288,6 +288,7 @@ export default function Computer() {
             controller.dispose();
             heartbeat?.dispose();
             heldScreenUrl.current = null;
+            setBootingCount(0);
             setVerifiedView(null);
             setComputer(null);
             setComputerOpen(false);
