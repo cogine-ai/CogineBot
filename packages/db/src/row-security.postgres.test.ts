@@ -11,6 +11,7 @@ import { PrismaClient } from "./generated/prisma/client.js";
 import {
   asSystem,
   currentDbContext,
+  drainUnscopedDatabaseAccess,
   installDbContext,
   rlsBypassKey,
   runAsSystem,
@@ -827,6 +828,33 @@ describePostgres("nonowner database context enforcement (isolated PostgreSQL)", 
     expect(await runAsTenant(tenantA, () => runtime!.prisma.memoryDocument.count())).toBe(1);
   });
 
+  it("poisons the transaction if restoring RLS bypass throws before SQL aborts it", async () => {
+    let rawCalls = 0;
+    const restoreError = new Error("restore hook failed before SQL");
+    const failingRestore = runtime!.prisma.$extends({
+      query: {
+        $queryRaw({ args, query }) {
+          rawCalls += 1;
+          // 1 = save previous settings, 2 = enable bypass, 3 = restore previous settings.
+          if (rawCalls === 3) throw restoreError;
+          return query(args);
+        },
+      },
+    });
+    await expect(
+      runAsTenant(tenantA, () =>
+        failingRestore.$transaction(async (tx) => {
+          await expect(
+            runAsSystemInTransaction(tx, "fixture failed restore", async () => "ok"),
+          ).rejects.toBe(restoreError);
+          await expect(tx.memoryDocument.count()).rejects.toThrow(
+            "Concurrent system transaction access",
+          );
+        }),
+      ),
+    ).rejects.toThrow("Concurrent system transaction access");
+  });
+
   it("cannot read the protected key table or create schema objects", async () => {
     await expect(
       runtime!.prisma.$queryRaw`SELECT digest FROM cogine_private.rls_bypass_keys`,
@@ -834,5 +862,61 @@ describePostgres("nonowner database context enforcement (isolated PostgreSQL)", 
     await expect(
       runtime!.pool.query(`CREATE TABLE public."denied_${suffix}" (id integer)`),
     ).rejects.toThrow();
+  });
+
+  it("records and drains unscoped protected queries in the diagnostic buffer", async () => {
+    drainUnscopedDatabaseAccess();
+    await runtime!.prisma.memoryDocument.findMany();
+    const drained = drainUnscopedDatabaseAccess();
+    expect(drained.some((entry) => entry.includes("MemoryDocument.findMany"))).toBe(true);
+    expect(drainUnscopedDatabaseAccess()).toEqual([]);
+  });
+
+  it("preserves the queued callback caller's tenant when another tenant releases the sole pool connection", async () => {
+    const singlePool = new Pool({ connectionString: databaseUrl!, max: 1 });
+    installDbContext(singlePool);
+    try {
+      let releaseA!: () => void;
+      const heldA = new Promise<void>((resolve) => {
+        releaseA = resolve;
+      });
+      const acquiredA = new Promise<void>((resolve) => {
+        runAsTenant(tenantA, async () => {
+          const clientA = await singlePool.connect();
+          resolve();
+          await heldA;
+          clientA.release();
+        });
+      });
+      await acquiredA;
+
+      const tenantBSpace = new Promise<string | null>((resolve, reject) => {
+        runAsTenant(tenantB, () => {
+          singlePool.connect((err, clientB, done) => {
+            if (err || !clientB) return reject(err ?? new Error("missing client"));
+            clientB
+              .query<{ space: string | null }>(
+                "SELECT current_setting('app.space_id', true) AS space",
+              )
+              .then((res) => {
+                done();
+                resolve(res.rows[0]?.space ?? null);
+              })
+              .catch((qErr) => {
+                done(qErr as Error);
+                reject(qErr);
+              });
+          });
+        });
+      });
+
+      // Release A from inside tenantA's AsyncLocalStorage context so pg dispatches B's callback synchronously under tenantA.
+      await runAsTenant(tenantA, () => {
+        releaseA();
+      });
+      expect(await tenantBSpace).toBe(tenantB.spaceId);
+    } finally {
+      await singlePool.end();
+    }
   });
 });
