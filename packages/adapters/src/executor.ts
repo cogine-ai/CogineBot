@@ -740,6 +740,7 @@ import {
   connectorBatchActions,
   connectorTrustKeys,
   createRunTrust,
+  formatWebsiteAccessInstruction,
   loadCallEndOwnerWords,
   loadWaitingAnswer,
 } from "./run-trust.js";
@@ -13229,14 +13230,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
               agentSkillsLine,
               taughtSkillsLine,
               websiteAccessInstruction: hasWebFetch
-                ? [
-                    `Space setting “Allow access to all websites” is ${run.space?.allowAllWebsites ? "on" : "off"}. It applies to unauthenticated web_fetch reads. Webhook runs still cannot ask for access to new websites.`,
-                    `Websites supplied by the owner for this task: ${JSON.stringify(
-                      [...(await trust.loadOwnerWebsiteSites())].map((site) =>
-                        redactSecrets(site, runSecrets),
-                      ),
-                    )}.`,
-                  ].join("\n")
+                ? formatWebsiteAccessInstruction({
+                    allowAllWebsites: Boolean(run.space?.allowAllWebsites),
+                    mayUseSpaceWebsiteAccess: await trust.mayUseSpaceWebsiteAccess(),
+                    ownerWebsiteSites: [...(await trust.loadOwnerWebsiteSites())].map((site) =>
+                      redactSecrets(site, runSecrets),
+                    ),
+                  })
                 : undefined,
               replyGuidance: runReplyGuidance(run.trigger, { preserveLanguage }),
               disabledBuiltinTools,
