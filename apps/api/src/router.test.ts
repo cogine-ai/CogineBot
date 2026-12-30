@@ -7034,6 +7034,7 @@ describe("routines.update", () => {
       },
       routine: {
         findMany: vi.fn(async () => []),
+        count: vi.fn(async () => 0),
         findFirst: vi.fn(async (args: { where: { bot?: { archivedAt: null } } }) =>
           botArchived && args.where.bot?.archivedAt === null ? null : savedRoutine,
         ),
@@ -7118,6 +7119,18 @@ describe("routines.update", () => {
       }),
     );
     expect(enqueue).toHaveBeenCalledOnce();
+  });
+
+  it("refuses to re-arm a routine when other members have filled the bot's quota", async () => {
+    const { call, prisma, update, enqueue } = fixture(false);
+    prisma.routine.count.mockResolvedValue(50);
+
+    const { response } = await call();
+
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain("50 active routines");
+    expect(update).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
   });
 
   it("does not re-arm when the bot is archived between the read and the write", async () => {
