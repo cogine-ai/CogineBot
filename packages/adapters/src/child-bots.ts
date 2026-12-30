@@ -520,7 +520,9 @@ export async function archiveBot(
       data: { executionRunId: null, executionBotId: null, executionLeaseExpiresAt: null },
     });
     await tx.computer.updateMany({
-      where: { controlBotId: bot.id },
+      // Archiving revokes member grants below. Their desktops need the original
+      // lease until the provider confirms release, even across a retry.
+      where: { controlBotId: bot.id, scope: { not: "member" } },
       data: stoppedComputerControl,
     });
     if (dedicated) {

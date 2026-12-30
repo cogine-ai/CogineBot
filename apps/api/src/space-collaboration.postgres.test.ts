@@ -1451,6 +1451,44 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn };
   }
 
+  it.each(["archive", "pause"])(
+    "retries a failed private screen release before suspending on %s",
+    async (action) => {
+      const { spaceId, cookie, openPrivate, change, machine } = await memberComputerFixture();
+      const target = await openPrivate();
+      await call("computer/boot", target, cookie, spaceId);
+      await call("computer/takeover", target, cookie, spaceId);
+      await call("computer/screenUrl", target, cookie, spaceId);
+      const { controlLeaseId, providerRef } = await machine();
+      expect(controlLeaseId).toBeTruthy();
+      const release = vi
+        .spyOn(handles.sandbox, "setScreenControl")
+        .mockRejectedValueOnce(new Error("offline"));
+      try {
+        if (action === "archive") await call("bots/archive", { botId: target.botId });
+        else await change({ kind: "pause" });
+        await reconcilePrivateComputers();
+        expect(await machine()).toMatchObject({
+          controlHolder: "none",
+          controlLeaseId,
+          memberCleanup: "stop",
+          state: "running",
+        });
+        release.mockClear();
+        await reconcilePrivateComputers();
+        expect(release).toHaveBeenCalledWith(
+          expect.objectContaining({ providerRef }),
+          false,
+          expect.objectContaining({ botId: target.botId }),
+          controlLeaseId,
+        );
+        expect(await machine()).toMatchObject({ controlLeaseId: null, memberCleanup: null });
+      } finally {
+        release.mockRestore();
+      }
+    },
+  );
+
   it("commits a private timer event before dispatch can rotate its grant", async () => {
     const { spaceId, cookie, openPrivate, change } = await memberComputerFixture();
     const target = await openPrivate();
@@ -4872,7 +4910,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     return { creator, guest, spaceId, userId, botId, memberGrant, threadId, id };
   }
 
-  it.each(["quarantined", "stopped", "running"])(
+  it.each(["quarantined", "stopped", "running", "controlled"])(
     "handles account deletion after a team bot handoff with a %s private computer",
     async (state) => {
       const { creator, guest, spaceId, userId, botId, memberGrant, threadId, id } =
@@ -4882,6 +4920,12 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       const machine = () => handles.prisma.computer.findUnique({ where: { id } });
       const update = (data: { kind: string; state: string; providerRef: string | null }) =>
         handles.prisma.computer.update({ where: { id }, data });
+      if (state === "controlled") {
+        const target = { botId, memberGrant };
+        await call("computer/boot", target, creator, spaceId);
+        await call("computer/takeover", target, creator, spaceId);
+        await call("computer/screenUrl", target, creator, spaceId);
+      }
       await call("spaces/removeMember", { spaceId, userId: guestId }, guest, spaceId);
       expect(
         (await call<BotAudience>("bots/audience", { spaceId, botId }, creator)).maintainerId,

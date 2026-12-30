@@ -206,7 +206,19 @@ export async function reconcileMemberComputers(deps: CleanupDeps, retiringIds?: 
         | { state: "retiring"; stopRequestedAt: Date }
         | undefined;
       try {
-        if (machine.controlLeaseId) await expireComputerControl(deps, id, machine.controlLeaseId);
+        if (machine.controlLeaseId) {
+          const released = await expireComputerControl(deps, id, machine.controlLeaseId);
+          // A retained desktop needs its original lease to retry release.
+          if (memberCleanup === "stop" && !released) continue;
+          if (memberCleanup === "retire" && released) {
+            // Release advanced the revision used to claim destruction.
+            const current = await deps.prisma.computer.findFirst({
+              where: { id, memberCleanup, screenGeneration: machine.screenGeneration },
+            });
+            if (!current) continue;
+            machine = current;
+          }
+        }
         if (memberCleanup === "stop") {
           await stopWithdrawnComputer(deps, machine);
           continue;

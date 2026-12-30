@@ -61,6 +61,18 @@ describe("sandbox idle", () => {
     },
   );
 
+  it("keeps a withdrawn desktop's pending release when an old idle job arrives", async () => {
+    const h = idleHarness();
+    Object.assign(h.computer, {
+      scope: "member",
+      memberCleanup: "stop",
+      controlLeaseId: "pending-release",
+    });
+    await sleepComputerIfIdle(h.deps, h.computer.id);
+    expect(h.sandbox.stop).not.toHaveBeenCalled();
+    expect(h.computer).toMatchObject({ controlLeaseId: "pending-release", state: "running" });
+  });
+
   it.each([null, "stop"])(
     "ignores a previous withdrawal after reauthorization (cleanup=%s)",
     async (memberCleanup) => {

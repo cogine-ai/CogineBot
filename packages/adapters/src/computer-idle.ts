@@ -248,6 +248,9 @@ export async function sleepComputerIfIdle(
   if (!withdrawn && !activeSince && !computerIdleSleepEnabled()) return;
   let computer = await loadComputer(deps.prisma, computerId);
   const canSuspend = (row: NonNullable<typeof computer>) => {
+    // Neither an older idle job nor a withdrawal may suspend a desktop with
+    // a pending provider release. Suspension would discard the retry token.
+    if (row.memberCleanup && row.controlLeaseId) return false;
     // Withdrawal increments the screen generation even if the provider keeps the same id.
     if (
       withdrawn &&
