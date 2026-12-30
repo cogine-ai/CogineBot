@@ -419,7 +419,7 @@ export async function retireMemberChatsForAccountDeletion(
 
 // Carry the displayed grant on tool operations. A delayed retry must not
 // become an implicit first open after an audience or conversation change.
-export async function privateToolThread(
+export async function requirePrivateToolChat(
   prisma: PrismaClient,
   viewer: Viewer,
   botId: string,
@@ -428,7 +428,16 @@ export async function privateToolThread(
   const chat = await findLiveMemberChat(prisma, viewer, botId);
   if (!chat || chat.memberGrant !== grant || chat.thread.memberBotId !== botId)
     throw new IsolationError();
-  return chat.thread;
+  return chat;
+}
+
+export async function privateToolThread(
+  prisma: PrismaClient,
+  viewer: Viewer,
+  botId: string,
+  grant: string,
+) {
+  return (await requirePrivateToolChat(prisma, viewer, botId, grant)).thread;
 }
 
 export function privateToolScope(viewer: Viewer, grant?: string) {

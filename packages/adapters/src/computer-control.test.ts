@@ -8,10 +8,10 @@ import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
 import { describe, expect, it, vi } from "vitest";
 import {
+  claimTeachingControl,
   clearInactiveUserComputerControl,
   DEFAULT_TAKEOVER_LEASE_MS,
   expireComputerControl,
-  extendActiveComputerControl,
   hasActiveComputerControl,
   isIdleOwnComputerTakeover,
   revokeScreenControl,
@@ -268,7 +268,7 @@ describe("computer control leases", () => {
     expect(setScreenControl).toHaveBeenCalledWith(
       expect.objectContaining({ providerRef: "provider-1" }),
       false,
-      context,
+      { ...context, signal: expect.any(AbortSignal) },
       "lease-1",
     );
     expect(updateMany).toHaveBeenCalledWith({
@@ -409,6 +409,32 @@ describe("computer control leases", () => {
     expect(harness.enqueue).toHaveBeenCalled();
   });
 
+  it("bounds a manual release even when the provider ignores cancellation", async () => {
+    const { deps, prisma } = controlHarness();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const context = contextStub();
+    deps.sandbox.setScreenControl = async (_ref, _enabled, providerContext) => {
+      if (providerContext.signal === context.signal) return;
+      queueMicrotask(() => deadline.abort(new Error("Release deadline")));
+      return new Promise<void>(() => {});
+    };
+    try {
+      await expect(
+        revokeScreenControl(
+          deps,
+          { id: "computer", homeKey: "member-home", providerRef: "screen", kind: "docker" },
+          context,
+          "lease-1",
+        ),
+      ).rejects.toThrow("Release deadline");
+      expect(timeout).toHaveBeenCalledWith(10_000);
+      expect(prisma.computer.updateMany).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it("keeps an orphaned lease when revoke and reschedule both fail", async () => {
     const harness = controlHarness({
       controlBotId: null,
@@ -437,7 +463,7 @@ describe("teaching control lease extension", () => {
     );
   });
 
-  it("extends an existing user lease and reschedules expiry", async () => {
+  it("retains an active teaching lease and returns its new expiry for scheduling after commit", async () => {
     const now = new Date("2026-01-01T00:00:00.000Z");
     const teachingUntil = new Date("2026-01-01T00:10:00.000Z");
     const harness = controlHarness({
@@ -451,28 +477,23 @@ describe("teaching control lease extension", () => {
       controlBotId: "bot",
     };
 
-    await expect(
-      extendActiveComputerControl(
-        harness.deps.prisma,
-        harness.deps.jobs,
-        computer,
-        "bot",
-        teachingUntil,
-        now,
-      ),
-    ).resolves.toBe(true);
-
     const expectedExpiry = new Date(now.getTime() + DEFAULT_TAKEOVER_LEASE_MS);
+    await expect(
+      claimTeachingControl(harness.deps.prisma, computer, "bot", teachingUntil, undefined, now),
+    ).resolves.toEqual({ leaseId: "lease-1", expiresAt: expectedExpiry, extended: true });
     expect(harness.prisma.computer.updateMany).toHaveBeenCalledWith({
       where: {
         id: "computer-id",
+        state: "running",
         controlHolder: "user",
         controlBotId: "bot",
         controlLeaseId: "lease-1",
       },
-      data: { controlLeaseExpiresAt: expectedExpiry },
+      data: expect.objectContaining({
+        controlLeaseId: "lease-1",
+        controlLeaseExpiresAt: expectedExpiry,
+      }),
     });
-    expect(harness.enqueue).toHaveBeenCalled();
   });
 });
 

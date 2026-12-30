@@ -282,6 +282,22 @@ export default function Computer() {
       onReady: () => {
         if (current()) setReadyTarget(`${botId ?? ""}:${memberGrant ?? ""}:${scopeKey}`);
       },
+      onAccessDenied: memberGrant
+        ? (err) => {
+            if (!current()) return;
+            controller.dispose();
+            heartbeat?.dispose();
+            heldScreenUrl.current = null;
+            setVerifiedView(null);
+            setComputer(null);
+            setComputerOpen(false);
+            setFilesTarget(null);
+            setTerminalTarget(null);
+            setScreenUrl(null);
+            setReadyTarget(targetKey);
+            setError(errorText(err));
+          }
+        : undefined,
       onInitialError: (err) => {
         if (current()) {
           if (memberGrant) {

@@ -340,9 +340,8 @@ export class DockerSandboxProvider implements SandboxProvider {
     request: Parameters<SandboxProvider["provision"]>[0],
     context: AdapterContext,
   ): Promise<ComputerRef> {
-    // The supervisor can locate the container by name if the process exits
-    // after creation but before the response with the container ID arrives.
-    if (request.isolatedOnly && !request.providerRef && request.beforeWorkspaceReplacement) {
+    // Even a resume can replace the container. The name still resolves if the new ID is lost.
+    if (request.isolatedOnly && request.beforeWorkspaceReplacement) {
       const name = containerNameFor(request.botId);
       await request.beforeWorkspaceReplacement({
         id: name,

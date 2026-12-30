@@ -26,6 +26,11 @@ function screenKey(status: ComputerStatus) {
   ].join("|");
 }
 
+function accessDenied(error: unknown) {
+  const status = (error as { status?: number } | null)?.status;
+  return status === 401 || status === 403 || status === 404;
+}
+
 /** One polling lifecycle per mounted computer target. Explicit refreshes supersede older reads. */
 export function createComputerRefresh(options: {
   readStatus: (signal: AbortSignal) => Promise<ComputerStatus>;
@@ -34,6 +39,7 @@ export function createComputerRefresh(options: {
   onScreen: (url: string | null) => void;
   onReady: () => void;
   onInitialError: (error: unknown) => void;
+  onAccessDenied?: (error: unknown) => void;
 }) {
   let active = false;
   let paused = false;
@@ -97,8 +103,9 @@ export function createComputerRefresh(options: {
           screenStatus = screenKey(status);
           screenReadAt = screenRenewReadAt(url, Date.now());
           options.onScreen(url);
-        } catch {
-          // Keep the last URL after a failed read; a successful null clears it.
+        } catch (error) {
+          // Keep a working stream across transient failures, never across revoked access.
+          if (options.onAccessDenied && accessDenied(error)) throw error;
         }
       }
       if (!current()) return;
@@ -106,7 +113,9 @@ export function createComputerRefresh(options: {
       options.onReady();
       return status;
     } catch (error) {
-      if (current()) throw error;
+      if (!current()) return;
+      if (accessDenied(error)) options.onAccessDenied?.(error);
+      throw error;
     } finally {
       if (pendingRevision === requestRevision) pendingRevision = undefined;
       if (current()) schedule();

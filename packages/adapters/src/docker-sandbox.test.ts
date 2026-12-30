@@ -309,29 +309,33 @@ describe("Docker sandbox", () => {
     },
   );
 
-  it("records the private container name before dispatching a first allocation", async () => {
-    const provider = new DockerSandboxProvider("http://supervisor.test", "fixture");
-    const beforeWorkspaceReplacement = vi.fn(async () => undefined);
-    const send = vi.fn(async () => Response.json({ id: "allocated" }));
-    vi.stubGlobal("fetch", send);
-    const ref = await provider.provision(
-      {
-        botId: "member-home",
-        homePath: "/tmp/home",
-        isolatedOnly: true,
-        beforeWorkspaceReplacement,
-      },
-      context,
-    );
-    expect(beforeWorkspaceReplacement).toHaveBeenCalledWith(
-      expect.objectContaining({
-        botId: "member-home",
-        providerRef: "rakazo-bot-member-home",
-      }),
-    );
-    expect(beforeWorkspaceReplacement).toHaveBeenCalledBefore(send);
-    expect(ref.providerRef).toBe("allocated");
-  });
+  it.each([undefined, "previous-container"])(
+    "records the private container name before dispatch (previous ID %s)",
+    async (providerRef) => {
+      const provider = new DockerSandboxProvider("http://supervisor.test", "fixture");
+      const beforeWorkspaceReplacement = vi.fn(async () => undefined);
+      const send = vi.fn(async () => Response.json({ id: "allocated" }));
+      vi.stubGlobal("fetch", send);
+      const ref = await provider.provision(
+        {
+          botId: "member-home",
+          homePath: "/tmp/home",
+          providerRef,
+          isolatedOnly: true,
+          beforeWorkspaceReplacement,
+        },
+        context,
+      );
+      expect(beforeWorkspaceReplacement).toHaveBeenCalledWith(
+        expect.objectContaining({
+          botId: "member-home",
+          providerRef: "rakazo-bot-member-home",
+        }),
+      );
+      expect(beforeWorkspaceReplacement).toHaveBeenCalledBefore(send);
+      expect(ref.providerRef).toBe("allocated");
+    },
+  );
 
   it("rejects a declared oversized success response without buffering it", async () => {
     const cancel = vi.fn();

@@ -451,16 +451,12 @@ export class CreateOSSandboxProvider implements SandboxProvider {
       context,
     );
     if (!created?.id) throw new Error("CreateOS did not return a sandbox id");
-    try {
-      await this.waitUntilRunning(created.id, context);
-    } catch (error) {
-      await this.abandonCreatedSandbox(created.id);
-      throw error;
-    }
+    // Hand off the ID before readiness can fail so rollback can confirm deletion or retry.
     return this.ref(created.id, request.botId, true);
   }
 
   async prepare(computer: ComputerRef, context: AdapterContext): Promise<void> {
+    if (computer.fresh) await this.waitUntilRunning(computer.providerRef, context);
     const profile = createosChromiumProfile(screenSessionKey(context));
     await this.executeChecked(
       computer,
@@ -1091,22 +1087,6 @@ print(json.dumps(out))
       );
     }
     return (result.result?.stdout ?? "").trim();
-  }
-
-  private async abandonCreatedSandbox(id: string): Promise<void> {
-    const context: AdapterContext = {
-      operationId: "createos.abandon",
-      traceId: "createos.abandon",
-      spaceId: "createos",
-      userId: "createos",
-      signal: AbortSignal.timeout(10_000),
-    };
-    await this.request(
-      "DELETE",
-      `/v1/sandboxes/${encodeURIComponent(id)}`,
-      undefined,
-      context,
-    ).catch(() => undefined);
   }
 
   private async applyAction(

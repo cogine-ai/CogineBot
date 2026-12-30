@@ -51,9 +51,9 @@ export function memberWorkspace(
   };
   let screenLease: Promise<ComputerExecutionLease> | undefined;
   async function computer(use: "files" | "screen" = "files") {
-    await authorize();
+    context.signal.throwIfAborted();
     const machine = await privateComputer(deps, context, botId, member.grant);
-    if (!machine) throw new Error("Private computer unavailable or at capacity.");
+    if (!machine) throw new Error("Private computer unavailable.");
     const computerId = machine.id;
     const ref = await provisionComputer(
       deps,
@@ -81,6 +81,7 @@ export function memberWorkspace(
       // Release the lease even if the final authorization check fails.
       registerScreen(lease);
     }
+    // The grant may have changed while the provider started the computer.
     await authorize();
     const current = await deps.prisma.computer.findFirst({
       where: {

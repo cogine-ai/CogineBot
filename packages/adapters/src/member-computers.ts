@@ -2,13 +2,7 @@ import type { SandboxProvider } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
 import { computerStateRequiresRecovery, SandboxKind } from "@rakazo/contracts";
 import type { Computer, PrismaClient } from "@rakazo/db";
-import {
-  createRepos,
-  ensureMemberComputer,
-  findLiveMemberChat,
-  IsolationError,
-  runAsSystem,
-} from "@rakazo/db";
+import { createRepos, ensureMemberComputer, requirePrivateToolChat, runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { expireComputerControl } from "./computer-control.js";
 import { sleepComputerIfIdle } from "./computer-idle.js";
@@ -31,7 +25,12 @@ type Dependencies = { prisma: PrismaClient; sandbox: SandboxProvider };
 export async function memberComputerKind(sandbox: SandboxProvider) {
   // An unavailable sandbox must not block text turns.
   const provider = sandbox.provisionKind
-    ? await sandbox.provisionKind().catch(() => null)
+    ? await sandbox.provisionKind().catch((error: unknown) => {
+        getLogger().warn("Private computer provider unavailable", {
+          reason: error instanceof Error ? error.name : "Error",
+        });
+        return null;
+      })
     : sandbox.describe().id;
   const kind = SandboxKind.safeParse(provider);
   return kind.success && kind.data !== "desktop" ? kind.data : null;
@@ -55,9 +54,7 @@ export async function computerBot(
 ) {
   const { botId, memberGrant } = input;
   if (!memberGrant) return createRepos(deps.prisma).getBot(actor, botId);
-  const chat = await findLiveMemberChat(deps.prisma, actor, botId);
-  if (!chat || chat.memberGrant !== memberGrant || chat.thread.memberBotId !== botId)
-    throw new IsolationError();
+  const chat = await requirePrivateToolChat(deps.prisma, actor, botId, memberGrant);
   const computer = await privateComputer(deps, actor, botId, memberGrant);
   const { screenGeneration } = await deps.prisma.bot.findUniqueOrThrow({
     where: { id: botId },
@@ -183,6 +180,7 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
     for (const machine of rows) {
       const { id, spaceId, userId, memberCleanup, providerRef, homeKey } = machine;
       if (machine.kind === "desktop" || !homeKey.startsWith("member-")) continue;
+      let claimedRetirement = false;
       try {
         if (machine.controlLeaseId) await expireComputerControl(deps, id, machine.controlLeaseId);
         if (memberCleanup === "stop") {
@@ -216,6 +214,7 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
         };
         const claim = await deps.prisma.computer.updateMany({ where, data: { state: "retiring" } });
         if (!claim.count) continue;
+        claimedRetirement = true;
         if (providerRef) {
           await confirmComputerStop(
             deps.sandbox,
@@ -230,16 +229,17 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
           where: { id, scope: "member", memberCleanup, memberThreadId: null, providerRef, homeKey },
         });
       } catch (error) {
-        // Keep the row queued for the next reconciliation and continue with other homes.
+        // Rotate even pre-claim failures (e.g. a missing provider) behind other
+        // pending rows. Only the claimant may release a retirement in progress.
         await deps.prisma.computer.updateMany({
           where: {
             id,
             memberCleanup,
-            ...(memberCleanup === "retire"
+            ...(claimedRetirement
               ? { state: "retiring" }
               : { screenGeneration: machine.screenGeneration, updatedAt: machine.updatedAt }),
           },
-          data: { updatedAt: new Date(), ...(memberCleanup === "retire" && { state: "retired" }) },
+          data: { updatedAt: new Date(), ...(claimedRetirement && { state: "retired" }) },
         });
         getLogger().warn("Private computer cleanup pending", {
           reason: error instanceof Error ? error.name : "Error",

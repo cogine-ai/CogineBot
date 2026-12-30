@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SandboxProvider } from "@rakazo/adapter-kit";
 import { routineRetryJob } from "@rakazo/adapter-kit";
 import {
+  CreateOSSandboxProvider,
   DaytonaSandboxProvider,
+  DockerSandboxProvider,
   expireComputerControl,
   LocalAgentHomeStore,
   localArtifactPath,
@@ -30,6 +33,7 @@ import type {
   ThreadSnapshot,
 } from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
+import { containerNameFor } from "@rakazo/core/node/desktop-runtime";
 import {
   createThreadEvents,
   hasUnconfirmedComputerStops,
@@ -1685,6 +1689,26 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     },
   );
 
+  it("keeps the winning private teaching lease when two starts overlap", async () => {
+    const { spaceId, cookie, openPrivate, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/boot", target, cookie, spaceId);
+    const starts = await Promise.all(
+      ["First task", "Second task"].map((goal) =>
+        request("skills/start", { ...target, goal }, cookie, spaceId),
+      ),
+    );
+    expect(starts.map((response) => response.status).sort()).toEqual([200, 409]);
+    const { json } = await starts.find((response) => response.ok)!.json();
+    await call(
+      "skills/stop",
+      { skillId: json.id, memberGrant: target.memberGrant },
+      cookie,
+      spaceId,
+    );
+    expect(await machine()).toMatchObject({ controlLeaseId: null });
+  });
+
   it("releases a cancelled member run's screen lease when teaching starts", async () => {
     const { spaceId, cookie, userId, openPrivate, machine } = await memberComputerFixture();
     const target = await openPrivate();
@@ -1885,33 +1909,35 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     },
   );
 
-  it("does not report a lost cloud creation response as a confirmed stop", async () => {
+  async function privateBootFixture(sandbox: SandboxProvider) {
     const { spaceId, userId, cookie, openPrivate, machine, change } = await memberComputerFixture();
     const target = await openPrivate();
     await call("computer/status", target, cookie, spaceId);
-    const { id } = await machine();
+    const { id, homeKey } = await machine();
+    const deps = {
+      ...handles,
+      sandbox,
+      home: new LocalAgentHomeStore(dataDir, handles.prisma),
+      events: createThreadEvents(handles.prisma),
+    };
+    const boot = () =>
+      provisionComputer(deps, id, {
+        ...target,
+        spaceId,
+        userId,
+        operationId: id,
+        traceId: id,
+        signal: new AbortController().signal,
+      });
+    return { id, homeKey, deps, boot, machine, change };
+  }
+
+  it("does not report a lost cloud creation response as a confirmed stop", async () => {
     const create = vi.fn().mockRejectedValue(new Error("Lost create response"));
     const sandbox = new DaytonaSandboxProvider({ apiKey: "test-key" }, { create, get: vi.fn() });
+    const { id, machine, change, boot } = await privateBootFixture(sandbox);
     try {
-      await expect(
-        provisionComputer(
-          {
-            ...handles,
-            sandbox,
-            home: new LocalAgentHomeStore(dataDir, handles.prisma),
-            events: createThreadEvents(handles.prisma),
-          },
-          id,
-          {
-            ...target,
-            spaceId,
-            userId,
-            operationId: id,
-            traceId: id,
-            signal: new AbortController().signal,
-          },
-        ),
-      ).rejects.toThrow("Lost create response");
+      await expect(boot()).rejects.toThrow("Lost create response");
       expect(create).toHaveBeenCalledOnce();
       await change({ kind: "pause" });
       await reconcilePrivateComputers();
@@ -1922,6 +1948,93 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       });
     } finally {
       await handles.prisma.computer.deleteMany({ where: { id } });
+    }
+  });
+
+  it("retires a replacement container by name when the supervisor response is lost", async () => {
+    const sandbox = new DockerSandboxProvider("http://supervisor.test", "fixture");
+    const { id, homeKey, deps, boot, change } = await privateBootFixture(sandbox);
+    const suspend = () =>
+      handles.prisma.computer.update({
+        where: { id },
+        data: { state: "suspended", kind: "docker", providerRef: "old-container" },
+      });
+    const restore = vi.spyOn(sandbox, "importWorkspace").mockResolvedValue(undefined);
+    const removed: string[] = [];
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (init?.method === "POST") throw new Error("Lost replace response");
+      const key = new URL(String(url)).pathname.split("/").at(-1)!;
+      if (init?.method === "DELETE") removed.push(key);
+      return Response.json(
+        { id: key, powerState: "gone", ok: true },
+        { status: key === "old-container" ? 404 : 200 },
+      );
+    });
+    try {
+      await suspend();
+      fetch.mockResolvedValueOnce(
+        Response.json({ id: "old-container", resumed: true, started: true }),
+      );
+      await expect(boot()).resolves.toMatchObject({ providerRef: "old-container" });
+      expect(restore).not.toHaveBeenCalled();
+      await suspend();
+      await expect(boot()).rejects.toThrow(/supervisor/);
+      await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
+      await reconcileMemberComputers(deps);
+      expect(removed).toEqual([containerNameFor(homeKey)]);
+      expect(await handles.prisma.computer.findUnique({ where: { id } })).toBeNull();
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it("retains the CreateOS ID when readiness and rollback both fail", async () => {
+    const sandbox = new CreateOSSandboxProvider({
+      apiKey: "test-key",
+      fetch: async (_url, init) => {
+        if (init?.method === "DELETE") return new Response(null, { status: 503 });
+        return Response.json({
+          status: "success",
+          data: { id: "known-sandbox", status: "failed" },
+        });
+      },
+    });
+    const { id, boot, machine } = await privateBootFixture(sandbox);
+    try {
+      await expect(boot()).rejects.toThrow();
+      expect(await machine()).toMatchObject({ state: "quarantined", providerRef: "known-sandbox" });
+    } finally {
+      await handles.prisma.computer.deleteMany({ where: { id } });
+    }
+  });
+
+  it("rotates failed retirements so an unavailable provider cannot starve the cleanup queue", async () => {
+    const { spaceId, userId } = owner;
+    const rows = Array.from({ length: 21 }, (_, index) => {
+      const id = randomUUID();
+      return {
+        id,
+        spaceId,
+        userId,
+        scope: "member",
+        scopeKey: `retired:${id}`,
+        homeKey: `member-${id}`,
+        kind: "fake",
+        memberCleanup: "retire",
+        state: "suspended",
+        updatedAt: new Date(1_000 + index),
+        ...(index < 20 && { providerRef: id, providerAuthority: "offline" }),
+      };
+    });
+    const where = { id: { in: rows.map((row) => row.id) } };
+    await handles.prisma.computer.createMany({ data: rows });
+    try {
+      await reconcilePrivateComputers();
+      await reconcilePrivateComputers();
+      expect(await handles.prisma.computer.findUnique({ where: { id: rows[20]!.id } })).toBeNull();
+      expect(await handles.prisma.computer.count({ where })).toBe(20);
+    } finally {
+      await handles.prisma.computer.deleteMany({ where });
     }
   });
 

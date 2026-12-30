@@ -764,6 +764,34 @@ describe("computer screen", () => {
     });
   }
 
+  it("dismisses a private preview when a later status poll denies access", async () => {
+    vi.useFakeTimers();
+    try {
+      route.memberGrant = "current-grant";
+      respondWithFiles(true, (_method, path) => ({ path, content: "private plan" }));
+      const { view, press } = await openFileList(true);
+      await press("Notes");
+      await press("Preview plan.txt");
+      expect(view.textContent).toContain("private plan");
+      let status = 503;
+      rpc.mockImplementation(async (method: string) => {
+        if (method === "computer/status") throw Object.assign(new Error("Unavailable"), { status });
+        return {};
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(view.textContent).toContain("private plan");
+      status = 404;
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(view.textContent).not.toContain("private plan");
+      expect(view.textContent).not.toContain("View files");
+      const pings = calls("computer/heartbeat").length;
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(calls("computer/heartbeat")).toHaveLength(pings);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([true, false])(
     "previews text and images in place without takeover or sharing (live=%s)",
     async (live) => {

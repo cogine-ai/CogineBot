@@ -14,11 +14,11 @@ import {
   ComputerBusyError,
   type ComputerExecutionLease,
   captureTeachingSnapshot,
+  claimTeachingControl,
   completeTeachingSession,
   computerBot,
   emptyRecording,
   expireTaughtSkillTeaching,
-  extendActiveComputerControl,
   getActiveTeachingSession,
   mapTaughtSkill,
   observeStopSnapshot,
@@ -32,7 +32,6 @@ import {
   screenLeaseIdForRun,
   type TaughtSkillRow,
   type TeachComputerInput,
-  teachingControlLeaseExpiresAt,
   teachingTarget,
 } from "@rakazo/adapters";
 import type { Actor, MessageBlock, TaughtSkill } from "@rakazo/contracts";
@@ -203,54 +202,6 @@ async function ensureGraphicalComputer(
   return bot;
 }
 
-async function grantTakeover(
-  deps: TaughtSkillsDeps,
-  actor: SkillActor,
-  bot: Awaited<ReturnType<typeof computerBot>>,
-  until: Date,
-): Promise<{ bot: typeof bot; leaseId: string }> {
-  if (!bot.computer) throw new IsolationError();
-  if (await extendActiveComputerControl(deps.prisma, deps.jobs, bot.computer, bot.id, until)) {
-    const leaseId = bot.computer.controlLeaseId;
-    if (!leaseId) throw new IsolationError();
-    return { bot, leaseId };
-  }
-  const leaseId = randomUUID();
-  const expiresAt = teachingControlLeaseExpiresAt(until);
-  const granted = await deps.prisma.computer.updateMany({
-    where: {
-      id: bot.computer.id,
-      state: "running",
-      ...(actor.memberGrant && {
-        memberCleanup: null,
-        memberThread: { memberGrant: actor.memberGrant },
-      }),
-      OR: [{ controlHolder: { not: "user" } }, { controlBotId: bot.id }],
-    },
-    data: {
-      controlHolder: "user",
-      controlLeaseId: leaseId,
-      controlLeaseExpiresAt: expiresAt,
-      controlBotId: bot.id,
-      state: "running",
-    },
-  });
-  if (granted.count !== 1) {
-    throw new ORPCError("CONFLICT", { message: "Could not take control of the computer" });
-  }
-  await scheduleComputerControlExpiry(deps.jobs, bot.computer.id, leaseId, expiresAt);
-  if (bot.thread) {
-    await deps.events.append({
-      spaceId: actor.spaceId,
-      threadId: bot.thread.id,
-      botId: bot.id,
-      type: "computer.takeover.granted",
-      payload: { holder: "user", reason: "teaching" },
-    });
-  }
-  return { bot, leaseId };
-}
-
 async function updateSkillDraftMessage(
   deps: TaughtSkillsDeps,
   actor: SkillActor,
@@ -379,10 +330,10 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       bot = await ensureGraphicalComputer(deps, actor, bot);
       const startedAt = new Date();
       const expiresAt = new Date(startedAt.getTime() + teachRecordingTtlMs());
-      const { leaseId } = await grantTakeover(deps, actor, bot, expiresAt);
-      let row: TaughtSkillRow;
-      try {
-        row = await deps.prisma.$transaction(async (tx) => {
+      const computer = bot.computer;
+      if (!computer) throw new IsolationError();
+      const { row, control } = await deps.prisma
+        .$transaction(async (tx) => {
           await tx.$executeRaw`SELECT id FROM bots WHERE id = ${botId} FOR UPDATE`;
           if (actor.memberGrant && memberThreadId)
             await lockMemberGrant(tx, actor, memberThreadId, actor.memberGrant);
@@ -392,7 +343,17 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           if (existing) {
             throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
           }
-          return tx.taughtSkill.create({
+          const control = await claimTeachingControl(
+            tx,
+            computer,
+            botId,
+            expiresAt,
+            actor.memberGrant,
+          );
+          if (!control) {
+            throw new ORPCError("CONFLICT", { message: "Could not take control of the computer" });
+          }
+          const row = await tx.taughtSkill.create({
             data: {
               spaceId: actor.spaceId,
               botId,
@@ -402,23 +363,39 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
               status: "recording",
               startedAt,
               expiresAt,
-              recording: { ...emptyRecording(), controlLeaseId: leaseId } as never,
+              recording: { ...emptyRecording(), controlLeaseId: control.leaseId } as never,
               playbook: buildPlaybookFromRecording(goal, []) as never,
             },
           });
+          return { row, control };
+        })
+        .catch((error: unknown) => {
+          if (error instanceof ORPCError) throw error;
+          if (
+            error instanceof Error &&
+            "code" in error &&
+            (error as { code?: string }).code === "P2002"
+          ) {
+            throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
+          }
+          throw error;
         });
-      } catch (error) {
-        if (error instanceof ORPCError) throw error;
-        if (
-          error instanceof Error &&
-          "code" in error &&
-          (error as { code?: string }).code === "P2002"
-        ) {
-          throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
-        }
-        throw error;
-      }
+      await scheduleComputerControlExpiry(
+        deps.jobs,
+        computer.id,
+        control.leaseId,
+        control.expiresAt,
+      );
       await deps.jobs.enqueue(skillTeachingExpireJob(row.id, expiresAt));
+      if (!control.extended && bot.thread) {
+        await deps.events.append({
+          spaceId: actor.spaceId,
+          threadId: bot.thread.id,
+          botId,
+          type: "computer.takeover.granted",
+          payload: { holder: "user", reason: "teaching" },
+        });
+      }
       const withSnapshot = await captureTeachingSnapshot(deps, actor, bot, row);
       if (bot.thread) {
         await deps.events.append({

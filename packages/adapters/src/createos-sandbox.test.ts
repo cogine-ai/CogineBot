@@ -257,9 +257,12 @@ describe("CreateOSSandboxProvider", () => {
 
   it("creates a sandbox and waits until it runs", async () => {
     const fixture = createosFixture({ statuses: ["provisioning", "running"] });
-    const ref = await provider(fixture).provision({ botId: "bot-a", homePath: "/unused" }, context);
+    const sandbox = provider(fixture);
+    const ref = await sandbox.provision({ botId: "bot-a", homePath: "/unused" }, context);
 
     expect(ref).toMatchObject({ id: "sbx-1", providerRef: "sbx-1", kind: "createos", fresh: true });
+    expect(fixture.calls).toEqual(["POST /v1/sandboxes"]);
+    await sandbox.prepare(ref, context);
     expect(fixture.calls.filter((call) => call === "GET /v1/sandboxes/sbx-1").length).toBe(2);
   });
 
@@ -685,11 +688,16 @@ describe("CreateOSSandboxProvider", () => {
     await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
   });
 
-  it("destroys a sandbox that never becomes running", async () => {
+  it("hands the lifecycle the ID before a failed readiness check so it can confirm deletion", async () => {
     const fixture = createosFixture({ statuses: ["failed"] });
-    await expect(
-      provider(fixture).provision({ botId: "bot-a", homePath: "/unused" }, context),
-    ).rejects.toThrow(/failed/);
+    const sandbox = provider(fixture);
+    const ref = await sandbox.provision(
+      { botId: "bot-a", homePath: "/unused", isolatedOnly: true },
+      context,
+    );
+    expect(ref.providerRef).toBe("sbx-1");
+    await expect(sandbox.prepare(ref, context)).rejects.toThrow(/failed/);
+    await sandbox.destroy(ref, context);
     expect(fixture.calls).toContain("DELETE /v1/sandboxes/sbx-1");
   });
 

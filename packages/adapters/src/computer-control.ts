@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   type AdapterContext,
   computerControlExpireJob,
@@ -122,9 +123,9 @@ export function teachingControlLeaseExpiresAt(teachingExpiresAt: Date, now = new
   return new Date(Math.max(now.getTime() + takeoverLeaseMs(), teachingExpiresAt.getTime()));
 }
 
-export async function extendActiveComputerControl(
-  prisma: PrismaClient,
-  jobs: JobPublisher,
+/** Claim or extend control in the same transaction that creates the recording. */
+export async function claimTeachingControl(
+  tx: Pick<PrismaClient, "computer">,
   computer: {
     id: string;
     controlHolder: string;
@@ -134,28 +135,30 @@ export async function extendActiveComputerControl(
   },
   botId: string,
   until: Date,
+  memberGrant?: string,
   now = new Date(),
-): Promise<boolean> {
-  if (
-    !hasActiveComputerControl(computer, now) ||
-    computer.controlBotId !== botId ||
-    !computer.controlLeaseId
-  ) {
-    return false;
-  }
+) {
+  if (computer.controlHolder === "user" && computer.controlBotId !== botId) return null;
+  const retained = hasActiveComputerControl(computer, now) && computer.controlLeaseId;
+  const leaseId = retained || randomUUID();
   const expiresAt = teachingControlLeaseExpiresAt(until, now);
-  const extended = await prisma.computer.updateMany({
+  const claimed = await tx.computer.updateMany({
     where: {
       id: computer.id,
+      state: "running",
+      controlHolder: computer.controlHolder,
+      controlBotId: computer.controlBotId,
+      controlLeaseId: computer.controlLeaseId,
+      ...(memberGrant && { memberCleanup: null, memberThread: { memberGrant } }),
+    },
+    data: {
       controlHolder: "user",
       controlBotId: botId,
-      controlLeaseId: computer.controlLeaseId,
+      controlLeaseId: leaseId,
+      controlLeaseExpiresAt: expiresAt,
     },
-    data: { controlLeaseExpiresAt: expiresAt },
   });
-  if (extended.count !== 1) return false;
-  await scheduleComputerControlExpiry(jobs, computer.id, computer.controlLeaseId, expiresAt);
-  return true;
+  return claimed.count === 1 ? { leaseId, expiresAt, extended: Boolean(retained) } : null;
 }
 
 /** Clears controlHolder=user when no live control lease remains (stale / orphaned rows). */
@@ -206,10 +209,11 @@ export async function revokeScreenControl(
     const provider = deps.sandbox && powerProvider(deps.sandbox, ref);
     if (deps.sandbox && !provider) throw new Error("The original computer provider is unavailable");
     if (provider?.setScreenControl) {
-      context.signal.throwIfAborted();
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(10_000)]);
+      signal.throwIfAborted();
       await withAbort(
-        Promise.resolve(provider.setScreenControl(ref, false, context, leaseId)),
-        context.signal,
+        Promise.resolve(provider.setScreenControl(ref, false, { ...context, signal }, leaseId)),
+        signal,
       );
     }
   } catch (error) {
@@ -286,7 +290,7 @@ export async function expireComputerControl(
         traceId: "computer.control-expire",
         spaceId: computer.spaceId,
         userId: computer.userId,
-        signal: AbortSignal.timeout(10_000),
+        signal: new AbortController().signal,
       };
       try {
         await revokeScreenControl(deps, computer, context, leaseId);
@@ -346,7 +350,7 @@ export async function expireComputerControl(
       spaceId: computer.spaceId,
       userId: computer.userId,
       botId,
-      signal: AbortSignal.timeout(10_000),
+      signal: new AbortController().signal,
     };
     await revokeScreenControl(deps, computer, context, leaseId);
   }

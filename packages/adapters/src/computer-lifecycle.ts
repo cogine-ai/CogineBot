@@ -705,6 +705,7 @@ export async function provisionComputer(
     pendingAllocation = true;
   };
   const provision = async (providerRef?: string) => {
+    const restoreBeforeProvision = restorePending;
     const ref = await deps.sandbox.provision(
       {
         botId: existing.homeKey,
@@ -727,6 +728,11 @@ export async function provisionComputer(
       (ref.providerRef !== claimRef.providerRef || ref.kind !== claimRef.kind)
     ) {
       await markRestorePending(provisioned);
+    }
+    // A provisional lookup key protects cleanup during dispatch. If the same
+    // workspace actually resumed, don't import a saved copy over its live files.
+    if (ref.fresh === false && ref.providerRef === providerRef && ref.kind === existing.kind) {
+      restorePending = restoreBeforeProvision;
     }
     runtimeStartedAt = undefined;
     if (
