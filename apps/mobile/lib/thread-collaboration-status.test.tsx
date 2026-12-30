@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   platform: "android",
   actionSheet: vi.fn(),
   pickDocument: vi.fn(),
+  fileInfo: vi.fn(),
   readFile: vi.fn(),
   rpc: vi.fn(),
   router: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() },
@@ -107,7 +108,7 @@ vi.mock("expo-file-system", () => {
     exists = false;
     uri = "cache://synthetic";
     size = 0;
-    info = () => ({ size: 3 });
+    info = state.fileInfo;
     base64 = state.readFile;
     create() {}
     write() {}
@@ -391,6 +392,7 @@ beforeEach(() => {
   state.platform = "android";
   state.actionSheet.mockClear();
   state.pickDocument.mockReset();
+  state.fileInfo.mockReset().mockReturnValue({ size: 3 });
   state.readFile.mockReset().mockResolvedValue("YWJj");
   state.navigation.setOptions.mockClear();
   state.approvals = [];
@@ -705,6 +707,7 @@ async function chooseAttachment() {
 it.each([
   ["android", "read"],
   ["ios", "picker"],
+  ["android", "empty"],
 ])(
   "keeps the draft and retries an attachment picker failure on %s (%s)",
   async (platform, failure) => {
@@ -724,16 +727,19 @@ it.each([
     expect(container.textContent).toContain("keep.txt");
 
     const error = new Error("Private file path");
-    if (failure === "read") {
-      state.pickDocument.mockResolvedValueOnce(pickedFiles("other.txt", "retry.txt"));
-      state.readFile.mockResolvedValueOnce("YWJj").mockRejectedValueOnce(error);
-    } else {
+    if (failure === "picker") {
       state.pickDocument.mockRejectedValueOnce(error);
+    } else {
+      state.pickDocument.mockResolvedValueOnce(pickedFiles("other.txt", "retry.txt"));
+      state.readFile.mockResolvedValueOnce("YWJj");
+      if (failure === "empty") state.readFile.mockResolvedValueOnce("");
+      else state.readFile.mockRejectedValueOnce(error);
     }
     await chooseAttachment();
     expect(container.textContent).toContain("Could not load files");
     expect(container.textContent).not.toContain(error.message);
     expect(container.textContent).not.toContain("other.txt");
+    expect(container.textContent).not.toContain("retry.txt");
     expect(container.textContent).toContain("keep.txt");
 
     state.pickDocument.mockResolvedValueOnce(pickedFiles("retry.txt"));
@@ -745,28 +751,106 @@ it.each([
   },
 );
 
-it("ignores attachment picker cancellation and a late failure from another thread", async () => {
+async function startSlowAttachment() {
+  state.params.readOnly = "0";
+  await act(async () => root.render(<ThreadRoute />));
+  let finish!: (data: string) => void;
+  let fail!: (error: Error) => void;
+  state.pickDocument.mockResolvedValueOnce(pickedFiles("slow.txt"));
+  state.readFile.mockReturnValueOnce(
+    new Promise<string>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    }),
+  );
+  await chooseAttachment();
+  expect(state.readFile).toHaveBeenCalledOnce();
+  return { finish, fail };
+}
+
+it("adds a slow attachment without clearing a newer read failure", async () => {
+  const slow = await startSlowAttachment();
+  state.pickDocument.mockRejectedValueOnce(new Error("Unavailable"));
+  await chooseAttachment();
+  expect(container.textContent).toContain("Could not load files");
+
+  await act(async () => slow.finish("YWJj"));
+  expect(container.textContent).toContain("slow.txt");
+  expect(container.textContent).toContain("Could not load files");
+});
+
+it("rechecks the attachment limit when overlapping reads finish", async () => {
+  const slow = await startSlowAttachment();
+  state.pickDocument.mockResolvedValueOnce(
+    pickedFiles("one.txt", "two.txt", "three.txt", "four.txt"),
+  );
+  await chooseAttachment();
+  expect(container.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(4);
+
+  await act(async () => slow.finish("YWJj"));
+  expect(container.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(4);
+  expect(container.textContent).toContain("slow.txt (max 4 attachments)");
+  expect(container.querySelector('button[aria-label="Remove slow.txt"]')).toBeNull();
+
+  const remove = container.querySelector<HTMLButtonElement>('button[aria-label="Remove one.txt"]')!;
+  await act(async () => remove.click());
+  state.pickDocument.mockResolvedValueOnce(pickedFiles("slow.txt"));
+  await chooseAttachment();
+  expect(container.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(4);
+  expect(container.textContent).not.toContain("max 4 attachments");
+  expect(container.textContent).toContain("slow.txt");
+  expect(container.textContent).not.toContain("one.txt");
+});
+
+it("keeps a newer size warning when a slower attachment fails", async () => {
+  const slow = await startSlowAttachment();
+  state.pickDocument.mockResolvedValueOnce(pickedFiles("large.txt"));
+  state.fileInfo.mockReturnValueOnce({ size: 11 * 1024 * 1024 });
+  await chooseAttachment();
+  expect(state.readFile).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain("large.txt (over 10 MiB)");
+
+  await act(async () => slow.fail(new Error("Unavailable")));
+  expect(container.textContent).toContain("large.txt (over 10 MiB)");
+  expect(container.textContent).not.toContain("slow.txt");
+});
+
+it("reports a late attachment failure even after another selection succeeded", async () => {
+  const slow = await startSlowAttachment();
+  state.pickDocument.mockResolvedValueOnce(pickedFiles("ready.txt"));
+  await chooseAttachment();
+  await act(async () => slow.fail(new Error("Unavailable")));
+  expect(container.textContent).toContain("ready.txt");
+  expect(container.textContent).toContain("Could not load files");
+
+  state.pickDocument.mockResolvedValueOnce({ canceled: true });
+  await chooseAttachment();
+  expect(container.textContent).toContain("Could not load files");
+});
+
+it.each([false, true])(
+  "discards attachment results after switching chats (return to original: %s)",
+  async (returnToOriginal) => {
+    const slow = await startSlowAttachment();
+    state.params.botId = "bot-b";
+    await act(async () => root.render(<ThreadRoute />));
+    if (returnToOriginal) {
+      state.params.botId = "bot-a";
+      await act(async () => root.render(<ThreadRoute />));
+    }
+    await act(async () => slow.fail(new Error("Unavailable")));
+    expect(container.textContent).not.toContain("Could not load files");
+    expect(container.textContent).not.toContain("slow.txt");
+  },
+);
+
+it("ignores attachment picker cancellation", async () => {
   state.params.readOnly = "0";
   await act(async () => root.render(<ThreadRoute />));
   state.pickDocument.mockResolvedValueOnce({ canceled: true });
   await chooseAttachment();
   expect(state.readFile).not.toHaveBeenCalled();
   expect(container.textContent).not.toContain("Could not load files");
-
-  let fail!: () => void;
-  state.pickDocument.mockResolvedValueOnce(pickedFiles("late.txt"));
-  state.readFile.mockReturnValueOnce(
-    new Promise((_, reject) => {
-      fail = () => reject(new Error("Unavailable"));
-    }),
-  );
-  await chooseAttachment();
-  expect(state.readFile).toHaveBeenCalledOnce();
-  state.params.botId = "bot-b";
-  await act(async () => root.render(<ThreadRoute />));
-  await act(async () => fail());
-  expect(container.textContent).not.toContain("Could not load files");
-  expect(container.textContent).not.toContain("late.txt");
 });
 
 it("sends the selected quote and latest edits once from the focused composer", async () => {
