@@ -513,7 +513,11 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     const bot = await repos.getBot(actor, routine.botId);
     if (!bot.thread) throw new IsolationError();
     const threadId = routine.groupScoped ? routine.threadId : bot.thread.id;
-    if (!threadId) throw new IsolationError("The original conversation is no longer available.");
+    if (!threadId) {
+      throw new ORPCError("NOT_FOUND", {
+        message: "The original conversation is no longer available.",
+      });
+    }
     return { routineId: routine.id, botId: bot.id, threadId, groupScoped: routine.groupScoped };
   }
   async function createRoutineTestRun(
@@ -531,7 +535,9 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
   ) {
     if (memberGrant) await lockMemberGrant(tx, actor, threadId, memberGrant);
     if (groupScoped && !(await lockActiveRoutineGroup(tx, { ...actor, botId, threadId }))) {
-      throw new IsolationError("The original conversation is no longer available.");
+      throw new ORPCError("NOT_FOUND", {
+        message: "The original conversation is no longer available.",
+      });
     }
     const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM routines
       WHERE id=${routineId} AND "userId"=${actor.userId}
