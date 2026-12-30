@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatT3ModelContext } from "./t3-model-catalog.js";
+import { formatT3ModelContext, parseT3RunnableProviders } from "./t3-model-catalog.js";
 
 describe("T3 model context", () => {
   const provider = {
@@ -35,5 +35,23 @@ describe("T3 model context", () => {
     expect(
       formatT3ModelContext({ providers: [{ ...provider, models: [] }] }, "high"),
     ).toBeUndefined();
+  });
+
+  it("parses runnable providers while skipping disabled providers and invalid identifiers", () => {
+    expect(
+      parseT3RunnableProviders({
+        providers: [
+          provider,
+          { ...provider, providerInstanceId: "test:disabled", canRunChildTask: false },
+          { ...provider, providerInstanceId: "test:empty", models: [] },
+        ],
+      }),
+    ).toEqual([
+      {
+        providerInstanceId: "test:instance",
+        driverKind: "test",
+        models: ["model-one", "model-two", "model-default"],
+      },
+    ]);
   });
 });

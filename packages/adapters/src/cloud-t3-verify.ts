@@ -263,6 +263,7 @@ export type CloudT3Verifier = (
     holdingId: string | null;
     messagePosition: number | null;
     ownerMessageIds: string[];
+    sourceRunId?: string | null;
     updatedAt: Date;
   },
   observation: T3Observation,
@@ -416,13 +417,17 @@ export function createCloudT3Verifier(deps: {
       ...(containerDiff ? { containerDiff } : {}),
     };
 
-    // 2. Load verified owner requirements (trusted).
+    // 2. Load verified owner requirements (trusted owner messages, or owner-authored scheduled routine prompt).
     const ownerMessages = await loadTaskOwnerMessages(
       deps.prisma,
       { spaceId: binding.spaceId, userId: binding.userId },
       binding.ownerMessageIds,
     );
     const ownerRequirements = ownerMessages.map((m) => m.text).filter((t) => t.trim().length > 0);
+    if (ownerRequirements.length === 0) {
+      const routineRequirement = await loadTrustedRoutineRequirement(deps.prisma, binding);
+      if (routineRequirement) ownerRequirements.push(routineRequirement);
+    }
 
     // 3. Deterministic lying-executor / unrecovered-failure short-circuit + isolated Cold Review.
     let verdict: ColdReviewVerdict | undefined;
@@ -596,10 +601,21 @@ function inferProjectRootFromActivity(
   commands: readonly string[],
 ): string | undefined {
   for (const raw of [...fileChanges, ...commands]) {
-    const match = /(\/home\/rakazo\/(?:T3-Starter|t3-projects\/[a-zA-Z0-9._-]+))/.exec(raw);
-    if (match?.[1]) return match[1];
-    const relMatch = /(home\/rakazo\/(?:T3-Starter|t3-projects\/[a-zA-Z0-9._-]+))/.exec(raw);
-    if (relMatch?.[1]) return `/${relMatch[1]}`;
+    const match =
+      /(\/home\/rakazo\/(?:T3-Starter|t3-projects\/[a-zA-Z0-9._-]+|\.rakazo-t3\/scratch\/[a-zA-Z0-9._-]+))/.exec(
+        raw,
+      );
+    if (match?.[1] && !match[1].split("/").some((segment) => segment === "." || segment === ".."))
+      return match[1];
+    const relMatch =
+      /(home\/rakazo\/(?:T3-Starter|t3-projects\/[a-zA-Z0-9._-]+|\.rakazo-t3\/scratch\/[a-zA-Z0-9._-]+))/.exec(
+        raw,
+      );
+    if (
+      relMatch?.[1] &&
+      !relMatch[1].split("/").some((segment) => segment === "." || segment === "..")
+    )
+      return `/${relMatch[1]}`;
   }
   return undefined;
 }
@@ -663,6 +679,69 @@ async function resolveCloudProjectRootFallback(
   }
   const candidate = out.trim();
   return ok && candidate === "/home/rakazo/T3-Starter" ? candidate : undefined;
+}
+
+async function loadTrustedRoutineRequirement(
+  prisma: PrismaClient,
+  binding: {
+    spaceId: string;
+    userId: string;
+    botId: string;
+    sourceRunId?: string | null;
+  },
+): Promise<string | undefined> {
+  if (!binding.sourceRunId || typeof prisma.run?.findFirst !== "function") return undefined;
+  const run = await prisma.run
+    .findFirst({
+      where: {
+        id: binding.sourceRunId,
+        spaceId: binding.spaceId,
+        userId: binding.userId,
+        botId: binding.botId,
+        trigger: "routine",
+        origin: "human",
+        routineId: { not: null },
+        parentRunId: null,
+        memberGrant: null,
+        sourceMessageId: null,
+        receivedOutsideMessage: false,
+      },
+      select: {
+        clientNonce: true,
+        task: {
+          select: {
+            routineInstructions: true,
+            connectionIds: true,
+          },
+        },
+        routine: {
+          select: {
+            userId: true,
+            spaceId: true,
+            botId: true,
+            webhookEnabled: true,
+            watchUrl: true,
+          },
+        },
+      },
+    })
+    .catch(() => null);
+  const routine = run?.routine;
+  if (
+    !run ||
+    !routine ||
+    run.clientNonce?.startsWith("native-event:") ||
+    (run.task?.connectionIds?.length ?? 0) > 0 ||
+    routine.userId !== binding.userId ||
+    routine.spaceId !== binding.spaceId ||
+    routine.botId !== binding.botId ||
+    routine.webhookEnabled ||
+    routine.watchUrl
+  ) {
+    return undefined;
+  }
+  const instructions = run.task?.routineInstructions?.trim() ?? "";
+  return instructions.length > 0 ? instructions : undefined;
 }
 
 async function latestHumanBoundaryAt(

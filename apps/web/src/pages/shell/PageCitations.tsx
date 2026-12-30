@@ -1,21 +1,46 @@
 import { useLingui } from "@lingui/react/macro";
 import type { PageCitation } from "@rakazo/core";
-import { addPageCitation, citationKey } from "@rakazo/core";
+import { addPageCitation, citationKey, pageCommentInput } from "@rakazo/core";
 import { Button, cn, Textarea } from "@rakazo/ui-web";
 import { Check, ChevronDown, X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { PageSession } from "../../lib/pages";
+import { usePages } from "../../lib/pages";
+import { errorCode } from "../../lib/user-error";
 
 export function PageCitations({
   session,
   items,
   onChange,
+  onSaved,
 }: {
   session?: PageSession;
   items: PageCitation[];
   onChange: (items: PageCitation[]) => void;
+  onSaved: (item: PageCitation) => void;
 }) {
   const { t } = useLingui();
+  const pages = usePages();
+  const [saving, setSaving] = useState<PageCitation>();
+  const [failed, setFailed] = useState<{ item: PageCitation; full: boolean }>();
+  async function save(item: PageCitation) {
+    if (!pages?.store.isCurrent() || saving) return;
+    const input = pageCommentInput(item);
+    setFailed(undefined);
+    setSaving(item);
+    try {
+      await pages.store.client.pages.addComment(input);
+      if (!pages.store.isCurrent()) return;
+      onSaved(item);
+      pages.session.annotationSaved(input);
+    } catch (error) {
+      if (pages.store.isCurrent())
+        setFailed({ item, full: errorCode(error) === "PRECONDITION_FAILED" });
+    } finally {
+      setSaving(undefined);
+    }
+  }
+
   const [expanded, setExpanded] = useState<string>();
   const [full, setFull] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -96,6 +121,7 @@ export function PageCitations({
                     key={key}
                     ref={input}
                     rows={1}
+                    readOnly={saving === item}
                     maxLength={800}
                     className="min-h-9 max-h-24 resize-none rounded-xl bg-muted/60 text-sm shadow-none"
                     aria-label={t`Add a comment`}
@@ -117,6 +143,18 @@ export function PageCitations({
                       }
                     }}
                   />
+                  {pages && item.comment.trim() && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      className="h-8 shrink-0 rounded-full text-xs"
+                      disabled={!!saving}
+                      onClick={() => void save(item)}
+                    >
+                      {t`Save annotation`}
+                    </Button>
+                  )}
                   <Button
                     size="icon"
                     variant="ghost"
@@ -128,6 +166,11 @@ export function PageCitations({
                   </Button>
                 </div>
               ) : null}
+              {failed?.item === item && (
+                <p role="alert" className="ml-7 text-xs text-destructive">
+                  {failed.full ? t`Annotation limit reached` : t`Could not save`}
+                </p>
+              )}
             </div>
           );
         })}

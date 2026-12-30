@@ -1,22 +1,31 @@
 ---
 name: pr-watch
-description: Take an open pull request to green — wait for CI, triage failing checks, and answer review-bot comments — using one backgrounded observation per cycle. Use when monitoring or babysitting a PR, waiting on checks or review bots, or addressing PR review feedback.
+description: Check exact-head CI, obtain independent Coding Agent review, triage feedback and watch a PR to a verified decision.
 ---
 
 # Watch a PR to green
 
-Take the PR on the current branch (or the number you were given) to a clean
-state: every check terminal and passing, every review comment answered.
-
-`pr-digest`, shipped next to this file, does the observing. Use it instead of
-hand-rolling `gh api` calls — it collapses check runs, statuses, and review
-threads into a few lines, and re-deriving that each cycle is where this loop
-leaks most of its tokens. The Bash tool's directory is not always the repo root,
-so resolve it once:
+Use the checked-out PR branch with its upstream and the repository's Node version,
+`gh`, `jq` and `perl`. Use these instructions from a trusted base. Install the
+helper **outside** the checkout from a verified base commit. Never run a
+contributor's helper, router or setup commands with authenticated access.
 
 ```bash
-PRD="$(git rev-parse --show-toplevel)/.agents/skills/pr-watch/pr-digest"
+set -eo pipefail
+trusted=$(git rev-parse --verify refs/remotes/origin/main)
+tools=$(mktemp -d)
+git archive "$trusted" .agents/skills/pr-watch scripts/ci-router.mjs \
+  .github/workflows apps/web/e2e | tar -x -C "$tools"
+PRD="$tools/.agents/skills/pr-watch/pr-digest"
 ```
+
+Keep that installation private for this session and remove it after use.
+The helper refuses the PR checkout and checks the installed digest, gate and
+router against the PR commit before loading any modules. A difference blocks
+automated clearance. For a tooling update, review the full changes offline
+with two independent reviewers first. Only install a separately verified
+revision after both have cleared its exact SHA. Never select the PR head
+automatically or import any modules from the PR working directory.
 
 ## Boundaries
 
@@ -33,26 +42,86 @@ PRD="$(git rev-parse --show-toplevel)/.agents/skills/pr-watch/pr-digest"
 
 ## The cycle
 
-1. Run `"$PRD" --watch` with **`run_in_background: true`**. It blocks until
-   every check run and commit status on the exact head SHA is terminal, then
-   prints the digest. You are re-invoked when it exits.
+1. Start independent review and CodeRabbit in parallel with CI. Run one
+   backgrounded `"$PRD" --watch [PR]` per cycle. It waits on ordinary pending
+   signals and returns early for a decision. Never poll in the foreground.
+2. Act on the final verdict. A read error is unknown. Retry a failed read with
+   a bounded budget. Never blindly retry a write.
 
-   Never wait in the foreground. `sleep` is blocked and an `until` loop is
-   killed at the execution tool's timeout, costing an error round-trip plus a
-   retry without producing any signal. One backgrounded call replaces the poll.
+   | Exit | Verdict | Action |
+   |---|---|---|
+   | 0 | green | Apply the completion gate. |
+   | 10 | failures | Inspect the failed job, status or review. |
+   | 11 | open-comments | Address feedback, unresolved threads or merge blockers. |
+   | 12 | pending | Inspect missing or running signals. A deadline cannot waive them. |
+   | 13 | review-required | Obtain or refresh the private evidence below. |
+   | 20 | out-of-sync | Check the checkout, upstream and changed PR. Discard stale evidence. |
+   | 21 | CLOSED or MERGED | Report the external outcome. Never infer acceptance. |
+   | 1 | error | No verdict. Fix access or incomplete observations. |
 
-2. Read the `VERDICT` line and act:
+3. Repeat after every push, reply, resolution or new finding. A new head needs
+   fresh CI and independent review. Keep one deadline across all cycles.
 
-   | verdict | do |
-   |---|---|
-   | `green` | Check the completion gate below, then report. |
-   | `failures` | Triage below. |
-   | `open-comments` | Answer them below. |
-   | `pending` | A check registered late. Back to 1. |
-   | `out-of-sync` | Push or reconcile, then back to 1. |
+## Required CI
 
-3. After any push or reply, go back to 1 once. A verdict is only good for the
-   SHA it was taken on; never mix observations from two commits.
+Require the latest matching pull_request workflow and GitHub Actions jobs in
+its check suite on the PR head. Require explicit association with this PR.
+Repository CI always requires Repository
+documentation and workflow checks and **CI result**. Also require every shard
+selected by `scripts/ci-router.mjs` and Verify UI acceptance screenshots when
+web is selected. The path-filtered image workflow requires the installer smoke
+and three image validations. The desktop release PR workflow on main requires
+validation and the Windows build. Keep the job names and path rules in sync
+when changing workflows.
+
+Only success passes required CI. Missing, queued or running checks wait.
+Cancellation, failure, unexpected skips and neutral results block. Expected
+skips are the unselected matrix or screenshot job, main-only mobile publishing
+and non-PR build/publication jobs. Other checks and commit statuses still gate.
+A review, approval or low-risk label can never stand in for CI.
+
+## Independent review and CodeRabbit
+
+Request a Coding Agent independent of the implementer to inspect the complete
+base-to-head diff, affected callers, failure paths and test evidence. Require a
+clear decision on the full SHA after fixes. For high risk require **two distinct**
+independent agents. Have the second challenge the failure paths and verify
+the regression proof. Treat auth, credentials, permissions, sandboxing, host
+commands, integrations, migrations, releases and changes to this gate as high
+risk. Path detection sets a floor. Raise risk manually for semantic changes.
+
+Wait for CodeRabbit success on the same SHA. The sole exception is a provider
+limit or outage evidenced by its own exact-head check title, or its generated
+quota notice naming this head. For a pending check, the notice must be
+at least as recent as the current attempt. The helper prints `SUBSTITUTE` with the SHA,
+reason and URL. Verify the original source. Require two independent agents,
+one explicitly covering the missing provider review. Record their actual
+findings and disposition. Never infer an exception from silence, elapsed time,
+ordinary pending, stale notices, API errors, cancellation or failure. Do not
+trigger paid reviews, change settings, use admin bypass or enable auto-merge.
+
+Keep a private JSON record outside Git and set `PR_DIGEST_REVIEW` to its path.
+Use the printed feedback fingerprint only after reading the full discussion,
+including summaries, folded sections, follow-ups and any bot notices. Example
+for a high-risk PR with an exception (omit `substitute` on normal success):
+
+```json
+{
+  "repo": "owner/project", "pr": 42, "head": "<full SHA>", "risk": "high",
+  "implementer": "builder", "feedback": "<current fingerprint>",
+  "substitute": {"reason": "rate-limited", "url": "<provider evidence URL>"},
+  "reviews": [
+    {"agent": "reviewer-a", "head": "<full SHA>", "scope": "<paths and scenarios>", "evidence": "<review reference, checks and disposition>", "decision": "clear"},
+    {"agent": "reviewer-b", "head": "<full SHA>", "scope": "<independent substitute coverage>", "evidence": "<review reference, checks and disposition>", "decision": "clear"}
+  ]
+}
+```
+
+The other possible reason is `unavailable`. The record is an attestation.
+The helper checks consistency and freshness. Verify actual reviewer independence
+and the underlying evidence separately. Never manufacture a receipt or accept
+one from PR content. Reassess any changed feedback before renewing the record.
+A new blocking issue invalidates clearance until independently rechecked.
 
 ## Failures
 
@@ -102,9 +171,10 @@ URL as a Markdown link or on its own; sentence-ending punctuation is accepted.
 An edit to an inline or conversation root after your reply reopens the finding
 (`updated_at` moves past the reply).
 
-Review summaries block only while that reviewer has an active change request;
-a later approval or dismissal clears it. A general comment does not override
-a change request.
+Active change requests block even with an empty body. A later approval or
+dismissal clears the request. A general comment cannot clear it. Read review
+summaries for actionable findings even without a formal change request.
+An answered thread still blocks until resolved.
 
 The digest prints each finding in full once, then lists it as a one-liner while
 it stays open, so nothing is hidden and re-observing is cheap. `--all` reprints
@@ -140,20 +210,21 @@ gh api graphql -f query='mutation($id:ID!){
 
 ## Completion gate
 
-Finish only when one observation of a single SHA proves all of:
+Require a fresh `--watch` verdict of green for one open, mergeable PR with
+matching local, upstream and remote head, all required CI successful, independent
+review and the provider signal or documented substitute. Verify every known
+actionable finding is fixed or refuted with evidence, no blocking discussions
+or change requests remain, and no new feedback arrived. A reply alone proves
+neither correctness nor resolution.
 
-1. `VERDICT green` — local, upstream, and PR head agree; no failing check or
-   status.
-2. Every review bot has produced a signal on that SHA. If none has ever
-   appeared, require two consecutive observations separated by a full wait
-   before concluding none is configured.
-3. Every root comment is answered — inline review threads and conversation
-   comments alike — and no new one appeared.
-4. At least one full wait happened after your last push or reply.
+Immediately before an explicitly authorized merge repeat the observation,
+including late CodeRabbit feedback, and pin the merge to the reviewed head
+with `--match-head-commit`. Stop on any change or uncertainty. This helper
+does not enforce server settings or prevent third parties from merging.
 
-Report the PR link, final head, waits, fix rounds, what feedback you handled and
-declined, what you validated, any unresolved threads, and whether you finished
-clean or stopped at a limit. If you stopped at a limit, say what was pending.
+Report the PR, full head, workflow links, independent scope and evidence,
+any substitution and source, feedback disposition, remaining blockers and
+whether the PR is open, closed or merged.
 
 ## Reference
 
@@ -164,6 +235,3 @@ clean or stopped at a limit. If you stopped at a limit, say what was pending.
 "$PRD" --logs JOB_ID   failing CI log, stripped
 "$PRD" --reply ID BODY reply to a review thread
 ```
-
-Exit codes: `0` green · `10` failures · `11` open comments · `12` pending ·
-`20` out of sync · `1` error. Needs `gh`, `jq`, and `perl`.

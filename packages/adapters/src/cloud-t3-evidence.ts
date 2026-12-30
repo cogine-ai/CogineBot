@@ -246,13 +246,13 @@ O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
 ALLOWED_ROOT_RE = re.compile(
-    r"^/home/rakazo/(?:T3-Starter|t3-projects/[A-Za-z0-9._-]+|\.rakazo-t3/worktrees/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$"
+    r"^/home/rakazo/(?:T3-Starter|t3-projects/[A-Za-z0-9._-]+|\.rakazo-t3/(?:worktrees/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|scratch/[A-Za-z0-9._-]+))$"
 )
 ALLOWED_GITDIR_RE = re.compile(
     r"^/home/rakazo/t3-projects/[A-Za-z0-9._-]+/\.git/worktrees/[A-Za-z0-9._-]+$"
 )
 
-if not isinstance(root, str) or not ALLOWED_ROOT_RE.match(root) or ".." in root.split("/") or "\0" in root:
+if not isinstance(root, str) or not ALLOWED_ROOT_RE.match(root) or any(part in (".", "..") for part in root.split("/")) or "\0" in root:
     print(json.dumps({"error": "Project root outside allowed Cloud T3 directories"}))
     sys.exit(0)
 
