@@ -8,6 +8,7 @@ import type {
 } from "@rakazo/adapter-kit";
 import { escapePromptData, redactSecrets } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
 import { redactSecretText } from "@rakazo/logging/redaction";
 import { z } from "zod";
 import type { CloudRegistration } from "./cloud-t3-mcp.js";
@@ -335,6 +336,44 @@ async function runConnectorRead(
   return output;
 }
 
+function t3ThreadListArgs(
+  tool: Pick<ConnectorTool, "inputSchema"> | undefined,
+  limit = T3_THREAD_LIST_LIMIT,
+): Record<string, unknown> {
+  const props =
+    tool?.inputSchema &&
+    typeof tool.inputSchema === "object" &&
+    "properties" in tool.inputSchema &&
+    tool.inputSchema.properties &&
+    typeof tool.inputSchema.properties === "object"
+      ? (tool.inputSchema.properties as Record<string, unknown>)
+      : undefined;
+  if (props && !("allProjects" in props)) {
+    return { limit };
+  }
+  return { allProjects: true, limit };
+}
+
+function logT3ThreadListError(context: string, raw: unknown): void {
+  if (!raw || typeof raw !== "object" || !(raw as { isError?: boolean }).isError) return;
+  const content = (raw as { content?: Array<{ type?: string; text?: string }> }).content;
+  const text = content?.find((part) => part.type === "text")?.text;
+  let code = "mcp_error";
+  if (typeof text === "string") {
+    try {
+      const parsed = JSON.parse(text) as { code?: unknown; _tag?: unknown };
+      if (typeof parsed.code === "string" && parsed.code.trim()) {
+        code = parsed.code.trim().slice(0, 64);
+      } else if (typeof parsed._tag === "string" && parsed._tag.trim()) {
+        code = parsed._tag.trim().slice(0, 64);
+      }
+    } catch {
+      // Keep generic code when error payload is non-JSON.
+    }
+  }
+  getLogger().warn("T3 thread list returned MCP tool error", { context, code });
+}
+
 /**
  * Read recent threads from an external or local T3 MCP server that exposes `t3_thread_list`,
  * caching raw rows per `(serverId, spaceId, userId)` and applying `boundThreadIds` at read time.
@@ -376,8 +415,9 @@ export async function readT3FleetThreads(deps: {
       threadListTool,
       deps.context,
       deps.timeoutMs ?? CLOUD_T3_ENV_FETCH_TIMEOUT_MS,
-      { limit: T3_THREAD_LIST_LIMIT },
+      t3ThreadListArgs(threadListTool),
     );
+    logT3ThreadListError("fleet_threads", raw);
     const payload = t3ToolPayload(raw);
     if (payload === undefined) return [];
     const rows = parseRawT3Threads(payload);
@@ -488,9 +528,13 @@ export async function readCloudT3EnvSnapshot(deps: {
         ? runConnectorRead(deps.connector, capabilitiesTool, deps.context, fetchTimeoutMs)
         : Promise.resolve(undefined),
       threadListTool
-        ? runConnectorRead(deps.connector, threadListTool, deps.context, fetchTimeoutMs, {
-            limit: T3_THREAD_LIST_LIMIT,
-          })
+        ? runConnectorRead(
+            deps.connector,
+            threadListTool,
+            deps.context,
+            fetchTimeoutMs,
+            t3ThreadListArgs(threadListTool),
+          )
         : Promise.resolve(undefined),
     ]);
     const projectsPayload =
@@ -499,6 +543,9 @@ export async function readCloudT3EnvSnapshot(deps: {
       capabilitiesOutcome.status === "fulfilled"
         ? t3ToolPayload(capabilitiesOutcome.value)
         : undefined;
+    if (threadsOutcome.status === "fulfilled") {
+      logT3ThreadListError("cloud_env_snapshot", threadsOutcome.value);
+    }
     const threadsPayload =
       threadsOutcome.status === "fulfilled" ? t3ToolPayload(threadsOutcome.value) : undefined;
     return {

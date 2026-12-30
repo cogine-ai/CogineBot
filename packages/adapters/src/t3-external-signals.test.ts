@@ -655,9 +655,11 @@ describe("external T3 sessions -> signal-pool", () => {
     const connector = {
       execute: vi.fn(async function* (call: {
         route?: { resourceId?: string; toolName?: string };
+        args?: Record<string, unknown>;
       }) {
         expect(call.route?.resourceId).toBe(runningIdentity);
         expect(call.route?.toolName).toBe("t3_thread_list");
+        expect(call.args).toEqual({ allProjects: true, limit: 20 });
         yield {
           type: "result" as const,
           data: {
@@ -687,6 +689,14 @@ describe("external T3 sessions -> signal-pool", () => {
                 latestCommitTitle: "fix: align modal spacing",
                 updatedAt: "2026-12-30T10:09:00.000Z",
               },
+              {
+                threadId: "demo-real-cloud-shape",
+                projectId: "mcp:proj-1",
+                title: "Real Cloud T3 row without activeRunId",
+                status: "completed",
+                latestRunId: "run:thread:demo-real-cloud-shape:ordinal:1",
+                updatedAt: "2026-12-30T10:09:30.000Z",
+              },
             ],
           },
         };
@@ -705,9 +715,12 @@ describe("external T3 sessions -> signal-pool", () => {
       processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
       now: new Date("2026-12-30T10:10:00.000Z"),
     });
-    expect(first).toEqual({ scannedComputers: 1, enqueued: 1, deduplicated: 0 });
-    expect(h.signals).toHaveLength(1);
+    expect(first).toEqual({ scannedComputers: 1, enqueued: 2, deduplicated: 0 });
+    expect(h.signals).toHaveLength(2);
     expect(h.signals[0]?.dedupeKey).toBe(`t3:external:${runningIdentity}:demo-fresh-ext:r-fresh`);
+    expect(h.signals[1]?.dedupeKey).toBe(
+      `t3:external:${runningIdentity}:demo-real-cloud-shape:run:thread:demo-real-cloud-shape:ordinal:1`,
+    );
     expect(sandbox.supportsCloudT3).toHaveBeenCalledOnce();
 
     // Simulate worker restart with a fresh cutoff overlapping the recent window:
@@ -721,8 +734,8 @@ describe("external T3 sessions -> signal-pool", () => {
       processReadyCutoff: new Date("2026-12-30T10:05:00.000Z"),
       now: new Date("2026-12-30T10:11:00.000Z"),
     });
-    expect(second).toEqual({ scannedComputers: 1, enqueued: 0, deduplicated: 1 });
-    expect(h.signals).toHaveLength(1);
+    expect(second).toEqual({ scannedComputers: 1, enqueued: 0, deduplicated: 2 });
+    expect(h.signals).toHaveLength(2);
   });
 
   it("fails closed on origin-wide push events when multiple tenants share the trusted T3 origin", async () => {

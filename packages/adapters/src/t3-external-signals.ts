@@ -490,13 +490,34 @@ async function listCloudThreadsOnce(
   for await (const event of connector.execute(
     {
       tool: `mcp__${server.slug}__t3_thread_list`,
-      args: { limit: T3_EXTERNAL_SCAN_LIMIT },
+      args: { allProjects: true, limit: T3_EXTERNAL_SCAN_LIMIT },
       route,
       executionId: `t3-external-scan:${randomUUID()}`,
     },
     scopedContext,
   )) {
     if (event.type === "result") output = event.data;
+  }
+  if (output && typeof output === "object" && (output as { isError?: boolean }).isError) {
+    const content = (output as { content?: Array<{ type?: string; text?: string }> }).content;
+    const text = content?.find((part) => part.type === "text")?.text;
+    let code = "mcp_error";
+    if (typeof text === "string") {
+      try {
+        const parsed = JSON.parse(text) as { code?: unknown; _tag?: unknown };
+        if (typeof parsed.code === "string" && parsed.code.trim()) {
+          code = parsed.code.trim().slice(0, 64);
+        } else if (typeof parsed._tag === "string" && parsed._tag.trim()) {
+          code = parsed._tag.trim().slice(0, 64);
+        }
+      } catch {
+        // Keep generic code when error payload is non-JSON.
+      }
+    }
+    getLogger().warn("Cloud T3 external session scan received MCP tool error", {
+      botId: context.botId,
+      code,
+    });
   }
   return t3ToolPayload(output);
 }
