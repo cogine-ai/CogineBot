@@ -1,4 +1,8 @@
 import type {
+  PageComment,
+  PageCommentInput,
+  PageCommentState,
+  PageCommentTarget,
   PageDetail,
   PageHistory,
   PageRestoreInput,
@@ -319,6 +323,18 @@ function refreshLatestPage(pageId: string, previous: PageRead): Promise<PageDeta
 /** Saved card previews share immutable version reads without replacing the live Page. */
 export function getPageVersion(pageId: string, version: number): Promise<PageDetail> {
   return pageReads.get(pageReadKey(pageId, version))?.read ?? readPage(pageId, version);
+}
+
+export function getPageComments(target: PageCommentTarget, current: () => boolean) {
+  return pageRpc<PageComment[]>("pages/comments", target, current);
+}
+
+export function addPageComment(input: PageCommentInput, current: () => boolean) {
+  return pageRpc<PageComment[]>("pages/addComment", input, current);
+}
+
+export function setPageCommentResolved(input: PageCommentState, current: () => boolean) {
+  return pageRpc<PageComment[]>("pages/setCommentResolved", input, current);
 }
 
 export function getPageHistory(pageId: string, before: number | undefined, current: () => boolean) {
