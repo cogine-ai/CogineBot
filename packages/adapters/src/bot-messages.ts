@@ -455,6 +455,47 @@ export async function loadPeerReport(
   };
 }
 
+const MAX_SUGGESTED_BOTS = 12;
+
+function sanitizeSuggestedBotName(name: string): string {
+  let out = "";
+  for (let i = 0; i < name.length && out.length < 60; i += 1) {
+    const code = name.charCodeAt(i);
+    out += code < 32 || code === 127 ? " " : name[i]!;
+  }
+  return out.trim();
+}
+
+export function formatUnknownBotError(
+  candidates: ReadonlyArray<{ id: string; name: string; thread?: { id: string } | null }>,
+  senderId: string,
+  options?: {
+    baseError?: string;
+    confidentialSenders?: ReadonlyMap<string, string>;
+  },
+): string {
+  const base = options?.baseError ?? "no bot found with that id or name";
+  const confidential = options?.confidentialSenders;
+  if (confidential && confidential.size > 1) return base;
+  const deliverable = candidates.filter((candidate) => {
+    if (candidate.id === senderId) return false;
+    if ("thread" in candidate && !candidate.thread) return false;
+    if (confidential && confidential.size === 1 && !confidential.has(candidate.id)) return false;
+    return true;
+  });
+  const names = [
+    ...new Set(
+      deliverable.map((candidate) => sanitizeSuggestedBotName(candidate.name)).filter(Boolean),
+    ),
+  ];
+  if (names.length === 0) return base;
+  const shown = names.slice(0, MAX_SUGGESTED_BOTS);
+  const more = names.length - shown.length;
+  const suffix = more > 0 ? ` (+${more} more)` : "";
+  const separator = base.endsWith(".") ? " " : ". ";
+  return `${base}${separator}Available bots in this space: ${shown.join(", ")}${suffix}.`;
+}
+
 export async function messageBot(
   deps: PeerDispatchDeps & { workPool?: WorkPoolToolCapability },
   run: {
@@ -524,7 +565,12 @@ export async function messageBot(
     botId: input.bot_id,
     name: input.confirm_name,
   });
-  if (!target) return { ok: false as const, error: "no bot found with that id or name" };
+  if (!target) {
+    return {
+      ok: false as const,
+      error: formatUnknownBotError(candidates, sender.id, { confidentialSenders }),
+    };
+  }
   if (target.id === sender.id) return { ok: false as const, error: "a bot cannot message itself" };
   if (!target.thread)
     return { ok: false as const, error: `${target.name} has no chat to deliver to` };

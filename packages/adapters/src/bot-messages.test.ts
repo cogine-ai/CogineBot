@@ -396,14 +396,63 @@ describe("messaging another bot", () => {
     expect(harness.enqueue).not.toHaveBeenCalled();
   });
 
-  it("refuses an unknown target without starting a run", async () => {
+  it("refuses an unknown target without starting a run and suggests available teammates", async () => {
     const harness = deps();
     const sent = await messageBot(harness.deps, run, sender, {
       bot_id: "bot-missing",
       message: "hello",
     });
-    expect(sent).toEqual({ ok: false, error: "no bot found with that id or name" });
+    expect(sent).toEqual({
+      ok: false,
+      error: "no bot found with that id or name. Available bots in this space: Analyst.",
+    });
     expect(harness.tx.run.create).not.toHaveBeenCalled();
+
+    // When no other deliverable teammates exist in the space, omit the suggestion suffix.
+    const solo = deps({
+      bots: [{ id: "bot-sender", name: "Researcher", title: "", thread: { id: "thread-sender" } }],
+    });
+    expect(
+      await messageBot(solo.deps, run, sender, {
+        bot_id: "bot-missing",
+        message: "hello",
+      }),
+    ).toEqual({ ok: false, error: "no bot found with that id or name" });
+  });
+
+  it("never lists unrelated teammates when an unknown target is requested on a confidential turn", async () => {
+    const harness = deps({
+      bots: [
+        { id: "bot-sender", name: "Researcher", title: "", thread: { id: "thread-sender" } },
+        { id: "bot-peer", name: "PrivatePeer", title: "", thread: { id: "thread-peer" } },
+        { id: "bot-other", name: "UnrelatedBot", title: "", thread: { id: "thread-other" } },
+      ],
+      hopBlocks: [
+        {
+          kind: "bot_message_received",
+          fromBotId: "bot-peer",
+          fromBotName: "PrivatePeer",
+          intent: "request",
+          confidential: true,
+          text: "Private request",
+        },
+      ],
+    });
+    const sent = await messageBot(
+      harness.deps,
+      { ...run, sourceMessageId: "msg-confidential" },
+      sender,
+      {
+        bot_id: "bot-missing",
+        message: "reply",
+      },
+    );
+    expect(sent.ok).toBe(false);
+    if (!sent.ok) {
+      expect(sent.error).toContain("no bot found with that id or name");
+      expect(sent.error).toContain("PrivatePeer");
+      expect(sent.error).not.toContain("UnrelatedBot");
+    }
   });
 
   it("refuses an empty message", async () => {
