@@ -7,7 +7,7 @@ import {
   stableJsonValue,
 } from "@rakazo/core/node/approval-effect-key";
 import type { Prisma, PrismaClient } from "@rakazo/db";
-import type { approvedActionReceipt } from "../approval-effect.js";
+import type { EffectReceipt } from "../approval-effect.js";
 import {
   approvedEffectOccurrence,
   boundDirectApprovalDetails,
@@ -501,7 +501,7 @@ export async function completeEffect(
   effectId: string,
   expectedStatus: "intended" | "approved" | "executing",
   result: unknown,
-  approvalReceipt?: ReturnType<typeof approvedActionReceipt>,
+  approvalReceipt?: EffectReceipt,
 ) {
   const storedResult =
     result &&

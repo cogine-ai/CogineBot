@@ -8292,11 +8292,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const early = await claimOrReturn("intended");
             if (early !== undefined) return early;
           }
-          let directDispatch = false;
+          let directAdmissions = 0;
           const persistEffectResult = (
             result: unknown,
             outcome?: "result" | "error",
-            replay?: { value: unknown; tx?: Prisma.TransactionClient },
+            replay?: {
+              value: unknown;
+              tx?: Prisma.TransactionClient;
+              directReceipt?: ReturnType<typeof directActionReceipt> | typeof Prisma.DbNull;
+            },
           ) =>
             applied
               ? completeEffect(
@@ -8310,8 +8314,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   replay ? replay.value : result,
                   claimedApproval && run.origin === "bot_peer"
                     ? approvedActionReceipt(result, outcome)
-                    : directDispatch
-                      ? directActionReceipt(result, outcome)
+                    : directAdmissions > 0
+                      ? (replay?.directReceipt ?? directActionReceipt(result, outcome))
                       : undefined,
                 )
               : Promise.resolve(true);
@@ -12051,31 +12055,26 @@ export function createRunExecutor(deps: ExecutorDeps) {
               context.signal.throwIfAborted();
               // A claim alone can precede a refusal. Mark the transport admission so a
               // cancelled turn can still show an unconfirmed result after a worker exit.
-              if (
-                !tx &&
-                privateOwnerChat &&
-                consequentialAction &&
-                applied &&
-                claimedEffect &&
-                !directDispatch
-              ) {
-                const marked = await deps.prisma.externalEffect.updateMany({
-                  where: {
-                    id: applied.effect.id,
-                    runId,
-                    spaceId: run.spaceId,
-                    status: "executing",
-                    run: {
-                      status: "running",
-                      leaseOwner: workerId,
-                      leaseFence: fence,
-                      leaseExpiresAt: { gt: new Date() },
+              if (!tx && privateOwnerChat && consequentialAction && applied && claimedEffect) {
+                if (directAdmissions === 0) {
+                  const marked = await deps.prisma.externalEffect.updateMany({
+                    where: {
+                      id: applied.effect.id,
+                      runId,
+                      spaceId: run.spaceId,
+                      status: "executing",
+                      run: {
+                        status: "running",
+                        leaseOwner: workerId,
+                        leaseFence: fence,
+                        leaseExpiresAt: { gt: new Date() },
+                      },
                     },
-                  },
-                  data: { approvalReceipt: directActionReceipt() },
-                });
-                if (!marked.count) throw new Error("The action is no longer active.");
-                directDispatch = true;
+                    data: { approvalReceipt: directActionReceipt() },
+                  });
+                  if (!marked.count) throw new Error("The action is no longer active.");
+                }
+                directAdmissions++;
                 context.signal.throwIfAborted();
               }
               if (!tx) await reserveT3Control();
@@ -12091,22 +12090,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               { ...dispatchCall, executionId: effectKey, beforeDispatch },
               connectorContext,
             )) {
+              if (event.type === "log") continue;
               if (event.type === "result") {
                 connectorOutcome = "result";
                 result = event.data;
-                const logIds = collectLogIds(event.data);
-                for (const logId of logIds) {
-                  await deps.events.append({
-                    spaceId: run.spaceId,
-                    threadId: thread.id,
-                    botId: bot.id,
-                    runId: run.id,
-                    type: "effect.recorded",
-                    payload: { tool: name, logId },
-                  });
-                }
-              }
-              if (event.type === "error") {
+              } else {
                 rejectedBeforeDispatch =
                   !connectorOutcome && event.preDispatch === true && !event.uncertain;
                 connectorOutcome = "error";
@@ -12116,7 +12104,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   ...(event.uncertain ? { uncertain: true } : {}),
                   ...(event.recovery ? { recovery: event.recovery } : {}),
                 };
-                for (const logId of event.logIds ?? []) {
+              }
+              const logIds =
+                event.type === "result" ? collectLogIds(event.data) : (event.logIds ?? []);
+              for (const logId of logIds) {
+                try {
                   await deps.events.append({
                     spaceId: run.spaceId,
                     threadId: thread.id,
@@ -12125,6 +12117,20 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     type: "effect.recorded",
                     payload: { tool: name, logId },
                   });
+                } catch (error) {
+                  // Stop closes the transcript, but the original dispatch can still settle its receipt.
+                  if (!directAdmissions || !(error instanceof RunHistoryWriteError)) throw error;
+                  const stopped = await deps.prisma.run.findFirst({
+                    where: {
+                      id: runId,
+                      spaceId: run.spaceId,
+                      status: "cancelled",
+                      leaseFence: fence,
+                    },
+                    select: { id: true },
+                  });
+                  if (!stopped) throw error;
+                  break;
                 }
               }
             }
@@ -12209,6 +12215,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       const saved = await persistEffectResult(result, connectorOutcome, {
                         tx,
                         value: status === "pending" ? pendingResult : result,
+                        directReceipt: status === "pending" ? directActionReceipt() : undefined,
                       });
                       if (!saved)
                         throw new Error("The T3 receipt is no longer owned by this execution.");
@@ -12271,8 +12278,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
               if (t3Dispatch) await finishT3Control(deps.prisma, t3Dispatch, false);
               if (!registered) return fallback;
               if (registered.status === "pending") return pendingResult;
-            } else if (!(await persistEffectResult(result, connectorOutcome))) {
-              return uncertainEffectResult(name);
+            } else {
+              // A later rejection cannot rule out an earlier write. Clear the admission marker
+              // atomically with completion only when the sole attempt was definitely unsent.
+              const saved = await persistEffectResult(result, connectorOutcome, {
+                value: result,
+                directReceipt:
+                  connectorOutcome === "error" && rejectedBeforeDispatch && directAdmissions === 1
+                    ? Prisma.DbNull
+                    : refused
+                      ? { direct: true, state: "failed" }
+                      : undefined,
+              });
+              if (!saved) return uncertainEffectResult(name);
             }
             if (
               connectorOutcome === "result" &&

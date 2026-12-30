@@ -1,7 +1,8 @@
 import type { AgentToolExecutionResult } from "@rakazo/adapter-kit";
 import type { ApprovalReceipt } from "@rakazo/contracts";
 import { sanitizeJsonValue } from "@rakazo/core";
-import type { ApprovalBatchResolutionContext, Prisma } from "@rakazo/db";
+import type { ApprovalBatchResolutionContext } from "@rakazo/db";
+import { Prisma } from "@rakazo/db";
 import { COMPOSIO_MULTI_EXECUTE_TOOL, connectorBatchActionNames } from "./composio-batch.js";
 import { catalogIdForRoute } from "./lazy-tool-catalog.js";
 
@@ -548,22 +549,26 @@ export async function claimIntendedEffect(
   return claimed.count === 1;
 }
 
+export type EffectReceipt = ApprovalReceipt | typeof Prisma.DbNull;
+
 export async function completeExternalEffect(
   store: {
     externalEffect: {
       updateMany: (args: {
         where: { id: string; status: string };
-        data: { status: string; result: never; approvalReceipt?: ApprovalReceipt };
+        data: { status: string; result: never; approvalReceipt?: EffectReceipt };
       }) => Promise<{ count: number }>;
     };
   },
   effectId: string,
   expectedStatus: "intended" | "approved" | "executing" | "uncertain",
   result: unknown,
-  approvalReceipt?: ApprovalReceipt,
+  approvalReceipt?: EffectReceipt,
 ): Promise<boolean> {
   const safeResult = sanitizeJsonValue(result);
-  const safeReceipt = approvalReceipt ? sanitizeJsonValue(approvalReceipt) : undefined;
+  // DbNull is a Prisma instruction, not a JSON payload. Sanitizing it would persist {}.
+  const safeReceipt =
+    approvalReceipt === Prisma.DbNull ? Prisma.DbNull : sanitizeJsonValue(approvalReceipt);
   const completed = await store.externalEffect.updateMany({
     where: { id: effectId, status: expectedStatus },
     data: {
