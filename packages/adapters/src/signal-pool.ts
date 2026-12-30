@@ -98,7 +98,7 @@ export type SignalPoolDrainOptions = {
 export type SignalPoolDrainResult =
   | { action: "idle" }
   | { action: "deferred"; reason: "outside_active_hours" | "hourly_budget"; retryAt: Date }
-  | { action: "dropped"; count: number }
+  | { action: "dropped"; count: number; hasMore?: boolean }
   | { action: "enqueued"; runId: string; batchId: string; count: number; hasMore: boolean };
 
 function sanitizeText(raw: string, maxChars: number): string {
@@ -311,6 +311,21 @@ export function formatSignalBatchPrompt(
   ].join("\n");
 }
 
+function externalT3BindingTarget(
+  signal: Pick<BotSignalRecord, "source" | "metadata">,
+): { serverId: string; t3ThreadId: string } | undefined {
+  if (signal.source !== "t3") return undefined;
+  if (!signal.metadata || typeof signal.metadata !== "object" || Array.isArray(signal.metadata)) {
+    return undefined;
+  }
+  const meta = signal.metadata as Record<string, unknown>;
+  if (meta.origin !== "external") return undefined;
+  const serverId = typeof meta.serverId === "string" ? meta.serverId.trim() : "";
+  const t3ThreadId = typeof meta.t3ThreadId === "string" ? meta.t3ThreadId.trim() : "";
+  if (!serverId || !t3ThreadId) return undefined;
+  return { serverId, t3ThreadId };
+}
+
 /**
  * Drain up to 20 oldest pending signals for one bot inside a single atomic transaction:
  * - Physical Fuse #1: owner active hours + per-bot hourly wake budget (defers cleanly without dropping)
@@ -462,7 +477,63 @@ export async function processSignalPoolDrain(
     });
     if (signals.length === 0) return { action: "idle" };
 
-    const prompt = formatSignalBatchPrompt(signals, { batchId, now, timeZone });
+    // Filter out `t3` external signals whose thread became Bot-managed (`t3_thread_bindings`)
+    // between enqueue and drain so the owner does not receive both a bound `cloud_agent` wake
+    // and a stale `signal_pool` wake for the same thread.
+    const externalTargets = signals
+      .map((signal) => ({ id: signal.id, target: externalT3BindingTarget(signal) }))
+      .filter(
+        (entry): entry is { id: string; target: { serverId: string; t3ThreadId: string } } =>
+          entry.target !== undefined,
+      );
+    const boundKeys = new Set<string>();
+    if (externalTargets.length > 0 && typeof tx.t3ThreadBinding?.findMany === "function") {
+      const uniqueTargets = new Map<string, { serverId: string; t3ThreadId: string }>();
+      for (const entry of externalTargets) {
+        uniqueTargets.set(`${entry.target.serverId}\0${entry.target.t3ThreadId}`, entry.target);
+      }
+      const existingBindings = await tx.t3ThreadBinding.findMany({
+        where: {
+          botId: payload.botId,
+          spaceId: payload.spaceId,
+          userId: payload.userId,
+          OR: [...uniqueTargets.values()].map((target) => ({
+            serverId: target.serverId,
+            t3ThreadId: target.t3ThreadId,
+          })),
+        },
+        select: { serverId: true, t3ThreadId: true },
+      });
+      for (const binding of existingBindings) {
+        boundKeys.add(`${binding.serverId}\0${binding.t3ThreadId}`);
+      }
+    }
+    const activeSignals =
+      boundKeys.size === 0
+        ? signals
+        : signals.filter((signal) => {
+            const target = externalT3BindingTarget(signal);
+            return !target || !boundKeys.has(`${target.serverId}\0${target.t3ThreadId}`);
+          });
+
+    if (activeSignals.length === 0) {
+      await tx.botSignal.updateMany({
+        where: { id: { in: signals.map((signal) => signal.id) }, status: "pending" },
+        data: { status: "processed", batchId, processedAt: now },
+      });
+      const remaining = await tx.botSignal.findFirst({
+        where: {
+          botId: payload.botId,
+          spaceId: payload.spaceId,
+          userId: payload.userId,
+          status: "pending",
+        },
+        select: { id: true },
+      });
+      return { action: "dropped", count: signals.length, hasMore: Boolean(remaining) };
+    }
+
+    const prompt = formatSignalBatchPrompt(activeSignals, { batchId, now, timeZone });
     const clientNonce = `signal-pool:${payload.botId}:${batchId}`;
     const createdRunId = await createOutboxWakeRun(tx, {
       spaceId: payload.spaceId,
@@ -501,12 +572,22 @@ export async function processSignalPoolDrain(
       action: "enqueued",
       runId,
       batchId,
-      count: signals.length,
+      count: activeSignals.length,
       hasMore: Boolean(remaining),
     };
   });
 
-  if (outcome.action === "idle" || outcome.action === "dropped") return outcome;
+  if (outcome.action === "idle") return outcome;
+  if (outcome.action === "dropped") {
+    if (outcome.hasMore) {
+      await deps.jobs
+        .enqueue(signalPoolDrainJob(payload, new Date(now.getTime() + 1_000)))
+        .catch((error) => {
+          getLogger().warn("signal.pool.drain continuation enqueue deferred", error);
+        });
+    }
+    return outcome;
+  }
 
   if (outcome.action === "deferred") {
     getLogger().info("signal.pool.deferred", {
