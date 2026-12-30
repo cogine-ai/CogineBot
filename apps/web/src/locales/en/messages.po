@@ -13,6 +13,26 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/shell/PageCitations.tsx
+msgid "Save annotation"
+msgstr "Save annotation"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Annotation limit reached"
+msgstr "Annotation limit reached"
+
+#: src/components/pages/PageComments.tsx
+msgid "Saved annotations"
+msgstr "Saved annotations"
+
+#: src/components/pages/PageComments.tsx
+msgid "No saved annotations"
+msgstr "No saved annotations"
+
+#: src/components/pages/PageComments.tsx
+msgid "Resolve"
+msgstr "Resolve"
+
 #: src/pages/Shell.tsx
 msgid "Replies"
 msgstr "Replies"
@@ -4078,6 +4098,19 @@ msgstr "Schedule changes"
 msgid "Notifications"
 msgstr "Notifications"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "Hide notification details in this browser"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "Hide notification details in the desktop app"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "New notification"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr "Notion comments changed"
@@ -6608,6 +6641,22 @@ msgstr "Send <0>{0}</0> to the line from your chat app within 10 minutes. You'll
 
 msgid "Showing saved chats."
 msgstr "Showing saved chats."
+
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "This image is too large. Send a smaller version."
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "Too many images for this model. Send fewer images or switch models."
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "This model cannot read images. Choose a model that supports images."
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "Image input is not configured for this model."
 
 msgid "The model provider returned an error."
 msgstr "The model provider returned an error."
@@ -11561,3 +11610,7 @@ msgstr "OAuth status unavailable"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "Reachable"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "Stop this run?"

@@ -7,10 +7,15 @@ export function automated(text: string): string {
 }
 
 /** Only typed tool results own these labels. Human text never establishes provenance. */
-export function automatedToolMessages(messages: readonly Message[]): Message[] {
+export function automatedToolMessages(
+  messages: readonly Message[],
+  memoryHint?: (message: Message) => string | undefined,
+): Message[] {
   return messages.map((message) => {
     if (message.role !== "toolResult") return message;
     const labels: string[] = [];
+    const hint = memoryHint?.(message);
+    if (hint) labels.push(hint);
     if (message.toolName === "run_subagent") {
       labels.push(automated("Result from your helper, not a message from the user."));
     }

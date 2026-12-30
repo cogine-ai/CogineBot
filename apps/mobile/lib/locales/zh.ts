@@ -741,6 +741,12 @@ export const ZH_MESSAGES: Record<string, string> = {
   Refresh: "刷新",
   "Run history": "运行记录",
   "Showing saved chats.": "正在显示已保存的聊天。",
+  "This image is too large. Send a smaller version.": "图片过大。请压缩后再发送。",
+  "Too many images for this model. Send fewer images or switch models.":
+    "图片数量超出模型限制。请减少图片或切换模型。",
+  "This model cannot read images. Choose a model that supports images.":
+    "这个模型无法读取图片。请选择支持图片的模型。",
+  "Image input is not configured for this model.": "这个模型尚未配置图片输入。",
   "The model provider returned an error.": "模型提供商返回了错误。",
   "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.":
     "还在等你接管电脑。准备好后，点上面的接管卡即可继续。也可以停止这项任务。",
@@ -1626,6 +1632,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   Starting: "正在启动",
   "Starting…": "正在启动…",
   Stop: "停止",
+  "Stop this run?": "停止本次运行？",
   Submit: "提交",
   "Switching…": "正在切换…",
   "Take control": "接管控制",
@@ -1985,6 +1992,10 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Calendar event": "日历事件",
   "Notion events": "Notion 事件",
   "Remove the subscription in Notion separately.": "还需在 Notion 中单独移除订阅。",
+  "If you added a new webhook in Notion, remove only that one.":
+    "如果已在 Notion 添加 Webhook，请只移除这次新建的那条。",
+  "Discard setup": "放弃本次设置",
+  "Discard setup?": "放弃本次设置？",
   "Stop subscription?": "停止订阅？",
   "Waiting for Notion": "等待 Notion 验证请求",
   "Verify in Notion": "前往 Notion 验证",

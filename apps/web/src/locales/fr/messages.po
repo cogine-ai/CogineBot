@@ -13,6 +13,26 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/shell/PageCitations.tsx
+msgid "Save annotation"
+msgstr "Enregistrer l’annotation"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Annotation limit reached"
+msgstr "Limite d’annotations atteinte"
+
+#: src/components/pages/PageComments.tsx
+msgid "Saved annotations"
+msgstr "Annotations enregistrées"
+
+#: src/components/pages/PageComments.tsx
+msgid "No saved annotations"
+msgstr "Aucune annotation enregistrée"
+
+#: src/components/pages/PageComments.tsx
+msgid "Resolve"
+msgstr "Résoudre"
+
 #: src/pages/Shell.tsx
 msgid "Replies"
 msgstr "Réponses"
@@ -4000,6 +4020,19 @@ msgstr "Changements d’horaire"
 msgid "Notifications"
 msgstr "Notifications"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "Masquer les détails des notifications dans ce navigateur"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "Masquer les détails des notifications dans l’application de bureau"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "Nouvelle notification"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr ""
@@ -6537,6 +6570,22 @@ msgstr "Envoyez <0>{0}</0> au numéro depuis votre application de discussion dan
 
 msgid "Showing saved chats."
 msgstr "Affichage des discussions enregistrées."
+
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "Cette image est trop volumineuse. Envoyez une version plus légère."
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "Trop d’images pour ce modèle. Envoyez moins d’images ou changez de modèle."
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "Ce modèle ne peut pas lire les images. Choisissez un modèle qui les prend en charge."
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "La saisie d’images n’est pas configurée pour ce modèle."
 
 msgid "The model provider returned an error."
 msgstr "Le fournisseur de modèles a renvoyé une erreur."
@@ -11106,3 +11155,7 @@ msgstr "État OAuth indisponible"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "Accessible"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "Arrêter cette exécution ?"

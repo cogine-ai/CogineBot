@@ -99,6 +99,13 @@ export class ComputerControlUnavailableError extends Error {
   }
 }
 
+export class UnsupportedComputerActionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsupportedComputerActionError";
+  }
+}
+
 function errorText(error: unknown) {
   if (!(error instanceof Error)) return String(error).toLowerCase();
   const cause = error.cause instanceof Error ? ` ${error.cause.message}` : "";
@@ -108,6 +115,7 @@ function errorText(error: unknown) {
 /** True when the control service was never reached, so actions were not applied. */
 export function isComputerControlUnavailable(error: unknown) {
   if (error instanceof ComputerControlUnavailableError) return true;
+  if (error instanceof UnsupportedComputerActionError) return false;
   if (!(error instanceof Error)) return false;
   if (error.name === "TimeoutError" || error.name === "AbortError") return false;
   const text = errorText(error);
@@ -512,7 +520,22 @@ export function containerActionStep(
     const normalizedApp = action.application.trim().toLowerCase();
     const browser = DOCKER_BROWSER_ALIASES.has(normalizedApp);
     const terminal = !browser && DOCKER_TERMINAL_ALIASES.has(normalizedApp);
-    const targetApp = browser ? "rakazo-browser" : terminal ? "xterm" : action.application;
+    if (!browser && !terminal) {
+      const label = action.application
+        .trim()
+        .replace(/[\r\n\t]+/g, " ")
+        .slice(0, 80);
+      throw new UnsupportedComputerActionError(
+        `Unsupported application "${label || "(empty)"}". Installed graphical applications: browser (chromium), terminal (xterm).`,
+      );
+    }
+    const uri = action.uri?.trim();
+    if (terminal && uri) {
+      throw new UnsupportedComputerActionError(
+        'Terminal does not accept a uri. Use open_path or launch_app with application "browser" for URLs.',
+      );
+    }
+    const targetApp = browser ? "rakazo-browser" : "xterm";
     argv = [
       "env",
       `DISPLAY=${display}`,
@@ -521,7 +544,7 @@ export function containerActionStep(
       // by WM_CLASS or execs the allowlisted launcher to spawn one.
       ...(action.kind === "focus" ? ["rakazo-focus-or-launch"] : []),
       targetApp,
-      ...(action.uri ? [action.uri] : []),
+      ...(browser && uri ? [uri] : []),
     ];
   }
   return { argv };

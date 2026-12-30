@@ -32,7 +32,7 @@ export type PrefixTurn = PrefixCall[];
 
 export interface RealCall {
   /** The request body the runtime sent, exactly as the model received it. */
-  body: Record<string, any> | undefined;
+  body: Record<string, unknown> | undefined;
   httpStatus: number;
   wallMs: number;
   response: ParsedModelResponse;
@@ -97,7 +97,7 @@ export interface ReplayFetchOptions {
   /** Answer the first real request with an error instead of sending it. For wiring checks. */
   dry?: boolean;
   /** Called with every request body that reaches the provider (or would, in a dry run). */
-  onRequest?: (body: Record<string, any> | undefined, index: number) => void;
+  onRequest?: (body: Record<string, unknown> | undefined, index: number) => void;
 }
 
 /**

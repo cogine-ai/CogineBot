@@ -105,14 +105,42 @@ export function hasCodeChangesEvidence(evidence: CloudT3EvidencePack): boolean {
   return false;
 }
 
+export type ParallelLaunchScope = {
+  currentTitle: string;
+  siblingTitles: readonly string[];
+  totalSessions?: number;
+};
+
+function sanitizeScopeTitle(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return redactSecretText(raw)
+    .replace(/[\r\n\p{Bidi_Control}\p{Cc}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+}
+
 export function buildColdReviewPrompt(input: {
   ownerRequirements: readonly string[];
   evidence: CloudT3EvidencePack;
   executorFinalText: string;
+  parallelScope?: ParallelLaunchScope;
 }): string {
   const codeChanged = hasCodeChangesEvidence(input.evidence);
   const nonCodeTurn =
     !codeChanged && input.evidence.activity.unrecoveredFailedCommands.length === 0;
+  const currentTitle = input.parallelScope
+    ? sanitizeScopeTitle(input.parallelScope.currentTitle) || "Untitled sub-task"
+    : undefined;
+  const siblingTitles = input.parallelScope
+    ? input.parallelScope.siblingTitles
+        .map((title) => sanitizeScopeTitle(title))
+        .filter((title) => title.length > 0)
+        .slice(0, 10)
+    : [];
+  const totalSessions = input.parallelScope
+    ? Math.max(input.parallelScope.totalSessions ?? siblingTitles.length + 1, 2)
+    : undefined;
   const sections: string[] = [
     "You are an independent, skeptical verification referee.",
     "Judge ONLY whether the coding executor actually satisfied the owner's requirements based on deterministic evidence.",
@@ -125,6 +153,20 @@ export function buildColdReviewPrompt(input: {
         ]
       : []),
     ...input.ownerRequirements.map((req, idx) => `${idx + 1}. ${req.slice(0, 3000)}`),
+    ...(currentTitle && totalSessions
+      ? [
+          "",
+          "## Parallel Multi-Session Scope",
+          `This T3 thread is 1 of ${totalSessions} parallel sibling sessions launched from the same owner turn.`,
+          `- Assigned sub-task for THIS thread: ${JSON.stringify(currentTitle)}`,
+          ...(siblingTitles.length > 0
+            ? [
+                `- Sibling threads handling the other sub-tasks: ${siblingTitles.map((t) => JSON.stringify(t)).join(", ")}`,
+              ]
+            : []),
+          "CRITICAL: Judge THIS thread strictly against its own assigned sub-task above plus any global constraints (such as read-only / no push / no repo edits). Do NOT fail this thread for not completing sibling sub-tasks, not aggregating across sibling threads, or not producing a parent-level fleet roster owned by the coordinator.",
+        ]
+      : []),
     "",
     "## Deterministic Command & File Evidence (Anti-Hallucination Check)",
     `Detected code changes in this turn: ${codeChanged ? "yes" : "no"}`,
@@ -166,6 +208,11 @@ export function buildColdReviewPrompt(input: {
           '- Return `verdict: "fail"` ONLY for concrete, verified gaps: unrecovered failed tests/commands, missing explicitly requested endpoints/files/tests, or obvious logic/security bugs visible in the diff.',
           "- If this turn was a follow-up non-code helper task (such as starting a server, checking UI, or capturing a screenshot) on an already-completed thread, do NOT fail solely because earlier turns' unit tests were not re-run.",
         ]),
+    ...(input.parallelScope
+      ? [
+          "- Because this thread is one slice of a parallel multi-session fan-out, NEVER fail it for omitting sibling sub-tasks, cross-thread rollups, or coordinator-level rosters.",
+        ]
+      : []),
     '- Do NOT fail for style nitpicks or unrequested features. If the requested task completed cleanly, return `verdict: "pass"`.',
     '- Output STRICT JSON ONLY matching: {"verdict":"pass"|"fail","summary":"one concise sentence","blockingIssues":[{"target":"file or check","issue":"concrete failure","fixHint":"minimal fix"}]}',
   );
@@ -259,10 +306,12 @@ export type CloudT3VerifyResult = {
 export type CloudT3Verifier = (
   binding: T3ReadBinding & {
     threadId: string;
+    title?: string | null;
     workPoolRunId: string | null;
     holdingId: string | null;
     messagePosition: number | null;
     ownerMessageIds: string[];
+    sourceRunId?: string | null;
     updatedAt: Date;
   },
   observation: T3Observation,
@@ -416,13 +465,17 @@ export function createCloudT3Verifier(deps: {
       ...(containerDiff ? { containerDiff } : {}),
     };
 
-    // 2. Load verified owner requirements (trusted).
+    // 2. Load verified owner requirements (trusted owner messages, or owner-authored scheduled routine prompt).
     const ownerMessages = await loadTaskOwnerMessages(
       deps.prisma,
       { spaceId: binding.spaceId, userId: binding.userId },
       binding.ownerMessageIds,
     );
     const ownerRequirements = ownerMessages.map((m) => m.text).filter((t) => t.trim().length > 0);
+    if (ownerRequirements.length === 0) {
+      const routineRequirement = await loadTrustedRoutineRequirement(deps.prisma, binding);
+      if (routineRequirement) ownerRequirements.push(routineRequirement);
+    }
 
     // 3. Deterministic lying-executor / unrecovered-failure short-circuit + isolated Cold Review.
     let verdict: ColdReviewVerdict | undefined;
@@ -437,6 +490,11 @@ export function createCloudT3Verifier(deps: {
         })),
       };
     } else if (deps.coldReviewJudge && ownerRequirements.length > 0) {
+      const parallelScope = await loadParallelLaunchScope(
+        deps.prisma,
+        binding,
+        ownerMessages.at(-1),
+      );
       const executorFinalText =
         observation.messages
           ?.filter((m) => m.fromExecutor && m.completed)
@@ -448,6 +506,7 @@ export function createCloudT3Verifier(deps: {
         ownerRequirements,
         evidence,
         executorFinalText,
+        ...(parallelScope ? { parallelScope } : {}),
       });
       verdict = await deps
         .coldReviewJudge({
@@ -591,6 +650,63 @@ export function createCloudT3Verifier(deps: {
   };
 }
 
+async function loadParallelLaunchScope(
+  prisma: PrismaClient,
+  binding: {
+    id: string;
+    spaceId: string;
+    userId: string;
+    botId: string;
+    title?: string | null;
+    sourceRunId?: string | null;
+  },
+  latestOwnerMessage?: { id: string; createdAt?: Date },
+): Promise<ParallelLaunchScope | undefined> {
+  if (!binding.sourceRunId || typeof prisma.t3ThreadBinding?.findMany !== "function") {
+    return undefined;
+  }
+  const rows = await prisma.t3ThreadBinding.findMany({
+    where: {
+      spaceId: binding.spaceId,
+      userId: binding.userId,
+      botId: binding.botId,
+      sourceRunId: binding.sourceRunId,
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true, title: true, ownerMessageIds: true, createdAt: true },
+    take: 21,
+  });
+  const siblings = rows.filter((row) => row.id !== binding.id);
+  if (siblings.length === 0) return undefined;
+  const selfRow = rows.find((row) => row.id === binding.id);
+  // Only narrow Cold Review for the original shared fan-out prompt. Any later owner steering or
+  // thread-specific follow-up instruction overrides the original sub-task scope.
+  if (latestOwnerMessage) {
+    if (
+      selfRow?.createdAt instanceof Date &&
+      latestOwnerMessage.createdAt instanceof Date &&
+      latestOwnerMessage.createdAt.getTime() > selfRow.createdAt.getTime()
+    ) {
+      return undefined;
+    }
+    const sharedWithSibling = siblings.some(
+      (row) =>
+        Array.isArray(row.ownerMessageIds) && row.ownerMessageIds.includes(latestOwnerMessage.id),
+    );
+    if (!sharedWithSibling) return undefined;
+  }
+  const currentTitle = sanitizeScopeTitle(selfRow?.title ?? binding.title) || "Untitled sub-task";
+  const siblingTitles = siblings
+    .map((row) => sanitizeScopeTitle(row.title))
+    .filter((title) => title.length > 0)
+    .slice(0, 10);
+  return {
+    currentTitle,
+    siblingTitles,
+    totalSessions: selfRow ? rows.length : siblings.length + 1,
+  };
+}
+
 function inferProjectRootFromActivity(
   fileChanges: readonly string[],
   commands: readonly string[],
@@ -674,6 +790,69 @@ async function resolveCloudProjectRootFallback(
   }
   const candidate = out.trim();
   return ok && candidate === "/home/rakazo/T3-Starter" ? candidate : undefined;
+}
+
+async function loadTrustedRoutineRequirement(
+  prisma: PrismaClient,
+  binding: {
+    spaceId: string;
+    userId: string;
+    botId: string;
+    sourceRunId?: string | null;
+  },
+): Promise<string | undefined> {
+  if (!binding.sourceRunId || typeof prisma.run?.findFirst !== "function") return undefined;
+  const run = await prisma.run
+    .findFirst({
+      where: {
+        id: binding.sourceRunId,
+        spaceId: binding.spaceId,
+        userId: binding.userId,
+        botId: binding.botId,
+        trigger: "routine",
+        origin: "human",
+        routineId: { not: null },
+        parentRunId: null,
+        memberGrant: null,
+        sourceMessageId: null,
+        receivedOutsideMessage: false,
+      },
+      select: {
+        clientNonce: true,
+        task: {
+          select: {
+            routineInstructions: true,
+            connectionIds: true,
+          },
+        },
+        routine: {
+          select: {
+            userId: true,
+            spaceId: true,
+            botId: true,
+            webhookEnabled: true,
+            watchUrl: true,
+          },
+        },
+      },
+    })
+    .catch(() => null);
+  const routine = run?.routine;
+  if (
+    !run ||
+    !routine ||
+    run.clientNonce?.startsWith("native-event:") ||
+    (run.task?.connectionIds?.length ?? 0) > 0 ||
+    routine.userId !== binding.userId ||
+    routine.spaceId !== binding.spaceId ||
+    routine.botId !== binding.botId ||
+    routine.webhookEnabled ||
+    routine.watchUrl
+  ) {
+    return undefined;
+  }
+  const instructions = run.task?.routineInstructions?.trim() ?? "";
+  return instructions.length > 0 ? instructions : undefined;
 }
 
 async function latestHumanBoundaryAt(

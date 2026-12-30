@@ -10,12 +10,7 @@ import { t3SessionFixture } from "../t3-session-fixture.js";
 import { startHarnessDatabase } from "./harness-database.js";
 import { integrationSuites } from "./integration-suites.js";
 import { runProcess } from "./process.js";
-import {
-  parseIntegrationConcurrency,
-  parseShard,
-  runWithConcurrency,
-  selectIntegrationSuites,
-} from "./shard.js";
+import { parseIntegrationConcurrency, parseShard, selectIntegrationSuites } from "./shard.js";
 
 // Validate sharding before loading the environment or starting test services.
 const shard = parseShard(process.argv.slice(2));
@@ -56,16 +51,6 @@ if (sandboxProvider === "box" && !process.env.BOX_API_KEY) {
 }
 
 async function main() {
-  const remainingLifecycleSuite =
-    "packages/adapters/src/native-connectors/remaining-lifecycle.postgres.test.ts";
-  const serviceStartupSuite = "packages/adapters/src/service-startup.postgres.test.ts";
-  const databaseRestoreSuite = "packages/testkit/src/database-restore.postgres.test.ts";
-  const privatePagesMigrationSuite =
-    "packages/testkit/src/private-pages-migration.postgres.test.ts";
-  const privatePagesSuite = "packages/testkit/src/pages.postgres.test.ts";
-  const pageTransferSuite = "packages/testkit/src/page-transfer.postgres.test.ts";
-  const pageShareSuite = "apps/api/src/page-shares.postgres.test.ts";
-  const pageDeletionSuite = "packages/testkit/src/page-deletion.postgres.test.ts";
   const selectedSuites = integration
     ? selectIntegrationSuites(integrationSuites(), e2eSpec, shard)
     : [];
@@ -140,135 +125,57 @@ async function main() {
     }
 
     if (integration && container) {
-      // Each app reconciles all durable work in its database, including intentionally
-      // unfinished fixture runs. Clone the pristine migrated schema so one suite
-      // cannot execute another suite's backlog or wait for it during shutdown.
+      // Pre-clone one template database per Vitest worker over direct TCP so
+      // workers clone isolated databases in parallel with zero template lock contention.
       const template = container.getDatabase().replaceAll('"', '""');
-      // PostgreSQL locks the template database during CREATE DATABASE ... TEMPLATE,
-      // so serialize admin DDL while executing the isolated Vitest suites concurrently.
-      let databaseQueue = Promise.resolve();
-      const databaseCommand = (statement: string) => {
-        const next = databaseQueue.then(async () => {
-          const result = await container.exec([
-            "psql",
-            "-U",
-            container.getUsername(),
-            "-d",
-            "postgres",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-c",
-            statement,
-          ]);
-          if (result.exitCode !== 0)
-            throw new Error("Isolated integration database operation failed");
-        });
-        databaseQueue = next.catch(() => undefined);
-        return next;
-      };
-      // Suites that snapshot and clean up cluster-wide pg_roles must not overlap
-      // with peer suites creating or dropping database-scoped coginebot_app_* roles.
+      const adminUrl = new URL(databaseUrl);
+      adminUrl.pathname = "/postgres";
+      const { createPool } = await import("@rakazo/db");
+      const adminPool = createPool(adminUrl.toString(), { poolMax: 1 });
       const clusterExclusiveSuites = new Set([
         "packages/adapters/src/database-access.postgres.test.ts",
       ]);
-      const indexedSuites = selectedSuites.map((suite, index) => ({ suite, index }));
-      const concurrentSuites = indexedSuites.filter(
-        ({ suite }) => !clusterExclusiveSuites.has(suite),
-      );
-      const exclusiveSuites = indexedSuites.filter(({ suite }) =>
-        clusterExclusiveSuites.has(suite),
-      );
+      const concurrentSuites = selectedSuites.filter((suite) => !clusterExclusiveSuites.has(suite));
+      const exclusiveSuites = selectedSuites.filter((suite) => clusterExclusiveSuites.has(suite));
       const concurrency = parseIntegrationConcurrency(
         process.env.INTEGRATION_CONCURRENCY,
-        concurrentSuites.length,
+        Math.max(1, concurrentSuites.length),
       );
-      const vitest = path.resolve("node_modules/vitest/vitest.mjs");
-      const runSuite = async (
-        { suite, index }: { suite: string; index: number },
-        buffered: boolean,
-      ) => {
-        const database = `integration_${index}`;
-        const suiteDataDir = path.join(reportDir, "data", database);
-        await mkdir(suiteDataDir, { recursive: true });
-        const suiteUrl = new URL(databaseUrl);
-        suiteUrl.pathname = `/${database}`;
-        const peerDatabase = `${database}_transfer_peer`;
-        const peerUrl = new URL(databaseUrl);
-        peerUrl.pathname = `/${peerDatabase}`;
-        const dualDeployment = suite === "apps/api/src/deployment-transfer.postgres.test.ts";
-        const completeRowPolicies =
-          suite === "apps/api/src/row-security-policies.postgres.test.ts" ||
-          suite === "apps/api/src/control-plane-metadata.postgres.test.ts" ||
-          suite === databaseRestoreSuite ||
-          suite === privatePagesMigrationSuite ||
-          suite === privatePagesSuite ||
-          suite === pageTransferSuite ||
-          suite === pageShareSuite ||
-          suite === pageDeletionSuite ||
-          suite === serviceStartupSuite ||
-          suite === "apps/api/src/health-app.postgres.test.ts";
-        let createdDatabase = false;
-        let createdPeer = false;
-        let suiteFailed = false;
-        try {
-          await databaseCommand(`CREATE DATABASE "${database}" TEMPLATE "${template}"`);
-          createdDatabase = true;
-          if (dualDeployment) {
-            await databaseCommand(`CREATE DATABASE "${peerDatabase}" TEMPLATE "${template}"`);
-            createdPeer = true;
-          }
-          await runProcess(
-            process.execPath,
-            [
-              vitest,
-              "run",
-              suite,
-              // Share transformed source only within this job. Each suite still gets a new process and database.
-              ...(ci ? ["--experimental.fsModuleCache"] : []),
-              ...(e2eGrep ? ["--testNamePattern", e2eGrep] : []),
-            ],
-            {
-              ...process.env,
-              DATA_DIR: suiteDataDir,
-              DATABASE_URL: suiteUrl.toString(),
-              DATABASE_MIGRATION_URL: suiteUrl.toString(),
-              REALTIME_DATABASE_URL: suiteUrl.toString(),
-              VERIFY_ISOLATED_DATABASE: database,
-              VERIFY_POSTGRES_CONTAINER_ID: suite === databaseRestoreSuite ? container.getId() : "",
-              DEPLOYMENT_TRANSFER_PEER_DATABASE_URL: dualDeployment ? peerUrl.toString() : "",
-              VERIFY_NATIVE_REMAINING_LIFECYCLE:
-                suite === remainingLifecycleSuite ? "harness_isolated" : "",
-              VERIFY_NATIVE_REMAINING_LIFECYCLE_DATABASE:
-                suite === remainingLifecycleSuite ? database : "",
-              VERIFY_ROW_SECURITY_POLICIES: completeRowPolicies ? "harness_isolated" : "",
-              VERIFY_ROW_SECURITY_POLICIES_DATABASE: completeRowPolicies ? database : "",
-              OPENROUTER_API_KEY: "",
-              MODEL_API_KEY: "",
-            },
-            { buffered },
-          );
-        } catch (error) {
-          suiteFailed = true;
-          throw error;
-        } finally {
-          const drop = async (name: string) => {
-            try {
-              await databaseCommand(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
-            } catch (cleanupError) {
-              if (!suiteFailed) throw cleanupError;
-              console.error(cleanupError);
-            }
-          };
-          if (createdPeer) await drop(peerDatabase);
-          if (createdDatabase) await drop(database);
+      const templateCount = Math.max(1, concurrency);
+      try {
+        for (let slot = 1; slot <= templateCount; slot += 1) {
+          await adminPool.query(`CREATE DATABASE "template_w${slot}" TEMPLATE "${template}"`);
         }
-      };
-      await runWithConcurrency(concurrentSuites, concurrency, (entry) =>
-        runSuite(entry, concurrency > 1),
-      );
-      for (const entry of exclusiveSuites) {
-        await runSuite(entry, false);
+      } finally {
+        await adminPool.end();
       }
+      const vitest = path.resolve("node_modules/vitest/vitest.mjs");
+      const runBatch = async (suites: readonly string[], maxWorkers: number) => {
+        if (suites.length === 0) return;
+        await runProcess(
+          process.execPath,
+          [
+            vitest,
+            "run",
+            "--maxWorkers",
+            String(maxWorkers),
+            ...(e2eGrep ? ["--testNamePattern", e2eGrep] : []),
+            ...suites,
+          ],
+          {
+            ...process.env,
+            HARNESS_PG_ADMIN_URL: adminUrl.toString(),
+            HARNESS_PG_BASE_URL: databaseUrl,
+            HARNESS_PG_TEMPLATE_COUNT: String(templateCount),
+            HARNESS_REPORT_DATA_DIR: path.join(reportDir, "data"),
+            HARNESS_POSTGRES_CONTAINER_ID: container.getId(),
+            OPENROUTER_API_KEY: "",
+            MODEL_API_KEY: "",
+          },
+        );
+      };
+      await runBatch(concurrentSuites, concurrency);
+      await runBatch(exclusiveSuites, 1);
       await writeSummary(reportDir, {
         ok: true,
         mode,

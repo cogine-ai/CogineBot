@@ -221,6 +221,24 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await expect(remaining).toHaveCount(0);
   await expect(page.getByText("All caught up", { exact: true })).toBeVisible();
   await expect(panel).toHaveCount(0);
+  await rpc(page, "threads/send", {
+    botId: bots[1]!.id,
+    text: "ask about destination and travel dates",
+  });
+  const trip = page.getByRole("button", { name: "Needs you · Vera" });
+  await trip.click();
+  await expect(panel.getByText("Which days work for you?")).toBeVisible();
+  await panel.getByRole("button", { name: "Stop", exact: true }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Stop this run?" });
+  await expect(confirm).toContainText("Which days work for you?");
+  await captureScreenshot(page, testInfo, "bot-workbench-stop-question");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(trip).toBeVisible();
+  await panel.getByRole("button", { name: "Stop", exact: true }).click();
+  await confirm.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(trip).toHaveCount(0);
+  await expect(page.getByText("All caught up", { exact: true })).toBeVisible();
+  await expect(panel).toHaveCount(0);
   for (const name of ["Iris", "Otto", "Spark", "Juno"]) await addBot(name);
   await page.getByRole("button", { name: "10 Bots", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Juno" }).click();

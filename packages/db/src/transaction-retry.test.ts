@@ -17,6 +17,13 @@ describe("transaction retry", () => {
     expect(operation).toHaveBeenCalledTimes(2);
   });
 
+  it("still stops after three attempts by default", async () => {
+    const error = driverError("TransactionWriteConflict");
+    const operation = vi.fn().mockRejectedValue(error);
+    await expect(withTransactionRetry(operation)).rejects.toBe(error);
+    expect(operation).toHaveBeenCalledTimes(3);
+  });
+
   it("does not retry when the driver's commit outcome is unknown", async () => {
     const error = driverError("ConnectionClosed");
     const operation = vi.fn().mockRejectedValue(error);

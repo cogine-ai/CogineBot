@@ -21,7 +21,7 @@ describePostgres("memory commits (PostgreSQL)", () => {
   let close: () => Promise<void>;
 
   beforeAll(async () => {
-    const db = createDb(databaseUrl!);
+    const db = createDb(databaseUrl!, { poolMax: 8 });
     prisma = db.prisma;
     store = new MarkdownMemoryStore(prisma);
     close = async () => {
@@ -331,6 +331,63 @@ describePostgres("memory commits (PostgreSQL)", () => {
     },
   );
 
+  it("saves independent documents concurrently with their own revisions and history", async () => {
+    const paths = Array.from({ length: 8 }, (_, i) => `independent-${i}.md`);
+    for (const path of paths) {
+      await store.commit(request(path, "initial"), context);
+    }
+
+    const results = await Promise.allSettled(
+      paths.map((path) =>
+        store.commit({ ...request(path, `edit-${path}`), expectedRevision: 1 }, context),
+      ),
+    );
+
+    expect(results.filter((result) => result.status === "rejected")).toEqual([]);
+    for (const [index, path] of paths.entries()) {
+      const content = `edit-${path}`;
+      const current = await document(path);
+      expect(results[index]).toMatchObject({
+        status: "fulfilled",
+        value: { id: current.id, path, content, revision: 2 },
+      });
+      expect(current).toMatchObject({
+        revision: 2,
+        content,
+        revisions: [
+          { revision: 1, content: "initial" },
+          { revision: 2, content },
+        ],
+      });
+    }
+  });
+
+  it("creates independent keyed documents concurrently without duplicating receipts", async () => {
+    const writes = Array.from({ length: 8 }, (_, i) => ({
+      ...request(`keyed-${i}.md`, `fact-${i}`),
+      idempotencyKey: `keyed-${i}`,
+      expectedRevision: 0,
+    }));
+    const results = await Promise.allSettled(
+      writes.map((write) => store.commitWithOutcome(write, context)),
+    );
+
+    expect(results.filter((result) => result.status === "rejected")).toEqual([]);
+    for (const [index, write] of writes.entries()) {
+      const current = await document(write.path);
+      expect(results[index]).toMatchObject({
+        status: "fulfilled",
+        value: { written: true, revision: { id: current.id, revision: 1, content: write.content } },
+      });
+      expect(await store.readCommitReceipt(write, context)).toMatchObject({
+        id: current.id,
+        revision: 1,
+        content: write.content,
+      });
+      expect(current.revisions).toHaveLength(1);
+    }
+  });
+
   it("rejects one overlapping conditional save and preserves only the committed revision", async () => {
     const path = "conditional-overlap.md";
     const initial = await store.commit(request(path, "initial"), context);
@@ -585,21 +642,22 @@ describePostgres("memory commits (PostgreSQL)", () => {
         code: "P2034",
       },
     );
-    expect(attempts).toBe(3);
+    expect(attempts).toBe(8);
     const current = await document(path);
-    expect(current).toMatchObject({ revision: 4, content: "winner-3" });
-    expect(current.revisions.map(({ revision, content }) => ({ revision, content }))).toEqual([
+    expect(current).toMatchObject({ revision: 9, content: "winner-8" });
+    expect(current.revisions).toMatchObject([
       { revision: 1, content: "initial" },
-      { revision: 2, content: "winner-1" },
-      { revision: 3, content: "winner-2" },
-      { revision: 4, content: "winner-3" },
+      ...Array.from({ length: attempts }, (_, i) => ({
+        revision: i + 2,
+        content: `winner-${i + 1}`,
+      })),
     ]);
 
     const retried = await store.commit(request(path, "rejected"), context);
-    expect(retried.revision).toBe(5);
+    expect(retried.revision).toBe(10);
     const afterRetry = await document(path);
-    expect(afterRetry).toMatchObject({ revision: 5, content: "rejected" });
-    expect(afterRetry.revisions).toHaveLength(5);
-    expect(afterRetry.revisions.at(-1)).toMatchObject({ revision: 5, content: "rejected" });
+    expect(afterRetry).toMatchObject({ revision: 10, content: "rejected" });
+    expect(afterRetry.revisions).toHaveLength(10);
+    expect(afterRetry.revisions.at(-1)).toMatchObject({ revision: 10, content: "rejected" });
   });
 });

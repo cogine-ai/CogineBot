@@ -3,13 +3,10 @@ import { inferAttachmentMimeType } from "@rakazo/core";
 import * as DocumentPicker from "expo-document-picker";
 import { File } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
-import {
-  filterPickedAttachments,
-  type PickedAttachment,
-  type PickSkip,
-} from "./pick-attachments-filter.js";
+import type { PickResult } from "./pick-attachments-filter.js";
+import { filterPickedAttachments } from "./pick-attachments-filter.js";
 
-export type { PickedAttachment, PickSkip } from "./pick-attachments-filter.js";
+export type { PickedAttachment, PickResult, PickSkip } from "./pick-attachments-filter.js";
 
 async function readUriAsBase64(uri: string): Promise<{ contentBase64: string; size: number }> {
   const file = new File(uri);
@@ -18,14 +15,12 @@ async function readUriAsBase64(uri: string): Promise<{ contentBase64: string; si
     return { contentBase64: "", size: knownSize };
   }
   const contentBase64 = await file.base64();
+  if (!contentBase64) throw new Error("Attachment content is empty");
   const size = knownSize ?? Math.floor((contentBase64.length * 3) / 4);
   return { contentBase64, size };
 }
 
-export async function pickFromLibrary(existingCount = 0): Promise<{
-  attachments: PickedAttachment[];
-  skipped: PickSkip[];
-}> {
+export async function pickFromLibrary(): Promise<PickResult> {
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ["images"],
     allowsMultipleSelection: true,
@@ -40,13 +35,10 @@ export async function pickFromLibrary(existingCount = 0): Promise<{
       return { name, mimeType, size, contentBase64, previewUri: asset.uri };
     }),
   );
-  return filterPickedAttachments(existingCount, candidates);
+  return filterPickedAttachments(candidates);
 }
 
-export async function takePhoto(existingCount = 0): Promise<{
-  attachments: PickedAttachment[];
-  skipped: PickSkip[];
-}> {
+export async function takePhoto(): Promise<PickResult> {
   const permission = await ImagePicker.requestCameraPermissionsAsync();
   if (!permission.granted) {
     return { attachments: [], skipped: [{ name: "camera", reason: "permission denied" }] };
@@ -58,15 +50,10 @@ export async function takePhoto(existingCount = 0): Promise<{
   const name = asset.fileName ?? `photo-${Date.now()}.jpg`;
   const mimeType = inferAttachmentMimeType(name, asset.mimeType ?? undefined);
   const { contentBase64, size } = await readUriAsBase64(asset.uri);
-  return filterPickedAttachments(existingCount, [
-    { name, mimeType, size, contentBase64, previewUri: asset.uri },
-  ]);
+  return filterPickedAttachments([{ name, mimeType, size, contentBase64, previewUri: asset.uri }]);
 }
 
-export async function pickDocuments(existingCount = 0): Promise<{
-  attachments: PickedAttachment[];
-  skipped: PickSkip[];
-}> {
+export async function pickDocuments(): Promise<PickResult> {
   const result = await DocumentPicker.getDocumentAsync({
     multiple: true,
     copyToCacheDirectory: true,
@@ -81,5 +68,5 @@ export async function pickDocuments(existingCount = 0): Promise<{
       return { name, mimeType, size, contentBase64 };
     }),
   );
-  return filterPickedAttachments(existingCount, candidates);
+  return filterPickedAttachments(candidates);
 }

@@ -21,7 +21,25 @@ export async function startHarnessDatabase(
   }
 
   signal?.throwIfAborted();
-  const container = await new PostgreSqlContainer("postgres:16-alpine").start();
+  const container = await new PostgreSqlContainer("postgres:16-alpine")
+    .withPassword(randomBytes(16).toString("hex"))
+    .withTmpFs({ "/var/lib/postgresql/data": "rw,size=2g" })
+    .withCommand([
+      "postgres",
+      "-c",
+      "fsync=off",
+      "-c",
+      "synchronous_commit=off",
+      "-c",
+      "full_page_writes=off",
+      "-c",
+      "checkpoint_timeout=1h",
+      "-c",
+      "max_connections=400",
+      "-c",
+      "shared_buffers=256MB",
+    ])
+    .start();
   const migrationUrl = container.getConnectionUri();
   const runtimeUrl = new URL(migrationUrl);
   if (e2e) {

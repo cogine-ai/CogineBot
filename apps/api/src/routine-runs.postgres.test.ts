@@ -105,6 +105,35 @@ describePostgres("routine runs and history HTTP acceptance", () => {
     const thread = await database.prisma.thread.findUniqueOrThrow({ where: { botId: bot.id } });
     return { ...owner, bot, routine, thread };
   }
+  it("admits six concurrent distinct routines once each and still rejects a duplicate", async () => {
+    const { cookie, bot, thread } = await fixture();
+    const create = (name: string) =>
+      raw(cookie, "routines/create", {
+        botId: bot.id,
+        name,
+        prompt: "Report the status",
+        crons: ["0 9 * * *"],
+        active: true,
+      });
+    const names = Array.from({ length: 6 }, (_, i) => `Check ${i}`);
+    const responses = await Promise.all(names.map(create));
+    expect(responses.map((response) => response.status)).toEqual(names.map(() => 200));
+    expect((await create(" check 0 ")).status).toBe(409);
+    const rows = await database.prisma.routine.findMany({
+      where: { botId: bot.id, active: true },
+      select: { name: true },
+    });
+    expect(rows.map((row) => row.name).sort()).toEqual(names);
+    const events = await database.prisma.event.findMany({
+      where: { threadId: thread.id, type: "routine.created" },
+      select: { payload: true },
+    });
+    expect(events.map(({ payload }) => payload)).toEqual(
+      expect.arrayContaining(names.map((name) => ({ name }))),
+    );
+    expect(events).toHaveLength(names.length + 1);
+  });
+
   it("keeps the webpage baseline private and resets it only on destination edits", async () => {
     const { cookie, bot, routine } = await fixture();
     const update = (data: Record<string, unknown>) =>

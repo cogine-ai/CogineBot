@@ -1,3 +1,5 @@
+import { availableParallelism } from "node:os";
+
 export type Shard = { current: number; total: number };
 
 // Match Playwright's one-based --shard=current/total syntax for both harness modes.
@@ -32,7 +34,9 @@ export function selectIntegrationSuites(
   return selected;
 }
 
-const DEFAULT_INTEGRATION_CONCURRENCY = 2;
+export const DEFAULT_INTEGRATION_CONCURRENCY = process.env.CI
+  ? 4
+  : Math.min(6, Math.max(2, availableParallelism() - 1));
 
 export function parseIntegrationConcurrency(raw: string | undefined, totalSuites: number): number {
   const limit = Math.max(1, totalSuites);

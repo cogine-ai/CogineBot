@@ -236,14 +236,17 @@ describe("sending files to another bot", () => {
     expect(mocks.messageBot).not.toHaveBeenCalled();
   });
 
-  it("reads nothing for a recipient it cannot find", async () => {
+  it("reads nothing for a recipient it cannot find and suggests available teammates", async () => {
     const { ctx } = context("computer-servo");
     await expect(
       messagingTools.message_bot!(
         ctx,
         callWith("message_bot", { bot_id: "bot-gone", files: ["site.zip"] }),
       ),
-    ).resolves.toEqual({ error: "no bot found with that id or name. Nothing was sent." });
+    ).resolves.toEqual({
+      error:
+        "no bot found with that id or name. Nothing was sent. Available bots in this space: Servo.",
+    });
     expect(mocks.readWorkspaceFile).not.toHaveBeenCalled();
   });
 

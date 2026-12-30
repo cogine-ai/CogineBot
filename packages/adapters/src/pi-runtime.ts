@@ -80,6 +80,8 @@ import { createProtectedToolTranscriptSanitizer } from "./protected-tool-checkpo
 import type { RuntimeContextDecision } from "./runtime-context.js";
 import { createRuntimeContextPolicy } from "./runtime-context.js";
 import { deliverFinishedShells } from "./shell-command-stream.js";
+import { withoutThinkingFrom } from "./thinking-signatures.js";
+import { createToolMemoryView } from "./tool-memory-view.js";
 import {
   completedToolBatch,
   restoreTurnCheckpoint,
@@ -454,7 +456,13 @@ export class PiAgentRuntime implements AgentRuntime {
         }
 
         const contextRequest = restored ? { ...request, contextRestored: true } : request;
+        const toolMemory =
+          request.recallToolMemory && !restored
+            ? createToolMemoryView(request.recallToolMemory)
+            : undefined;
+        host.recordMemorySource = toolMemory?.record;
         let contextPolicy = createRuntimeContextPolicy(contextRequest, context, {
+          toolMemory,
           credentialScope: apiKey,
           imageTokens: createPiImageTokenEstimator(initialModelTarget.model),
         });
@@ -469,7 +477,10 @@ export class PiAgentRuntime implements AgentRuntime {
             contextWindow: target.providerContextWindow,
             preserveInput: correction?.kind === "output",
           });
-          sentContext = { context: prepared, sourceLength: ctx.messages.length };
+          sentContext = {
+            context: toolMemory ? contextPolicy.checkpointContext(prepared) : prepared,
+            sourceLength: ctx.messages.length,
+          };
           return prepared;
         };
         const usageHooks = {
@@ -590,6 +601,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 credentialScope: target.credentials?.accessToken ?? target.apiKey,
                 imageTokens: createPiImageTokenEstimator(target.model),
                 reserveFallbackMargin: true,
+                toolMemory,
               },
             );
             host.activeModel = target;
@@ -687,13 +699,19 @@ export class PiAgentRuntime implements AgentRuntime {
         // Pi publishes parallel results into state only after the entire batch.
         // Retain completed siblings separately so a pause can include them now.
         const finishedCalls = new Map<string, Message>();
-        const checkpointMessages = () =>
-          (sentContext
-            ? [
-                ...sentContext.context.messages,
-                ...agent.state.messages.slice(sentContext.sourceLength),
-              ]
-            : [...agent.state.messages]) as Message[];
+        const checkpointMessages = () => {
+          const messages = (
+            sentContext
+              ? [
+                  ...sentContext.context.messages,
+                  ...agent.state.messages.slice(sentContext.sourceLength),
+                ]
+              : [...agent.state.messages]
+          ) as Message[];
+          // Omitting a model-only hint changes the prefix of later signed replies.
+          const firstHint = toolMemory ? messages.findIndex(toolMemory.hasHint) : -1;
+          return firstHint < 0 ? messages : withoutThinkingFrom(messages, firstHint);
+        };
         const saveCompletedStep = async () => {
           if (
             !request.onCompletedStep ||

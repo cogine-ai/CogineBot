@@ -1,14 +1,25 @@
 ## Why
 
-Describe the problem and who it affects.
+Describe who is affected, the requirement and the observable result that proves it works.
 
 ## Changes
 
 Describe the resulting behavior or documentation change. For visible application copy, quote it and explain why it is needed.
 
-## Validation
+## Evidence (v1)
 
-List the checks actually run and their results. Separate local, CI, simulated, and real-provider evidence. Explain omitted checks and any known failures. For application UI changes, include the relevant CI screenshot.
+- **Head** — full commit SHA verified
+- **Change and risk** — applicable types, normal or high, and why
+- **Verification** — environment, actions, observed outcomes and safe evidence links or reproducible commands
+- **Limits** — substitutes, failures and unverified paths or platforms
+
+<!-- Use the trusted pr-acceptance skill. Include before/after for bugs,
+normal and boundary paths for features, repeated measurements and resources
+for performance, equivalence and improvements for refactors, coverage,
+failure detection and timing for CI, or applicable document checks.
+Distinguish local, CI, simulated and real-provider results. For application UI
+include the relevant CI screenshot or explain native-only coverage.
+Keep independent receipts and raw evidence private. -->
 
 ## Related public issue
 

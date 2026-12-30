@@ -23,6 +23,8 @@ export type CloudWakeAccess = {
   environmentId?: string;
   /** Optional additional DB-verified read-only targets (used for signal_pool triage). */
   readTargets?: readonly CloudReadTarget[];
+  /** Permits read-only fleet inspection (`t3_thread_list`, `t3_thread_read`, `list_thread_pull_requests`) when `allowSend` is not true. */
+  readOnlyFleet?: boolean;
   /** Permits scoped auto-continuation via `t3_thread_send` to this exact bound thread. */
   allowSend?: boolean;
   /** Number of `t3_thread_send` calls already reserved/used in this wake run. */
@@ -50,17 +52,23 @@ export type CloudWakeAutoSendBudget = {
   limit: number;
 };
 
+const SIGNAL_FLEET_READ_TOOLS = new Set([
+  "t3_thread_list",
+  "t3_thread_read",
+  "list_thread_pull_requests",
+]);
+
 export function cloudWakeAllowedTools(
   access: CloudContext[typeof cloudAccess],
   mode?: string,
 ): ReadonlySet<string> {
-  if (
-    access &&
-    access !== "owner" &&
-    access.allowSend === true &&
-    cloudModeSetting(mode) === "full-access"
-  ) {
-    return new Set(["t3_thread_read", "t3_thread_send"]);
+  if (access && access !== "owner") {
+    if (access.allowSend === true && cloudModeSetting(mode) === "full-access") {
+      return new Set(["t3_thread_read", "t3_thread_send"]);
+    }
+    if (access.readOnlyFleet === true && access.allowSend !== true) {
+      return SIGNAL_FLEET_READ_TOOLS;
+    }
   }
   return new Set(["t3_thread_read"]);
 }
@@ -380,15 +388,22 @@ export function permitsCloud(
   if (!call) return true;
   const matchesPrimaryTarget =
     call.args.threadId === access.threadId && call.args.environmentId === access.environmentId;
-  if (call.name === "t3_thread_read") {
-    if (matchesPrimaryTarget) return true;
-    return Boolean(
+  const matchesReadTarget =
+    matchesPrimaryTarget ||
+    Boolean(
       access.readTargets?.some(
         (target) =>
           call.args.threadId === target.threadId &&
           call.args.environmentId === target.environmentId,
       ),
     );
+  if (call.name === "t3_thread_read") {
+    return matchesReadTarget;
+  }
+  if (access.readOnlyFleet === true && access.allowSend !== true) {
+    if (call.name === "t3_thread_list") return true;
+    if (call.name === "list_thread_pull_requests") return matchesReadTarget;
+    return false;
   }
   if (!matchesPrimaryTarget) return false;
   if (call.name === "t3_thread_send") {

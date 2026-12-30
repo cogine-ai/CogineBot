@@ -122,6 +122,7 @@ export function deliverBrowserNotification(
   botName: string,
   context: {
     enabled: boolean;
+    hideDetails: boolean;
     pageVisible: boolean;
     windowFocused: boolean;
     permission: BrowserNotificationPermission;
@@ -138,7 +139,9 @@ export function deliverBrowserNotification(
     return "discarded";
   }
   if (context.permission === "default") return "pending";
-  const message = browserNotificationMessage(event, botName);
+  const message = context.hideDetails
+    ? { title: i18n._({ id: "New notification", message: "New notification" }), body: "" }
+    : browserNotificationMessage(event, botName);
   try {
     context.show(message.title, message.body, event.threadId);
     context.notifiedEventIds.add(event.id);

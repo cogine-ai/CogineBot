@@ -651,6 +651,8 @@ export interface AgentRunRequest {
   onCheckpoint?: (capture: () => string, executionId: string) => void | Promise<void>;
   /** Live known secrets for sanitizing runtime output and private Page transcripts. */
   pageToolSecrets?: () => string[];
+  /** Optional bounded lookup against the private memory omitted from this owner's opening prompt. */
+  recallToolMemory?: (result: string) => string | undefined;
   /** Pre-loaded scoped memory documents for bounded, read-only subagent memory injection. */
   memoryDocuments?: ReadonlyArray<{
     scope: "bot" | "user";

@@ -7,7 +7,18 @@ import type {
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
 import { askUserBatchQuestions, t3SessionPhase } from "@rakazo/core";
-import { Button } from "@rakazo/ui-web";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+  Button,
+} from "@rakazo/ui-web";
 import { ArrowUpRight, X } from "lucide-react";
 import type { Ref } from "react";
 import { useEffect, useState } from "react";
@@ -36,12 +47,32 @@ function Answer({
   const { botId, messageId, runId, blocks } = question;
   const batch = askUserBatchQuestions(blocks);
   const [answered, setAnswered] = useState(false);
+  const [confirmStop, setConfirmStop] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [stopFailed, setStopFailed] = useState(false);
+  const stop = async () => {
+    setConfirmStop(false);
+    setBusy(true);
+    setStopFailed(false);
+    try {
+      await rpc.threads.stopQuestion({ botId, runId, messageId });
+      setAnswered(true);
+    } catch {
+      setStopFailed(true);
+    } finally {
+      await refresh().catch(() => undefined);
+      setBusy(false);
+    }
+  };
   const answer = async (text: string, username?: string, login?: WebsiteLoginAnswer) => {
+    setBusy(true);
+    setStopFailed(false);
     try {
       await rpc.threads.answer({ botId, messageId, runId, answer: text, username, login });
       setAnswered(true);
     } finally {
       await refresh().catch(() => undefined);
+      setBusy(false);
     }
   };
   const card = batch ? (
@@ -91,10 +122,44 @@ function Answer({
             <span role="status">
               <Trans>Loading…</Trans>
             </span>
+          ) : question.canStop && !answered ? (
+            <AlertDialog open={confirmStop} onOpenChange={setConfirmStop}>
+              <AlertDialogTrigger disabled={busy} render={<Button variant="ghost" size="sm" />}>
+                <Trans>Stop</Trans>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>
+                    <Trans>Stop this run?</Trans>
+                  </AlertDialogTitle>
+                  <AlertDialogDescription
+                    className="max-h-40 overflow-y-auto whitespace-pre-wrap wrap-anywhere"
+                    dir="auto"
+                  >
+                    {blocks
+                      .flatMap((block) => (block.kind === "ask" ? [block.text] : []))
+                      .join("\n")}
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>
+                    <Trans>Cancel</Trans>
+                  </AlertDialogCancel>
+                  <AlertDialogAction variant="destructive" onClick={() => void stop()}>
+                    <Trans>Stop</Trans>
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           ) : null}
         </div>
+        {stopFailed && (
+          <p className="text-sm text-destructive" role="alert">
+            <Trans>Failed to stop</Trans>
+          </p>
+        )}
       </section>
-      {entries && !answered ? card : null}
+      {entries && !answered ? <div inert={busy}>{card}</div> : null}
     </>
   );
 }

@@ -1299,14 +1299,61 @@ export function fallbackAwareModelStream(
               return;
             }
             const text = assistantText(message).trim();
+            const hasIncompleteCall =
+              hasCalls &&
+              message.content.some(
+                (part) =>
+                  part.type === "toolCall" &&
+                  (typeof part.id !== "string" ||
+                    !part.id.trim() ||
+                    typeof part.name !== "string" ||
+                    !part.name.trim()),
+              );
             if (
-              (!hasCalls && sawToolOutput && message.stopReason === "length") ||
-              (inherited?.kind === "tool" &&
-                message.stopReason === "stop" &&
-                !hasCalls &&
-                !text &&
-                !sawTextOutput)
+              inherited?.kind === "tool" &&
+              message.stopReason === "stop" &&
+              !hasCalls &&
+              !text &&
+              !sawTextOutput
             ) {
+              failOutput(message, MODEL_OUTPUT_LIMIT_ERROR);
+              return;
+            }
+            if (
+              (!hasCalls || hasIncompleteCall) &&
+              sawToolOutput &&
+              message.stopReason === "length"
+            ) {
+              if (!message.errorMessage && !sawTextOutput && !text && !lengthRecovered) {
+                const sent = state.completedBudget(message);
+                const settings =
+                  sent &&
+                  lengthRecovery(
+                    model,
+                    {
+                      contextWindow: effectiveTarget.providerContextWindow ?? model.contextWindow,
+                      ceiling: Math.min(
+                        target.cardMaxTokens ?? Number.POSITIVE_INFINITY,
+                        limitedTarget?.model.maxTokens ?? Number.POSITIVE_INFINITY,
+                      ),
+                      configured:
+                        target.config.maxTokens !== undefined ||
+                        options?.maxTokens !== undefined ||
+                        operatorMaxTokens(target.model) !== undefined,
+                    },
+                    sent.maxOutputTokens,
+                    thinkingLevel,
+                  );
+                if (settings && (await reserve())) {
+                  if (authorizationError) throw authorizationError;
+                  lengthRecovered = true;
+                  outputSettings = { ...outputSettings, ...settings };
+                  buffered = [];
+                  restart = true;
+                  break;
+                }
+                if (failIfAborted(target)) return;
+              }
               failOutput(message, text ? MODEL_OUTPUT_CUT_ERROR : MODEL_OUTPUT_LIMIT_ERROR);
               return;
             }

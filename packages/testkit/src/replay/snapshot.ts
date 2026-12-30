@@ -1,6 +1,6 @@
 import type { PgClient } from "./db.js";
 
-type Row = Record<string, any>;
+type Row = Record<string, unknown>;
 export type TableRows = Record<string, Row[]>;
 
 /** Space-scoped tables that never influence a Bot's decision and can be large or private. */
@@ -57,7 +57,7 @@ export async function loadRun(src: PgClient, runId: string): Promise<MomentRun> 
   );
   const row = rows[0];
   if (!row) throw new Error(`Run ${runId} was not found in the source database`);
-  return row as MomentRun;
+  return row as unknown as MomentRun;
 }
 
 /** Wire a timestamp column back into an instant: `timestamp without time zone` is stored as UTC. */
@@ -129,7 +129,11 @@ export async function loadRecordedCalls(src: PgClient, runId: string): Promise<R
     const seen = used.get(call.name) ?? 0;
     const effect = same[seen];
     if (effect) {
-      call.effect = { request: effect.request, result: effect.result, status: effect.status };
+      call.effect = {
+        request: effect.request,
+        result: effect.result,
+        status: String(effect.status ?? ""),
+      };
       used.set(call.name, seen + 1);
     }
   }
