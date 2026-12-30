@@ -41,7 +41,7 @@
         "useExhaustiveDependencies": "off"
       },
       "suspicious": {
-        "noExplicitAny": "off",
+        "noExplicitAny": "error",
         "noArrayIndexKey": "off"
       },
       "a11y": {
@@ -101,6 +101,20 @@
         "rules": {
           "suspicious": {
             "noConsole": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/adapters/src/native-connectors/notion.ts",
+        "packages/adapters/src/native-connectors/notion.conformance.test.ts",
+        "packages/adapters/src/native-connectors/notion-schema.test.ts"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noExplicitAny": "off"
           }
         }
       }
