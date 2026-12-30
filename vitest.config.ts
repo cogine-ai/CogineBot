@@ -21,6 +21,7 @@ const shellTests = [
 
 const defaultInclude = [
   ".agents/skills/pr-watch/*.test.ts",
+  ".agents/skills/pr-acceptance/*.test.ts",
   "packages/*/src/**/*.test.{ts,tsx}",
   "infra/sandboxes/supervisor/src/**/*.test.ts",
   "infra/updater/src/**/*.test.ts",

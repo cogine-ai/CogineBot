@@ -22,6 +22,7 @@ import {
   routineWatchPatch,
   syncRoutineWakeup,
   updateTicket,
+  withRoutineCreationRetry,
 } from "@rakazo/adapters";
 import type {
   Actor,
@@ -38,6 +39,7 @@ import {
   ensureBoard,
   findTicket,
   IsolationError,
+  isRetryableTransactionConflict,
   listBoards,
   listTicketComments,
   lockActiveRoutineGroup,
@@ -382,7 +384,7 @@ export function createRoutineRoutes({
       codexCatalog,
       (secretId, provider) => refreshExpiredCredential(context.actor, secretId, provider),
     );
-    const result = await withSerializableRetry(() =>
+    const result = await withRoutineCreationRetry(() =>
       deps.prisma.$transaction(
         async (tx) => {
           if (input.memberGrant && bot.thread)
@@ -458,6 +460,9 @@ export function createRoutineRoutes({
     ).catch(async (error) => {
       const concurrent = await savedOffer();
       if (concurrent) return { replay: concurrent };
+      if (isRetryableTransactionConflict(error)) {
+        throw new ORPCError("CONFLICT", { message: "Could not save routine. Try again." });
+      }
       return rethrowNativeRoutineError(error);
     });
     if ("replay" in result) return result.replay;

@@ -1404,6 +1404,39 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn };
   }
 
+  it("admits only one member when two private chats compete for the last routine slot", async () => {
+    const { spaceId, userId, cookie, openPrivate } = await memberComputerFixture();
+    const { botId } = await openPrivate();
+    const open = (session: string) =>
+      call<ThreadSnapshot>("threads/get", { botId }, session, spaceId);
+    const [first, second] = await Promise.all([open(cookie), open(memberCookie)]);
+    const schedule = { botId, prompt: "Check notes", crons: ["0 8 * * *"], active: true };
+    await handles.prisma.routine.createMany({
+      data: Array.from({ length: 49 }, (_, index) => ({
+        ...schedule,
+        spaceId,
+        userId,
+        memberThreadId: first.threadId,
+        name: `Task ${index}`,
+      })),
+    });
+    const responses = await Promise.all(
+      [first, second].map(({ memberGrant }, index) =>
+        request(
+          "routines/create",
+          { ...schedule, memberGrant, name: `New task ${index}` },
+          index ? memberCookie : cookie,
+          spaceId,
+        ),
+      ),
+    );
+    expect(responses.map(({ status }) => status).sort()).toEqual([200, 409]);
+    expect(await responses.find(({ status }) => status === 409)!.text()).toContain(
+      "50 active routines",
+    );
+    expect(await handles.prisma.routine.count({ where: { botId, active: true } })).toBe(50);
+  });
+
   it.each([
     { failure: "connection", limit: 5 },
     { failure: "billing", limit: 2 },
