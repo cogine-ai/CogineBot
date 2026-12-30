@@ -1460,6 +1460,32 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         runtime.mockRestore();
       }
     };
+    const runPrivateRoutine = async (
+      target: Awaited<ReturnType<typeof openPrivate>>,
+      script: typeof handles.runtime.run,
+    ) => {
+      const { id } = await call<{ id: string }>(
+        "routines/create",
+        { ...target, name: "Notes", prompt: "Check notes", crons: ["0 8 * * *"], active: true },
+        cookie,
+        spaceId,
+      );
+      const runtime = vi.spyOn(handles.runtime, "run").mockImplementationOnce(script);
+      try {
+        const due = new Date(Date.now() - 1000);
+        await handles.prisma.routine.update({ where: { id }, data: { nextRunAt: due } });
+        await handles.executor.wakeRoutine(id, due.toISOString());
+        await handles.awaitIdle!();
+        const run = await handles.prisma.run.findFirstOrThrow({ where: { routineId: id } });
+        expect(runtime).toHaveBeenCalledWith(
+          expect.objectContaining({ runId: run.id }),
+          expect.anything(),
+        );
+        expect(run.status).toBe("completed");
+      } finally {
+        runtime.mockRestore();
+      }
+    };
     const openTerminal = async (target: Awaited<ReturnType<typeof openPrivate>>) => {
       await call("computer/boot", target, cookie, spaceId);
       await call("computer/takeover", target, cookie, spaceId);
@@ -1488,7 +1514,17 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         connect.mockRestore();
       }
     };
-    return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn, openTerminal };
+    return {
+      spaceId,
+      userId,
+      cookie,
+      change,
+      openPrivate,
+      machine,
+      runPrivateTurn,
+      runPrivateRoutine,
+      openTerminal,
+    };
   }
 
   it("erases an unregistered attachment from a member's private computer", async () => {
@@ -1575,38 +1611,91 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     },
   );
 
+  it("finishes a private save when a routine asks for its first screen after reading files", async () => {
+    const fixture = await privateBootFixture(handles.sandbox);
+    const { spaceId, cookie, target } = fixture;
+    const saving = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const save = vi
+      .spyOn(handles.sandbox, "exportWorkspace")
+      .mockImplementationOnce(async function* () {
+        saving.resolve();
+        await finish.promise;
+        yield { path: "notes.txt", content: Buffer.from("Last edit") };
+      });
+    const list = vi.spyOn(handles.sandbox, "listFiles");
+    const observe = vi.spyOn(handles.sandbox, "observe");
+    let status: number | undefined;
+    try {
+      await fixture.runPrivateRoutine(target, async function* () {
+        yield { type: "tool", name: "list_files", args: { path: "" }, executionId: "list" };
+        const stop = request("computer/stop", target, cookie, spaceId);
+        await Promise.race([saving.promise, stop]);
+        try {
+          yield { type: "tool", name: "computer_observe", args: {}, executionId: "look" };
+        } finally {
+          // Commit the save before the routine ends and releases its leases.
+          finish.resolve();
+          status = (await stop).status;
+        }
+        yield { type: "text", text: "Checked." };
+      });
+      expect(list).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledOnce();
+      expect(observe).not.toHaveBeenCalled();
+      expect(status).toBe(200);
+      expect((await fixture.machine()).state).toBe("stopped");
+      const saved = await fixture.deps.home.readFileBytes(fixture.homeKey, "notes.txt");
+      expect(saved.toString()).toBe("Last edit");
+    } finally {
+      finish.resolve();
+      observe.mockRestore();
+      list.mockRestore();
+      save.mockRestore();
+    }
+  });
+
+  it.each(["takeover", "reopen"] as const)(
+    "finishes a private routine without using a desktop changed by %s",
+    async (action) => {
+      const { spaceId, cookie, openPrivate, runPrivateRoutine } = await memberComputerFixture();
+      const target = await openPrivate();
+      const observe = vi.spyOn(handles.sandbox, "observe");
+      try {
+        await runPrivateRoutine(target, async function* () {
+          yield { type: "tool", name: "list_files", args: { path: "" }, executionId: "list" };
+          if (action === "takeover") {
+            await call("computer/takeover", target, cookie, spaceId);
+          } else {
+            await call("computer/stop", target, cookie, spaceId);
+            await call("computer/boot", target, cookie, spaceId);
+          }
+          yield { type: "tool", name: "computer_observe", args: {}, executionId: "look" };
+          yield { type: "text", text: "Checked." };
+        });
+        expect(observe).not.toHaveBeenCalled();
+      } finally {
+        observe.mockRestore();
+        if (action === "takeover") await request("computer/release", target, cookie, spaceId);
+      }
+    },
+  );
+
   it("keeps the member's terminal connected when a private routine requests files", async () => {
-    const { spaceId, cookie, openPrivate, openTerminal } = await memberComputerFixture();
+    const { openPrivate, openTerminal, runPrivateRoutine } = await memberComputerFixture();
     const target = await openPrivate();
-    const { id } = await call<{ id: string }>(
-      "routines/create",
-      { ...target, name: "Notes", prompt: "Check notes", crons: ["0 8 * * *"], active: true },
-      cookie,
-      spaceId,
-    );
     const terminal = await openTerminal(target);
     const provision = vi.spyOn(handles.sandbox, "provision");
     const list = vi.spyOn(handles.sandbox, "listFiles");
-    const runtime = vi.spyOn(handles.runtime, "run").mockImplementation(async function* () {
-      yield { type: "tool", name: "list_files", args: { path: "" }, executionId: "list" };
-      yield { type: "text", text: "Checked." };
-    });
     try {
-      const due = new Date(Date.now() - 1000);
-      await handles.prisma.routine.update({ where: { id }, data: { nextRunAt: due } });
-      await handles.executor.wakeRoutine(id, due.toISOString());
-      await handles.awaitIdle!();
-      const run = await handles.prisma.run.findFirstOrThrow({ where: { routineId: id } });
-      expect(runtime).toHaveBeenCalledWith(
-        expect.objectContaining({ runId: run.id }),
-        expect.anything(),
-      );
-      expect(run.status).toBe("completed");
+      await runPrivateRoutine(target, async function* () {
+        yield { type: "tool", name: "list_files", args: { path: "" }, executionId: "list" };
+        yield { type: "text", text: "Checked." };
+      });
       expect((await terminal()).status).toBe(200);
       expect(provision).not.toHaveBeenCalled();
       expect(list).not.toHaveBeenCalled();
     } finally {
-      runtime.mockRestore();
       list.mockRestore();
       provision.mockRestore();
     }
@@ -3850,8 +3939,16 @@ describePostgres("Space collaboration through authenticated application HTTP", (
   );
 
   async function privateBootFixture(sandbox: SandboxProvider) {
-    const { spaceId, userId, cookie, openPrivate, machine, change, runPrivateTurn } =
-      await memberComputerFixture();
+    const {
+      spaceId,
+      userId,
+      cookie,
+      openPrivate,
+      machine,
+      change,
+      runPrivateTurn,
+      runPrivateRoutine,
+    } = await memberComputerFixture();
     const target = await openPrivate();
     await call("computer/status", target, cookie, spaceId);
     const { id, homeKey } = await machine();
@@ -3895,6 +3992,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       cookie,
       target,
       runPrivateTurn,
+      runPrivateRoutine,
     };
   }
 

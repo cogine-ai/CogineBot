@@ -78,7 +78,7 @@ export function memberWorkspace(
         runId,
         workerId: member.lease.owner,
         runFence: member.lease.fence,
-        memberGrant: member.grant,
+        member: { grant: member.grant, screenGeneration: generation },
       }).catch((error: unknown) => {
         screenLease = undefined;
         throw error;

@@ -1239,22 +1239,32 @@ export async function acquireDedicatedScreenLeaseFence(
     botId: string;
     workerId: string;
     runFence: number;
-    memberGrant?: string;
+    member?: { grant: string; screenGeneration?: number };
   },
 ): Promise<ComputerExecutionLease> {
   return prisma.$transaction(async (tx) => {
     // Lock in a fixed order and fail fast if assignment or worker ownership is changing.
-    if (input.memberGrant) {
-      // A member screen belongs to the run's private thread, independent of Bot.computerId.
-      const assigned = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT c.id FROM threads t
+    if (input.member) {
+      // A file tool may have opened this desktop earlier in the turn. Even an
+      // unused screen lease would prevent a concurrent save from committing.
+      const { grant, screenGeneration } = input.member;
+      const [assigned] = await tx.$queryRaw<Array<{ screenGeneration: number }>>`
+        SELECT c."screenGeneration" FROM threads t
         JOIN computers c ON c."memberThreadId" = t.id AND c."userId" = t."userId" AND c."spaceId" = t."spaceId"
         JOIN runs r ON r."threadId" = t.id AND r."userId" = t."userId" AND r."memberGrant" = t."memberGrant"
-        WHERE t."memberBotId" = ${input.botId} AND t."memberGrant" = ${input.memberGrant}
+        WHERE t."memberBotId" = ${input.botId} AND t."memberGrant" = ${grant}
           AND r.id = ${input.runId} AND c.id = ${input.computerId}
           AND c.scope = 'member' AND c."memberCleanup" IS NULL
+          AND c.state = 'running' AND c."stopRequestedAt" IS NULL
+          AND NOT c."restorePending" AND c."maintenanceId" IS NULL
+          AND c."controlHolder" <> 'user' AND c."controlLeaseId" IS NULL
         FOR UPDATE OF t, c SKIP LOCKED`;
-      if (assigned.length !== 1) throw new ComputerBusyError();
+      if (
+        !assigned ||
+        (screenGeneration !== undefined && assigned.screenGeneration !== screenGeneration)
+      ) {
+        throw new ComputerBusyError();
+      }
     } else {
       const assignedBot = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM bots
