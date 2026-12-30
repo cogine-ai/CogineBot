@@ -363,7 +363,7 @@ describe.skipIf(!enabled)("bounded recovery billing pulls (PostgreSQL)", () => {
       const request = f.service().status(f.actor, { refresh: true });
       await vi.waitFor(() => expect(f.provider.getCustomerSubscription).toHaveBeenCalledOnce());
 
-      // Revoke the caller's membership while the provider refresh call is still in flight (B06 TOCTOU).
+      // Revoke the caller's membership while the provider refresh call is still in flight.
       await f.prisma.member.delete({
         where: {
           organizationId_userId: { organizationId: f.organizationId, userId: f.actor.userId },

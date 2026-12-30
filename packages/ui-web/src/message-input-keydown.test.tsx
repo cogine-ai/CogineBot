@@ -29,7 +29,7 @@ describe("MessageInput keyboard send contract", () => {
     container.remove();
   });
 
-  it("does not submit on Enter when a parent onKeyDown handler calls preventDefault (B08)", async () => {
+  it("does not submit on Enter when a parent onKeyDown handler calls preventDefault", async () => {
     const onSend = vi.fn();
     let suppressEnter = true;
 

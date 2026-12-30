@@ -217,7 +217,7 @@ describe("approval and safety invariants (property-based)", () => {
         return new Response("should never connect", { status: 200 });
       };
 
-      // B05 invariant: ANY private address alongside a public address MUST fail closed before fetch().
+      // Invariant: ANY private address alongside a public address MUST fail closed before fetch().
       await expect(
         fetchSafeWebBytes(`https://mixed-${trial}.example.test/data`, {
           fetch: forbiddenFetch,

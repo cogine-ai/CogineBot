@@ -555,7 +555,7 @@ describePostgres("real PostgreSQL DB contracts (events, cancel, backups, message
     const loadedIds = loaded.map((m) => m.id);
     expect(loadedIds).toContain(channelUserMsg.id);
     expect(loadedIds).toContain(channelBotMsg.id);
-    // B02 invariant: private replies from another run of the same bot MUST NOT leak into channel history.
+    // Invariant: private replies from another run of the same bot MUST NOT leak into channel history.
     expect(loadedIds).not.toContain(privateBotMsg.id);
   });
 });
