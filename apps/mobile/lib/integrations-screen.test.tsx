@@ -16,6 +16,8 @@ const state = vi.hoisted(() => ({
   scope: vi.fn(),
   persisted: vi.fn(),
   focused: true,
+  appState: "active",
+  appListeners: new Set<(value: string) => void>(),
   alert: vi.fn(),
   params: {} as {
     app?: string | string[];
@@ -166,6 +168,15 @@ vi.mock("react-native", () => {
   );
   return {
     View,
+    AppState: {
+      get currentState() {
+        return state.appState;
+      },
+      addEventListener: (_type: string, listener: (value: string) => void) => {
+        state.appListeners.add(listener);
+        return { remove: () => state.appListeners.delete(listener) };
+      },
+    },
     ScrollView: View,
     Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
     Pressable: ({
@@ -240,6 +251,8 @@ beforeEach(() => {
   state.params = {};
   state.lastBot = "";
   state.focused = true;
+  state.appState = "active";
+  state.appListeners.clear();
   state.importEpoch = 0;
   state.scopeListeners.clear();
   state.pendingListeners.clear();
@@ -681,10 +694,117 @@ it("limits connected Slack results to active installations in the verified Space
   expect(state.push).not.toHaveBeenCalled();
 });
 
+async function appState(value: string) {
+  await act(async () => {
+    state.appState = value;
+    for (const listener of state.appListeners) listener(value);
+  });
+}
+
+it("refreshes only Slack on foreground return while keeping the connected search", async () => {
+  let status = "active";
+  serveSlack(() => ({ available: true, workspaces: [{ ...slackWorkspace, status }] }));
+  await render();
+  await act(async () => resolveCatalog([item]));
+  await fillSource("Search apps", "Harbor");
+  await press("Connected");
+  expect(container.textContent).toContain("Harbor Studio");
+  state.rpc.mockClear();
+
+  await appState("inactive");
+  await appState("active");
+  expect(state.rpc).not.toHaveBeenCalled();
+  await appState("background");
+  expect(container.textContent).not.toContain("Harbor Studio");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  status = "paused";
+  await appState("inactive");
+  expect(state.rpc).not.toHaveBeenCalled();
+  await appState("active");
+  expect(container.textContent).not.toContain("Harbor Studio");
+  expect(container.textContent).toContain("No apps match your search.");
+
+  await appState("background");
+  status = "active";
+  await appState("active");
+  expect(container.textContent).toContain("Harbor Studio");
+  await press("Harbor Studio");
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/slack-workspaces",
+    params: { spaceId: "space-a", installationId: "workspace-one" },
+  });
+  expect(state.rpc.mock.calls.map(([proc]) => proc)).toEqual([
+    "messaging/installations/list",
+    "messaging/installations/list",
+  ]);
+});
+
+it("waits for Slack before reporting no connected apps after a return", async () => {
+  const pending = importDeferred<void>();
+  let status = "active";
+  state.rpc.mockImplementation(async (proc: string) => {
+    if (proc === "connections/catalog") return [{ ...item, connected: false }];
+    if (proc !== "messaging/installations/list") return [];
+    if (status === "offline") {
+      await pending.promise;
+      throw new Error("Offline");
+    }
+    return { available: true, workspaces: [{ ...slackWorkspace, status }] };
+  });
+  await render();
+  await press("Connected");
+  expect(container.textContent).toContain("Slack workspaces");
+
+  await appState("background");
+  status = "offline";
+  await appState("active");
+  expect(container.textContent).not.toContain("Slack workspaces");
+  expect.soft(container.textContent).not.toContain("No connected apps.");
+  await act(async () => pending.resolve());
+  expect(container.textContent).toContain("Couldn't load messaging settings");
+  expect.soft(container.textContent).not.toContain("No connected apps.");
+
+  status = "active";
+  await press("Retry");
+  expect(container.textContent).toContain("Slack workspaces");
+  expect(container.textContent).not.toContain("Couldn't load messaging settings");
+  await appState("background");
+  status = "paused";
+  await appState("active");
+  expect(container.textContent).not.toContain("Slack workspaces");
+  expect(container.textContent).toContain("No connected apps.");
+});
+
+it("ignores a late Slack read across background and does not refresh a blurred page", async () => {
+  const pending = importDeferred<unknown>();
+  let loading = true;
+  serveSlack(() => (loading ? pending.promise : noSlack));
+  await render();
+  await act(async () => resolveCatalog([item]));
+  await fillSource("Search apps", "Harbor");
+  await appState("background");
+  const read = state.rpc.mock.calls.find(([proc]) => proc === "messaging/installations/list");
+  expect(read?.[2].signal.aborted).toBe(true);
+  loading = false;
+  await appState("active");
+  await act(async () => pending.resolve({ available: true, workspaces: [slackWorkspace] }));
+  expect(container.textContent).not.toContain("Harbor Studio");
+  expect(container.textContent).toContain("No apps match your search.");
+
+  state.focused = false;
+  await render();
+  state.rpc.mockClear();
+  await appState("background");
+  await appState("active");
+  expect(state.rpc).not.toHaveBeenCalled();
+});
+
 it("hides Slack management in an account-only flow", async () => {
   state.params = { accountOnly: "1" };
   serveSlack(() => ({ available: true, workspaces: [slackWorkspace] }));
   await render();
+  await appState("background");
+  await appState("active");
   await act(async () => resolveCatalog([item]));
   expect(container.textContent).not.toContain("Slack workspaces");
   await fillSource("Search apps", "Harbor");
