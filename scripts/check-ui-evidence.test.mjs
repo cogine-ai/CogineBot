@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -60,4 +60,17 @@ test("combines shard evidence but keeps individual views and alternative groups 
   assert.doesNotMatch(missing, /page-chat-card\.png|conversation-cards-/);
   put(2, "pages-test/page-chat-tool.png");
   assert.doesNotMatch(run(), /page-chat-tool\.png/);
+});
+
+test("the web matrix enables capture for PRs and requested artifacts before running the harness", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/repository-ci.yml", import.meta.url),
+    "utf8",
+  );
+  const jobs = workflow.split("\n  checks:\n")[1].split("\n    steps:\n")[0];
+  assert.ok(
+    jobs.includes(
+      `E2E_CAPTURE_SCREENSHOTS: \${{ matrix.lane == 'web' && (github.event_name == 'pull_request' || inputs.upload_artifacts == true) && '1' || '0' }}`,
+    ),
+  );
 });

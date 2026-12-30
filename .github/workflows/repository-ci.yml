@@ -96,6 +96,7 @@ jobs:
       max-parallel: ${{ github.ref == 'refs/heads/main' && 8 || 256 }}
       matrix: ${{ fromJSON(needs.repository.outputs.matrix) }}
     env:
+      E2E_CAPTURE_SCREENSHOTS: ${{ matrix.lane == 'web' && (github.event_name == 'pull_request' || inputs.upload_artifacts == true) && '1' || '0' }}
       CI_SHARD: ${{ matrix.shard }}
       CI_TEST_LANE: ${{ (matrix.lane == 'unit' || startsWith(matrix.lane, 'shell-')) && matrix.lane || '' }}
     steps:
