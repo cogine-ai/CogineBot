@@ -1,7 +1,7 @@
 import type { SandboxProvider } from "@rakazo/adapter-kit";
 import { SandboxUnavailableError } from "@rakazo/adapter-kit";
 import type { Actor } from "@rakazo/contracts";
-import { computerStateRequiresRecovery, SandboxKind } from "@rakazo/contracts";
+import { computerStateRequiresRecovery } from "@rakazo/contracts";
 import type { Computer, PrismaClient } from "@rakazo/db";
 import { createRepos, ensureMemberComputer, requirePrivateToolChat, runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -16,6 +16,7 @@ import {
   confirmComputerStop,
   inspectComputerPower,
   markClaimedComputerStop,
+  memberComputerKind,
   reconcileMissingAllocations,
   recordWithdrawnComputerGone,
   resolveMemberAllocation,
@@ -26,20 +27,6 @@ import type { LocalAgentHomeStore } from "./home.js";
 
 type Dependencies = { prisma: PrismaClient; sandbox: SandboxProvider };
 
-export async function memberComputerKind(sandbox: SandboxProvider) {
-  // Host routing can switch to the desktop even for an existing computer.
-  try {
-    const provider = sandbox.provisionKind ? await sandbox.provisionKind() : sandbox.describe().id;
-    const kind = SandboxKind.safeParse(provider);
-    return kind.success && kind.data !== "desktop" ? kind.data : null;
-  } catch (cause) {
-    getLogger().warn("Private computer provider unavailable", {
-      reason: cause instanceof Error ? cause.name : "Error",
-    });
-    throw new SandboxUnavailableError({ cause });
-  }
-}
-
 export async function privateComputer(
   deps: Dependencies,
   viewer: Pick<Actor, "spaceId" | "userId">,
@@ -47,7 +34,7 @@ export async function privateComputer(
   grant: string,
 ) {
   const kind = await memberComputerKind(deps.sandbox);
-  return kind && ensureMemberComputer(deps.prisma, viewer, botId, grant, kind);
+  return ensureMemberComputer(deps.prisma, viewer, botId, grant, kind);
 }
 
 // Only for computer and teaching routes. Management always uses the owner repository.
@@ -59,12 +46,9 @@ export async function computerBot(
   const { botId, memberGrant } = input;
   if (!memberGrant) return createRepos(deps.prisma).getBot(actor, botId);
   const chat = await requirePrivateToolChat(deps.prisma, actor, botId, memberGrant);
-  const computer = await privateComputer(deps, actor, botId, memberGrant).catch(async (error) => {
-    // Withdrawal during a routing outage still takes precedence over a retry.
-    if (error instanceof SandboxUnavailableError)
-      await requirePrivateToolChat(deps.prisma, actor, botId, memberGrant);
-    throw error;
-  });
+  const computer = await privateComputer(deps, actor, botId, memberGrant);
+  // A disabled private computer does not withdraw the chat or allow a teaching takeover.
+  if (!computer) throw new SandboxUnavailableError();
   const { screenGeneration } = await deps.prisma.bot.findUniqueOrThrow({
     where: { id: botId },
     select: { screenGeneration: true },

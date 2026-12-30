@@ -2598,6 +2598,134 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     }
   });
 
+  it("keeps a private run and chat when the deployment switches to this Mac", async () => {
+    const { spaceId, userId, cookie, openPrivate, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/boot", target, cookie, spaceId);
+    const { memberThreadId } = await machine();
+    const scope = {
+      spaceId,
+      botId: target.botId,
+      threadId: memberThreadId!,
+      userId,
+      status: "running",
+    };
+    const task = await handles.prisma.task.create({ data: { ...scope, prompt: "Check files" } });
+    const run = await handles.prisma.run.create({
+      data: { ...scope, taskId: task.id, trigger: "user", memberGrant: target.memberGrant },
+    });
+    const sandbox: SandboxProvider = handles.sandbox;
+    const original = sandbox.provisionKind;
+    try {
+      sandbox.provisionKind = async () => "desktop";
+      expect(await call("computer/status", target, cookie, spaceId)).toMatchObject({
+        privateUnavailable: "unavailable",
+      });
+      const files = await request("computer/files", { ...target, path: "." }, cookie, spaceId);
+      const teaching = await request(
+        "skills/start",
+        { ...target, goal: "Review" },
+        cookie,
+        spaceId,
+      );
+      const current = await handles.prisma.run.findUniqueOrThrow({ where: { id: run.id } });
+      expect([files.status, teaching.status, current.status]).toEqual([503, 503, "running"]);
+      sandbox.provisionKind = original;
+      expect(await call("computer/status", target, cookie, spaceId)).toMatchObject({
+        state: "running",
+      });
+    } finally {
+      sandbox.provisionKind = original;
+      await handles.prisma.task.deleteMany({ where: { id: task.id } });
+    }
+  });
+
+  it.each([
+    ["computer/boot", "cold"],
+    ["skills/start", "cold"],
+    ["computer/boot", "running"],
+  ] as const)(
+    "rechecks the private grant if routing fails during %s (%s)",
+    async (route, state) => {
+      const { spaceId, cookie, openPrivate, change } = await memberComputerFixture();
+      const target = await openPrivate();
+      const sandbox: SandboxProvider = handles.sandbox;
+      const original = sandbox.provisionKind;
+      const power = sandbox.providerForPower;
+      const input = route === "skills/start" ? { ...target, goal: "Review" } : target;
+      try {
+        if (state === "running") {
+          await call("computer/boot", target, cookie, spaceId);
+          sandbox.providerForPower = () => sandbox;
+        }
+        for (const pause of [false, true]) {
+          let first = true;
+          sandbox.provisionKind = async () => {
+            if (first) {
+              first = false;
+              return "fake";
+            }
+            if (pause) await change({ kind: "pause" });
+            throw new Error("Routing unavailable during setup");
+          };
+          const response = await request(route, input, cookie, spaceId);
+          expect(response.status).toBe(pause ? 404 : 503);
+          if (pause) {
+            expect(await response.json()).toMatchObject({
+              json: { data: { memberAccessDenied: true } },
+            });
+          }
+        }
+      } finally {
+        sandbox.provisionKind = original;
+        sandbox.providerForPower = power;
+      }
+    },
+  );
+
+  it("revokes only the late screen token if routing fails after a new takeover", async () => {
+    const { spaceId, cookie, openPrivate, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/boot", target, cookie, spaceId);
+    const takeover = () => call<{ leaseId: string }>("computer/takeover", target, cookie, spaceId);
+    const first = await takeover();
+    const sandbox: SandboxProvider = handles.sandbox;
+    const original = sandbox.provisionKind;
+    const revoke = vi.spyOn(handles.sandbox, "setScreenControl");
+    let replacement: string | undefined;
+    const connect = vi.spyOn(handles.sandbox, "connectScreen").mockImplementationOnce(async () => {
+      await call("computer/release", target, cookie, spaceId);
+      replacement = (await takeover()).leaseId;
+      revoke.mockClear();
+      sandbox.provisionKind = async () => {
+        throw new Error("Cannot verify the screen route");
+      };
+      return {
+        url: "https://screen.example.test/hidden",
+        mimeType: "text/html",
+        close: async () => undefined,
+      };
+    });
+    try {
+      const response = await request("computer/screenUrl", target, cookie, spaceId);
+      expect(response.status).toBe(503);
+      expect(await response.text()).not.toContain("hidden");
+      expect(revoke).toHaveBeenCalledOnce();
+      expect(revoke).toHaveBeenCalledWith(
+        expect.anything(),
+        false,
+        expect.anything(),
+        first.leaseId,
+      );
+      expect(replacement).toBeTruthy();
+      expect((await machine()).controlLeaseId).toBe(replacement);
+    } finally {
+      sandbox.provisionKind = original;
+      connect.mockRestore();
+      revoke.mockRestore();
+    }
+  });
+
   it("withholds a private file if access ends during the read", async () => {
     const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();
     const target = await openPrivate();
@@ -3480,6 +3608,38 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       expect(await handles.prisma.computer.findUnique({ where: { id } })).toBeNull();
     } finally {
       fetch.mockRestore();
+    }
+  });
+
+  it("allows retry and retirement after a definitive CreateOS rejection", async () => {
+    const reject = vi.fn(async () => new Response(null, { status: 401 }));
+    const sandbox = new CreateOSSandboxProvider({ apiKey: "test-key", fetch: reject });
+    const { id, boot, machine, change, deps } = await privateBootFixture(sandbox);
+    try {
+      await expect(boot()).rejects.toThrow();
+      expect(await machine()).toMatchObject({ state: "error", providerRef: null });
+      await expect(boot()).rejects.toThrow();
+      expect(reject).toHaveBeenCalledTimes(2);
+      await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
+      await reconcileMemberComputers(deps);
+      expect(await handles.prisma.computer.findUnique({ where: { id } })).toBeNull();
+      expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(false);
+    } finally {
+      await handles.prisma.computer.deleteMany({ where: { id } });
+    }
+  });
+
+  it("keeps an ambiguous CreateOS create fenced without a provider ID", async () => {
+    const sandbox = new CreateOSSandboxProvider({
+      apiKey: "test-key",
+      fetch: async () => new Response(null, { status: 503 }),
+    });
+    const { id, boot, machine } = await privateBootFixture(sandbox);
+    try {
+      await expect(boot()).rejects.toThrow();
+      expect(await machine()).toMatchObject({ state: "quarantined", providerRef: null });
+    } finally {
+      await handles.prisma.computer.deleteMany({ where: { id } });
     }
   });
 

@@ -939,7 +939,7 @@ export function createRouter(deps: RouterDeps) {
       get: skills.get.handler(async ({ context, input }) =>
         taughtSkills.get({ ...context.actor, memberGrant: input.memberGrant }, input.skillId),
       ),
-      start: skillWork.start.handler(async ({ context, input }) => {
+      start: skillWork.start.use(bindings.memberAccess).handler(async ({ context, input }) => {
         if (!input.memberGrant) await repos.getBot(context.actor, input.botId);
         return taughtSkills.start(
           { ...context.actor, memberGrant: input.memberGrant },

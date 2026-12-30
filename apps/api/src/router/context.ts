@@ -1,4 +1,8 @@
-import type { Implementer, ImplementerInternalWithMiddlewares } from "@orpc/server";
+import type {
+  Implementer,
+  ImplementerInternalWithMiddlewares,
+  MiddlewareNextFn,
+} from "@orpc/server";
 import { ORPCError } from "@orpc/server";
 import { runJobKey, SandboxUnavailableError } from "@rakazo/adapter-kit";
 import {
@@ -225,6 +229,31 @@ interface ProcedureBuilders {
 
 export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) {
   const repos = createRepos(deps.prisma);
+  // Withdrawal takes precedence over a retry, including during a cold boot or teaching handoff.
+  async function memberAccess<T>(
+    { context, next }: { context: { actor: Actor }; next: MiddlewareNextFn<T> },
+    { botId, memberGrant }: { botId: string; memberGrant?: string },
+  ) {
+    if (!memberGrant) return next();
+    const recheck = () => privateToolThread(deps.prisma, context.actor, botId, memberGrant);
+    try {
+      let result: Awaited<ReturnType<typeof next>>;
+      try {
+        result = await next();
+      } catch (error) {
+        if (!(error instanceof SandboxUnavailableError)) throw error;
+        await recheck();
+        throw new ORPCError("SERVICE_UNAVAILABLE", { cause: error });
+      }
+      await recheck();
+      return result;
+    } catch (error) {
+      // A missing file can also return 404 while the grant is still valid.
+      if (error instanceof IsolationError)
+        throw new ORPCError("NOT_FOUND", { data: { memberAccessDenied: true } });
+      throw error;
+    }
+  }
   const computerStorageDeps = { getBot: repos.getBot, sandbox: deps.sandbox, prisma: deps.prisma };
   async function listOwnedBotCredentials(actor: Actor, botId: string) {
     const bot = await repos.getBot(actor, botId);
@@ -698,6 +727,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     listOwnedBotCredentials,
     lockActivePluginChild,
     mcpOAuth,
+    memberAccess,
     onboardingDeps,
     openApiImports,
     pluginInstalls,

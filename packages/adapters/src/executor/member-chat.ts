@@ -16,8 +16,8 @@ import {
   teamPermissions,
 } from "@rakazo/db";
 import { builtinAgentTools } from "../builtin-tools.js";
+import { memberComputerKind } from "../computer-power.js";
 import type { ExecutorDeps } from "../executor.js";
-import { memberComputerKind } from "../member-computers.js";
 import { renderAgentMemoryContext } from "../memory-context.js";
 import { appendMemoryFact, correctMemoryFact, RememberCorrectionInput } from "../memory-tools.js";
 import { inferScript } from "../scripted-runtime.js";

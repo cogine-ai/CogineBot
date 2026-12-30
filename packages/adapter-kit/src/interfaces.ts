@@ -155,8 +155,8 @@ export interface SandboxProvider {
       isolateWorkspaceGeneration?: boolean;
       /** Persist restore intent before replacement. Pass the lookup key if known before allocation. */
       beforeWorkspaceReplacement?: (candidate?: ComputerRef) => Promise<void>;
-      /** Replace the provisional reference with a cleanup target, or null for confirmed absence. */
-      onAllocationResolved?: (reference: string, cleanupRef: string | null) => Promise<void>;
+      /** Replace a provisional key with a cleanup target. Two nulls confirm a rejected keyless create. */
+      onAllocationResolved?: (reference: string | null, cleanupRef: string | null) => Promise<void>;
     },
     context: AdapterContext,
   ): Promise<ComputerRef>;

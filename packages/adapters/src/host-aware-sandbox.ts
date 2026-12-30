@@ -17,7 +17,7 @@ import type {
   TerminalRequest,
   WorkspaceExportLimits,
 } from "@rakazo/adapter-kit";
-import { SandboxUnsafeStopError } from "@rakazo/adapter-kit";
+import { SandboxUnavailableError, SandboxUnsafeStopError } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
 import { DesktopSandboxProvider } from "./desktop-sandbox.js";
@@ -134,15 +134,22 @@ export class HostAwareSandbox implements SandboxProvider {
     return this.isolated.supportsCloudT3?.(signal, target) ?? false;
   }
 
+  private async selectedProvider() {
+    try {
+      return (await this.hostEnabled()) ? this.host : this.isolated;
+    } catch (cause) {
+      throw new SandboxUnavailableError({ cause });
+    }
+  }
+
   async provisionKind() {
-    const provider = (await this.hostEnabled()) ? this.host : this.isolated;
+    const provider = await this.selectedProvider();
     return provider.describe().id as ComputerRef["kind"];
   }
 
   async provision(request: Parameters<SandboxProvider["provision"]>[0], context: AdapterContext) {
-    const provider = (await this.hostEnabled()) ? this.host : this.isolated;
-    if (request.isolatedOnly && provider === this.host)
-      throw new Error("An isolated computer is required.");
+    const provider = await this.selectedProvider();
+    if (request.isolatedOnly && provider === this.host) throw new SandboxUnavailableError();
     const providerKind = provider.describe().id;
     if (
       request.isolateWorkspaceGeneration &&
@@ -161,7 +168,7 @@ export class HostAwareSandbox implements SandboxProvider {
   }
 
   async isRunning(computer: ComputerRef, context: AdapterContext): Promise<boolean> {
-    const provider = (await this.hostEnabled()) ? this.host : this.isolated;
+    const provider = await this.selectedProvider();
     if (provider.describe().id !== computer.kind) return false;
     return provider.isRunning?.(computer, context) ?? false;
   }

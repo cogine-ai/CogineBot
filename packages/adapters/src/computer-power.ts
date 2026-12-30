@@ -4,7 +4,8 @@ import type {
   SandboxPowerState,
   SandboxProvider,
 } from "@rakazo/adapter-kit";
-import { SandboxUnsafeStopError } from "@rakazo/adapter-kit";
+import { SandboxUnavailableError, SandboxUnsafeStopError } from "@rakazo/adapter-kit";
+import { SandboxKind } from "@rakazo/contracts";
 import type { Computer, Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { runAsSystem, runAsSystemInTransaction } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -176,13 +177,32 @@ export function canTrustComputerGoneError(sandbox: SandboxProvider, ref: Compute
   return matchesComputerProvider(sandbox, ref) && !needsProviderIdentityProof(sandbox, ref);
 }
 
+// Host routing can change between finding an existing computer and starting it.
+export async function memberComputerKind(sandbox: SandboxProvider) {
+  try {
+    const provider = sandbox.provisionKind ? await sandbox.provisionKind() : sandbox.describe().id;
+    const kind = SandboxKind.safeParse(provider);
+    if (kind.success && kind.data !== "desktop") return kind.data;
+  } catch (cause) {
+    getLogger().warn("Private computer provider unavailable", {
+      reason: cause instanceof Error ? cause.name : "Error",
+    });
+    throw new SandboxUnavailableError({ cause });
+  }
+  throw new SandboxUnavailableError();
+}
+
 export async function matchesComputerProvisionRoute(
   sandbox: SandboxProvider,
   ref: ComputerRef,
+  scope?: string,
 ): Promise<boolean> {
   if (!matchesComputerProvider(sandbox, ref)) return false;
   if (!sandbox.providerForPower) return true;
-  const kind = (await sandbox.provisionKind?.()) ?? sandbox.describe().id;
+  const kind =
+    scope === "member"
+      ? await memberComputerKind(sandbox)
+      : ((await sandbox.provisionKind?.()) ?? sandbox.describe().id);
   return kind === ref.kind;
 }
 

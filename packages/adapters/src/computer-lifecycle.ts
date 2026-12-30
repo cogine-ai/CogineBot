@@ -33,6 +33,7 @@ import {
   isSandboxUnsafeStop,
   markClaimedComputerStop,
   matchesComputerProvisionRoute,
+  memberComputerKind,
   needsProviderIdentityProof,
   powerProvider,
   probeComputerPower,
@@ -410,10 +411,7 @@ export async function provisionComputer(
         ? { bots: { some: { id: context.botId, archivedAt: null, computerSwitching: false } } }
         : {};
   const memberProvider =
-    existing.scope === "member"
-      ? ((await deps.sandbox.provisionKind?.()) ?? deps.sandbox.describe().id)
-      : undefined;
-  if (memberProvider === "desktop") throw new ComputerBusyError();
+    existing.scope === "member" ? await memberComputerKind(deps.sandbox) : undefined;
   await guardComputerBoot(deps.prisma, existing, context);
   if (existing.controlLeaseId && !hasActiveComputerControl(existing)) {
     await expireComputerControl(deps, existing.id, existing.controlLeaseId);
@@ -426,7 +424,7 @@ export async function provisionComputer(
   const requireReusableProvider = async () => {
     if (!existing.providerRef) return;
     const ref = toComputerRef(existing);
-    if (await matchesComputerProvisionRoute(deps.sandbox, ref)) {
+    if (await matchesComputerProvisionRoute(deps.sandbox, ref, existing.scope)) {
       if (!needsProviderIdentityProof(deps.sandbox, ref)) return;
       const state = await probeComputerPower(deps.sandbox, ref, context);
       context.signal.throwIfAborted();
@@ -734,7 +732,11 @@ export async function provisionComputer(
         isolateWorkspaceGeneration: true,
         beforeWorkspaceReplacement,
         onAllocationResolved: async (reference, cleanupRef) => {
-          if (existing.scope !== "member" || reference !== claimRef.providerRef)
+          if (
+            existing.scope !== "member" ||
+            reference !== claimRef.providerRef ||
+            (reference === null && (!pendingAllocation || cleanupRef !== null))
+          )
             throw new ComputerBusyError();
           // A receipt must survive revocation. Keep any new allocation tenant-scoped.
           await settleClaim(() => recordAllocation("resolved", cleanupRef));
