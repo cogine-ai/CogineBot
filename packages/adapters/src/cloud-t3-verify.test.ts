@@ -1176,13 +1176,16 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     } as unknown as SandboxProvider;
 
     const makePrisma = (
-      routine: {
-        prompt: string;
-        userId: string;
-        spaceId: string;
-        botId: string;
-        webhookEnabled: boolean;
-        watchUrl: string | null;
+      sourceRun: {
+        clientNonce?: string | null;
+        task: { routineInstructions: string | null; connectionIds?: string[] };
+        routine: {
+          userId: string;
+          spaceId: string;
+          botId: string;
+          webhookEnabled: boolean;
+          watchUrl: string | null;
+        };
       } | null,
     ) =>
       ({
@@ -1200,11 +1203,11 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
           count: vi.fn().mockResolvedValue(0),
         },
         run: {
-          findFirst: vi.fn().mockResolvedValue(routine ? { routine } : null),
+          findFirst: vi.fn().mockResolvedValue(sourceRun),
         },
       }) as unknown as PrismaClient;
 
-    // 1. Trusted owner-authored scheduled routine triggers Cold Review.
+    // 1. Trusted owner-authored scheduled routine triggers Cold Review using frozen task.routineInstructions.
     const coldReviewJudge = vi.fn().mockResolvedValue({
       verdict: "pass",
       summary: "Routine requirements verified against diff and npm test.",
@@ -1212,12 +1215,18 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     });
     const verifier = createCloudT3Verifier({
       prisma: makePrisma({
-        prompt: "Keep CLI backwards compatibility and ensure npm test passes.",
-        userId: "user-1",
-        spaceId: "space-1",
-        botId: "bot-1",
-        webhookEnabled: false,
-        watchUrl: null,
+        clientNonce: null,
+        task: {
+          routineInstructions: "Keep CLI backwards compatibility and ensure npm test passes.",
+          connectionIds: [],
+        },
+        routine: {
+          userId: "user-1",
+          spaceId: "space-1",
+          botId: "bot-1",
+          webhookEnabled: false,
+          watchUrl: null,
+        },
       }),
       sandbox,
       readThread: vi.fn().mockResolvedValue({ ok: true, data: passPayload }),
@@ -1258,50 +1267,80 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     );
     expect(verified?.evidenceSummary).toContain("Routine requirements verified");
 
-    // 2. Webhook-enabled or webpage-watch routines must NOT feed untrusted routine triggers into Cold Review.
-    const webhookJudge = vi.fn();
-    const webhookVerifier = createCloudT3Verifier({
-      prisma: makePrisma({
-        prompt: "Handle webhook event.",
-        userId: "user-1",
-        spaceId: "space-1",
-        botId: "bot-1",
-        webhookEnabled: true,
-        watchUrl: null,
-      }),
-      sandbox,
-      readThread: vi.fn().mockResolvedValue({ ok: true, data: passPayload }),
-      controller: { send: vi.fn(), interrupt: vi.fn() },
-      events: { append: vi.fn() },
-      coldReviewJudge: webhookJudge,
-    });
-    await webhookVerifier(
+    // 2. Webhook-enabled, webpage-watch, bot-created (routineInstructions: null), or native-event
+    // routines must NOT feed untrusted prompts into Cold Review.
+    for (const untrustedRun of [
       {
-        id: "bind-routine-2",
-        spaceId: "space-1",
-        userId: "user-1",
-        botId: "bot-1",
-        threadId: "chat-1",
-        serverId,
-        t3ThreadId: "mcp:t-routine",
-        environmentId: "env-1",
-        workPoolRunId: null,
-        holdingId: null,
-        messagePosition: -1,
-        ownerMessageIds: [],
-        sourceRunId: "run-routine-webhook",
-        updatedAt,
+        clientNonce: null,
+        task: { routineInstructions: "Handle webhook event.", connectionIds: [] },
+        routine: {
+          userId: "user-1",
+          spaceId: "space-1",
+          botId: "bot-1",
+          webhookEnabled: true,
+          watchUrl: null,
+        },
       },
       {
-        source: "read",
-        status: "completed",
-        latestRunId: "run-r-1",
-        activeRunId: null,
-        pending: null,
-        latestMessage: { role: "assistant", text: "Done." },
+        clientNonce: null,
+        task: { routineInstructions: null, connectionIds: [] },
+        routine: {
+          userId: "user-1",
+          spaceId: "space-1",
+          botId: "bot-1",
+          webhookEnabled: false,
+          watchUrl: null,
+        },
       },
-      passPayload,
-    );
-    expect(webhookJudge).not.toHaveBeenCalled();
+      {
+        clientNonce: "native-event:evt-1",
+        task: { routineInstructions: "Handle event.", connectionIds: ["conn-1"] },
+        routine: {
+          userId: "user-1",
+          spaceId: "space-1",
+          botId: "bot-1",
+          webhookEnabled: false,
+          watchUrl: null,
+        },
+      },
+    ]) {
+      const blockedJudge = vi.fn();
+      const blockedVerifier = createCloudT3Verifier({
+        prisma: makePrisma(untrustedRun),
+        sandbox,
+        readThread: vi.fn().mockResolvedValue({ ok: true, data: passPayload }),
+        controller: { send: vi.fn(), interrupt: vi.fn() },
+        events: { append: vi.fn() },
+        coldReviewJudge: blockedJudge,
+      });
+      await blockedVerifier(
+        {
+          id: "bind-routine-untrusted",
+          spaceId: "space-1",
+          userId: "user-1",
+          botId: "bot-1",
+          threadId: "chat-1",
+          serverId,
+          t3ThreadId: "mcp:t-routine",
+          environmentId: "env-1",
+          workPoolRunId: null,
+          holdingId: null,
+          messagePosition: -1,
+          ownerMessageIds: [],
+          sourceRunId: "run-routine-untrusted",
+          updatedAt,
+        },
+        {
+          source: "read",
+          status: "completed",
+          latestRunId: "run-r-1",
+          activeRunId: null,
+          pending: null,
+          latestMessage: { role: "assistant", text: "Done." },
+        },
+        passPayload,
+      );
+      expect(blockedJudge).not.toHaveBeenCalled();
+    }
   });
 });

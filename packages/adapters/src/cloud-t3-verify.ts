@@ -699,14 +699,23 @@ async function loadTrustedRoutineRequirement(
         userId: binding.userId,
         botId: binding.botId,
         trigger: "routine",
+        origin: "human",
         routineId: { not: null },
-        origin: { not: "bot_peer" },
+        parentRunId: null,
+        memberGrant: null,
+        sourceMessageId: null,
         receivedOutsideMessage: false,
       },
       select: {
+        clientNonce: true,
+        task: {
+          select: {
+            routineInstructions: true,
+            connectionIds: true,
+          },
+        },
         routine: {
           select: {
-            prompt: true,
             userId: true,
             spaceId: true,
             botId: true,
@@ -719,7 +728,10 @@ async function loadTrustedRoutineRequirement(
     .catch(() => null);
   const routine = run?.routine;
   if (
+    !run ||
     !routine ||
+    run.clientNonce?.startsWith("native-event:") ||
+    (run.task?.connectionIds?.length ?? 0) > 0 ||
     routine.userId !== binding.userId ||
     routine.spaceId !== binding.spaceId ||
     routine.botId !== binding.botId ||
@@ -728,8 +740,8 @@ async function loadTrustedRoutineRequirement(
   ) {
     return undefined;
   }
-  const prompt = routine.prompt.trim();
-  return prompt.length > 0 ? prompt : undefined;
+  const instructions = run.task?.routineInstructions?.trim() ?? "";
+  return instructions.length > 0 ? instructions : undefined;
 }
 
 async function latestHumanBoundaryAt(
