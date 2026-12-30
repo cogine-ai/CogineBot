@@ -2353,4 +2353,60 @@ describe("Pi connector tool dispatch", () => {
       { beforeInputPause: expect.any(Function), onShellStillRunning: expect.any(Function) },
     );
   });
+
+  it("preserves read_file startLine and endLine while omitting strict null placeholders", async () => {
+    const readFileTool: ConnectorTool = {
+      name: "read_file",
+      description: "Read a file or line range.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          startLine: { type: "integer" },
+          endLine: { type: "integer" },
+        },
+        required: ["path"],
+      },
+    };
+    const runtime = new PiAgentRuntime();
+
+    const runWithArgs = async (args: Record<string, unknown>) => {
+      fakeAgentState.invoke = { name: "read_file", args };
+      const executeTool = vi.fn(async (_name: string, _args: Record<string, unknown>) => ({
+        content: "ok",
+      }));
+      for await (const _event of runtime.run(
+        {
+          botId: "b",
+          threadId: "t",
+          runId: "r",
+          prompt: "read lines",
+          instructions: "Use read_file.",
+          history: [],
+          tools: [readFileTool],
+          model: { provider: "test", id: "dispatch-test-model" },
+          executeTool,
+        },
+        {
+          operationId: "read-range",
+          traceId: "read-range",
+          spaceId: "w",
+          userId: "u",
+          signal: new AbortController().signal,
+        },
+      )) {
+        // Exhaust stream.
+      }
+      return executeTool.mock.calls[0]?.[1];
+    };
+
+    expect(await runWithArgs({ path: "logs/app.log", startLine: 10, endLine: 25 })).toEqual({
+      path: "logs/app.log",
+      startLine: 10,
+      endLine: 25,
+    });
+    expect(await runWithArgs({ path: "logs/app.log", startLine: null, endLine: null })).toEqual({
+      path: "logs/app.log",
+    });
+  });
 });
