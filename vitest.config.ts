@@ -112,12 +112,17 @@ const sharedResolve = {
   ],
 };
 
+const processEnv = process.env;
+const harnessPgSetup = processEnv.HARNESS_PG_ADMIN_URL
+  ? ["./packages/testkit/src/cli/postgres-worker-setup.ts"]
+  : [];
+
 const sharedTest = {
   // Load the markdown renderer's shipped TypeScript source through vite so
   // react-native can be mocked in node tests.
   server: { deps: { inline: [/react-native-markdown-display/] } },
   environment: "node" as const,
-  setupFiles: ["./packages/testkit/src/pin-test-env.ts"],
+  setupFiles: ["./packages/testkit/src/pin-test-env.ts", ...harnessPgSetup],
   exclude: activeExclude,
   testTimeout: 30_000,
   hookTimeout: 60_000,
