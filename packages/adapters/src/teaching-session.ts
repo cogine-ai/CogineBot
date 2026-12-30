@@ -443,47 +443,20 @@ function skillDraftBlocks(skill: TaughtSkillRow): MessageBlock[] {
 }
 
 export async function findSkillDraftMessage(
-  prisma: { message: { findMany: PrismaClient["message"]["findMany"] } },
+  prisma: Pick<Prisma.TransactionClient, "message">,
   threadId: string,
   skillId: string,
 ): Promise<{ id: string; seq: number; blocks: MessageBlock[] } | null> {
-  const messages = await prisma.message.findMany({
-    where: { threadId, role: "bot" },
+  const message = await prisma.message.findFirst({
+    where: {
+      threadId,
+      role: "bot",
+      blocks: { array_contains: [{ kind: "skill_draft", skillId }] },
+    },
     orderBy: { seq: "desc" },
-    take: 100,
     select: { id: true, seq: true, blocks: true },
   });
-  for (const message of messages) {
-    const blocks = message.blocks as MessageBlock[];
-    if (
-      Array.isArray(blocks) &&
-      blocks.some((block) => block.kind === "skill_draft" && block.skillId === skillId)
-    ) {
-      return { id: message.id, seq: message.seq, blocks };
-    }
-  }
-  return null;
-}
-
-async function hasSkillDraftCreatedEvent(
-  prisma: { event: { findMany: PrismaClient["event"]["findMany"] } },
-  threadId: string,
-  skillId: string,
-): Promise<boolean> {
-  const events = await prisma.event.findMany({
-    where: { threadId, type: "skill.draft.created" },
-    select: { payload: true },
-    take: 50,
-  });
-  return events.some((event) => {
-    const payload = event.payload;
-    return (
-      payload !== null &&
-      typeof payload === "object" &&
-      "skillId" in payload &&
-      payload.skillId === skillId
-    );
-  });
+  return message && { ...message, blocks: message.blocks as MessageBlock[] };
 }
 
 async function emitSkillDraftMessages(
@@ -504,6 +477,16 @@ async function emitSkillDraftMessages(
       (skill.recording as { draftGrant?: string } | null)?.draftGrant !== actor.memberGrant
     )
       return null;
+    // A retry can arrive long after the card scrolled out of recent history.
+    const existingEvent = await tx.event.findFirst({
+      where: {
+        threadId,
+        type: "skill.draft.created",
+        payload: { path: ["skillId"], equals: skill.id },
+      },
+      select: { id: true },
+    });
+    if (existingEvent) return null;
     let created = await findSkillDraftMessage(tx, threadId, skill.id);
     if (!created) {
       const blocks = skillDraftBlocks(skill);
@@ -514,7 +497,6 @@ async function emitSkillDraftMessages(
       });
       created = { id: message.id, seq: message.seq, blocks };
     }
-    if (await hasSkillDraftCreatedEvent(tx, threadId, skill.id)) return null;
     await appendEventInTransaction(tx, {
       spaceId: actor.spaceId,
       threadId,

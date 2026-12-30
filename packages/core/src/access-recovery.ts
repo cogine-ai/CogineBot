@@ -1,5 +1,11 @@
 import { loadFailureKind } from "./load-failure.js";
 
+/** Private resources also return 404 when the member grant no longer applies. */
+export function memberAccessDenied(error: unknown) {
+  const status = (error as { status?: number } | null)?.status;
+  return status === 401 || status === 403 || status === 404;
+}
+
 /** A missing file or a lost write lease alone does not withdraw read access. */
 export function memberComputerAccessDenied(error: unknown): boolean {
   const failure = error as {

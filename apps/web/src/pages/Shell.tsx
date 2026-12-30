@@ -71,6 +71,8 @@ import {
   isRunTerminalEvent,
   isServerUnreachable,
   latestAnswerableAskMessageId,
+  memberAccessDenied,
+  memberComputerAccessDenied,
   nativeRoutineTriggerInputs,
   nestRosterByParent,
   observeMemoryCleanup,
@@ -1200,7 +1202,7 @@ export function ShellPage() {
       setPrivatePanel(undefined);
       setComputerOpen(false);
       setComputerBotId(undefined);
-      setComputer(null);
+      commitComputer(null);
       setScreenUrl(null);
       setTaughtSkills([]);
       setTaughtSkillsBotId(null);
@@ -2331,6 +2333,33 @@ export function ShellPage() {
     return snap;
   }
 
+  function dismissDeniedPrivateComputer(error: unknown) {
+    if (
+      !privateGrant ||
+      snapshotRef.current?.memberGrant !== privateGrant ||
+      !memberAccessDenied(error)
+    )
+      return false;
+    // A computer request can observe withdrawal before the roster or subscription.
+    threadRefreshEpoch.current += 1;
+    commitSnapshot(null);
+    setPanel(null);
+    void refreshBots().catch(() => undefined);
+    return true;
+  }
+
+  const handleTeachingInputError = useCallback(
+    (error: unknown) => {
+      // A plain 403 on input can mean only the write lease expired.
+      if (
+        memberComputerAccessDenied(error) ||
+        (error as { status?: number } | null)?.status === 404
+      )
+        dismissDeniedPrivateComputer(error);
+    },
+    [privateGrant, refreshBots],
+  );
+
   async function refreshComputerScreen(id: string, isCurrent?: () => boolean, explicit = false) {
     if (!computerVisible.current || document.visibilityState !== "visible") return null;
     const observation = screenReadiness.current;
@@ -2372,10 +2401,15 @@ export function ShellPage() {
     try {
       return await loadComputerScreen({
         load: () =>
-          client.computer.screenUrl(
-            { ...(privateGrant && { memberGrant: privateGrant }), botId: id },
-            { signal: abort.signal },
-          ),
+          client.computer
+            .screenUrl(
+              { ...(privateGrant && { memberGrant: privateGrant }), botId: id },
+              { signal: abort.signal },
+            )
+            .catch((error) => {
+              if (current()) dismissDeniedPrivateComputer(error);
+              throw error;
+            }),
         isCurrent: current,
         commit: (screen) => {
           setScreenUrl(screen.url);
@@ -5700,7 +5734,7 @@ export function ShellPage() {
         });
       }
     } catch (error) {
-      if (!stillThisBoot()) return;
+      if (!stillThisBoot() || dismissDeniedPrivateComputer(error)) return;
       setComputerError(errorText(error, t`Could not take control`));
       setComputerErrorFromScreen(false);
       throw error;
@@ -6000,7 +6034,10 @@ export function ShellPage() {
           );
         } catch (error) {
           observation?.settle(false);
-          if (current()) recheckQueued = false;
+          if (current()) {
+            recheckQueued = false;
+            dismissDeniedPrivateComputer(error);
+          }
           throw error;
         }
         if (
@@ -6039,10 +6076,15 @@ export function ShellPage() {
           refreshScreen = false;
           void refreshComputerScreen(heartbeatBotId, current).catch(() => undefined);
         }
-        await client.computer.heartbeat(
-          { ...(privateGrant && { memberGrant: privateGrant }), botId: heartbeatBotId },
-          { signal },
-        );
+        await client.computer
+          .heartbeat(
+            { ...(privateGrant && { memberGrant: privateGrant }), botId: heartbeatBotId },
+            { signal },
+          )
+          .catch((error) => {
+            if (current()) dismissDeniedPrivateComputer(error);
+            throw error;
+          });
       },
     });
     const restartObservation = () => {
@@ -6191,8 +6233,8 @@ export function ShellPage() {
         if (groupId) {
           await refreshGroupThreadRef.current(groupId).catch(() => undefined);
         }
-      } catch {
-        if (!current()) return;
+      } catch (error) {
+        if (!current() || dismissDeniedPrivateComputer(error)) return;
         setComputerError(t`Could not continue`);
         setComputerErrorFromScreen(false);
         setFailedComputerRelease({ botId, reason, ...(released ? { released: true } : {}) });
@@ -9617,6 +9659,7 @@ export function ShellPage() {
                     botId={computerBot.id}
                     busy={teachBusy}
                     onStop={stopTeaching}
+                    onInputError={handleTeachingInputError}
                     variant="overlay"
                   />
                 ) : (
@@ -9759,6 +9802,7 @@ export function ShellPage() {
                         botId={computerBot.id}
                         skill={recordingSkill}
                         enabled={Boolean(recordingSkill)}
+                        onInputError={handleTeachingInputError}
                         screenWidth={computer?.screenWidth}
                         screenHeight={computer?.screenHeight}
                       />

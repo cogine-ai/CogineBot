@@ -282,24 +282,6 @@ async function expireStaleComputerControl(
   return clearInactiveUserComputerControl(deps.prisma, computer.id).catch(() => false);
 }
 
-/** When the user already holds control during waiting_takeover, bind controlRunId so
- * takeoverRequested becomes true and release can resume the waiting run. */
-async function bindWaitingTakeoverToControl(
-  deps: RouterDeps,
-  input: {
-    spaceId: string;
-    threadId: string | null | undefined;
-    botId: string;
-    computerId: string;
-    controlLeaseId: string;
-    controlRunId: string | null;
-  },
-): Promise<void> {
-  await bindWaitingTakeoverControl(deps.prisma, input, (threadId, seq) =>
-    deps.events.notify(threadId, seq),
-  );
-}
-
 async function computerScreenContext(
   prisma: PrismaClient,
   actor: Actor,
@@ -792,26 +774,71 @@ export function createComputerRoutes({
       ) {
         throw new ORPCError("BAD_REQUEST", { message: "computer must be running" });
       }
-      if (hasActiveComputerControl(bot.computer) && bot.computer.controlBotId === bot.id) {
-        await bindWaitingTakeoverToControl(deps, {
-          spaceId: context.actor.spaceId,
-          threadId: bot.thread?.id,
-          botId: bot.id,
-          computerId: bot.computer.id,
-          controlLeaseId: bot.computer.controlLeaseId!,
-          controlRunId: bot.computer.controlRunId,
+      const { actor } = context;
+      const { botId, memberGrant } = input;
+      async function confirmTakeover(
+        computerId: string,
+        leaseId: string,
+        granted?: { takeoverRequested: boolean },
+      ) {
+        // Scheduling may outlive a release or a renewal. Serialize publication
+        // with release in Thread -> Computer order and return the actual deadline.
+        const threadId = bot.thread?.id;
+        const { event, expiresAt } = await deps.prisma.$transaction(async (tx) => {
+          if (memberGrant) {
+            if (!threadId) throw new IsolationError();
+            await lockMemberGrant(tx, actor, threadId, memberGrant);
+          } else if (granted && threadId) {
+            await tx.$executeRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
+          }
+          const [current] = await tx.$queryRaw<{ controlLeaseExpiresAt: Date | null }[]>`
+            SELECT "controlLeaseExpiresAt" FROM computers
+            WHERE id = ${computerId} AND "spaceId" = ${actor.spaceId}
+              AND "controlBotId" = ${botId} AND "controlLeaseId" = ${leaseId}
+              AND "controlHolder" = 'user' AND state = 'running' AND NOT "restorePending"
+            FOR UPDATE`;
+          const expiresAt = current?.controlLeaseExpiresAt;
+          if (!expiresAt || expiresAt <= new Date())
+            throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
+          const event =
+            granted &&
+            threadId &&
+            (await appendEventInTransaction(tx, {
+              spaceId: actor.spaceId,
+              threadId,
+              botId,
+              type: "computer.takeover.granted",
+              payload: { leaseId, ...granted },
+            }));
+          return { expiresAt, event };
         });
+        if (event) await deps.events.notify(event.threadId, event.seq);
+        return { leaseId, expiresAt: expiresAt.toISOString() };
+      }
+      async function reuseTakeover(computer: Computer) {
+        const leaseId = computer.controlLeaseId!;
+        // A run may have requested takeover while the user already held control.
+        await bindWaitingTakeoverControl(
+          deps.prisma,
+          {
+            spaceId: actor.spaceId,
+            botId,
+            computerId: computer.id,
+            controlLeaseId: leaseId,
+            controlRunId: computer.controlRunId,
+          },
+          (id, seq) => deps.events.notify(id, seq),
+        );
         await scheduleComputerControlExpiry(
           deps.jobs,
-          bot.computer.id,
-          bot.computer.controlLeaseId!,
-          bot.computer.controlLeaseExpiresAt!,
+          computer.id,
+          leaseId,
+          computer.controlLeaseExpiresAt!,
         );
-        return {
-          leaseId: bot.computer.controlLeaseId!,
-          expiresAt: bot.computer.controlLeaseExpiresAt!.toISOString(),
-        };
+        return confirmTakeover(computer.id, leaseId);
       }
+      if (hasActiveComputerControl(bot.computer) && bot.computer.controlBotId === bot.id)
+        return reuseTakeover(bot.computer);
       if (hasActiveComputerControl(bot.computer) && bot.computer.controlBotId !== bot.id) {
         const previousBotId = bot.computer.controlBotId!;
         await revokeScreenControl(
@@ -933,30 +960,20 @@ export function createComputerRoutes({
         ) {
           throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
         }
-        await bindWaitingTakeoverToControl(deps, {
-          spaceId: context.actor.spaceId,
-          threadId: bot.thread?.id,
-          botId: bot.id,
-          computerId: current.id,
-          controlLeaseId: current.controlLeaseId!,
-          controlRunId: current.controlRunId,
-        });
-        await scheduleComputerControlExpiry(
-          deps.jobs,
-          current.id,
-          current.controlLeaseId!,
-          current.controlLeaseExpiresAt!,
-        );
-        return {
-          leaseId: current.controlLeaseId!,
-          expiresAt: current.controlLeaseExpiresAt!.toISOString(),
-        };
+        return reuseTakeover(current);
       }
       try {
         await scheduleComputerControlExpiry(deps.jobs, bot.computer.id, leaseId, expiresAt);
       } catch (error) {
         await deps.prisma.computer.updateMany({
-          where: { id: bot.computer.id, controlLeaseId: leaseId },
+          // Teaching can retain this ID while extending the lease.
+          where: {
+            id: bot.computer.id,
+            controlBotId: bot.id,
+            controlHolder: "user",
+            controlLeaseId: leaseId,
+            controlLeaseExpiresAt: expiresAt,
+          },
           data: {
             controlHolder: "none",
             controlLeaseId: null,
@@ -967,27 +984,11 @@ export function createComputerRoutes({
         });
         throw error;
       }
-      if (bot.thread) {
-        const event = {
-          spaceId: context.actor.spaceId,
-          threadId: bot.thread.id,
-          botId: bot.id,
-          type: "computer.takeover.granted" as const,
-          payload: { leaseId, takeoverRequested: waitingForTakeover },
-        };
-        const grant = input.memberGrant;
-        if (grant) {
-          const published = await deps.prisma.$transaction(async (tx) => {
-            await lockMemberGrant(tx, context.actor, event.threadId, grant);
-            return appendEventInTransaction(tx, event);
-          });
-          await deps.events.notify(event.threadId, published.seq);
-        } else {
-          await deps.events.append(event);
-        }
-      }
+      const result = await confirmTakeover(bot.computer.id, leaseId, {
+        takeoverRequested: waitingForTakeover,
+      });
       scheduleComputerSleep(deps.jobs, bot.computer.id);
-      return { leaseId, expiresAt: expiresAt.toISOString() };
+      return result;
     }),
     release: authed.computer.release.use(memberAccess).handler(async ({ context, input }) => {
       await releaseComputerControl(

@@ -45,11 +45,10 @@ function recordingDeps(skill: ReturnType<typeof skillRow>) {
       }),
     },
     message: {
-      findMany: vi
-        .fn()
-        .mockResolvedValue([
-          { id: "message-1", blocks: [{ kind: "skill_draft", skillId: "skill-1" }] },
-        ]),
+      findFirst: vi.fn().mockResolvedValue({
+        id: "message-1",
+        blocks: [{ kind: "skill_draft", skillId: "skill-1" }],
+      }),
     },
     bot: {
       findUnique: vi.fn(),
@@ -58,7 +57,7 @@ function recordingDeps(skill: ReturnType<typeof skillRow>) {
       update: vi.fn(async () => ({ nextEventSeq: 2 })),
     },
     event: {
-      findMany: vi.fn().mockResolvedValue([]),
+      findFirst: vi.fn().mockResolvedValue(null),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
         id: "event-1",
         seq: 1,
@@ -81,16 +80,6 @@ function recordingDeps(skill: ReturnType<typeof skillRow>) {
           findUnique: vi.fn(),
         },
         computer: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
-        message: {
-          findMany: vi
-            .fn()
-            .mockResolvedValue([
-              { id: "message-1", blocks: [{ kind: "skill_draft", skillId: "skill-1" }] },
-            ]),
-        },
-        event: {
-          findMany: vi.fn().mockResolvedValue([]),
-        },
       },
       events: { append: vi.fn(), notify: vi.fn(), finalizeComputerControlRelease: vi.fn() },
       jobs: { enqueue: vi.fn(), cancel: vi.fn() },
@@ -223,7 +212,7 @@ describe("expireTaughtSkillTeaching", () => {
       thread: { id: "thread-1" },
       computer: null,
     });
-    tx.event.findMany = vi.fn().mockResolvedValue([{ payload: { skillId: "skill-1" } }]);
+    tx.event.findFirst.mockResolvedValue({ id: "event-1" });
     await expireTaughtSkillTeaching(deps as never, "skill-1");
     expect(tx.event.create).not.toHaveBeenCalled();
     expect(deps.events.notify).not.toHaveBeenCalled();

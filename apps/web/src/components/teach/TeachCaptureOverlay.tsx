@@ -11,12 +11,14 @@ export function TeachCaptureOverlay({
   enabled,
   screenWidth,
   screenHeight,
+  onInputError,
 }: {
   botId: string;
   skill: TaughtSkill | null;
   enabled: boolean;
   screenWidth?: number;
   screenHeight?: number;
+  onInputError?: (error: unknown) => void;
 }) {
   const memberGrant = useMemberToolGrant();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -31,7 +33,7 @@ export function TeachCaptureOverlay({
     const skillId = skill.id;
 
     function enqueueInput(task: () => Promise<void>) {
-      void enqueueTeachComputerInput(botId, task);
+      void enqueueTeachComputerInput(botId, task).catch((error) => onInputError?.(error));
     }
 
     function pointerAt(event: PointerEvent) {
@@ -168,7 +170,7 @@ export function TeachCaptureOverlay({
       target.removeEventListener("contextmenu", onContextMenu);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [botId, enabled, height, memberGrant, skill, width]);
+  }, [botId, enabled, height, memberGrant, onInputError, skill, width]);
 
   if (!enabled || !skill || skill.status !== "recording") return null;
 

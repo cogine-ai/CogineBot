@@ -366,6 +366,9 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           await tx.$executeRaw`SELECT id FROM bots WHERE id = ${botId} FOR UPDATE`;
           if (actor.memberGrant && memberThreadId)
             await lockMemberGrant(tx, actor, memberThreadId, actor.memberGrant);
+          else if (threadId)
+            // Both takeover and release lock the thread before the computer.
+            await tx.$executeRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
           const existing = await tx.taughtSkill.findFirst({
             where: { botId, memberThreadId, status: "recording" },
           });

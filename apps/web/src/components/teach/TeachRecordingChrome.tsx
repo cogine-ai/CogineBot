@@ -22,12 +22,14 @@ export function TeachRecordingChrome({
   botId,
   busy,
   onStop,
+  onInputError,
   variant = "panel",
 }: {
   recording: TaughtSkill;
   botId: string;
   busy?: boolean;
   onStop: () => void | Promise<void>;
+  onInputError?: (error: unknown) => void;
   variant?: "panel" | "overlay";
 }) {
   const [remaining, setRemaining] = useState(() => formatRemaining(recording.expiresAt));
@@ -41,7 +43,12 @@ export function TeachRecordingChrome({
   }, [recording.expiresAt]);
 
   const protectedInput = (
-    <ProtectedTeachInput key={recording.id} botId={botId} skillId={recording.id} />
+    <ProtectedTeachInput
+      key={recording.id}
+      botId={botId}
+      skillId={recording.id}
+      onInputError={onInputError}
+    />
   );
 
   if (variant === "overlay") {
@@ -94,7 +101,15 @@ export function TeachRecordingChrome({
   );
 }
 
-function ProtectedTeachInput({ botId, skillId }: { botId: string; skillId: string }) {
+function ProtectedTeachInput({
+  botId,
+  skillId,
+  onInputError,
+}: {
+  botId: string;
+  skillId: string;
+  onInputError?: (error: unknown) => void;
+}) {
   const memberGrant = useMemberToolGrant();
   const { t } = useLingui();
   const protectedInputRef = useRef<HTMLInputElement>(null);
@@ -128,7 +143,8 @@ function ProtectedTeachInput({ botId, skillId }: { botId: string; skillId: strin
         });
         if (activeSkillIdRef.current !== queuedSkillId) return;
         setProtectedText((current) => (current === text ? "" : current));
-      } catch {
+      } catch (error) {
+        onInputError?.(error);
         if (activeSkillIdRef.current === queuedSkillId) protectedInputRef.current?.focus();
       } finally {
         pendingRef.current = false;

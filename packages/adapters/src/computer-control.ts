@@ -143,6 +143,10 @@ export async function claimTeachingControl(
   if (computer.controlLeaseId && !retained) return null;
   const leaseId = retained || randomUUID();
   const expiresAt = teachingControlLeaseExpiresAt(until, now);
+  // The deadline distinguishes a renewal from the original takeover even when both
+  // requests share one clock tick. Late expiry or enqueue rollback must not match it.
+  if (retained && computer.controlLeaseExpiresAt && expiresAt <= computer.controlLeaseExpiresAt)
+    expiresAt.setTime(computer.controlLeaseExpiresAt.getTime() + 1);
   const claimed = await tx.computer.updateMany({
     where: {
       id: computer.id,

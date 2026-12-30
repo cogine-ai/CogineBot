@@ -37,6 +37,7 @@ import { OPENAI_COMPATIBLE_PROVIDER_ID, parseTicketRef } from "@rakazo/contracts
 import { hasMixedOneShotSchedule, intervalUsesAnchor, isOneShotRoutineCrons } from "@rakazo/core";
 import type { Board as BoardRow, PrismaClient } from "@rakazo/db";
 import {
+  appendEventInTransaction,
   ensureBoard,
   findTicket,
   IsolationError,
@@ -411,18 +412,17 @@ export function createRoutineRoutes({
             });
             if (error) throw new ORPCError("CONFLICT", { message: error });
           }
-          const offerEvent = input.offerMessageId
-            ? await resolveRoutineOffer(
-                tx,
-                {
-                  actor: context.actor,
-                  botId: bot.id,
-                  threadId: bot.thread?.id,
-                  messageId: input.offerMessageId,
-                },
-                "created",
-              )
-            : undefined;
+          if (input.offerMessageId)
+            await resolveRoutineOffer(
+              tx,
+              {
+                actor: context.actor,
+                botId: bot.id,
+                threadId: bot.thread?.id,
+                messageId: input.offerMessageId,
+              },
+              "created",
+            );
           const row = await tx.routine.create({
             data: {
               id,
@@ -456,7 +456,16 @@ export function createRoutineRoutes({
           const nativeTriggers = input.memberGrant
             ? []
             : await replaceNativeRoutineTriggersTx(tx, context.actor, row.id, preparedNative ?? []);
-          return { row, nativeTriggers, offerEvent };
+          const event =
+            bot.thread &&
+            (await appendEventInTransaction(tx, {
+              spaceId: context.actor.spaceId,
+              threadId: bot.thread.id,
+              botId: bot.id,
+              type: "routine.created",
+              payload: { name: row.name },
+            }));
+          return { row, nativeTriggers, event };
         },
         { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
       ),
@@ -469,26 +478,17 @@ export function createRoutineRoutes({
       return rethrowNativeRoutineError(error);
     });
     if ("replay" in result) return result.replay;
-    const { row, nativeTriggers, offerEvent } = result;
-    if (offerEvent)
-      await deps.events.notify(offerEvent.threadId, offerEvent.seq).catch(() => undefined);
-    if (bot.thread) {
-      await deps.events
-        .append({
-          spaceId: context.actor.spaceId,
-          threadId: bot.thread.id,
-          botId: bot.id,
-          type: "routine.created",
-          payload: { name: row.name },
-        })
-        .catch(() => undefined);
-    }
+    const { row, nativeTriggers, event } = result;
+    // The last sequence also wakes readers for any preceding offer event.
+    if (event) await deps.events.notify(event.threadId, event.seq).catch(() => undefined);
     if (row.active && row.nextRunAt) await syncRoutineWakeup(deps.jobs, row);
     if (row.active)
       for (const trigger of nativeTriggers)
         await deps.jobs
           .enqueue(nativeSourceJob(trigger.id, trigger.version))
           .catch(() => undefined);
+    if (input.memberGrant)
+      await privateToolThread(deps.prisma, context.actor, bot.id, input.memberGrant);
     return mapRoutine(row, nativeTriggers);
   }
 
@@ -614,7 +614,7 @@ export function createRoutineRoutes({
           ? await prepareExistingModelAuth(deps, context.actor, existing, codexCatalog)
           : undefined;
       // Re-check the parent in the write itself so an archive that lands after the read wins.
-      const { row, previous, scheduleChanged } = await withSerializableRetry(() =>
+      const { row, previous, scheduleChanged, event } = await withSerializableRetry(() =>
         deps.prisma.$transaction(
           async (tx) => {
             if (input.memberGrant && bot.thread)
@@ -804,7 +804,16 @@ export function createRoutineRoutes({
             if (preparedNative !== undefined && !input.memberGrant)
               await replaceNativeRoutineTriggersTx(tx, context.actor, row.id, preparedNative);
             else await requireRoutineTrigger(tx, context.actor, row.id);
-            return { row, previous: current, scheduleChanged: timing.changed };
+            const event =
+              bot.thread &&
+              (await appendEventInTransaction(tx, {
+                spaceId: context.actor.spaceId,
+                threadId: bot.thread.id,
+                botId: bot.id,
+                type: "routine.updated",
+                payload: { routineId: row.id, active: row.active },
+              }));
+            return { row, previous: current, scheduleChanged: timing.changed, event };
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         ),
@@ -814,23 +823,15 @@ export function createRoutineRoutes({
         : await listNativeRoutineTriggers(deps.prisma, context.actor, row.id).catch(
             rethrowNativeRoutineError,
           );
-      if (bot.thread) {
-        await deps.events
-          .append({
-            spaceId: context.actor.spaceId,
-            threadId: bot.thread.id,
-            botId: bot.id,
-            type: "routine.updated",
-            payload: { routineId: row.id, active: row.active },
-          })
-          .catch(() => undefined);
-      }
+      if (event) await deps.events.notify(event.threadId, event.seq).catch(() => undefined);
       if (scheduleChanged) await syncRoutineWakeup(deps.jobs, row);
       if (row.active && (preparedNative !== undefined || !previous.active))
         for (const trigger of savedNative)
           await deps.jobs
             .enqueue(nativeSourceJob(trigger.id, trigger.version))
             .catch(() => undefined);
+      if (input.memberGrant)
+        await privateToolThread(deps.prisma, context.actor, bot.id, input.memberGrant);
       return mapRoutine(row, savedNative);
     }),
     remove: authed.routines.remove.handler(async ({ context, input }) => {

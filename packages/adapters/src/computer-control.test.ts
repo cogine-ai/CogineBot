@@ -465,38 +465,42 @@ describe("teaching control lease extension", () => {
     );
   });
 
-  it("retains an active teaching lease and returns its new expiry for scheduling after commit", async () => {
-    const now = new Date("2026-01-01T00:00:00.000Z");
-    const teachingUntil = new Date("2026-01-01T00:10:00.000Z");
-    const harness = controlHarness({
-      controlLeaseExpiresAt: new Date("2026-01-01T00:04:00.000Z"),
-    });
-    const computer = {
-      id: "computer-id",
-      controlHolder: "user",
-      controlLeaseId: "lease-1",
-      controlLeaseExpiresAt: new Date("2026-01-01T00:04:00.000Z"),
-      controlBotId: "bot",
-    };
-
-    const expectedExpiry = new Date(now.getTime() + DEFAULT_TAKEOVER_LEASE_MS);
-    await expect(
-      claimTeachingControl(harness.deps.prisma, computer, "bot", teachingUntil, undefined, now),
-    ).resolves.toEqual({ leaseId: "lease-1", expiresAt: expectedExpiry, extended: true });
-    expect(harness.prisma.computer.updateMany).toHaveBeenCalledWith({
-      where: {
+  it.each([4, 15])(
+    "extends a retained %i-minute lease even in the same millisecond",
+    async (minutes) => {
+      const now = new Date("2026-01-01T00:00:00.000Z");
+      const teachingUntil = new Date("2026-01-01T00:10:00.000Z");
+      const controlLeaseExpiresAt = new Date(now.getTime() + minutes * 60_000);
+      const harness = controlHarness({ controlLeaseExpiresAt });
+      const computer = {
         id: "computer-id",
-        state: "running",
         controlHolder: "user",
+        controlLeaseId: "lease-1",
+        controlLeaseExpiresAt,
         controlBotId: "bot",
-        controlLeaseId: "lease-1",
-      },
-      data: expect.objectContaining({
-        controlLeaseId: "lease-1",
-        controlLeaseExpiresAt: expectedExpiry,
-      }),
-    });
-  });
+      };
+
+      const expectedExpiry = new Date(
+        now.getTime() + DEFAULT_TAKEOVER_LEASE_MS + (minutes === 15 ? 1 : 0),
+      );
+      await expect(
+        claimTeachingControl(harness.deps.prisma, computer, "bot", teachingUntil, undefined, now),
+      ).resolves.toEqual({ leaseId: "lease-1", expiresAt: expectedExpiry, extended: true });
+      expect(harness.prisma.computer.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: "computer-id",
+          state: "running",
+          controlHolder: "user",
+          controlBotId: "bot",
+          controlLeaseId: "lease-1",
+        },
+        data: expect.objectContaining({
+          controlLeaseId: "lease-1",
+          controlLeaseExpiresAt: expectedExpiry,
+        }),
+      });
+    },
+  );
 });
 
 function contextStub(): AdapterContext {

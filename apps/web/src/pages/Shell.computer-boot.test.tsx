@@ -447,7 +447,7 @@ it("ignores a previous grant's late preview and file access denial", async () =>
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });
 
-it("refreshes private computer control from a transcript card without takeover events", async () => {
+async function openPrivateComputerCard(recording = false) {
   vi.useFakeTimers();
   const memberGrant = "private-grant";
   const initial = bootstrap();
@@ -477,6 +477,8 @@ it("refreshes private computer control from a transcript card without takeover e
   const fallback = boundary.call.getMockImplementation()!;
   boundary.call.mockImplementation(async (path, ...args) => {
     if (path === "threads.get") return thread;
+    if (recording && path === "skills.list")
+      return [{ id: "lesson", botId: chief.id, status: "recording", goal: "Private steps" }];
     if (path === "computer.release") currentComputer = status(chief.id, "running");
     const result = await fallback(path, ...args);
     if (path === "spaces.list") result.current.bots = initial.bots;
@@ -489,7 +491,78 @@ it("refreshes private computer control from a transcript card without takeover e
   currentComputer = status(chief.id, "running");
   await act(async () => firstBoot.resolve(currentComputer));
   const chrome = document.querySelector<HTMLElement>('[data-testid="computer-chrome"]')!;
-  expect(chrome.textContent).toContain("Watching");
+  expect(chrome.textContent).toContain(recording ? "Private steps" : "Watching");
+  return { chrome, stream, thread, memberGrant };
+}
+
+it("dismisses a private recording on withdrawn input access but not a lost write lease", async () => {
+  const { chrome, memberGrant } = await openPrivateComputerCard(true);
+  const fallback = boundary.call.getMockImplementation()!;
+  let withdrawn = false;
+  boundary.call.mockImplementation(async (path, ...args) => {
+    if (path === "computer.input") {
+      if (!withdrawn) throw { status: 403 };
+      throw { status: 404, data: { memberAccessDenied: true } };
+    }
+    return fallback(path, ...args);
+  });
+  const pressKey = () =>
+    act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    });
+  await pressKey();
+  expect(callsTo("computer.input").at(-1)?.[1]).toMatchObject({
+    memberGrant,
+    payload: { skillId: "lesson" },
+  });
+  expect(chrome.isConnected).toBe(true);
+  withdrawn = true;
+  await pressKey();
+  expect(chrome.isConnected).toBe(false);
+  expect(document.querySelector('[data-testid="teach-capture-overlay"]')).toBeNull();
+});
+
+it.each(["status", "heartbeat"])(
+  "closes an open private preview after a denied %s even with a frozen roster",
+  async (method) => {
+    const { chrome, memberGrant } = await openPrivateComputerCard();
+    await click(button("Take control", chrome));
+    expect(chrome.textContent).toContain("You have control");
+    const fallback = boundary.call.getMockImplementation()!;
+    let denied = false;
+    boundary.call.mockImplementation(async (path, ...args) => {
+      if (path === "computer.files") return [{ path: "plan.txt", kind: "file", size: 10 }];
+      if (path === "computer.readFile") return { content: "Private details" };
+      if (path === `computer.${method}` && args[0]?.memberGrant === memberGrant) {
+        if (!denied) throw { status: 503 };
+        throw method === "status"
+          ? { status: 404, data: { memberAccessDenied: true } }
+          : { status: 403, data: { reason: "space_forbidden" } };
+      }
+      return fallback(path, ...args);
+    });
+    await click(document.querySelector<HTMLElement>('nav button[aria-label="Files"]')!);
+    expect(callsTo("computer.files").at(-1)?.[1]).toMatchObject({ memberGrant });
+    expect(document.body.textContent).toContain("plan.txt");
+    const file = [...document.querySelectorAll<HTMLElement>("li button")].find((node) =>
+      node.textContent?.includes("plan.txt"),
+    );
+    await click(file!);
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(document.body.textContent).toContain("Private details");
+    expect(chrome.textContent).toContain("You have control");
+    denied = true;
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(document.body.textContent).not.toContain("Private details");
+    expect(chrome.isConnected).toBe(false);
+    const reads = callsTo("computer.status").length;
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(callsTo("computer.status")).toHaveLength(reads);
+  },
+);
+
+it("refreshes private computer control from a transcript card without takeover events", async () => {
+  const { chrome, stream, thread, memberGrant } = await openPrivateComputerCard();
   const reads = callsTo("computer.screenUrl").length;
   await act(async () => stream.first.resolve(stream.event(thread.cursor + 1)));
   expect(callsTo("computer.screenUrl").length).toBeGreaterThan(reads);
