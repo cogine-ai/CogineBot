@@ -905,32 +905,48 @@ export function desktopWorkCommand(
   ].join("\n");
 }
 
+type DesktopControl = { generation?: number; expectedToken?: string } | { releasedThrough: number };
+
+function prepareScreenControl(control?: DesktopControl) {
+  if (!control) return [];
+  // A paused host can retain a released lease. Recycle only its transports,
+  // never the browser or a more recent takeover.
+  if ("releasedThrough" in control)
+    return [
+      ...controlGenerationCommand(control.releasedThrough, "revoke"),
+      'if [ -n "$control_token" ]; then',
+      `  [ "$floor" -le ${control.releasedThrough} ] || exit 75`,
+      "  replace_access=1",
+      "fi",
+    ];
+  const { expectedToken, generation } = control;
+  if (expectedToken === undefined) return controlGenerationCommand(generation, "check");
+  if (!expectedToken || generation === undefined) return requireScreenControl(expectedToken);
+  // Teaching input may precede the stream. Only a strictly newer lease can
+  // retire another token. The gesture itself rechecks the resulting slot.
+  return [
+    ...controlGenerationCommand(generation, "grant"),
+    `if [ -n "$control_token" ] && [ "$control_token" != ${shellQuote(expectedToken)} ]; then`,
+    `  [ "$floor" -lt ${generation} ] || exit 75`,
+    "  replace_access=1",
+    "fi",
+  ];
+}
+
 /** Allocate a live slot while keeping the durable profile keyed by bot identity. */
 export function managedDesktopCommand(
   screenId: string,
   leaseId: string | undefined,
   env: DesktopEnvironment,
   viewToken: string,
-  control?: { generation?: number; expectedToken?: string } | { releasedThrough: number },
+  control?: DesktopControl,
 ) {
   return [
     ...registryLockCommand(screenId),
     ...acceptLeaseCommand(leaseId),
     'case "$state" in active|idle) ;; *) exit 75 ;; esac',
     "replace_access=0",
-    ...(control && "releasedThrough" in control
-      ? [
-          // A paused host can retain a released lease. Fence delayed grants and
-          // recycle only its transports, never a newer takeover or the browser.
-          ...controlGenerationCommand(control.releasedThrough, "revoke"),
-          'if [ -n "$control_token" ]; then',
-          `  [ "$floor" -le ${control.releasedThrough} ] || exit 75`,
-          "  replace_access=1",
-          "fi",
-        ]
-      : control && control.expectedToken === undefined
-        ? controlGenerationCommand(control.generation, "check")
-        : requireScreenControl(control?.expectedToken, control?.generation)),
+    ...prepareScreenControl(control),
     'if [ -n "$control_token" ]; then [[ "$control_token" =~ ^[A-Za-z0-9_-]{1,128}$ ]] && [[ "$control_version" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || exit 75; fi',
     "retain_idle=0; retained_idle_at=$idle_at",
     'if [ "$state" = idle ] && [ -z "$control_token" ] && [ -z "$revoking_token" ]; then retain_idle=1; fi',

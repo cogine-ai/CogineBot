@@ -380,7 +380,7 @@ export { toComputerRef } from "./computer-support.js";
 
 type ComputerContext = AdapterContext & { memberGrant?: string };
 
-function memberComputerLink(context: ComputerContext, computer: Computer) {
+function memberComputerLink(context: ComputerContext, computer: Computer, forAgent = false) {
   if (
     !context.memberGrant ||
     !context.botId ||
@@ -397,10 +397,13 @@ function memberComputerLink(context: ComputerContext, computer: Computer) {
     memberCleanup: null,
     userId: context.userId,
     spaceId: context.spaceId,
+    // Even a file read can enter booting and invalidate a live terminal or recording.
+    ...(forAgent && { controlHolder: { not: "user" }, controlLeaseId: null }),
     memberThread: {
       userId: context.userId,
       memberBotId: context.botId,
       memberGrant: context.memberGrant,
+      ...(forAgent && { privateSkills: { none: { status: "recording" } } }),
     },
   };
 }
@@ -422,7 +425,7 @@ export async function provisionComputer(
   let existing = await deps.prisma.computer.findUniqueOrThrow({ where: { id: computerId } });
   const linked =
     existing.scope === "member"
-      ? memberComputerLink(context, existing)
+      ? memberComputerLink(context, existing, controlHolder === "bot")
       : context.botId
         ? { bots: { some: { id: context.botId, archivedAt: null, computerSwitching: false } } }
         : {};
@@ -438,6 +441,12 @@ export async function provisionComputer(
     }
   }
   const requireReusableProvider = async () => {
+    if (
+      existing.scope === "member" &&
+      controlHolder === "bot" &&
+      (existing.controlHolder === "user" || existing.controlLeaseId)
+    )
+      throw new ComputerBusyError();
     if (!existing.providerRef) return;
     const ref = toComputerRef(existing);
     if (await matchesComputerProvisionRoute(deps.sandbox, ref, existing.scope)) {
@@ -461,6 +470,7 @@ export async function provisionComputer(
         maintenanceId: existing.maintenanceId,
         ...heldByNobodyElse(lease),
         stopRequestedAt: null,
+        ...linked,
       },
       data: { state: "quarantined", ...stoppedComputerControl },
     });

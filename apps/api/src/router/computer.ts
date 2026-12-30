@@ -74,6 +74,7 @@ import {
   appendEventInTransaction,
   bindWaitingTakeoverControl,
   ComputerLimitError,
+  expireComputerExecutionLeases,
   IsolationError,
   lockMemberGrant,
   parseComputerMode,
@@ -701,8 +702,9 @@ export function createComputerRoutes({
             message: "Other Team bots are still using this computer",
           });
         }
-        await deps.prisma.computerExecutionLease.deleteMany({
-          where: { computerId: bot.computer.id, botId: bot.id },
+        await expireComputerExecutionLeases(deps.prisma, {
+          computerId: bot.computer.id,
+          botId: bot.id,
         });
         let stopped: "stopped" | "gone" = "stopped";
         if (bot.computer.providerRef) {

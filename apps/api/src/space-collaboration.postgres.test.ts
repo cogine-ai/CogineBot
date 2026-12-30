@@ -8,6 +8,7 @@ import {
   runQuotaResumeJob,
   SandboxUnavailableError,
   skillTeachingExpireJobKey,
+  WorkspaceTooLargeError,
 } from "@rakazo/adapter-kit";
 import {
   BoxSandboxProvider,
@@ -50,6 +51,7 @@ import {
 } from "@rakazo/contracts";
 import { buildPlaybookFromRecording } from "@rakazo/core";
 import { containerNameFor } from "@rakazo/core/node/desktop-runtime";
+import { SCREEN_TARGET_ENDPOINT } from "@rakazo/core/node/screen-capability";
 import {
   createThreadEvents,
   hasUnconfirmedComputerStops,
@@ -78,6 +80,7 @@ const describePostgres =
     ? describe.sequential
     : describe.skip;
 const origin = "http://127.0.0.1:5173";
+const screenProxySecret = "offline-collaboration-screen-proxy-key";
 
 describePostgres("Space collaboration through authenticated application HTTP", () => {
   let handles: Awaited<ReturnType<typeof createApp>>;
@@ -170,6 +173,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       databaseUrl: process.env.DATABASE_URL!,
       dataDir,
       encryptionKey: "offline-collaboration-fixture-key",
+      screenProxySecret,
       sandboxProvider: "fake",
       agentRuntime: "scripted",
       wakeupDriver: "memory",
@@ -1474,6 +1478,104 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     expect(deletion.status, await deletion.text()).toBe(200);
     await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it("keeps the member's terminal connected when a private routine requests files", async () => {
+    const { spaceId, cookie, openPrivate } = await memberComputerFixture();
+    const target = await openPrivate();
+    const { id } = await call<{ id: string }>(
+      "routines/create",
+      { ...target, name: "Notes", prompt: "Check notes", crons: ["0 8 * * *"], active: true },
+      cookie,
+      spaceId,
+    );
+    await call("computer/boot", target, cookie, spaceId);
+    await call("computer/takeover", target, cookie, spaceId);
+    const connect = vi
+      .spyOn(handles.sandbox, "connectTerminal")
+      .mockResolvedValue({ url: "https://terminal.example.test/shell" });
+    const provision = vi.spyOn(handles.sandbox, "provision");
+    const list = vi.spyOn(handles.sandbox, "listFiles");
+    const runtime = vi.spyOn(handles.runtime, "run").mockImplementation(async function* () {
+      yield { type: "tool", name: "list_files", args: { path: "" }, executionId: "list" };
+      yield { type: "text", text: "Checked." };
+    });
+    try {
+      const { url } = await call<{ url: string }>("computer/terminalUrl", target, cookie, spaceId);
+      const terminal = () =>
+        handles.app.request(SCREEN_TARGET_ENDPOINT, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${screenProxySecret}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ path: new URL(url).pathname }),
+        });
+      expect((await terminal()).status).toBe(200);
+      const due = new Date(Date.now() - 1000);
+      await handles.prisma.routine.update({ where: { id }, data: { nextRunAt: due } });
+      await handles.executor.wakeRoutine(id, due.toISOString());
+      await handles.awaitIdle!();
+      const run = await handles.prisma.run.findFirstOrThrow({ where: { routineId: id } });
+      expect(runtime).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: run.id }),
+        expect.anything(),
+      );
+      expect(run.status).toBe("completed");
+      expect((await terminal()).status).toBe(200);
+      expect(provision).not.toHaveBeenCalled();
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      runtime.mockRestore();
+      list.mockRestore();
+      provision.mockRestore();
+      connect.mockRestore();
+    }
+  });
+
+  it.each(["succeeds", "fails to save"])(
+    "accepts the first agent action after a private desktop stop %s",
+    async (outcome) => {
+      const { spaceId, cookie, openPrivate, machine, runPrivateTurn } =
+        await memberComputerFixture();
+      const target = await openPrivate();
+      const move = () =>
+        runPrivateTurn(target, "Move the pointer.", async function* () {
+          yield {
+            type: "tool",
+            name: "computer_act",
+            args: { actions: [{ kind: "move", x: 10, y: 10 }] },
+            executionId: "move",
+          };
+          yield { type: "text", text: "Done." };
+        });
+      // Paused desktops can retain an idle screen with the last run's lease number.
+      const release = vi.spyOn(handles.sandbox, "releaseScreen").mockResolvedValue(undefined);
+      const act = vi.spyOn(handles.sandbox, "act");
+      const save = vi.spyOn(handles.sandbox, "exportWorkspace");
+      try {
+        await move();
+        const { providerRef } = await machine();
+        if (outcome === "fails to save") {
+          save.mockImplementationOnce(() => {
+            throw new WorkspaceTooLargeError("files");
+          });
+          expect((await request("computer/stop", target, cookie, spaceId)).status).toBe(400);
+          expect((await machine()).state).toBe("running");
+        } else {
+          await call("computer/stop", target, cookie, spaceId);
+          expect((await machine()).state).toBe("stopped");
+        }
+        await move();
+        expect((await machine()).providerRef).toBe(providerRef);
+        expect(act).toHaveBeenCalledTimes(2);
+        await expect(act.mock.results[1]!.value).resolves.toMatchObject({ completed: 1 });
+      } finally {
+        save.mockRestore();
+        act.mockRestore();
+        release.mockRestore();
+      }
+    },
+  );
 
   it("requires a private screen release before manual stop", async () => {
     const { spaceId, cookie, openPrivate, change, machine } = await memberComputerFixture();

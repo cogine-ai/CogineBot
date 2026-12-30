@@ -16,6 +16,7 @@ import {
   teamPermissions,
 } from "@rakazo/db";
 import { builtinAgentTools } from "../builtin-tools.js";
+import { ComputerBusyError } from "../computer-lifecycle.js";
 import { memberComputerKind } from "../computer-power.js";
 import type { ExecutorDeps } from "../executor.js";
 import { renderAgentMemoryContext } from "../memory-context.js";
@@ -328,6 +329,7 @@ export async function executeMemberTurn(
     if (workspace && memberWorkspaceTools.has(name)) {
       const result = await workspace(name, args, executionId).catch((error) => {
         if (error instanceof ComputerLimitError) return { error: "Computer limit reached." };
+        if (error instanceof ComputerBusyError) return { error: error.message };
         throw error;
       });
       await authorize();

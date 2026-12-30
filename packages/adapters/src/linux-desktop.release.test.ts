@@ -484,6 +484,33 @@ describe("LinuxDesktop.releaseScreen", () => {
     expect(readFileSync(f.slot(), "utf8").split("\n")[3]).toBe("after-resume");
   });
 
+  it("accepts the first teaching gesture after suspended control expires and rejects late gestures", async () => {
+    const f = shellHost();
+    const desktop = new LinuxDesktop(f.host);
+    const grant = (controlGeneration: number, controlToken: string) =>
+      desktop.connectScreen(
+        { ...computer, controlGeneration },
+        { view: "stream", interactive: true, controlToken },
+        context,
+      );
+    await grant(2, "before-pause");
+    // A recording can receive input before the resumed desktop opens its new stream.
+    const resumed = new LinuxDesktop(f.host);
+    const gesture = (controlGeneration: number, token: string) =>
+      resumed.sendInput(
+        { ...computer, controlGeneration },
+        { kind: "scroll", direction: "down", amount: 2 },
+        context,
+        token,
+      );
+    await expect(gesture(2, "different")).rejects.toThrow();
+    await gesture(3, "recording");
+    await expect(gesture(2, "before-pause")).rejects.toThrow();
+    await grant(4, "next");
+    await expect(gesture(3, "recording")).rejects.toThrow();
+    expect(readFileSync(f.slot(), "utf8").split("\n")[3]).toBe("next");
+  });
+
   it("cleans up a successful grant when publishing its screen URL fails", async () => {
     const f = shellHost();
     const failure = new Error("screen URL unavailable");
