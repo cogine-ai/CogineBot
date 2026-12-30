@@ -74,6 +74,24 @@ async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
     await quarantineAbandonedComputerOperation(deps.prisma, machine);
     return;
   }
+  const { controlLeaseId } = machine;
+  if (controlLeaseId && !(await expireComputerControl(deps, id, controlLeaseId))) {
+    // Keep the lease for retry, but move this failure behind other members.
+    // Never refresh the age of a boot, restore or suspension in progress.
+    await deps.prisma.computer.updateMany({
+      where: {
+        id,
+        memberCleanup: "stop",
+        controlLeaseId,
+        screenGeneration: machine.screenGeneration,
+        updatedAt: machine.updatedAt,
+        stopRequestedAt: null,
+        state: { in: ["running", "stopped", "suspended", "error"] },
+      },
+      data: { updatedAt: new Date() },
+    });
+    return;
+  }
   machine = await resolveMemberAllocation(deps, machine);
   const { providerRef, screenGeneration, state } = machine;
   const guard = {
@@ -206,24 +224,22 @@ export async function reconcileMemberComputers(deps: CleanupDeps, retiringIds?: 
         | { state: "retiring"; stopRequestedAt: Date }
         | undefined;
       try {
-        if (machine.controlLeaseId) {
-          const released = await expireComputerControl(deps, id, machine.controlLeaseId);
-          // A retained desktop needs its original lease to retry release.
-          if (memberCleanup === "stop" && !released) continue;
-          if (memberCleanup === "retire" && released) {
-            // Release advanced the revision used to claim destruction.
-            const current = await deps.prisma.computer.findFirst({
-              where: { id, memberCleanup, screenGeneration: machine.screenGeneration },
-            });
-            if (!current) continue;
-            machine = current;
-          }
-        }
         if (memberCleanup === "stop") {
           await stopWithdrawnComputer(deps, machine);
           continue;
         }
         if (memberCleanup !== "retire" || machine.memberThreadId) continue;
+        if (
+          machine.controlLeaseId &&
+          (await expireComputerControl(deps, id, machine.controlLeaseId))
+        ) {
+          // Release advanced the revision used to claim destruction.
+          const current = await deps.prisma.computer.findFirst({
+            where: { id, memberCleanup, screenGeneration: machine.screenGeneration },
+          });
+          if (!current) continue;
+          machine = current;
+        }
         const blocker = retirementBlocker(machine);
         if (blocker === "unconfirmed") {
           await quarantineAbandonedComputerOperation(deps.prisma, machine);

@@ -509,6 +509,9 @@ export function createComputerRoutes({
       const claimed = await deps.prisma.computer.updateMany({
         where: {
           ...previous,
+          // A private takeover or recording must release its screen before suspension.
+          // Once suspending, the provider release can no longer be retried.
+          ...(bot.computer.scope === "member" && { controlLeaseId: null }),
           state: {
             equals: previous.state,
             notIn: busyStates,
@@ -520,6 +523,8 @@ export function createComputerRoutes({
         data: { state: suspensionClaim.state, updatedAt: suspensionClaim.updatedAt },
       });
       if (claimed.count !== 1) {
+        if (bot.computer.scope === "member" && controlLeaseId)
+          throw new ORPCError("CONFLICT", { message: "Computer is busy" });
         const foreignLease = await deps.prisma.computerExecutionLease.findFirst({
           where: {
             computerId: bot.computer.id,

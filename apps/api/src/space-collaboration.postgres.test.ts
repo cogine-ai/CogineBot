@@ -1451,6 +1451,31 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn };
   }
 
+  it("requires a private screen release before manual stop", async () => {
+    const { spaceId, cookie, openPrivate, change, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/boot", target, cookie, spaceId);
+    await call("computer/takeover", target, cookie, spaceId);
+    await call("computer/screenUrl", target, cookie, spaceId);
+    const { id, controlLeaseId } = await machine();
+    const stop = vi.spyOn(handles.sandbox, "stop");
+    try {
+      expect((await request("computer/stop", target, cookie, spaceId)).status).toBe(409);
+      expect(stop).not.toHaveBeenCalled();
+      expect(await machine()).toMatchObject({ state: "running", controlLeaseId });
+      await change({ kind: "pause" });
+      await reconcilePrivateComputers();
+      expect(await machine()).toMatchObject({ controlLeaseId: null, memberCleanup: null });
+      await change({ kind: "resume" });
+      const { botId } = target;
+      const { memberGrant } = await call<ThreadSnapshot>("threads/get", { botId }, cookie, spaceId);
+      await call("computer/boot", { botId, memberGrant }, cookie, spaceId);
+      expect(await machine()).toMatchObject({ id, state: "running" });
+    } finally {
+      stop.mockRestore();
+    }
+  });
+
   it.each(["archive", "pause"])(
     "retries a failed private screen release before suspending on %s",
     async (action) => {
@@ -4026,35 +4051,57 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     }
   });
 
-  it("rotates failed retirements so an unavailable provider cannot starve the cleanup queue", async () => {
-    const { spaceId, userId } = owner;
-    const rows = Array.from({ length: 21 }, (_, index) => {
-      const id = randomUUID();
-      return {
-        id,
-        spaceId,
-        userId,
-        scope: "member",
-        scopeKey: `retired:${id}`,
-        homeKey: `member-${id}`,
-        kind: "fake",
-        memberCleanup: "retire",
-        state: "suspended",
-        updatedAt: new Date(1_000 + index),
-        ...(index < 20 && { providerRef: id, providerAuthority: "offline" }),
-      };
-    });
-    const where = { id: { in: rows.map((row) => row.id) } };
-    await handles.prisma.computer.createMany({ data: rows });
-    try {
-      await reconcilePrivateComputers();
-      await reconcilePrivateComputers();
-      expect(await handles.prisma.computer.findUnique({ where: { id: rows[20]!.id } })).toBeNull();
-      expect(await handles.prisma.computer.count({ where })).toBe(20);
-    } finally {
-      await handles.prisma.computer.deleteMany({ where });
-    }
-  });
+  it.each(["stop", "retire"])(
+    "rotates failed %s requests so an unavailable provider cannot starve other members",
+    async (cleanup) => {
+      const { spaceId, userId } = owner;
+      const blocked = Array.from({ length: 20 }, () => randomUUID());
+      const ready = randomUUID();
+      const ids = [...blocked, ready];
+      if (cleanup === "stop") {
+        const { openPrivate } = await memberComputerFixture();
+        const { botId } = await openPrivate();
+        await handles.prisma.thread.createMany({
+          data: blocked.map((id) => ({ id, spaceId, userId: id, memberBotId: botId })),
+        });
+      }
+      try {
+        await handles.prisma.computer.createMany({
+          data: ids.map((id, index) => {
+            const retained = id !== ready && cleanup === "stop";
+            return {
+              id,
+              spaceId,
+              userId: retained ? id : userId,
+              scope: "member",
+              scopeKey: retained ? `member:${id}` : `retired:${id}`,
+              homeKey: `member-${id}`,
+              kind: "fake",
+              memberCleanup: retained ? "stop" : "retire",
+              state: retained ? "running" : "suspended",
+              updatedAt: new Date(1_000 + index),
+              ...(retained && { memberThreadId: id, controlLeaseId: id }),
+              ...(id !== ready && { providerRef: id, providerAuthority: "offline" }),
+            };
+          }),
+        });
+        await reconcilePrivateComputers();
+        await reconcilePrivateComputers();
+        expect(await handles.prisma.computer.findUnique({ where: { id: ready } })).toBeNull();
+        const pending = await handles.prisma.computer.findMany({ where: { id: { in: blocked } } });
+        expect(pending).toHaveLength(blocked.length);
+        for (const machine of pending)
+          expect(machine).toMatchObject({
+            memberCleanup: cleanup,
+            controlLeaseId: cleanup === "stop" ? machine.id : null,
+          });
+      } finally {
+        await handles.prisma.computer.deleteMany({ where: { id: { in: ids } } });
+        if (cleanup === "stop")
+          await handles.prisma.thread.deleteMany({ where: { id: { in: blocked } } });
+      }
+    },
+  );
 
   it.each(["withdraw", "scan first", "retire directly"])(
     "keeps an interrupted cloud allocation fenced without a provider lookup key (%s)",
