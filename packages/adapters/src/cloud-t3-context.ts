@@ -9,7 +9,12 @@ import type {
 import type { PrismaClient } from "@rakazo/db";
 import { z } from "zod";
 import type { CloudRegistration } from "./cloud-t3-mcp.js";
-import { formatT3ModelContext, T3_CAPABILITIES_TOOL } from "./t3-model-catalog.js";
+import type { T3RunnableProvider } from "./t3-model-catalog.js";
+import {
+  formatT3ModelContext,
+  parseT3RunnableProviders,
+  T3_CAPABILITIES_TOOL,
+} from "./t3-model-catalog.js";
 import { t3ToolPayload } from "./t3-thread-binding.js";
 import { truncateUtf8 } from "./utf8.js";
 
@@ -25,11 +30,13 @@ export type CloudT3ProjectInfo = {
   title: string;
   workspaceRoot: string;
   hasGit: boolean;
+  hasDefaultModel?: boolean;
 };
 
 export type CloudT3EnvSnapshot = {
   projects: CloudT3ProjectInfo[];
   modelContext?: string;
+  runnableProviders?: T3RunnableProvider[];
   cachedAtMs: number;
 };
 
@@ -42,6 +49,7 @@ const projectListSchema = z
           title: z.string().max(200).optional(),
           workspaceRoot: z.string().min(1).max(1024),
           repositoryIdentity: z.unknown().optional(),
+          defaultModelSelection: z.unknown().optional(),
           deletedAt: z.unknown().optional(),
         })
         .passthrough(),
@@ -50,13 +58,13 @@ const projectListSchema = z
   .passthrough();
 
 const ALLOWED_CLOUD_T3_PROJECT_ROOT_RE =
-  /^\/home\/rakazo\/(?:T3-Starter|t3-projects\/[A-Za-z0-9._-]+|\.rakazo-t3\/worktrees\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)$/;
+  /^\/home\/rakazo\/(?:T3-Starter|t3-projects\/[A-Za-z0-9._-]+|\.rakazo-t3\/(?:worktrees\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+|scratch\/[A-Za-z0-9._-]+))$/;
 
 export function isAllowedCloudT3ProjectRoot(root: string): boolean {
   return (
     ALLOWED_CLOUD_T3_PROJECT_ROOT_RE.test(root) &&
     !root.includes("\0") &&
-    !root.split("/").includes("..")
+    !root.split("/").some((segment) => segment === "." || segment === "..")
   );
 }
 
@@ -67,6 +75,7 @@ export function parseCloudT3Projects(payload: unknown): CloudT3ProjectInfo[] {
   for (const project of parsed.data.projects) {
     if (project.deletedAt != null) continue;
     if (!isAllowedCloudT3ProjectRoot(project.workspaceRoot)) continue;
+    const hasDefaultModelField = Object.hasOwn(project, "defaultModelSelection");
     projects.push({
       id: project.id,
       title: (project.title?.trim() || project.workspaceRoot.split("/").at(-1) || project.id).slice(
@@ -75,6 +84,12 @@ export function parseCloudT3Projects(payload: unknown): CloudT3ProjectInfo[] {
       ),
       workspaceRoot: project.workspaceRoot,
       hasGit: project.repositoryIdentity !== null && project.repositoryIdentity !== undefined,
+      ...(hasDefaultModelField
+        ? {
+            hasDefaultModel:
+              project.defaultModelSelection !== null && project.defaultModelSelection !== undefined,
+          }
+        : {}),
     });
   }
   return projects;
@@ -195,10 +210,13 @@ export async function readCloudT3EnvSnapshot(deps: {
       modelContext: capabilitiesPayload
         ? formatT3ModelContext(capabilitiesPayload, deps.defaultEffort)
         : undefined,
+      runnableProviders: capabilitiesPayload
+        ? parseT3RunnableProviders(capabilitiesPayload)
+        : undefined,
     };
   };
 
-  let { projects, modelContext } = await attemptRead(false);
+  let { projects, modelContext, runnableProviders } = await attemptRead(false);
   if (projects.length === 0 && deps.retryOnEmpty && !deps.context.signal.aborted) {
     try {
       await delay(deps.retryDelayMs ?? CLOUD_T3_ENV_RETRY_DELAY_MS, undefined, {
@@ -210,12 +228,14 @@ export async function readCloudT3EnvSnapshot(deps: {
     const retry = await attemptRead(true);
     if (retry.projects.length > 0) projects = retry.projects;
     if (retry.modelContext) modelContext = retry.modelContext;
+    if (retry.runnableProviders?.length) runnableProviders = retry.runnableProviders;
   }
   if (projects.length === 0 && !modelContext) return undefined;
 
   const snapshot: CloudT3EnvSnapshot = {
     projects,
     ...(modelContext ? { modelContext } : {}),
+    ...(runnableProviders?.length ? { runnableProviders } : {}),
     cachedAtMs: performance.now(),
   };
   if (projects.length > 0) {
@@ -302,7 +322,7 @@ def is_forbidden_segment(part):
     )
 
 ALLOWED_ROOT_RE = re.compile(
-    r"^/home/rakazo/(?:T3-Starter|t3-projects/[A-Za-z0-9._-]+|\.rakazo-t3/worktrees/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$"
+    r"^/home/rakazo/(?:T3-Starter|t3-projects/[A-Za-z0-9._-]+|\.rakazo-t3/(?:worktrees/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|scratch/[A-Za-z0-9._-]+))$"
 )
 
 def open_project_root(path_str):
@@ -334,17 +354,20 @@ def resolve_rel_dir(base_fd, rel_path):
     parts = [p for p in rel_path.split("/") if p]
     cur = base_fd
     owned = False
-    for part in parts:
-        if is_forbidden_segment(part):
+    try:
+        for part in parts:
+            if is_forbidden_segment(part):
+                raise ValueError("Path cannot be inspected")
+            nxt = os.open(part, os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW, dir_fd=cur)
             if owned:
                 os.close(cur)
-            raise ValueError("Path cannot be inspected")
-        nxt = os.open(part, os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW, dir_fd=cur)
+            cur = nxt
+            owned = True
+        return cur, owned
+    except BaseException:
         if owned:
             os.close(cur)
-        cur = nxt
-        owned = True
-    return cur, owned
+        raise
 
 def open_rel_file(base_fd, rel_path):
     parts = [p for p in rel_path.split("/") if p]
@@ -400,97 +423,130 @@ def walk_files(dir_fd, prefix, out, limit):
         elif stat.S_ISREG(st.st_mode):
             out.append(full)
 
-root_fd = open_project_root(root)
+def append_grep_matches(fpath, raw, pattern, matches, used):
+    truncated = False
+    for idx, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+        if pattern.search(line):
+            entry = f"{fpath}:{idx}: {line[:240]}"
+            if used + len(entry) + 1 > MAX_BYTES or len(matches) >= 80:
+                truncated = True
+                break
+            matches.append(entry)
+            used += len(entry) + 1
+    return used, truncated
+
 try:
-    if action == "list":
-        target_fd, owned = resolve_rel_dir(root_fd, rel)
-        try:
-            files = []
-            walk_files(target_fd, rel, files, 201)
-            truncated = len(files) > 200
-            print(json.dumps({"ok": True, "files": files[:200], "truncated": truncated}, ensure_ascii=False))
-        finally:
-            if owned:
-                os.close(target_fd)
-    elif action == "read":
-        fd, size = open_rel_file(root_fd, rel)
-        try:
-            raw = os.read(fd, 512 * 1024)
-        finally:
-            os.close(fd)
-        if b"\0" in raw:
-            raise ValueError("Binary file cannot be read as text")
-        lines = raw.decode("utf-8", errors="replace").splitlines()
-        total = len(lines)
-        s = max(1, int(start_line))
-        e = total if not end_line else min(total, int(end_line))
-        out_lines = []
-        used = 0
-        truncated = size > 512 * 1024
-        for idx in range(s - 1, e):
-            line = f"{idx + 1}: {lines[idx]}"
-            if used + len(line) + 1 > MAX_BYTES:
-                truncated = True
-                break
-            out_lines.append(line)
-            used += len(line) + 1
-        print(json.dumps({
-            "ok": True,
-            "path": rel,
-            "totalLines": total,
-            "startLine": s,
-            "endLine": s + len(out_lines) - 1 if out_lines else s,
-            "truncated": truncated,
-            "content": "\n".join(out_lines),
-        }, ensure_ascii=False))
-    elif action == "grep":
-        if not query:
-            raise ValueError("query is required for grep")
-        target_fd, owned = resolve_rel_dir(root_fd, rel)
-        try:
-            files = []
-            walk_files(target_fd, rel, files, 301)
-        finally:
-            if owned:
-                os.close(target_fd)
-        walk_truncated = len(files) > 300
-        files = files[:300]
-        try:
-            pattern = re.compile(query, re.IGNORECASE)
-        except re.error:
-            pattern = re.compile(re.escape(query), re.IGNORECASE)
-        matches = []
-        used = 0
-        truncated = walk_truncated
-        for fpath in files:
-            if len(matches) >= 80 or used >= MAX_BYTES:
-                truncated = True
-                break
+    root_fd = open_project_root(root)
+    try:
+        if action == "list":
+            target_fd, owned = resolve_rel_dir(root_fd, rel)
             try:
-                fd, size = open_rel_file(root_fd, fpath)
-                if size > 256 * 1024:
-                    os.close(fd)
-                    continue
+                files = []
+                walk_files(target_fd, rel, files, 201)
+                truncated = len(files) > 200
+                print(json.dumps({"ok": True, "files": files[:200], "truncated": truncated}, ensure_ascii=False))
+            finally:
+                if owned:
+                    os.close(target_fd)
+        elif action == "read":
+            fd, size = open_rel_file(root_fd, rel)
+            try:
+                raw = os.read(fd, 512 * 1024)
+            finally:
+                os.close(fd)
+            if b"\0" in raw:
+                raise ValueError("Binary file cannot be read as text")
+            lines = raw.decode("utf-8", errors="replace").splitlines()
+            total = len(lines)
+            s = max(1, int(start_line))
+            e = total if not end_line else min(total, int(end_line))
+            out_lines = []
+            used = 0
+            truncated = size > 512 * 1024
+            for idx in range(s - 1, e):
+                line = f"{idx + 1}: {lines[idx]}"
+                if used + len(line) + 1 > MAX_BYTES:
+                    truncated = True
+                    break
+                out_lines.append(line)
+                used += len(line) + 1
+            print(json.dumps({
+                "ok": True,
+                "path": rel,
+                "totalLines": total,
+                "startLine": s,
+                "endLine": s + len(out_lines) - 1 if out_lines else s,
+                "truncated": truncated,
+                "content": "\n".join(out_lines),
+            }, ensure_ascii=False))
+        elif action == "grep":
+            if not query:
+                raise ValueError("query is required for grep")
+            try:
+                pattern = re.compile(query, re.IGNORECASE)
+            except re.error:
+                pattern = re.compile(re.escape(query), re.IGNORECASE)
+            matches = []
+            used = 0
+            truncated = False
+            try:
+                target_fd, owned = resolve_rel_dir(root_fd, rel)
+            except NotADirectoryError:
+                if not rel:
+                    raise
+                single_path = "/".join(p for p in rel.split("/") if p)
+                fd, size = open_rel_file(root_fd, single_path)
                 try:
                     raw = os.read(fd, 256 * 1024)
                 finally:
                     os.close(fd)
-            except (OSError, ValueError):
-                continue
-            if b"\0" in raw:
-                continue
-            for idx, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
-                if pattern.search(line):
-                    entry = f"{fpath}:{idx}: {line[:240]}"
-                    if used + len(entry) + 1 > MAX_BYTES or len(matches) >= 80:
+                if b"\0" in raw:
+                    raise ValueError("Binary file cannot be searched as text")
+                used, hit_limit = append_grep_matches(single_path, raw, pattern, matches, used)
+                truncated = hit_limit or size > 256 * 1024
+            else:
+                try:
+                    files = []
+                    walk_files(target_fd, rel, files, 301)
+                finally:
+                    if owned:
+                        os.close(target_fd)
+                truncated = len(files) > 300
+                for fpath in files[:300]:
+                    if len(matches) >= 80 or used >= MAX_BYTES:
                         truncated = True
                         break
-                    matches.append(entry)
-                    used += len(entry) + 1
-        print(json.dumps({"ok": True, "matches": matches, "truncated": truncated}, ensure_ascii=False))
-finally:
-    os.close(root_fd)
+                    try:
+                        fd, size = open_rel_file(root_fd, fpath)
+                        if size > 256 * 1024:
+                            os.close(fd)
+                            continue
+                        try:
+                            raw = os.read(fd, 256 * 1024)
+                        finally:
+                            os.close(fd)
+                    except (OSError, ValueError):
+                        continue
+                    if b"\0" in raw:
+                        continue
+                    used, hit_limit = append_grep_matches(fpath, raw, pattern, matches, used)
+                    if hit_limit:
+                        truncated = True
+            print(json.dumps({"ok": True, "matches": matches, "truncated": truncated}, ensure_ascii=False))
+    finally:
+        os.close(root_fd)
+except ValueError as exc:
+    sys.stderr.write(f"{exc}\n")
+    sys.exit(1)
+except OSError as exc:
+    detail = exc.strerror or str(exc)
+    sys.stderr.write(f"{detail}: {rel}\n" if rel else f"{detail}\n")
+    sys.exit(1)
 `;
+
+function stripMcpProjectIdPrefix(value: string): string {
+  return value.startsWith("mcp:") ? value.slice(4) : value;
+}
 
 export function resolveCloudT3Project(
   projects: readonly CloudT3ProjectInfo[],
@@ -500,6 +556,12 @@ export function resolveCloudT3Project(
   if (!query) return {};
   const exactId = projects.find((item) => item.id === query);
   if (exactId) return { project: exactId };
+  const normalizedId = stripMcpProjectIdPrefix(query);
+  if (normalizedId) {
+    const idMatches = projects.filter((item) => stripMcpProjectIdPrefix(item.id) === normalizedId);
+    if (idMatches.length === 1) return { project: idMatches[0] };
+    if (idMatches.length > 1) return { ambiguous: idMatches };
+  }
   const lower = query.toLowerCase();
   const matches = projects.filter((item) => {
     const title = item.title.trim().toLowerCase();

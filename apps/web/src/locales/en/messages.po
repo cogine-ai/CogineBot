@@ -13,6 +13,26 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/shell/PageCitations.tsx
+msgid "Save annotation"
+msgstr "Save annotation"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Annotation limit reached"
+msgstr "Annotation limit reached"
+
+#: src/components/pages/PageComments.tsx
+msgid "Saved annotations"
+msgstr "Saved annotations"
+
+#: src/components/pages/PageComments.tsx
+msgid "No saved annotations"
+msgstr "No saved annotations"
+
+#: src/components/pages/PageComments.tsx
+msgid "Resolve"
+msgstr "Resolve"
+
 #: src/pages/Shell.tsx
 msgid "Replies"
 msgstr "Replies"
