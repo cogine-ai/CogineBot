@@ -135,9 +135,18 @@ function makeHarness(init: {
     }),
     findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
       return signals.filter((item) => {
+        if (where.botId && item.botId !== where.botId) return false;
+        if (where.source && item.source !== where.source) return false;
         if (where.status && item.status !== where.status) return false;
         if (where.id && typeof where.id === "object" && "in" in (where.id as object)) {
           return (where.id as { in: string[] }).in.includes(item.id);
+        }
+        if (
+          where.dedupeKey &&
+          typeof where.dedupeKey === "object" &&
+          "in" in (where.dedupeKey as object)
+        ) {
+          return (where.dedupeKey as { in: string[] }).in.includes(item.dedupeKey);
         }
         return true;
       });
@@ -652,12 +661,44 @@ describe("external T3 sessions -> signal-pool", () => {
       bindings: [{ serverId: runningIdentity, t3ThreadId: "demo-bound-cloud", watching: false }],
     });
 
+    let threadReadCalls = 0;
     const connector = {
       execute: vi.fn(async function* (call: {
         route?: { resourceId?: string; toolName?: string };
         args?: Record<string, unknown>;
       }) {
         expect(call.route?.resourceId).toBe(runningIdentity);
+        if (call.route?.toolName === "t3_thread_read") {
+          threadReadCalls += 1;
+          expect(call.args).toEqual({
+            threadId: "demo-real-cloud-shape",
+            view: "messages",
+            limit: 10,
+            maxCharsPerItem: 600,
+          });
+          yield {
+            type: "result" as const,
+            data: {
+              thread: {
+                threadId: "demo-real-cloud-shape",
+                title: "Real Cloud T3 row without activeRunId",
+                status: "completed",
+                latestRunId: "run:thread:demo-real-cloud-shape:ordinal:1",
+                activeRunId: null,
+              },
+              items: [
+                {
+                  position: 1,
+                  type: "assistant_message",
+                  status: "completed",
+                  createdBy: "agent",
+                  text: "Audited timer.js: 4 exported helpers across 120 lines.",
+                },
+              ],
+            },
+          };
+          return;
+        }
         expect(call.route?.toolName).toBe("t3_thread_list");
         expect(call.args).toEqual({ allProjects: true, limit: 20 });
         yield {
@@ -721,10 +762,12 @@ describe("external T3 sessions -> signal-pool", () => {
     expect(h.signals[1]?.dedupeKey).toBe(
       `t3:external:${runningIdentity}:demo-real-cloud-shape:run:thread:demo-real-cloud-shape:ordinal:1`,
     );
+    expect(h.signals[1]?.summary).toContain("Audited timer.js: 4 exported helpers");
+    expect(threadReadCalls).toBe(1);
     expect(sandbox.supportsCloudT3).toHaveBeenCalledOnce();
 
     // Simulate worker restart with a fresh cutoff overlapping the recent window:
-    // persistent `bot_signals.dedupeKey` prevents re-enqueueing, and old history stays skipped.
+    // persistent `bot_signals.dedupeKey` prevents re-enqueueing and skips redundant t3_thread_read.
     const second = await scanCloudT3ExternalSessions({
       prisma: h.prisma,
       jobs: h.jobs,
@@ -736,6 +779,7 @@ describe("external T3 sessions -> signal-pool", () => {
     });
     expect(second).toEqual({ scannedComputers: 1, enqueued: 0, deduplicated: 2 });
     expect(h.signals).toHaveLength(2);
+    expect(threadReadCalls).toBe(1);
   });
 
   it("fails closed on origin-wide push events when multiple tenants share the trusted T3 origin", async () => {

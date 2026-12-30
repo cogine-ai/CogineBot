@@ -34,6 +34,8 @@ export const T3_EXTERNAL_DIGEST_MAX_CHARS = 250;
 export const T3_EXTERNAL_TITLE_MAX_CHARS = 80;
 export const T3_EXTERNAL_SCAN_LIMIT = 20;
 const T3_EXTERNAL_SCAN_TIMEOUT_MS = 5_000;
+const T3_EXTERNAL_READ_TIMEOUT_MS = 3_000;
+const T3_EXTERNAL_SCAN_MAX_READS = 5;
 const T3_EXTERNAL_SCAN_PAGE_SIZE = 50;
 const T3_EXTERNAL_SCAN_MAX_PAGES = 100;
 const T3_EXTERNAL_SCAN_MAX_PASS_MS = 25_000;
@@ -522,6 +524,40 @@ async function listCloudThreadsOnce(
   return t3ToolPayload(output);
 }
 
+async function readCloudThreadObservationOnce(
+  connector: {
+    execute(call: ConnectorCall, context: AdapterContext): AsyncIterable<ConnectorEvent>;
+  },
+  server: { id: string; slug: string; revision: number },
+  context: CloudContext,
+  threadId: string,
+  timeoutMs: number,
+): Promise<T3Observation | undefined> {
+  const signal = AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]);
+  const scopedContext: CloudContext = { ...context, signal };
+  const route: ConnectorRoute = {
+    connectorId: "mcp",
+    resourceId: server.id,
+    resourceRevision: server.revision,
+    toolName: "t3_thread_read",
+  };
+  let output: unknown;
+  for await (const event of connector.execute(
+    {
+      tool: `mcp__${server.slug}__t3_thread_read`,
+      args: { threadId, view: "messages", limit: 10, maxCharsPerItem: 600 },
+      route,
+      executionId: `t3-external-read:${randomUUID()}`,
+    },
+    scopedContext,
+  )) {
+    if (event.type === "result") output = event.data;
+  }
+  const payload = t3ToolPayload(output);
+  if (payload === undefined) return undefined;
+  return readT3ThreadObservation({ source: "read", read: payload });
+}
+
 /**
  * Lightweight scanner for already-running Cloud T3 computers. Never wakes suspended or stopped
  * computers, excludes every thread present in `t3_thread_bindings`, and relies on persistent
@@ -676,6 +712,14 @@ export async function scanCloudT3ExternalSessions(deps: {
         );
         const boundThreadIds = new Set(existingBindings.map((row) => row.t3ThreadId));
 
+        type ExternalCandidate = {
+          threadId: string;
+          environmentId: string | null;
+          latestCommitTitle: string | null;
+          observation: T3Observation;
+          dedupeKey: string;
+        };
+        const candidates: ExternalCandidate[] = [];
         for (const rawRow of rawThreads) {
           const parsedRow = externalThreadRowSchema.safeParse(rawRow);
           if (!parsedRow.success) continue;
@@ -715,14 +759,71 @@ export async function scanCloudT3ExternalSessions(deps: {
                 : null,
           };
           if (!isT3ReportableExternalStatus(observation)) continue;
+          candidates.push({
+            threadId,
+            environmentId: row.environmentId ?? null,
+            latestCommitTitle: row.latestCommitTitle ?? null,
+            observation,
+            dedupeKey: buildExternalT3SignalDedupeKey(server.id, threadId, observation),
+          });
+        }
+        if (candidates.length === 0) continue;
+
+        const existingSignalKeys = new Set<string>();
+        if (typeof deps.prisma.botSignal?.findMany === "function") {
+          const existingSignals = await runAsSystem(
+            "check existing external T3 signal dedupe keys",
+            () =>
+              deps.prisma.botSignal.findMany({
+                where: {
+                  botId: bot.id,
+                  source: "t3",
+                  dedupeKey: { in: candidates.map((item) => item.dedupeKey) },
+                },
+                select: { dedupeKey: true },
+              }),
+          );
+          for (const item of existingSignals) existingSignalKeys.add(item.dedupeKey);
+        }
+
+        let digestReads = 0;
+        for (const candidate of candidates) {
+          let observation = candidate.observation;
+          const needsDigest =
+            !existingSignalKeys.has(candidate.dedupeKey) &&
+            !observation.latestMessage?.text &&
+            !candidate.latestCommitTitle?.trim() &&
+            !observation.pending?.blocking;
+          const remainingForRead = passDeadlineMs - Date.now();
+          if (
+            needsDigest &&
+            digestReads < T3_EXTERNAL_SCAN_MAX_READS &&
+            remainingForRead > 500 &&
+            !baseSignal.aborted
+          ) {
+            digestReads += 1;
+            const enriched = await readCloudThreadObservationOnce(
+              deps.connector,
+              server,
+              adapterCtx,
+              candidate.threadId,
+              Math.min(T3_EXTERNAL_READ_TIMEOUT_MS, remainingForRead),
+            ).catch(() => undefined);
+            if (enriched?.latestMessage && enriched.latestMessage.role !== "user") {
+              observation = {
+                ...observation,
+                latestMessage: enriched.latestMessage,
+              };
+            }
+          }
 
           const outcome = await enqueueExternalT3Signal(deps, {
             targetBot: { id: bot.id, spaceId: bot.spaceId, userId: bot.userId },
             serverId: server.id,
-            threadId,
+            threadId: candidate.threadId,
             observation,
-            environmentId: row.environmentId ?? null,
-            latestCommitTitle: row.latestCommitTitle ?? null,
+            environmentId: candidate.environmentId,
+            latestCommitTitle: candidate.latestCommitTitle,
             debounceMs: deps.debounceMs,
             now,
           });
