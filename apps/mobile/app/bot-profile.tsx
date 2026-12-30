@@ -105,8 +105,9 @@ function Profile({
   }, []);
 
   const clearUnavailableProfile = useCallback(
-    (error: unknown) => {
-      // Invalidate reads started before the denial, including a pending routine refresh.
+    (error: unknown, profileRequest = botRequest.current) => {
+      // Hide private data immediately without cancelling a newer profile request.
+      if (profileRequest === botRequest.current) botRequest.current += 1;
       lifetime.current += 1;
       settingsReturn.current?.cancel();
       setBot(null);
@@ -119,10 +120,8 @@ function Profile({
 
   const loadBot = useCallback(async () => {
     const request = ++botRequest.current;
-    const epoch = lifetime.current;
     const saves = notifySaves.current;
-    const eligible = () =>
-      current() && epoch === lifetime.current && request === botRequest.current;
+    const eligible = () => current() && request === botRequest.current;
     if (!eligible() || !botId) return;
     try {
       const requestContext = await spaceRequestContext(scope, eligible);
@@ -161,6 +160,7 @@ function Profile({
   const loadRoutines = useCallback(
     async (memberGrant?: string) => {
       const request = ++routinesRequest.current;
+      const profileRequest = botRequest.current;
       const epoch = lifetime.current;
       const eligible = () =>
         current() && epoch === lifetime.current && request === routinesRequest.current;
@@ -178,7 +178,8 @@ function Profile({
         setRoutinesError(null);
       } catch (error) {
         if (!eligible()) return;
-        if (memberGrant && memberAccessDenied(error)) clearUnavailableProfile(error);
+        if (memberGrant && memberAccessDenied(error))
+          clearUnavailableProfile(error, profileRequest);
         else setRoutinesError(errorText(error, t("Could not load routines")));
       }
     },

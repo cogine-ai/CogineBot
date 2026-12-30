@@ -15,6 +15,8 @@ import {
   confirmComputerStop,
   inspectComputerPower,
   markClaimedComputerStop,
+  recordWithdrawnComputerGone,
+  resolveMemberAllocation,
   stoppedComputerControl,
 } from "./computer-power.js";
 import { toComputerRef } from "./computer-support.js";
@@ -74,12 +76,14 @@ export async function computerBot(
 type CleanupDeps = Parameters<typeof sleepComputerIfIdle>[0] & { home: LocalAgentHomeStore };
 
 async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
-  const { id, state, providerRef, screenGeneration, spaceId, userId } = machine;
+  const { id, state, spaceId, userId } = machine;
   if (machine.stopRequestedAt || state === "restoring" || state === "booting") {
     // Quarantine fences an abandoned operation. The next pass still owes the provider stop.
     await quarantineAbandonedComputerOperation(deps.prisma, machine);
     return;
   }
+  machine = await resolveMemberAllocation(deps, machine);
+  const { providerRef, screenGeneration } = machine;
   const guard = {
     id,
     scope: "member",
@@ -115,7 +119,7 @@ async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
   // Never export a partially restored workspace over the last good save.
   if (state === "quarantined" && !providerRef) return;
   const claim = { ...guard, updatedAt: machine.updatedAt };
-  let requested = false;
+  let stopRequestedAt: Date | null = null;
   let gone = false;
   if (providerRef) {
     const ref = toComputerRef(machine);
@@ -130,21 +134,20 @@ async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
     if (power === "gone") {
       gone = true;
     } else if (power !== "stopped") {
-      await markClaimedComputerStop(deps.prisma, claim, context);
-      requested = true;
+      stopRequestedAt = await markClaimedComputerStop(deps.prisma, claim, context);
       try {
         gone = (await confirmComputerStop(deps.sandbox, ref, context)) === "gone";
       } catch (error) {
         await deps.prisma.computer.updateMany({
-          where: { ...claim, stopRequestedAt: { not: null } },
+          where: { ...claim, stopRequestedAt },
           data: { state: "quarantined", stopRequestedAt: null },
         });
         throw error;
       }
     }
   }
-  await deps.prisma.computer.updateMany({
-    where: { ...claim, stopRequestedAt: requested ? { not: null } : null },
+  const settled = await deps.prisma.computer.updateMany({
+    where: { ...claim, stopRequestedAt },
     data: {
       memberCleanup: null,
       // Confirmed shutdown permits writer recovery. The workspace still needs an explicit reset.
@@ -156,6 +159,8 @@ async function stopWithdrawnComputer(deps: CleanupDeps, machine: Computer) {
       ...stoppedComputerControl,
     },
   });
+  if (!settled.count && gone && stopRequestedAt)
+    await recordWithdrawnComputerGone(deps.prisma, machine, state, stopRequestedAt);
 }
 
 // The queue lives on the old computer row. A later allocation gets a new id,
@@ -177,10 +182,13 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
       orderBy: { updatedAt: "asc" },
       take: 20,
     });
-    for (const machine of rows) {
-      const { id, spaceId, userId, memberCleanup, providerRef, homeKey } = machine;
+    for (let machine of rows) {
+      const { id, spaceId, userId, memberCleanup, homeKey } = machine;
       if (machine.kind === "desktop" || !homeKey.startsWith("member-")) continue;
-      let retirement: { state: "retiring"; updatedAt: Date } | undefined;
+      let retirement:
+        | { state: "retiring"; updatedAt: Date }
+        | { state: "retiring"; stopRequestedAt: Date }
+        | undefined;
       try {
         if (machine.controlLeaseId) await expireComputerControl(deps, id, machine.controlLeaseId);
         if (memberCleanup === "stop") {
@@ -189,7 +197,7 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
         }
         if (memberCleanup !== "retire" || machine.memberThreadId) continue;
         if (
-          !providerRef &&
+          !machine.providerRef &&
           (machine.stopRequestedAt ||
             ["booting", "restoring", "quarantined"].includes(machine.state))
         ) {
@@ -203,23 +211,30 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
         )
           continue;
         requireComputerRecoveryProvider(deps.sandbox, machine);
+        machine = await resolveMemberAllocation(deps, machine);
+        const { providerRef } = machine;
         const where = {
           id,
+          userId,
+          spaceId,
           scope: "member",
           memberCleanup,
           memberThreadId: null,
           providerRef,
           homeKey,
-          updatedAt: machine.updatedAt,
         };
         const claim = {
           state: "retiring" as const,
           updatedAt: new Date(Math.max(Date.now(), machine.updatedAt.getTime() + 1)),
         };
-        const { count } = await deps.prisma.computer.updateMany({ where, data: claim });
+        const { count } = await deps.prisma.computer.updateMany({
+          where: { ...where, updatedAt: machine.updatedAt },
+          data: { ...claim, ...(providerRef && { stopRequestedAt: claim.updatedAt }) },
+        });
         if (!count) continue;
         retirement = claim;
         if (providerRef) {
+          retirement = { state: claim.state, stopRequestedAt: claim.updatedAt };
           await confirmComputerStop(
             deps.sandbox,
             toComputerRef(machine),
@@ -227,10 +242,15 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
             "destroy",
             { retireWorkspace: true },
           );
-          // A successfully destroyed allocation can no longer be found by its lookup key.
-          // Save that confirmation before local cleanup, which may need a separate retry.
+          // Departure can touch updatedAt while the provider is deleting the allocation.
+          // Persist the receipt against the request before separately retrying home cleanup.
           const stopped = await deps.prisma.computer.updateMany({
-            where: { ...where, ...claim },
+            where: {
+              ...where,
+              ...retirement,
+              kind: machine.kind,
+              providerAuthority: machine.providerAuthority,
+            },
             data: {
               providerRef: null,
               providerAuthority: null,
@@ -239,6 +259,7 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
             },
           });
           if (!stopped.count) continue;
+          retirement = claim;
         }
         await deps.home.removeHome(homeKey);
         await deps.prisma.computer.deleteMany({
@@ -256,7 +277,13 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
               updatedAt: machine.updatedAt,
             }),
           },
-          data: { updatedAt: new Date(), ...(retirement && { state: "retired" }) },
+          data: {
+            updatedAt: new Date(),
+            ...(retirement && {
+              state: "retired",
+              stopRequestedAt: "stopRequestedAt" in retirement ? machine.stopRequestedAt : null,
+            }),
+          },
         });
         getLogger().warn("Private computer cleanup pending", {
           reason: error instanceof Error ? error.name : "Error",

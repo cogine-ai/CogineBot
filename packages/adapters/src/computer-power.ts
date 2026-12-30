@@ -5,8 +5,10 @@ import type {
   SandboxProvider,
 } from "@rakazo/adapter-kit";
 import { SandboxUnsafeStopError } from "@rakazo/adapter-kit";
-import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
+import type { Computer, Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
+import { runAsSystem } from "@rakazo/db";
 import { computerStatusRecipients } from "./computer-save-status.js";
+import { toComputerRef } from "./computer-support.js";
 import type { ParkedComputerLeases } from "./computer-workspace.js";
 import {
   ComputerCheckpointChangedError,
@@ -42,6 +44,41 @@ export function needsProviderIdentityProof(sandbox: SandboxProvider, ref: Comput
       ref.kind !== "desktop" &&
       ref.kind !== "fake",
   );
+}
+
+// Commit the discovered targets before the first destructive request. If its
+// response is lost, recovery must not depend on listing a deleted machine.
+export async function resolveMemberAllocation(
+  deps: { prisma: PrismaClient; sandbox: SandboxProvider },
+  computer: Computer,
+  signal?: AbortSignal,
+) {
+  if (computer.scope !== "member" || !computer.providerRef) return computer;
+  const ref = toComputerRef(computer);
+  if (needsProviderIdentityProof(deps.sandbox, ref)) return computer;
+  const provider = powerProvider(deps.sandbox, ref);
+  if (!provider?.resolveAllocation) return computer;
+  const timeout = AbortSignal.timeout(30_000);
+  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const resolved = await withAbort(provider.resolveAllocation(ref, deadline), deadline);
+  if (!resolved) return computer;
+  const [recorded] = await deps.prisma.computer.updateManyAndReturn({
+    where: {
+      id: computer.id,
+      scope: "member",
+      homeKey: computer.homeKey,
+      kind: computer.kind,
+      providerRef: computer.providerRef,
+      providerAuthority: computer.providerAuthority,
+      memberCleanup: computer.memberCleanup,
+      screenGeneration: computer.screenGeneration,
+      stopRequestedAt: computer.stopRequestedAt,
+      updatedAt: computer.updatedAt,
+    },
+    data: { providerRef: resolved, updatedAt: computer.updatedAt },
+  });
+  if (!recorded) throw new ComputerCheckpointChangedError();
+  return recorded;
 }
 
 export function canTrustComputerGoneError(sandbox: SandboxProvider, ref: ComputerRef): boolean {
@@ -248,13 +285,15 @@ export async function markClaimedComputerStop(
   claim: Prisma.ComputerWhereInput & { updatedAt: Date },
   context: AdapterContext,
   target?: { providerRef: string; kind: ComputerRef["kind"]; providerAuthority?: string | null },
-): Promise<void> {
+): Promise<Date> {
   context.signal.throwIfAborted();
+  const requestedAt = new Date();
   const pending = await prisma.computer.updateMany({
     where: { ...claim, stopRequestedAt: null },
-    data: { ...target, stopRequestedAt: new Date(), updatedAt: claim.updatedAt },
+    data: { ...target, stopRequestedAt: requestedAt, updatedAt: claim.updatedAt },
   });
   if (pending.count !== 1) throw new ComputerCheckpointChangedError();
+  return requestedAt;
 }
 
 export async function requestClaimedComputerStop(
@@ -264,9 +303,55 @@ export async function requestClaimedComputerStop(
   context: AdapterContext,
   operation: "stop" | "destroy" = "stop",
   options?: Parameters<SandboxProvider["destroy"]>[2],
-): Promise<"stopped" | "gone"> {
-  await markClaimedComputerStop(deps.prisma, claim, context);
-  return confirmComputerStop(deps.sandbox, ref, context, operation, options);
+) {
+  const requestedAt = await markClaimedComputerStop(deps.prisma, claim, context);
+  const outcome = await confirmComputerStop(deps.sandbox, ref, context, operation, options);
+  return { requestedAt, outcome };
+}
+
+// Withdrawal can hide a member row and change its screen generation and updatedAt.
+// Only acknowledge the exact provider request. Leave the newer cleanup instruction intact.
+export async function recordWithdrawnComputerGone(
+  prisma: PrismaClient,
+  computer: Pick<
+    Computer,
+    "id" | "scope" | "userId" | "spaceId" | "homeKey" | "providerRef" | "providerAuthority" | "kind"
+  >,
+  state: string,
+  stopRequestedAt: Date,
+) {
+  if (computer.scope !== "member" || !computer.providerRef) return false;
+  const { id, userId, spaceId, homeKey, providerRef, providerAuthority, kind } = computer;
+  const result = await runAsSystem(
+    "record a confirmed private computer removal after withdrawal",
+    () =>
+      prisma.computer.updateMany({
+        where: {
+          id,
+          userId,
+          spaceId,
+          homeKey,
+          providerRef,
+          providerAuthority,
+          kind,
+          scope: "member",
+          memberCleanup: { in: ["stop", "retire"] },
+          maintenanceId: null,
+          state,
+          stopRequestedAt,
+        },
+        data: {
+          state: "stopped",
+          providerRef: null,
+          providerAuthority: null,
+          restorePending: true,
+          stopRequestedAt: null,
+          runningSince: null,
+          runningObservedAt: null,
+        },
+      }),
+  );
+  return result.count === 1;
 }
 
 export async function confirmComputerStop(

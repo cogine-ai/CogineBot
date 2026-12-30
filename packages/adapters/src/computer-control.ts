@@ -140,6 +140,7 @@ export async function claimTeachingControl(
 ) {
   if (computer.controlHolder === "user" && computer.controlBotId !== botId) return null;
   const retained = hasActiveComputerControl(computer, now) && computer.controlLeaseId;
+  if (computer.controlLeaseId && !retained) return null;
   const leaseId = retained || randomUUID();
   const expiresAt = teachingControlLeaseExpiresAt(until, now);
   const claimed = await tx.computer.updateMany({

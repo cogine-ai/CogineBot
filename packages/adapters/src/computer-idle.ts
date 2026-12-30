@@ -23,6 +23,7 @@ import {
   isSandboxUnsafeStop,
   powerProvider,
   publishComputerPowerStatus,
+  recordWithdrawnComputerGone,
   requestClaimedComputerStop,
   savedComputerPowerState,
   stoppedComputerControl,
@@ -554,14 +555,18 @@ export async function sleepComputerIfIdle(
     }
   }
 
-  const stopRequired = !stopped;
+  let stopRequestedAt: Date | null = null;
   try {
-    stopped ??= await requestClaimedComputerStop(
-      deps,
-      { ...limitGuard(new Date()), ...blockingLeases(parked, new Date()), ...suspensionClaim },
-      ref,
-      ctx,
-    );
+    if (!stopped) {
+      const stop = await requestClaimedComputerStop(
+        deps,
+        { ...limitGuard(new Date()), ...blockingLeases(parked, new Date()), ...suspensionClaim },
+        ref,
+        ctx,
+      );
+      stopRequestedAt = stop.requestedAt;
+      stopped = stop.outcome;
+    }
   } catch (error) {
     const quarantined = isSandboxUnsafeStop(error);
     const changed = await deps.prisma.computer.updateMany({
@@ -578,10 +583,11 @@ export async function sleepComputerIfIdle(
     throw error;
   }
   const state = stopped === "gone" ? "stopped" : damaged ? "needs_recovery" : "suspended";
-  const pauseReason = state === "suspended" && activeSince && stopRequired ? "active_limit" : null;
+  const pauseReason =
+    state === "suspended" && activeSince && stopRequestedAt ? "active_limit" : null;
   const settle = (prisma: Pick<PrismaClient, "computer">) =>
     prisma.computer.updateMany({
-      where: { ...suspensionClaim, stopRequestedAt: stopRequired ? { not: null } : null },
+      where: { ...suspensionClaim, stopRequestedAt },
       data: {
         state,
         stopRequestedAt: null,
@@ -609,7 +615,14 @@ export async function sleepComputerIfIdle(
     if (withdrawn) return;
     await publishComputerPowerStatus(deps, computer, state, pauseReason);
     if (pauseReason) await notifyWorkspaceSaveChanged(deps, computer);
-  } else if (stopRequired) throw new ComputerCheckpointChangedError();
+  } else if (stopRequestedAt) {
+    if (
+      stopped === "gone" &&
+      (await recordWithdrawnComputerGone(deps.prisma, computer, "suspending", stopRequestedAt))
+    )
+      return;
+    throw new ComputerCheckpointChangedError();
+  }
 }
 
 function loadComputer(prisma: PrismaClient, computerId: string) {

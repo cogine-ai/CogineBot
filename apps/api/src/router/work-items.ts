@@ -535,10 +535,13 @@ export function createRoutineRoutes({
           input.botId,
           input.memberGrant,
         );
-        return listRoutinesDto(deps, context.actor, input.botId, {
+        const routines = await listRoutinesDto(deps, context.actor, input.botId, {
           memberThreadId: thread.id,
           memberGrant: input.memberGrant,
         });
+        // A revoked grant can also produce an empty list. Don't report it as an authorized read.
+        await privateToolThread(deps.prisma, context.actor, input.botId, input.memberGrant);
+        return routines;
       }
       await repos.getBot(context.actor, input.botId, { includeArchived: true });
       return listRoutinesDto(deps, context.actor, input.botId, { includeArchived: true });

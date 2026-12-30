@@ -630,7 +630,7 @@ export async function archiveBot(
       );
       let stopped = evidence === "stopped" || evidence === "gone" ? evidence : undefined;
       if (!stopped) {
-        stopped = await requestClaimedComputerStop(deps, claim, ref, childContext);
+        stopped = (await requestClaimedComputerStop(deps, claim, ref, childContext)).outcome;
         requested = true;
       }
       await deps.prisma.computer.updateMany({

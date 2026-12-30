@@ -16,6 +16,7 @@ import {
   LocalAgentHomeStore,
   provisionComputer,
   reconcileMemberComputers,
+  replaceComputer,
   routineAdmissionError,
 } from "@rakazo/adapters";
 import type { Actor, ApprovalModelDefaults } from "@rakazo/contracts";
@@ -3524,9 +3525,11 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     };
     const provision = () => provisionComputer(deps, where.id, context);
     const boot = () => runAsTenant(viewer, provision);
+    const reset = () =>
+      runAsTenant(viewer, () => replaceComputer(deps, where.id, "reset", context));
     const visible = () => runAsTenant(viewer, () => prisma.computer.count({ where }));
     const read = () => owner.prisma.computer.findUnique({ where });
-    return { botId, threadId, homeKey, boot, provision, visible, read, deps };
+    return { botId, threadId, homeKey, boot, provision, reset, visible, read, deps };
   }
 
   it("discards a fresh sandbox even when withdrawal hides the boot from the member", async () => {
@@ -3549,7 +3552,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     });
   });
 
-  it.each(["tenant", "system"])(
+  it.each(["tenant", "system", "reset"] as const)(
     "retires a confirmed allocation without replacing it after a switch to shared chat (%s)",
     async (scope) => {
       const create = vi.fn().mockRejectedValue(new Error("Lost create response"));
@@ -3562,7 +3565,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
         connect: vi.fn(),
         pause: vi.fn(),
       });
-      const { botId, boot, provision, homeKey, visible, read, deps } =
+      const { botId, boot, provision, reset, homeKey, visible, read, deps } =
         await memberBootFixture(sandbox);
       await expect(boot()).rejects.toThrow("Lost create response");
       expect((await read())?.providerRef).toMatch(/^allocation:/);
@@ -3580,15 +3583,24 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
         });
         return true;
       });
-      const retry = scope === "tenant" ? boot() : runAsSystem("retry a member boot", provision);
+      const retry = {
+        tenant: boot,
+        system: () => runAsSystem("retry a member boot", provision),
+        reset,
+      }[scope]();
       await expect(retry).rejects.toBeInstanceOf(ComputerBusyError);
       expect(await visible()).toBe(0);
       expect(create).toHaveBeenCalledOnce();
       expect(kill).toHaveBeenCalledWith("delayed", expect.anything());
-      expect(await read()).toMatchObject({ memberCleanup: "retire", providerRef: null });
+      expect(await read()).toMatchObject({
+        memberCleanup: "retire",
+        providerRef: null,
+        stopRequestedAt: null,
+      });
       const remove = vi.spyOn(deps.home, "removeHome");
       await reconcileMemberComputers(deps);
       expect(list).toHaveBeenCalledOnce();
+      expect(kill).toHaveBeenCalledOnce();
       expect(remove).toHaveBeenCalledWith(homeKey);
       expect(await read()).toBeNull();
     },

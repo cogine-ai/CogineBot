@@ -34,6 +34,7 @@ import {
   provisionComputer,
   publishComputerPowerStatus,
   queueComputerUpdate,
+  recordWithdrawnComputerGone,
   refreshStaleBoot,
   releaseComputerExecutionLease,
   replaceComputer,
@@ -42,6 +43,7 @@ import {
   resolveBotUploadPath,
   resolveBotWorkspaceCwd,
   resolveBotWorkspacePath,
+  resolveMemberAllocation,
   revokeScreenControl,
   saveComputerBeforeStop,
   scheduleComputerControlExpiry,
@@ -493,6 +495,13 @@ export function createComputerRoutes({
       ) {
         throw mapComputerCheckpointError(new ComputerRecoveryRequiredError());
       }
+      if (bot.computer.scope === "member") {
+        try {
+          bot.computer = await resolveMemberAllocation(deps, bot.computer);
+        } catch (error) {
+          throw mapComputerCheckpointError(error);
+        }
+      }
       const controlLeaseId = bot.computer.controlLeaseId;
       const { now, previous, suspension: suspensionClaim } = computerSuspensionClaim(bot.computer);
       const claimed = await deps.prisma.computer.updateMany({
@@ -524,7 +533,7 @@ export function createComputerRoutes({
         }
         throw mapComputerCheckpointError(new ComputerCheckpointChangedError());
       }
-      let stopRequested = false;
+      let stopRequestedAt: Date | null = null;
       let state: "stopped" | "needs_recovery" = "stopped";
       try {
         const otherRun = await deps.prisma.run.findFirst({
@@ -532,6 +541,7 @@ export function createComputerRoutes({
             botId: { not: bot.id },
             status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
             bot: { computerId: bot.computer.id },
+            thread: { memberBotId: null },
           },
           select: { id: true },
         });
@@ -556,7 +566,7 @@ export function createComputerRoutes({
           );
           if (evidence === "stopped" || evidence === "gone") stopped = evidence;
           else {
-            stopped = await requestClaimedComputerStop(
+            const stop = await requestClaimedComputerStop(
               deps,
               {
                 ...suspensionClaim,
@@ -565,12 +575,13 @@ export function createComputerRoutes({
               ref,
               ctx,
             );
-            stopRequested = true;
+            stopped = stop.outcome;
+            stopRequestedAt = stop.requestedAt;
           }
           if (evidence === "damaged" && stopped !== "gone") state = "needs_recovery";
         }
-        await deps.prisma.computer.update({
-          where: { ...suspensionClaim, stopRequestedAt: stopRequested ? { not: null } : null },
+        const settled = await deps.prisma.computer.updateMany({
+          where: { ...suspensionClaim, stopRequestedAt },
           data: {
             state,
             ...(bot.computer.runningSince ? { runningSince: null } : {}),
@@ -582,11 +593,24 @@ export function createComputerRoutes({
             ...stoppedComputerControl,
           },
         });
+        if (!settled.count) {
+          if (stopped === "gone" && stopRequestedAt)
+            await recordWithdrawnComputerGone(
+              deps.prisma,
+              bot.computer,
+              "suspending",
+              stopRequestedAt,
+            );
+          throw new ComputerCheckpointChangedError();
+        }
       } catch (error) {
-        const uncertain = stopRequested || isSandboxUnsafeStop(error);
+        const uncertain = stopRequestedAt !== null || isSandboxUnsafeStop(error);
         const settled = await deps.prisma.computer
           .updateMany({
-            where: { ...suspensionClaim, stopRequestedAt: uncertain ? { not: null } : null },
+            where: {
+              ...suspensionClaim,
+              stopRequestedAt: stopRequestedAt ?? (uncertain ? { not: null } : null),
+            },
             data: uncertain
               ? { state: "quarantined", stopRequestedAt: null, ...stoppedComputerControl }
               : { state: bot.computer.state },

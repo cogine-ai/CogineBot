@@ -373,6 +373,10 @@ describe("sandbox idle", () => {
       harness.sandbox.exportWorkspace.mock.invocationCallOrder[0]!,
     );
     expect(harness.sandbox.stop).toHaveBeenCalledOnce();
+    const request = harness.prisma.computer.updateMany.mock.calls.find(
+      ([args]) => args.data.stopRequestedAt instanceof Date,
+    );
+    expect(request).toBeDefined();
     expect(harness.prisma.computer.updateMany).toHaveBeenCalledWith({
       where: {
         id: harness.computer.id,
@@ -382,7 +386,7 @@ describe("sandbox idle", () => {
         screenGeneration: 1,
         maintenanceId: null,
         updatedAt: expect.any(Date),
-        stopRequestedAt: { not: null },
+        stopRequestedAt: request![0].data.stopRequestedAt,
       },
       data: {
         state: "suspended",

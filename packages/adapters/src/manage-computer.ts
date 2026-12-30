@@ -96,6 +96,7 @@ async function queryActiveTeammates(
         status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
         leaseExpiresAt: { gt: now },
         bot: { computerId: input.computerId },
+        thread: { memberBotId: null },
       },
       select: { botId: true },
     }),

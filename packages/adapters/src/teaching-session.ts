@@ -301,6 +301,18 @@ async function finalizeTeachingRecording(
       });
       stopped = { threadId: bot.thread.id, seq: event.seq };
     }
+    // Close the lease with the recording. Keep its token for provider revocation and retries.
+    if (bot?.computer && recording.controlLeaseId) {
+      await tx.computer.updateMany({
+        where: {
+          id: bot.computer.id,
+          controlBotId: skill.botId,
+          controlLeaseId: recording.controlLeaseId,
+          controlHolder: "user",
+        },
+        data: { controlHolder: "none", controlLeaseExpiresAt: new Date() },
+      });
+    }
     return { skill: updated, stopped };
   });
 }
@@ -360,7 +372,8 @@ async function releaseTeachingComputerControl(
 ): Promise<void> {
   const computer = bot.computer;
   if (
-    computer?.controlHolder !== "user" ||
+    !computer ||
+    (computer.controlHolder !== "user" && computer.controlHolder !== "none") ||
     computer.controlBotId !== bot.id ||
     !computer.controlLeaseId
   ) {

@@ -108,6 +108,8 @@ export interface ProjectCommandRequest {
 
 export interface SandboxProvider {
   describe(): AdapterDescriptor<SandboxCapabilities>;
+  /** Resolve a provisional allocation into a durable cleanup reference before deletion. */
+  resolveAllocation?(computer: ComputerRef, signal: AbortSignal): Promise<string | undefined>;
   /** Inspect an existing workspace without starting, extending, or creating a computer. */
   getDiskUsage?(
     computer: ComputerRef,

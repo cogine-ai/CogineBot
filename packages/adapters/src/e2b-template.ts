@@ -37,10 +37,35 @@ export async function buildE2BComputerTemplate(
 /** Prefer the computer template, preserving stock setup for teams without it. */
 export async function createE2BComputer(
   options: NonNullable<Parameters<typeof DesktopSandbox.create>[1]>,
-) {
-  const { NotFoundError, Sandbox } = await import("@e2b/desktop");
+  onRejected?: () => Promise<void>,
+): Promise<DesktopSandbox> {
+  const { AuthenticationError, NotFoundError, RateLimitError, Sandbox, SandboxError } =
+    await import("@e2b/desktop");
+  // Desktop setup can raise the same errors after allocation. Only the creation
+  // endpoint can prove that the request was rejected before any sandbox existed.
+  class ComputerSandbox extends Sandbox {
+    protected static override async createSandbox(
+      ...args: Parameters<typeof Sandbox.createSandbox>
+    ) {
+      try {
+        return await Sandbox.createSandbox(...args);
+      } catch (error) {
+        const status = error instanceof SandboxError ? error.statusCode : undefined;
+        const fallback = args[0] === E2B_COMPUTER_TEMPLATE && status === 404;
+        if (
+          !fallback &&
+          (error instanceof AuthenticationError ||
+            error instanceof RateLimitError ||
+            (status != null && [400, 401, 402, 403, 404, 422, 429].includes(status)))
+        ) {
+          await onRejected?.();
+        }
+        throw error;
+      }
+    }
+  }
   try {
-    return await Sandbox.create(E2B_COMPUTER_TEMPLATE, options);
+    return await ComputerSandbox.create(E2B_COMPUTER_TEMPLATE, options);
   } catch (error) {
     // Desktop startup can fail after allocation. Its missing resources are
     // distinct from the control-plane template lookup.
@@ -52,6 +77,6 @@ export async function createE2BComputer(
     getLogger().warn("E2B computer template is not built; using the stock desktop template", {
       template: E2B_COMPUTER_TEMPLATE,
     });
-    return Sandbox.create(E2B_DESKTOP_TEMPLATE, options);
+    return ComputerSandbox.create(E2B_DESKTOP_TEMPLATE, options);
   }
 }

@@ -152,7 +152,14 @@ export async function queueComputerUpdate(
           none: {
             OR: [
               { computerSwitching: true },
-              { runs: { some: { status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] } } } },
+              {
+                runs: {
+                  some: {
+                    thread: { memberBotId: null },
+                    status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
+                  },
+                },
+              },
             ],
           },
         },

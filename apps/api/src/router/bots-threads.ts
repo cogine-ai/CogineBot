@@ -1246,7 +1246,11 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         if (claimed.count !== 1) throw new ORPCError("CONFLICT");
         try {
           const active = await deps.prisma.run.findFirst({
-            where: { botId: bot.id, status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] } },
+            where: {
+              botId: bot.id,
+              thread: { memberBotId: null },
+              status: { in: [...COMPUTER_ACTIVE_RUN_STATUSES] },
+            },
             select: { id: true },
           });
           if (active) {
@@ -1301,7 +1305,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
                     ref,
                     ctx,
                   );
-                  gone = result === "gone";
+                  gone = result.outcome === "gone";
                   stopStarted = true;
                 }
               }

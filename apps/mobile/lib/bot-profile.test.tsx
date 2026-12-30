@@ -1038,6 +1038,51 @@ it("waits for the Bot profile before loading creator routines on retry", async (
   expect(state.rpc.mock.calls.filter(([p]) => p === "routines/list")).toHaveLength(1);
 });
 
+it.each(["before", "after", "both denied"])(
+  "respects the latest private profile read when an older routine denial arrives %s",
+  async (order) => {
+    const routines = deferred<unknown>();
+    const reload = deferred<unknown>();
+    const profile = (grant: string) => ({
+      ...bot,
+      chatAccess: { kind: "member", grant, canWithdraw: true, revision: grant },
+    });
+    const denied = Object.assign(new Error("Access changed"), { status: 404 });
+    let refreshing = false;
+    state.rpc.mockImplementation(async (procedure, input) => {
+      if (procedure === "bots/get") return refreshing ? reload.promise : profile("old");
+      if (procedure === "routines/list")
+        return input.memberGrant === "old" ? routines.promise : [routine];
+      if (procedure === "bots/setTeamAccess") {
+        refreshing = true;
+        throw Object.assign(new Error("Revision changed"), { status: 409 });
+      }
+      return { revision: 1, content: "Team rule", editable: false, suggestions: [] };
+    });
+    await render();
+    await act(async () => button("Turn off team access").click());
+    await act(async () =>
+      state.alert.mock.calls[0]![2].find(
+        (a: { style: string }) => a.style === "destructive",
+      ).onPress(),
+    );
+    if (order === "after") await act(async () => reload.resolve(profile("new")));
+    await act(async () => routines.reject(denied));
+    if (order !== "after") {
+      expect(container.textContent).not.toMatch(/Computer|Morning review|Team rule/);
+    }
+    if (order === "both denied") {
+      await act(async () => reload.reject(denied));
+      expect(container.textContent).not.toMatch(/Computer|Morning review|Team rule/);
+      return;
+    }
+    if (order === "before") await act(async () => reload.resolve(profile("new")));
+    expect(container.textContent).toContain("Computer");
+    expect(container.textContent).toContain("Morning review");
+    expect(container.textContent).not.toContain("Try again.");
+  },
+);
+
 it.each(["bots/get", "routines/list"])(
   "clears private tools and routine names when %s denies access on return",
   async (route) => {

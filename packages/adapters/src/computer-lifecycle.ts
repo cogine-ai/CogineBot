@@ -37,7 +37,9 @@ import {
   powerProvider,
   probeComputerPower,
   publishComputerPowerStatus,
+  recordWithdrawnComputerGone,
   requestClaimedComputerStop,
+  resolveMemberAllocation,
   saveComputerBeforeStop,
   stoppedComputerControl,
 } from "./computer-power.js";
@@ -584,6 +586,7 @@ export async function provisionComputer(
   }
 
   if (waited) await requireReusableProvider();
+  existing = await resolveMemberAllocation(deps, existing, context.signal);
 
   const reconnecting =
     Boolean(existing.providerRef) &&
@@ -805,7 +808,7 @@ export async function provisionComputer(
       claimRef = damagedRef;
       restorePending ||= replacingDamaged;
       recoveryStarted = true;
-      const stopped = await requestClaimedComputerStop(
+      const { outcome: stopped } = await requestClaimedComputerStop(
         deps,
         { ...bootClaim(), ...heldByNobodyElse(bootLease) },
         damaged,
@@ -1421,9 +1424,7 @@ export async function replaceComputer(
   const member = existing.scope === "member";
   const linked = member ? memberComputerLink(context, existing) : {};
   if (!member && context.memberGrant) throw new ComputerBusyError();
-  const runTarget = existing.memberThreadId
-    ? { threadId: existing.memberThreadId }
-    : { bot: { computerId } };
+  const runTarget = runsOnComputer(computerId);
   requireComputerRecoveryProvider(deps.sandbox, existing);
   const recoveryRequired =
     existing.stopRequestedAt ||
@@ -1506,6 +1507,7 @@ export async function replaceComputer(
       ? computerStopClaimIsStale(pendingSince)
       : canResetMemberComputer(existing.state);
     if (mode !== "reset" || !allowed) throw new ComputerBusyError();
+    existing = await resolveMemberAllocation(deps, existing, context.signal);
   }
   const previousState = existing.state;
   const previousControl = handBackIdleTakeover
@@ -1643,7 +1645,7 @@ export async function replaceComputer(
   }
 
   const oldRef = existing.providerRef ? toComputerRef(existing) : null;
-  let stopRequested = false;
+  let stopRequestedAt: Date | null = null;
   let settled = false;
   try {
     // Retry the checkpoint even after an earlier update left the row in error.
@@ -1659,7 +1661,7 @@ export async function replaceComputer(
     await onProgress?.("recreating");
     if (oldRef) {
       const lease = context.screenLeaseId ? parseScreenLeaseId(context.screenLeaseId) : null;
-      await requestClaimedComputerStop(
+      const stop = await requestClaimedComputerStop(
         deps,
         { ...suspensionClaim, ...heldByNobodyElse(lease) },
         oldRef,
@@ -1667,10 +1669,10 @@ export async function replaceComputer(
         "destroy",
         oldRef.kind === "desktop" ? { retireWorkspace: true } : undefined,
       );
-      stopRequested = true;
+      stopRequestedAt = stop.requestedAt;
     }
     const stopped = await deps.prisma.computer.updateMany({
-      where: { ...suspensionClaim, stopRequestedAt: stopRequested ? { not: null } : null },
+      where: { ...suspensionClaim, stopRequestedAt },
       data: {
         state: "stopped",
         runningSince: null,
@@ -1683,15 +1685,22 @@ export async function replaceComputer(
         updatedAt: claimStamp,
       },
     });
-    if (stopped.count !== 1) throw new ComputerBusyError();
+    if (stopped.count !== 1) {
+      if (stopRequestedAt)
+        await recordWithdrawnComputerGone(deps.prisma, existing, "suspending", stopRequestedAt);
+      throw new ComputerBusyError();
+    }
     settled = true;
     return await provisionComputer(deps, computerId, context, controlHolder, onProgress);
   } catch (error) {
     if (!settled) {
-      const uncertain = stopRequested || isSandboxUnsafeStop(error);
+      const uncertain = stopRequestedAt !== null || isSandboxUnsafeStop(error);
       await deps.prisma.computer
         .updateMany({
-          where: { ...suspensionClaim, stopRequestedAt: uncertain ? { not: null } : null },
+          where: {
+            ...suspensionClaim,
+            stopRequestedAt: stopRequestedAt ?? (uncertain ? { not: null } : null),
+          },
           data: uncertain
             ? { state: "quarantined", stopRequestedAt: null, ...stoppedComputerControl }
             : {

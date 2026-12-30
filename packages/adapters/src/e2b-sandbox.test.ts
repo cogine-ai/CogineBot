@@ -56,6 +56,34 @@ describe("E2B computer backend", () => {
     });
   });
 
+  it.each([401, 403, 404, 429, 500])(
+    "only clears a private allocation on a definitive create rejection (%i)",
+    async (createStatus) => {
+      await withRetainedE2BServer({ createStatus }, async (requests, provider) => {
+        const record = vi.fn();
+        const clear = vi.fn();
+        await expect(
+          provider.provision(
+            {
+              botId: "member-home",
+              homePath: "/unused",
+              isolatedOnly: true,
+              beforeWorkspaceReplacement: record,
+              onAllocationDiscarded: clear,
+            },
+            context,
+          ),
+        ).rejects.toThrow();
+        expect(requests.map((r) => r.path)).toEqual(
+          createStatus === 404 ? ["/sandboxes", "/sandboxes"] : ["/sandboxes"],
+        );
+        if (createStatus < 500)
+          expect(clear).toHaveBeenCalledExactlyOnceWith(record.mock.calls[0]![0].providerRef);
+        else expect(clear).not.toHaveBeenCalled();
+      });
+    },
+  );
+
   it("creates a new computer with the deployment template and existing lifecycle options", async () => {
     const create = vi.spyOn(Sandbox, "create").mockResolvedValue({
       sandboxId: "new-computer",
@@ -1707,6 +1735,7 @@ interface RetainedE2BRequest {
 async function withRetainedE2BServer(
   options: {
     allocation?: Record<string, string>;
+    createStatus?: number;
     state?: string;
     autoResume?: boolean;
     execFails?: boolean;
@@ -1733,6 +1762,11 @@ async function withRetainedE2BServer(
             ? request.headers["x-access-token"]
             : undefined,
       });
+      if (options.createStatus && request.method === "POST" && request.url === "/sandboxes") {
+        response.writeHead(options.createStatus, { "content-type": "application/json" });
+        response.end(JSON.stringify({ code: options.createStatus, message: "Creation rejected" }));
+        return;
+      }
       if (
         options.allocation &&
         request.method === "GET" &&

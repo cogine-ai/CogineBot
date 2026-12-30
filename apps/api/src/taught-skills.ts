@@ -18,8 +18,10 @@ import {
   completeTeachingSession,
   computerBot,
   emptyRecording,
+  expireComputerControl,
   expireTaughtSkillTeaching,
   getActiveTeachingSession,
+  hasActiveComputerControl,
   mapTaughtSkill,
   observeStopSnapshot,
   parsePlaybook,
@@ -299,7 +301,6 @@ export async function stopTeachingSession(
 export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
   return {
     async list(actor: SkillActor, botId: string): Promise<TaughtSkill[]> {
-      if (actor.memberGrant) await privateToolThread(deps.prisma, actor, botId, actor.memberGrant);
       const rows = await deps.prisma.taughtSkill.findMany({
         where: {
           spaceId: actor.spaceId,
@@ -309,6 +310,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
         },
         orderBy: { updatedAt: "desc" },
       });
+      if (actor.memberGrant) await privateToolThread(deps.prisma, actor, botId, actor.memberGrant);
       return rows.map(mapTaughtSkill);
     },
 
@@ -328,6 +330,11 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       }
       await cancelActiveRuns(deps, actor, bot, memberThreadId);
       bot = await ensureGraphicalComputer(deps, actor, bot);
+      // Finish a previous recording's pending release before granting fresh control.
+      if (bot.computer?.controlLeaseId && !hasActiveComputerControl(bot.computer)) {
+        await expireComputerControl(deps, bot.computer.id, bot.computer.controlLeaseId);
+        bot = await computerBot(deps, actor, { botId, memberGrant: actor.memberGrant });
+      }
       const startedAt = new Date();
       const expiresAt = new Date(startedAt.getTime() + teachRecordingTtlMs());
       const computer = bot.computer;
