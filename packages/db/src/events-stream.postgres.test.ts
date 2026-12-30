@@ -9,6 +9,7 @@ import {
   assertRunCanWriteHistory,
   createThreadMessage,
   createThreadMessageInTransaction,
+  loadRunHistoryMessages,
   RunHistoryWriteError,
 } from "./messages.js";
 import { listSpaceBackupModels, replaceSpaceBackupModels } from "./model-backups.js";
@@ -488,5 +489,73 @@ describePostgres("real PostgreSQL DB contracts (events, cancel, backups, message
     expect(
       (await database.prisma.task.findUniqueOrThrow({ where: { id: withSibling.task.id } })).status,
     ).toBe("running");
+  });
+
+  it("loadRunHistoryMessages isolates channel turns to the active run and excludes unrelated private bot replies", async () => {
+    const f = await seedFixture({ runStatus: "running" });
+    const channelId = `chan-${randomUUID()}`;
+    const otherTask = await database.prisma.task.create({
+      data: {
+        spaceId: f.space.id,
+        botId: f.bot.id,
+        userId: f.user.id,
+        threadId: f.thread.id,
+        prompt: "private dm task",
+        status: "completed",
+      },
+    });
+    const privateRun = await database.prisma.run.create({
+      data: {
+        spaceId: f.space.id,
+        userId: f.user.id,
+        threadId: f.thread.id,
+        botId: f.bot.id,
+        taskId: otherTask.id,
+        status: "completed",
+        trigger: "user",
+      },
+    });
+
+    const channelUserMsg = await createThreadMessage(database.prisma, {
+      threadId: f.thread.id,
+      role: "user",
+      authorUserId: f.user.id,
+      blocks: [
+        {
+          kind: "channel_message",
+          provider: "slack",
+          channelId,
+          fromAddress: "alice@example.test",
+          fromLabel: "Alice",
+          text: "public question",
+        },
+      ],
+    });
+    const privateBotMsg = await createThreadMessage(database.prisma, {
+      threadId: f.thread.id,
+      role: "bot",
+      botId: f.bot.id,
+      runId: privateRun.id,
+      blocks: [{ kind: "text", text: "CONFIDENTIAL_PRIVATE_REPLY" }],
+    });
+    const channelBotMsg = await createThreadMessage(database.prisma, {
+      threadId: f.thread.id,
+      role: "bot",
+      botId: f.bot.id,
+      runId: f.run.id,
+      blocks: [{ kind: "text", text: "PUBLIC_CHANNEL_REPLY" }],
+    });
+
+    const loaded = await loadRunHistoryMessages(
+      database.prisma,
+      { id: f.run.id, threadId: f.thread.id, botId: f.bot.id },
+      50,
+      channelId,
+    );
+    const loadedIds = loaded.map((m) => m.id);
+    expect(loadedIds).toContain(channelUserMsg.id);
+    expect(loadedIds).toContain(channelBotMsg.id);
+    // Invariant: private replies from another run of the same bot MUST NOT leak into channel history.
+    expect(loadedIds).not.toContain(privateBotMsg.id);
   });
 });

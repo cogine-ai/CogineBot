@@ -185,4 +185,60 @@ describe("approval and safety invariants (property-based)", () => {
     expect(crossOriginHops).toBeGreaterThan(25);
     expect(sameOriginHops).toBeGreaterThan(15);
   });
+
+  it("fetchSafeWebBytes rejects any DNS response mixing public and private/loopback addresses across 100 trials", async () => {
+    const rng = mulberry32(0x55af0005);
+    const publicIps = [
+      { address: "93.184.216.34", family: 4 as const },
+      { address: "1.1.1.1", family: 4 as const },
+      { address: "8.8.8.8", family: 4 as const },
+      { address: "2606:2800:220:1:248:1893:25c8:1946", family: 6 as const },
+    ];
+    const privateIps = [
+      { address: "127.0.0.1", family: 4 as const },
+      { address: "169.254.169.254", family: 4 as const },
+      { address: "10.0.0.1", family: 4 as const },
+      { address: "192.168.1.5", family: 4 as const },
+      { address: "::1", family: 6 as const },
+      { address: "fc00::1", family: 6 as const },
+    ];
+
+    let mixedRejected = 0;
+    let purePublicAccepted = 0;
+    let fetchCallsOnMixed = 0;
+
+    for (let trial = 0; trial < 100; trial += 1) {
+      const pub = pick(rng, publicIps);
+      const priv = pick(rng, privateIps);
+      const mixed = rng() < 0.5 ? [pub, priv] : [priv, pub];
+
+      const forbiddenFetch: typeof fetch = async () => {
+        fetchCallsOnMixed += 1;
+        return new Response("should never connect", { status: 200 });
+      };
+
+      // Invariant: ANY private address alongside a public address MUST fail closed before fetch().
+      await expect(
+        fetchSafeWebBytes(`https://mixed-${trial}.example.test/data`, {
+          fetch: forbiddenFetch,
+          resolveHostname: async () => mixed,
+        }),
+      ).rejects.toThrow(/private address/i);
+      mixedRejected += 1;
+
+      if (trial < 25) {
+        const res = await fetchSafeWebBytes(`https://public-${trial}.example.test/data`, {
+          fetch: async () =>
+            new Response("ok", { status: 200, headers: { "content-type": "text/plain" } }),
+          resolveHostname: async () => [pub, pick(rng, publicIps)],
+        });
+        expect(res.status).toBe(200);
+        purePublicAccepted += 1;
+      }
+    }
+
+    expect(mixedRejected).toBe(100);
+    expect(purePublicAccepted).toBe(25);
+    expect(fetchCallsOnMixed).toBe(0);
+  });
 });
