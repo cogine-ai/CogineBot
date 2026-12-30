@@ -1,6 +1,6 @@
 import type { Implementer, ImplementerInternalWithMiddlewares } from "@orpc/server";
 import { ORPCError } from "@orpc/server";
-import { runJobKey } from "@rakazo/adapter-kit";
+import { runJobKey, SandboxUnavailableError } from "@rakazo/adapter-kit";
 import {
   ApiKeyModelCatalog,
   BotSecretConflictError,
@@ -209,6 +209,8 @@ export function withIsolationNotFound(builder: AuthenticatedBuilder): Authentica
       return await next({ context });
     } catch (error) {
       if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+      if (error instanceof SandboxUnavailableError)
+        throw new ORPCError("SERVICE_UNAVAILABLE", { cause: error });
       throw error;
     }
   });

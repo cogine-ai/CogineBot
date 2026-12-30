@@ -199,7 +199,8 @@ export async function executeMemberTurn(
     !shared &&
     definition.computer &&
     !["desktop", "none"].includes(definition.computer.kind) &&
-    (await memberComputerKind(deps.sandbox));
+    // Text turns can continue without workspace tools during a routing outage.
+    (await memberComputerKind(deps.sandbox).catch(() => null));
   const attachments: MessageBlock[] = [];
   const workspace =
     computer &&

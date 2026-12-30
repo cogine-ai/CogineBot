@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { MiddlewareNextFn } from "@orpc/server";
 import { ORPCError } from "@orpc/server";
 import type { AdapterContext, SandboxProvider } from "@rakazo/adapter-kit";
-import { ComputerStorageFullError, computerControlExpireJobKey } from "@rakazo/adapter-kit";
+import {
+  ComputerStorageFullError,
+  computerControlExpireJobKey,
+  SandboxUnavailableError,
+} from "@rakazo/adapter-kit";
 import type { ComputerExecutionLease } from "@rakazo/adapters";
 import {
   acquireComputerExecutionLease,
@@ -109,6 +113,8 @@ async function computerStatus(
       bot = await computerBot(deps, actor, { botId, memberGrant });
     }
   } catch (error) {
+    if (memberGrant && error instanceof SandboxUnavailableError)
+      return toComputerStatus(botId, null, null, deps.sandbox, "unavailable");
     if (!memberGrant || !(error instanceof ComputerLimitError)) throw error;
     return toComputerStatus(botId, null, null, deps.sandbox, "limit");
   }
@@ -392,6 +398,8 @@ export function createComputerRoutes({
       // File requests can also return 404 for a missing path while the grant is still valid.
       if (error instanceof IsolationError)
         throw new ORPCError("NOT_FOUND", { data: { memberAccessDenied: true } });
+      if (error instanceof SandboxUnavailableError)
+        throw new ORPCError("SERVICE_UNAVAILABLE", { cause: error });
       throw error;
     }
   }

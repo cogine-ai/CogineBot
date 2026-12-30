@@ -2558,6 +2558,46 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     }
   });
 
+  it("keeps a provider routing outage distinct from losing access to the private chat", async () => {
+    const { spaceId, cookie, openPrivate, change, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    const sandbox: SandboxProvider = handles.sandbox;
+    const original = sandbox.provisionKind;
+    const unavailable = vi.fn(async () => {
+      throw new Error("Provider routing unavailable");
+    });
+    const boot = () => request("computer/boot", target, cookie, spaceId);
+    try {
+      sandbox.provisionKind = unavailable;
+      expect(await call("computer/status", target, cookie, spaceId)).toMatchObject({
+        privateUnavailable: "unavailable",
+      });
+      expect((await boot()).status).toBe(503);
+      sandbox.provisionKind = original;
+      expect((await boot()).status).toBe(200);
+      const { id } = await machine();
+      sandbox.provisionKind = unavailable;
+      expect((await request("computer/stop", target, cookie, spaceId)).status).toBe(503);
+      const teaching = await request(
+        "skills/start",
+        { ...target, goal: "Review" },
+        cookie,
+        spaceId,
+      );
+      expect(teaching.status).toBe(503);
+      expect(await machine()).toMatchObject({ id, state: "running" });
+      unavailable.mockImplementationOnce(async () => {
+        await change({ kind: "pause" });
+        throw new Error("Provider routing unavailable");
+      });
+      const denied = await boot();
+      expect(denied.status).toBe(404);
+      expect(await denied.json()).toMatchObject({ json: { data: { memberAccessDenied: true } } });
+    } finally {
+      sandbox.provisionKind = original;
+    }
+  });
+
   it("withholds a private file if access ends during the read", async () => {
     const { spaceId, cookie, change, openPrivate } = await memberComputerFixture();
     const target = await openPrivate();
