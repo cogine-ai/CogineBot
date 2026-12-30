@@ -1586,4 +1586,24 @@ export async function applyT3PushObservation(
   return woken;
 }
 
+/**
+ * Return every `serverId` that already has any binding row (regardless of `watching` or
+ * `stoppedAt`) for `t3ThreadId`. Used to keep Bot-managed threads strictly out of the
+ * external/human signal-pool channel.
+ */
+export async function findBoundT3ServerIds(
+  prisma: Pick<PrismaClient, "t3ThreadBinding">,
+  serverIds: readonly string[],
+  t3ThreadId: string,
+): Promise<Set<string>> {
+  if (serverIds.length === 0 || !t3ThreadId) return new Set();
+  const rows = await runAsSystem("check existing T3 bindings for mutual exclusion", () =>
+    prisma.t3ThreadBinding.findMany({
+      where: { serverId: { in: [...serverIds] }, t3ThreadId },
+      select: { serverId: true },
+    }),
+  );
+  return new Set(rows.map((row) => row.serverId));
+}
+
 export type { T3WakeEvent };

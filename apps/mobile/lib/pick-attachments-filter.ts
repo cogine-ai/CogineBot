@@ -1,8 +1,5 @@
-import {
-  ATTACHMENT_MAX_BYTES,
-  ATTACHMENT_MAX_COUNT,
-  type AttachmentMimeType,
-} from "@rakazo/contracts";
+import type { AttachmentMimeType } from "@rakazo/contracts";
+import { ATTACHMENT_MAX_BYTES } from "@rakazo/contracts";
 
 export type PickedAttachment = {
   id: string;
@@ -14,11 +11,11 @@ export type PickedAttachment = {
 };
 
 export type PickSkip = { name: string; reason: string };
+export type PickResult = { attachments: PickedAttachment[]; skipped: PickSkip[] };
 
 let attachmentSequence = 0;
 
 export function filterPickedAttachments(
-  existingCount: number,
   candidates: Array<{
     name: string;
     mimeType: string | null;
@@ -26,14 +23,10 @@ export function filterPickedAttachments(
     contentBase64: string;
     previewUri?: string;
   }>,
-): { attachments: PickedAttachment[]; skipped: PickSkip[] } {
+): PickResult {
   const attachments: PickedAttachment[] = [];
   const skipped: PickSkip[] = [];
   for (const candidate of candidates) {
-    if (existingCount + attachments.length >= ATTACHMENT_MAX_COUNT) {
-      skipped.push({ name: candidate.name, reason: `max ${ATTACHMENT_MAX_COUNT} attachments` });
-      continue;
-    }
     if (candidate.size > ATTACHMENT_MAX_BYTES) {
       skipped.push({ name: candidate.name, reason: "over 10 MiB" });
       continue;

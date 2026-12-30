@@ -19,6 +19,7 @@ import * as outputBudget from "./pi-output-budget.js";
 import { effectivePiOutputTokens } from "./pi-output-budget.js";
 import { parametersFor } from "./pi-runtime.js";
 import { createRuntimeContextPolicy } from "./runtime-context.js";
+import { createToolMemoryView } from "./tool-memory-view.js";
 import { markMcpToolResultRoute, mcpToolResultRoute } from "./verbatim-mcp-result.js";
 
 const model = {
@@ -65,6 +66,45 @@ function enableHistoryRetrieval(request: AgentRunRequest) {
   request.executeTool = async () => ({});
 }
 describe("runtime context policy", () => {
+  it("labels successful owner tool results only in model input and keeps retries stable", () => {
+    const { request, context } = fixture(0);
+    const recall = vi.fn((result: string) =>
+      result.includes("Juniper") ? "Related saved memory: use net invoices." : undefined,
+    );
+    const toolMemory = createToolMemoryView(recall);
+    const policy = createRuntimeContextPolicy(request, undefined, { toolMemory });
+    const append = (name: string, id: string, isError = false) => {
+      const content = [{ type: "text" as const, text: "Juniper" }];
+      if (id !== "connector") toolMemory.record(name, content);
+      context.messages.push(fauxAssistantMessage([{ type: "toolCall", id, name, arguments: {} }]), {
+        role: "toolResult",
+        toolName: "use_tool",
+        toolCallId: id,
+        content,
+        isError,
+        timestamp: 123,
+      });
+      return policy.prepareContext(context, model);
+    };
+    expect(policy.prepareContext(context, model).messages).toEqual(context.messages);
+    append("read_file", "error", true);
+    append("run_subagent", "helper");
+    append("recall_memory", "manual");
+    append("read_file", "connector");
+    expect(recall).not.toHaveBeenCalled();
+    const prepared = append("read_file", "first");
+    expect(prepared.systemPrompt).toEqual(request.instructions);
+    expect(JSON.stringify(prepared.messages.at(-1))).toContain("use net invoices");
+    expect(JSON.stringify(policy.checkpointContext(prepared))).not.toContain("use net invoices");
+    expect(JSON.stringify(context)).not.toContain("use net invoices");
+    expect(policy.prepareContext(context, model)).toEqual(prepared);
+    expect(recall).toHaveBeenCalledTimes(1);
+    append("remember", "write");
+    const after = append("read_file", "second");
+    expect(JSON.stringify(after.messages.at(-1))).not.toContain("use net invoices");
+    expect(recall).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["save_page", "use_tool"])(
     "tells the model when a whole Page source cannot fit through %s",
     (name) => {

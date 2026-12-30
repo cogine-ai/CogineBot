@@ -26,7 +26,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { createApp } from "../../../apps/api/src/app.js";
 import { prepareTeamChatInboundContent } from "../../../apps/api/src/messaging-inbound.js";
 import {
+  addPageComment,
   getPage,
+  listPageComments,
   listPages,
   listPageVersions,
   PageListCursorError,
@@ -34,6 +36,7 @@ import {
   removePage,
   renamePage,
   restorePageVersion,
+  setPageCommentResolved,
 } from "../../../apps/api/src/pages.js";
 import { createReplyPage } from "../../../apps/api/src/reply-page.js";
 import { TeamChatBridge } from "../../../apps/api/src/team-chat-bridge.js";
@@ -1897,6 +1900,62 @@ postgres("private Pages operations (isolated PostgreSQL)", () => {
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(tenant(() => removePage(client(), actor, a.id))).resolves.toEqual({ ok: true });
     expect(await admin().pageVersion.count(foreignVersions)).toBe(0);
+  });
+
+  it("keeps private comments on the original version through concurrent saves, resolution and restore", async () => {
+    const { actor, seed, tenant } = await setup();
+    const other = await setup();
+    const { id: pageId } = await seed("Draft");
+    const target = { pageId, version: 1 };
+    const note = { ...target, section: "Summary", text: "Sales", comment: "Check the total" };
+    const read = (version = 1) =>
+      tenant(() => listPageComments(client(), actor, { pageId, version }));
+    const before = await tenant(() => getPage(client(), actor, target));
+    expect(await read()).toEqual([]);
+    await Promise.all(
+      [note, { ...note, comment: "Confirm dates" }].map((entry) =>
+        tenant(() => addPageComment(client(), actor, entry)),
+      ),
+    );
+    const items = await read();
+    expect(items.map((item) => item.comment).sort()).toEqual(["Check the total", "Confirm dates"]);
+    expect(await tenant(() => addPageComment(client(), actor, note))).toEqual(items);
+    expect(await tenant(() => getPage(client(), actor, target))).toEqual(before);
+    const id = items[0]!.id;
+    const state = { ...target, id, resolved: true };
+    for (const run of [
+      () => other.tenant(() => listPageComments(client(), other.actor, target)),
+      () => other.tenant(() => addPageComment(client(), other.actor, note)),
+      () => other.tenant(() => setPageCommentResolved(client(), other.actor, state)),
+      () => tenant(() => setPageCommentResolved(client(), actor, { ...state, id: "missing" })),
+      () => tenant(() => addPageComment(client(), actor, { ...note, version: 2 })),
+    ])
+      await expect(run()).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const mark = (resolved: boolean) =>
+      tenant(() => setPageCommentResolved(client(), actor, { ...state, resolved }));
+    await mark(true);
+    expect(await mark(true)).toEqual([{ ...items[0], resolved: true }, items[1]]);
+    expect(await read()).toEqual([{ ...items[0], resolved: true }, items[1]]);
+    expect(await mark(false)).toEqual(items);
+    await admin().page.update({
+      where: { id: pageId },
+      data: {
+        currentVersion: 2,
+        versions: {
+          create: { version: 2, title: "Updated", source: source("Updated"), code: "v2" },
+        },
+      },
+    });
+    expect(await read(2)).toEqual([]);
+    await expect(
+      tenant(() => setPageCommentResolved(client(), actor, { ...state, version: 2 })),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const { head } = await tenant(() => listPageVersions(client(), actor, { pageId }));
+    await tenant(() => restorePageVersion(client(), actor, { ...target, expected: head }));
+    expect(await read(3)).toEqual([]);
+    expect(await read()).toEqual(items);
+    await tenant(() => removePage(client(), actor, pageId));
+    await expect(read()).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
   it("lists only earlier versions for the owner and appends one copy under racing restores", async () => {

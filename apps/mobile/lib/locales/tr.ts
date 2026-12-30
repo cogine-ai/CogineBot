@@ -633,6 +633,13 @@ export const TR_MESSAGES: Record<string, string> = {
   Refresh: "Yenile",
   "Run history": "Çalıştırma geçmişi",
   "Showing saved chats.": "Kaydedilmiş sohbetler gösteriliyor.",
+  "This image is too large. Send a smaller version.":
+    "Bu görsel çok büyük. Daha küçük bir sürüm gönderin.",
+  "Too many images for this model. Send fewer images or switch models.":
+    "Bu model için çok fazla görsel var. Daha az görsel gönderin veya modeli değiştirin.",
+  "This model cannot read images. Choose a model that supports images.":
+    "Bu model görselleri okuyamıyor. Görselleri destekleyen bir model seçin.",
+  "Image input is not configured for this model.": "Bu model için görsel girişi yapılandırılmamış.",
   "The model provider returned an error.": "Model sağlayıcısı bir hata döndürdü.",
   "Your screen handoff is still open. Use the takeover card above when you are ready, or stop the task.":
     "Ekran devri hâlâ açık. Hazır olduğunuzda yukarıdaki kartla denetimi devralın veya görevi durdurun.",
@@ -1540,6 +1547,7 @@ export const TR_MESSAGES: Record<string, string> = {
   Starting: "Başlıyor",
   "Starting…": "Başlatılıyor…",
   Stop: "Durdur",
+  "Stop this run?": "Bu çalıştırma durdurulsun mu?",
   Submit: "Gönder",
   "Switching…": "Geçiliyor…",
   "Take control": "Kontrolü devral",
@@ -1890,6 +1898,10 @@ export const TR_MESSAGES: Record<string, string> = {
   "Calendar event": "Takvim olayı",
   "Notion events": "Notion etkinlikleri",
   "Remove the subscription in Notion separately.": "Aboneliği Notion’dan da ayrıca kaldırın.",
+  "If you added a new webhook in Notion, remove only that one.":
+    "Notion’da yeni bir webhook eklediyseniz yalnızca onu kaldırın.",
+  "Discard setup": "Kurulumdan vazgeç",
+  "Discard setup?": "Kurulumdan vazgeçilsin mi?",
   "Stop subscription?": "Abonelik durdurulsun mu?",
   "Waiting for Notion": "Notion bekleniyor",
   "Verify in Notion": "Notion’da doğrula",

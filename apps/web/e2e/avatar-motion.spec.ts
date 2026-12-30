@@ -76,7 +76,16 @@ test("reduced motion renders static identity without loading the motion runtime"
       .locator(".rakazo-gaze-avatar")
       .evaluate((element) => element.outerHTML);
   const first = await snapshot();
-  await page.waitForTimeout(200);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+        ),
+      ),
+  );
   expect(await snapshot()).toBe(first);
   expect(runtimeRequests).toEqual([]);
 });
@@ -182,7 +191,16 @@ test("uploaded portraits remain still and ring-free while another companion is a
       await image.evaluate((element) => (element as HTMLImageElement).naturalWidth),
     ).toBeGreaterThan(0);
   }
-  await page.waitForTimeout(300);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+        ),
+      ),
+  );
   await expect(working.locator("img")).toHaveCSS("transform", "none");
   await page.getByRole("button", { name: "Toggle theme" }).click();
   await expect(working.locator("img")).toHaveCSS("animation-name", "none");

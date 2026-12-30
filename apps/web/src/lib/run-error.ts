@@ -33,6 +33,14 @@ export const translateRunError: RunErrorTranslator = (message, values) => {
       return t`Your Anthropic`;
     case "Your model provider":
       return t`Your model provider`;
+    case "This image is too large. Send a smaller version.":
+      return t`This image is too large. Send a smaller version.`;
+    case "Too many images for this model. Send fewer images or switch models.":
+      return t`Too many images for this model. Send fewer images or switch models.`;
+    case "This model cannot read images. Choose a model that supports images.":
+      return t`This model cannot read images. Choose a model that supports images.`;
+    case "Image input is not configured for this model.":
+      return t`Image input is not configured for this model.`;
     case "The model provider returned an error.":
       return t`The model provider returned an error.`;
     case "{provider} is rate limiting requests. Try again shortly.":

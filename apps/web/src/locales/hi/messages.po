@@ -13,6 +13,26 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/shell/PageCitations.tsx
+msgid "Save annotation"
+msgstr "टिप्पणी सहेजें"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Annotation limit reached"
+msgstr "टिप्पणियों की सीमा पूरी हुई"
+
+#: src/components/pages/PageComments.tsx
+msgid "Saved annotations"
+msgstr "सहेजी गई टिप्पणियाँ"
+
+#: src/components/pages/PageComments.tsx
+msgid "No saved annotations"
+msgstr "कोई टिप्पणी नहीं सहेजी गई"
+
+#: src/components/pages/PageComments.tsx
+msgid "Resolve"
+msgstr "हल करें"
+
 #: src/pages/Shell.tsx
 msgid "Replies"
 msgstr "जवाब"
@@ -3996,6 +4016,19 @@ msgstr "समय में बदलाव"
 msgid "Notifications"
 msgstr "सूचनाएं"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "इस ब्राउज़र में सूचनाओं की जानकारी छिपाएँ"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "डेस्कटॉप ऐप में सूचनाओं की जानकारी छिपाएँ"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "नई सूचना"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr ""
@@ -6533,6 +6566,22 @@ msgstr "10 मिनट के अंदर अपनी चैट ऐप से
 
 msgid "Showing saved chats."
 msgstr "सहेजी गई चैट दिखाई जा रही हैं।"
+
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "यह इमेज बहुत बड़ी है। इसका छोटा संस्करण भेजें।"
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "इस मॉडल के लिए इमेज की संख्या ज़्यादा है। कम इमेज भेजें या मॉडल बदलें।"
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "यह मॉडल इमेज नहीं पढ़ सकता। ऐसा मॉडल चुनें जो इमेज का समर्थन करता हो।"
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "इस मॉडल के लिए इमेज इनपुट सेट नहीं किया गया है।"
 
 msgid "The model provider returned an error."
 msgstr "मॉडल प्रदाता ने एक त्रुटि लौटाई।"
@@ -11102,3 +11151,7 @@ msgstr "OAuth की स्थिति उपलब्ध नहीं है"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "संपर्क हो गया"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "यह रन रोकें?"

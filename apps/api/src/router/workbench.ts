@@ -2,6 +2,7 @@ import type { Actor, BotExchange, BotWorkbench } from "@rakazo/contracts";
 import { MessageBlock } from "@rakazo/contracts";
 import { parseRoutineDateTime, routineDateTimeLocal } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
+import { readWorkbenchQuestions } from "../workbench-questions.js";
 
 type Scope = Pick<Actor, "spaceId" | "userId">;
 
@@ -83,7 +84,7 @@ export async function readWorkbench(prisma: PrismaClient, actor: Scope, fallback
         }
       }
       exchanges.sort((a, b) => a.at.localeCompare(b.at));
-      const questions = await readQuestions(tx, scope);
+      const questions = await readWorkbenchQuestions(tx, scope);
       return { bots, items, questions, exchanges, timezone, dayStart: start.toISOString() };
     },
     { isolationLevel: "RepeatableRead" },
@@ -166,35 +167,4 @@ async function readExchanges(tx: Prisma.TransactionClient, scope: Scope, start: 
   }
   for (const event of exchanges) if (settled.has(event.id)) event.waiting = false;
   return exchanges;
-}
-
-async function readQuestions(tx: Prisma.TransactionClient, scope: Scope) {
-  const rows = await tx.$queryRaw<
-    Array<{
-      messageId: string;
-      botId: string;
-      itemId: string | null;
-      runId: string;
-      blocks: unknown;
-    }>
-  >`
-    SELECT DISTINCT ON (r.id) m.id AS "messageId",r.id AS "runId",r."botId",i.id AS "itemId",m.blocks
-    FROM runs r JOIN bots b ON b.id=r."botId" AND b."archivedAt" IS NULL
-      AND b."userId"=r."userId" AND b."spaceId"=r."spaceId"
-    JOIN threads t ON t.id=r."threadId" AND t."botId"=b.id AND t."userId"=b."userId" AND t."spaceId"=b."spaceId"
-    JOIN messages m ON m."threadId"=t.id AND m."runId"=r.id AND m.role='bot'
-    LEFT JOIN scratchpad_items i ON i.id=r."holdingId" AND i."botId"=b.id
-      AND i."userId"=b."userId" AND i."spaceId"=b."spaceId" AND i.kind='held' AND i.status<>'done'
-    WHERE r."userId"=${scope.userId} AND r."spaceId"=${scope.spaceId} AND r.status='waiting_input'
-      AND m.blocks @> '[{"kind":"ask","status":"pending"}]'::jsonb
-    ORDER BY r.id,m.seq DESC
-  `;
-  return rows.flatMap(({ blocks, ...row }) => {
-    const parsed = MessageBlock.array().safeParse(blocks);
-    if (!parsed.success) return [];
-    const questions = parsed.data.filter(
-      (block) => block.kind === "ask" && block.status === "pending",
-    );
-    return questions.length ? [{ ...row, blocks: questions }] : [];
-  });
 }

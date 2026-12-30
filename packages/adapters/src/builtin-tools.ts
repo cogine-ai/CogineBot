@@ -392,10 +392,14 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "read_file",
     description:
-      "Read a UTF-8 text file from this bot's home. On a Team Computer, relative paths use the bot folder and shared/... accesses shared work. Open visual or binary files with open_path instead.",
+      "Read UTF-8 text from this bot's home (optional 1-indexed startLine/endLine; Team shared/...). Use open_path for binary/visual files.",
     inputSchema: {
       type: "object",
-      properties: { path: { type: "string" } },
+      properties: {
+        path: { type: "string" },
+        startLine: { type: "integer" },
+        endLine: { type: "integer" },
+      },
       required: ["path"],
     },
   },

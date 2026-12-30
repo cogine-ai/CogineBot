@@ -16,6 +16,7 @@ import type {
 } from "@rakazo/contracts";
 import {
   AgentSkillCatalogEntrySchema,
+  ATTACHMENT_MAX_COUNT,
   DelegatedApprovalAction,
   IMAGE_INPUT_PREVIEW_DELAY_MS,
   imageInputRouteKey,
@@ -209,7 +210,7 @@ import {
 } from "../lib/notification-open";
 import { useChatOnScreen } from "../lib/page-card-detail";
 import { notifyPageSave, pageScopeKey, subscribePageScope, takePageReply } from "../lib/pages";
-import type { PickedAttachment } from "../lib/pick-attachments";
+import type { PickedAttachment, PickResult, PickSkip } from "../lib/pick-attachments";
 import { pickDocuments, pickFromLibrary, takePhoto } from "../lib/pick-attachments";
 import { threadRefreshDelayMs } from "../lib/refresh";
 import type { RejectedDraftCapture, RejectedDraftScope } from "../lib/rejected-session-draft";
@@ -261,7 +262,7 @@ import { threadPeerReplies } from "../lib/work-progress";
 
 type PendingAttachment = PickedAttachment & { threadKey: string };
 
-function formatAttachmentSkip(item: { name: string; reason: string }): string {
+function formatAttachmentSkip(item: PickSkip): string {
   const name = item.name === "camera" ? t("Camera") : item.name;
   if (item.reason === "permission denied") return t("{name} (permission denied)", { name });
   if (item.reason === "over 10 MiB") return t("{name} (over 10 MiB)", { name });
@@ -941,11 +942,14 @@ function Thread({
       connectionId?: string;
     }>
   >([]);
-  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const attachmentPicks = useRef({ sequence: 0 });
+  const [{ pending: pendingAttachments, notice: attachmentNotice }, setAttachmentDraft] = useState<{
+    pending: PendingAttachment[];
+    notice?: { order: number; message: string };
+  }>({ pending: [] });
   const [replyTarget, setReplyTarget] = useState<MobileMessage | null>(null);
   const [replyQuote, setReplyQuote] = useState<string | null>(null);
   const [quoteTarget, setQuoteTarget] = useState<MobileMessage | null>(null);
-  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const preparingSend = useRef(false);
   const feedback = useThreadFeedback(threadKey, newClientNonce);
@@ -2609,11 +2613,11 @@ function Thread({
   }, [botId, groupId, messageId, sessionEpoch]);
 
   useEffect(() => {
-    setPendingAttachments((current) => attachmentsForThread(current, threadKey));
+    attachmentPicks.current = { sequence: 0 };
+    setAttachmentDraft(({ pending }) => ({ pending: attachmentsForThread(pending, threadKey) }));
     setReplyTarget(null);
     setReplyQuote(null);
     setQuoteTarget(null);
-    setAttachmentNotice(null);
     setError(null);
   }, [threadKey]);
 
@@ -2743,12 +2747,11 @@ function Thread({
     composerRef.current?.reset();
     setImageChoice({ thread: originThreadKey, value: "confirm" });
     replyPage.current = null;
-    setPendingAttachments((current) =>
-      current.filter((attachment) => !submitted.attachmentIds.includes(attachment.id)),
-    );
+    setAttachmentDraft(({ pending }) => ({
+      pending: pending.filter((attachment) => !submitted.attachmentIds.includes(attachment.id)),
+    }));
     setReplyTarget(null);
     setReplyQuote(null);
-    setAttachmentNotice(null);
     scrollAfterSend();
     await deliver(attempt);
   }
@@ -3056,32 +3059,40 @@ function Thread({
     else if (source === "file") void addAttachments(pickDocuments);
   }
 
-  async function addAttachments(
-    picker: (existingCount: number) => Promise<{
-      attachments: PickedAttachment[];
-      skipped: Array<{ name: string; reason: string }>;
-    }>,
-  ) {
+  async function addAttachments(picker: () => Promise<PickResult>) {
     const targetKey = threadKey;
     if (!targetKey) return;
-    const result = await picker(activePendingAttachments.length);
-    if (activeThreadKey.current !== targetKey) return;
-    if (result.attachments.length) {
-      setPendingAttachments((current) => [
-        ...current,
-        ...result.attachments.map((attachment) => ({
-          ...attachment,
-          threadKey: targetKey,
-        })),
-      ]);
-    }
-    setAttachmentNotice(
-      result.skipped.length
-        ? t("Skipped {items}", {
-            items: result.skipped.map((item) => formatAttachmentSkip(item)).join(", "),
-          })
-        : null,
-    );
+    const picks = attachmentPicks.current;
+    const order = ++picks.sequence;
+    const result = await picker().catch(() => null);
+    if (activeThreadKey.current !== targetKey || picks !== attachmentPicks.current) return;
+    if (result && !result.attachments.length && !result.skipped.length) return;
+
+    // Other picks can finish while the file provider is reading this selection.
+    setAttachmentDraft(({ pending, notice }) => {
+      const room = Math.max(0, ATTACHMENT_MAX_COUNT - pending.length);
+      const additions = result?.attachments ?? [];
+      const skipped = [...(result?.skipped ?? [])];
+      for (const file of additions.slice(room)) {
+        skipped.push({ name: file.name, reason: `max ${ATTACHMENT_MAX_COUNT} attachments` });
+      }
+      const message = !result
+        ? t("Could not load files")
+        : skipped.length
+          ? t("Skipped {items}", { items: skipped.map(formatAttachmentSkip).join(", ") })
+          : null;
+      // A retry can clear only the warning visible when the picker opened.
+      let nextNotice = notice;
+      if (message && (!notice || order > notice.order)) nextNotice = { order, message };
+      if (!message && notice === attachmentNotice) nextNotice = undefined;
+      return {
+        pending: [
+          ...pending,
+          ...additions.slice(0, room).map((file) => ({ ...file, threadKey: targetKey })),
+        ],
+        notice: nextNotice,
+      };
+    });
   }
 
   const answerableIds = useMemo(() => answerableAskMessageIds(snap), [snap]);
@@ -3242,13 +3253,13 @@ function Thread({
       )
         return false;
       setImageChoice({ thread: threadKey, value: content.imageHandling ?? "confirm" });
-      setPendingAttachments(
-        content.attachments.map((attachment) => ({
+      setAttachmentDraft({
+        pending: content.attachments.map((attachment) => ({
           ...attachment,
           id: newClientNonce(),
           threadKey: threadKey!,
         })),
-      );
+      });
       return true;
     });
   });
@@ -3978,7 +3989,7 @@ function Thread({
         ) : null}
         {attachmentNotice ? (
           <Text style={{ color: tokens.warning, marginTop: 12, fontSize: 13 }}>
-            {attachmentNotice}
+            {attachmentNotice.message}
           </Text>
         ) : null}
         {activePendingAttachments.length ? (
@@ -4031,9 +4042,10 @@ function Thread({
                     name: `${attachment.name}${pendingAttachmentDescriptions.has(attachment.id) ? ` · ${pendingAttachmentDescriptions.get(attachment.id)}` : ""}`,
                   })}
                   onPress={() =>
-                    setPendingAttachments((current) =>
-                      current.filter((item) => item.id !== attachment.id),
-                    )
+                    setAttachmentDraft((draft) => ({
+                      ...draft,
+                      pending: draft.pending.filter((item) => item.id !== attachment.id),
+                    }))
                   }
                 >
                   <NativeSymbol

@@ -56,6 +56,7 @@ import {
   shouldReplayComputerActions,
   stopExtraScreenCommand,
   teardownReleasedScreen,
+  UnsupportedComputerActionError,
   withKeyedLock,
   withKeyedLockWithTimeout,
 } from "./supervisor-logic.js";
@@ -539,9 +540,29 @@ describe("sandbox supervisor input containment", () => {
     expect(containerActionStep({ kind: "launch", application: "XTerm" }, ":3")).toEqual({
       argv: ["env", "DISPLAY=:3", "xterm"],
     });
-    expect(containerActionStep({ kind: "launch", application: "CustomApp" }, ":3")).toEqual({
-      argv: ["env", "DISPLAY=:3", "CustomApp"],
+    expect(containerActionStep({ kind: "focus", application: "Terminal" }, ":3")).toEqual({
+      argv: ["env", "DISPLAY=:3", "rakazo-focus-or-launch", "xterm"],
     });
+    expect(containerActionStep({ kind: "focus", application: "xterm", uri: "   " }, ":3")).toEqual({
+      argv: ["env", "DISPLAY=:3", "rakazo-focus-or-launch", "xterm"],
+    });
+    expect(() => containerActionStep({ kind: "launch", application: "CustomApp" }, ":3")).toThrow(
+      UnsupportedComputerActionError,
+    );
+    expect(() => containerActionStep({ kind: "focus", application: "CustomApp" }, ":3")).toThrow(
+      /Installed graphical applications: browser \(chromium\), terminal \(xterm\)/,
+    );
+    expect(() => containerActionStep({ kind: "focus", application: "  " }, ":3")).toThrow(
+      /Unsupported application "\(empty\)"/,
+    );
+    expect(() =>
+      containerActionStep({ kind: "focus", application: "xterm", uri: "-e sh" }, ":3"),
+    ).toThrow(/Terminal does not accept a uri/);
+    expect(
+      isComputerControlUnavailable(
+        new UnsupportedComputerActionError('Unsupported application "enotfound".'),
+      ),
+    ).toBe(false);
   });
 
   it("keeps browser routing argv identical for control and Docker exec fallback", () => {

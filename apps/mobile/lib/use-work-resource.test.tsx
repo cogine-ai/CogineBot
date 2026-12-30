@@ -77,6 +77,21 @@ it("drops an in-flight read and a delayed confirmation after changing Spaces", a
   expect(options.requestContext.isCurrent()).toBe(false);
   expect(scope.rpc).toHaveBeenCalledTimes(1);
 });
+it("identifies a rejected stop and lets the owner try again", async () => {
+  await act(async () => root.render(<Screen />));
+  const stop = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Forbidden"))
+    .mockResolvedValueOnce({ ok: true });
+  await act(async () => resource.mutate(stop, undefined, "Failed to stop work"));
+  expect(Alert.alert).toHaveBeenCalledWith("Failed to stop work", "error");
+  expect(resource.busy).toBe(false);
+  expect(resource.data).toBe("original");
+  await act(async () => resource.mutate(stop, undefined, "Failed to stop work"));
+  expect(stop).toHaveBeenCalledTimes(2);
+  expect(Alert.alert).toHaveBeenCalledOnce();
+});
+
 it("serializes repeated presses and ignores completion after a session change", async () => {
   await act(async () => root.render(<Screen />));
   expect(resource.data).toBe("original");

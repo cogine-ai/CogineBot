@@ -709,6 +709,11 @@ export const Composer = memo(function Composer({
         session={pageSession}
         items={citations}
         onChange={(citations) => onDraftChange({ citations })}
+        onSaved={(saved) =>
+          onDraftChange((current) => ({
+            citations: current.citations?.filter((citation) => citation !== saved),
+          }))
+        }
       />
       {replyTarget ? (
         <ComposerReplyPreview

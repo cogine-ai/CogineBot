@@ -319,4 +319,38 @@ describe("Pi output recovery through the HTTP provider", () => {
     expect(modelFetch).toHaveBeenCalledOnce();
     expect(input.reserveSelfRecovery).not.toHaveBeenCalled();
   });
+
+  it("retries once with raised output budget when a streamed tool call is cut before parsing", async () => {
+    // Provider begins streaming a tool call without a name/complete call and hits length, so
+    // sawToolOutput is true while the terminal message has no parsed toolCall and no text.
+    const truncatedToolOnly = new Response(
+      `${frame(
+        {
+          role: "assistant",
+          tool_calls: [
+            { index: 0, id: "", type: "function", function: { arguments: '{"partial' } },
+          ],
+        },
+        null,
+      )}${frame({}, "length")}data: [DONE]\n\n`,
+      { headers: sseHeaders },
+    );
+    const recoveredReply = "Recovered after raising max_tokens.";
+    const { modelFetch, payloads } = captureRequests([
+      truncatedToolOnly,
+      reply(recoveredReply, "stop"),
+    ]);
+    const input = request();
+    input.model.contextWindow = 65_536;
+    delete input.model.maxTokens;
+    input.reserveSelfRecovery = vi.fn(async () => true);
+
+    const events = await run(new PiAgentRuntime({ modelFetch }), input);
+
+    expect(payloads.map((body) => body.max_completion_tokens ?? body.max_tokens)).toEqual([
+      4_096, 8_192,
+    ]);
+    expect(input.reserveSelfRecovery).toHaveBeenCalledOnce();
+    expect(events.at(-1)).toEqual({ type: "done", text: recoveredReply });
+  });
 });
