@@ -1,3 +1,7 @@
+import {
+  parseOpenRouterError,
+  parseOpenRouterImageUsage,
+} from "@earendil-works/pi-ai/api/openrouter-images-shared";
 import { getBuiltinImageModels } from "@earendil-works/pi-ai/providers/all";
 import type { ImageAspectRatio } from "@rakazo/contracts";
 import { cancelResponseBody, readBoundedJsonResponse } from "@rakazo/core";
@@ -89,7 +93,7 @@ export async function executeImageGeneration(
         },
       );
       if (input.target.compatibleProtocol === "chat-completions") {
-        return generateViaCompatibleChatCompletions({
+        return generateViaChatOrOpenRouterImages({
           ...input,
           signal,
           baseUrl,
@@ -408,28 +412,16 @@ async function generateViaOpenRouter(
   }
   const transport = fetchPairedWithDispatcher(input.fetchImpl ?? dispatcherFetch);
   const downloadTransport = createPublicHttpsDownloadFetch(input.fetchImpl ?? dispatcherFetch);
-  const generated = await generateViaCompatibleChatCompletions({
+  const catalogModel = getBuiltinImageModels("openrouter").find(
+    (model) => model.id === input.target.modelId,
+  );
+  return generateViaChatOrOpenRouterImages({
     ...input,
     baseUrl: OPENROUTER_API_BASE_URL,
     transport,
     downloadTransport,
+    catalogModel,
   });
-  const catalogModel = getBuiltinImageModels("openrouter").find(
-    (model) => model.id === input.target.modelId,
-  );
-  const costUsd =
-    catalogModel && (catalogModel.cost.input > 0 || catalogModel.cost.output > 0)
-      ? (generated.usage.inputTokens * catalogModel.cost.input +
-          generated.usage.outputTokens * catalogModel.cost.output) /
-        1_000_000
-      : undefined;
-  return {
-    image: generated.image,
-    usage: {
-      ...generated.usage,
-      ...(costUsd !== undefined && costUsd > 0 ? { costUsd } : {}),
-    },
-  };
 }
 
 function extractImageFromChatChoiceMessage(message: Record<string, unknown>): {
@@ -482,9 +474,10 @@ function extractImageFromChatChoiceMessage(message: Record<string, unknown>): {
   return {};
 }
 
-async function generateViaCompatibleChatCompletions(
+async function generateViaChatOrOpenRouterImages(
   input: ExecuteImageGenerationInput & {
     baseUrl: string;
+    catalogModel?: ReturnType<typeof getBuiltinImageModels>[number];
     transport: typeof globalThis.fetch;
     downloadTransport: typeof globalThis.fetch;
   },
@@ -495,26 +488,33 @@ async function generateViaCompatibleChatCompletions(
   if (target.apiKey?.trim()) {
     headers.authorization = `Bearer ${target.apiKey.trim()}`;
   }
-  const content = [
-    ...references.map((ref) => ({
-      type: "image_url",
-      image_url: {
-        url: `data:${ref.mimeType};base64,${Buffer.from(ref.bytes).toString("base64")}`,
-      },
-    })),
-    { type: "text", text: prompt },
-  ];
-
-  const response = await transport(`${baseUrl}/chat/completions`, {
+  const { catalogModel } = input;
+  const imagesApi = catalogModel?.api === "openrouter-images";
+  const inputImages = references.map((ref) => ({
+    type: "image_url",
+    image_url: {
+      url: `data:${ref.mimeType};base64,${Buffer.from(ref.bytes).toString("base64")}`,
+    },
+  }));
+  const payload = imagesApi
+    ? {
+        model: target.modelId,
+        prompt,
+        response_format: "b64_json",
+        aspect_ratio: aspectRatio,
+        ...(inputImages.length ? { input_references: inputImages } : {}),
+      }
+    : {
+        model: target.modelId,
+        messages: [{ role: "user", content: [...inputImages, { type: "text", text: prompt }] }],
+        stream: false,
+        modalities: ["image", "text"],
+        image_config: { aspect_ratio: aspectRatio },
+      };
+  const response = await transport(baseUrl + (imagesApi ? "/images" : "/chat/completions"), {
     method: "POST",
     headers,
-    body: JSON.stringify({
-      model: target.modelId,
-      messages: [{ role: "user", content }],
-      stream: false,
-      modalities: ["image", "text"],
-      image_config: { aspect_ratio: aspectRatio },
-    }),
+    body: JSON.stringify(payload),
     signal,
   });
 
@@ -529,24 +529,36 @@ async function generateViaCompatibleChatCompletions(
     throw new ImageGenerationError(extractErrorMessage(body, response.status), response.status);
   }
 
-  const choices = Array.isArray(body?.choices)
-    ? (body.choices as Array<{ message?: Record<string, unknown> }>)
-    : [];
-  const message = choices[0]?.message;
-  if (!message) {
-    throw new ImageGenerationError("Compatible chat endpoint returned no message.");
-  }
+  const upstreamError = catalogModel && parseOpenRouterError(body?.error);
+  if (upstreamError) throw new ImageGenerationError(sanitizeSensitiveText(upstreamError));
 
-  const extracted = extractImageFromChatChoiceMessage(message);
-  let rawBytes = extracted.dataBytes ?? null;
-  if (!rawBytes && extracted.remoteUrl) {
-    rawBytes = await downloadBoundedImageBytes(extracted.remoteUrl, downloadTransport, signal);
+  let rawBytes: Uint8Array | null = null;
+  if (imagesApi) {
+    const first = Array.isArray(body?.data) ? body.data[0] : undefined;
+    const encoded = first?.b64_json;
+    if (typeof encoded === "string" && encoded.trim()) {
+      rawBytes = encoded.startsWith("data:")
+        ? decodeDataImageUri(encoded)
+        : Buffer.from(encoded, "base64");
+    }
+  } else {
+    const choices = Array.isArray(body?.choices)
+      ? (body.choices as Array<{ message?: Record<string, unknown> }>)
+      : [];
+    const message = choices[0]?.message;
+    if (!message) throw new ImageGenerationError("Compatible chat endpoint returned no message.");
+    const extracted = extractImageFromChatChoiceMessage(message);
+    rawBytes = extracted.dataBytes ?? null;
+    if (!rawBytes && extracted.remoteUrl) {
+      rawBytes = await downloadBoundedImageBytes(extracted.remoteUrl, downloadTransport, signal);
+    }
   }
-  if (!rawBytes) {
-    throw new ImageGenerationError("Compatible chat endpoint returned no image output.");
-  }
+  if (!rawBytes) throw new ImageGenerationError("Image provider returned no image output.");
 
   const verified = await verifyGeneratedRasterBytes(rawBytes);
+  const reported =
+    catalogModel &&
+    parseOpenRouterImageUsage(body.usage, catalogModel, { allowDirectCostWithoutByok: imagesApi });
   const rawUsage =
     body.usage && typeof body.usage === "object"
       ? (body.usage as {
@@ -557,7 +569,8 @@ async function generateViaCompatibleChatCompletions(
       : undefined;
   const inputTokens = Number(rawUsage?.prompt_tokens ?? 0) || 0;
   const outputTokens = Number(rawUsage?.completion_tokens ?? 0) || 0;
-  const totalTokens = Number(rawUsage?.total_tokens ?? inputTokens + outputTokens) || 0;
+  const totalTokens =
+    reported?.totalTokens ?? (Number(rawUsage?.total_tokens ?? inputTokens + outputTokens) || 0);
 
   return {
     image: verified,
@@ -566,6 +579,9 @@ async function generateViaCompatibleChatCompletions(
       inputTokens,
       outputTokens,
       totalTokens,
+      ...(reported && (reported.cost.totalFromProvider || reported.cost.total > 0)
+        ? { costUsd: reported.cost.total }
+        : {}),
     },
   };
 }

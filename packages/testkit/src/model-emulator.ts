@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 
@@ -79,14 +79,7 @@ export async function startModelEmulator(options: {
         undefined,
         "Unexpected model authentication header",
       );
-      const chunks: Buffer[] = [];
-      let bytes = 0;
-      for await (const chunk of request) {
-        bytes += Buffer.byteLength(chunk);
-        assert.ok(bytes <= 2 * 1024 * 1024, "Model fixture request exceeds 2 MiB");
-        chunks.push(Buffer.from(chunk));
-      }
-      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ModelEmulatorRequest;
+      const body = await readModelRequest(request);
       requests.push(body);
       assert.equal(body.model, modelId, "Model routing changed");
       assert.equal(body.stream, true, "Expected streaming model request");
@@ -173,14 +166,7 @@ export async function startModelEmulator(options: {
       failResponse(response);
     });
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
-  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  const baseUrl = await listenForModelRequests(server);
   const model: AgentRunRequest["model"] = {
     provider: "openai-compatible",
     id: modelId,
@@ -220,4 +206,28 @@ function failResponse(response: ServerResponse) {
       }),
     );
   }
+}
+
+export async function readModelRequest(request: IncomingMessage) {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of request) {
+    bytes += Buffer.byteLength(chunk);
+    assert.ok(bytes <= 2 * 1024 * 1024, "Model fixture request exceeds 2 MiB");
+    chunks.push(Buffer.from(chunk));
+  }
+  const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ModelEmulatorRequest;
+  return body;
+}
+
+export async function listenForModelRequests(server: Server) {
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  return baseUrl;
 }

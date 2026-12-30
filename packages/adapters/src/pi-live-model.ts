@@ -170,7 +170,6 @@ const vercelGatewayMessagesProbeIds = new Set([
   "google/gemini-3.7-flash",
   "google/gemini-3.8-flash",
   "google/gemini-4-argon",
-  "openai/gpt-4-turbo",
   "openai/gpt-4.1",
   "openai/gpt-4.1-mini",
   "openai/gpt-4.1-nano",
@@ -192,10 +191,7 @@ const vercelGatewayMessagesProbeIds = new Set([
   "openai/gpt-6.1-terra",
   "openai/gpt-6.2-astra",
   "openai/gpt-6.2-sol",
-  "openai/o1",
-  "openai/o3",
   "openai/o3-mini",
-  "openai/o4-mini",
 ]);
 
 export function isOfficialVercelGatewayMessagesProbeModel(

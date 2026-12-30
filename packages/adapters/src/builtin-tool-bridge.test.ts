@@ -1,5 +1,5 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CORE_BUILTIN_TOOL_NAMES,
   FIND_TOOL,
@@ -9,8 +9,11 @@ import {
   USE_TOOL,
 } from "./builtin-tool-bridge.js";
 import { agentConnectionTools, BUILTIN_AGENT_TOOL_NAMES } from "./builtin-tools.js";
+import { ComposioEmulator } from "./composio-emulator.js";
+import { createAppDiscovery } from "./connect-app.js";
 import { selectBuiltinToolsForRun } from "./executor.js";
 import { lazyCatalogTools, parseConnectorToolArgs } from "./lazy-tool-catalog.js";
+import { toAgentTools } from "./pi-agent-tools.js";
 import { describeToolActivity } from "./pi-runtime.js";
 
 const ownerOptions = {
@@ -93,6 +96,62 @@ describe("built-in tool bridge", () => {
     expect(
       selectBuiltinToolsForRun({ ...options, disabledBuiltinTools: ["connect_app"] }),
     ).not.toContainEqual(expect.objectContaining({ name: "connect_app" }));
+  });
+
+  it("suggests available apps by capability without exposing an executable tool", async () => {
+    const provider = new ComposioEmulator();
+    const catalog = vi.spyOn(provider, "catalog");
+    const context = {
+      userId: "user",
+      spaceId: "space",
+      botId: "bot",
+      operationId: "run",
+      traceId: "run",
+      signal: new AbortController().signal,
+    };
+    const discoverApps = createAppDiscovery(() => [provider], context, []);
+    const tools = selectBuiltinToolsForRun({ ...ownerOptions, appConnectionsEnabled: true });
+    const executeTool = vi.fn();
+    const find = (depth = 0, offered = true) =>
+      toAgentTools(tools, {
+        depth,
+        signal: context.signal,
+        request: {
+          runId: "run",
+          discoverApps,
+          executeTool,
+          availableToolNames: async () => (offered ? tools.map((t) => t.name) : []),
+        },
+        queue: { push: vi.fn() },
+        toolCallBudget: { count: 0, inFlight: 0, limit: 30 },
+      } as never).find((tool) => tool.name === FIND_TOOL)!;
+    const search = find();
+    expect(search.description).toContain("connectable_apps");
+    await search.execute("files", { query: "list local files" });
+    await search.execute("lookup", { names: ["connect_app"], query: "email" });
+    await search.execute("group", { group: "skills", query: "email" });
+    await find(1).execute("helper", { query: "email" });
+    await find(0, false).execute("disabled", { query: "email" });
+    expect(catalog).not.toHaveBeenCalled();
+    const { details } = await search.execute("mail", { query: "查找昨天的未读邮件", names: [] });
+    expect(details).toMatchObject({
+      connectable_apps: [{ app: "gmail", name: "Gmail" }],
+      hint: expect.stringContaining("connect_app"),
+    });
+    expect(details).toMatchObject({
+      tools: findTools(partitionTools(tools).deferred, { query: "查找昨天的未读邮件" }).tools,
+    });
+    expect(
+      (await search.execute("calendar", { query: "schedule meetings" })).details,
+    ).toMatchObject({
+      connectable_apps: [{ app: "google-calendar", name: "Google Calendar" }],
+      hint: expect.stringMatching(/connect_app.*authorization/),
+    });
+    expect(catalog).toHaveBeenCalledTimes(1);
+    expect(catalog).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: "user", spaceId: "space" }),
+    );
+    expect(executeTool).not.toHaveBeenCalled();
   });
 
   it("exports an app-name pattern compatible with the runtime tool schema", () => {

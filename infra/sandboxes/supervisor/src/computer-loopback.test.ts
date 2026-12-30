@@ -1718,6 +1718,17 @@ describe("screen release status", () => {
     });
     expect(released.status).toBe(500);
     await expect(released.json()).resolves.toEqual({ error: "no such exec" });
+
+    // Once the transient exec failure clears on the same container boot, the next
+    // screen request must finish the abandoned teardown and recover instead of
+    // permanently failing with "This Team Computer screen is still being released."
+    failStart = false;
+    const recovered = await supervisorApp.request("/computers/exec-start-404/screen-mode", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ interactive: false, revokeControl: false }),
+    });
+    expect(recovered.status).toBe(200);
   });
 });
 

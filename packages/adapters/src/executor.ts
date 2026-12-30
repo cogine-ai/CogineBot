@@ -363,6 +363,7 @@ import {
   formatCloudT3EnvInstruction,
   inspectCloudT3Project,
   readCloudT3EnvSnapshot,
+  resolveCloudT3Project,
 } from "./cloud-t3-context.js";
 import {
   CLOUD_WAKE_MAX_AUTO_SENDS,
@@ -421,7 +422,7 @@ import {
   unchangedVisualStreakAfterPageBrowser,
 } from "./computer-tools.js";
 import { checkpointRunComputerWorkspace } from "./computer-workspace.js";
-import { ConnectAppInput, connectApp } from "./connect-app.js";
+import { ConnectAppInput, connectApp, createAppDiscovery } from "./connect-app.js";
 import {
   assertBoundConnectorAccount,
   connectionAuthorizationRevision,
@@ -641,7 +642,7 @@ import {
   isWaitSetBarrierSafeToSkip,
   loadPeerWaitSet,
 } from "./peer-waitset.js";
-import { partitionRuntimeTools } from "./pi-agent-tools.js";
+import { backgroundMaxToolCallsPerTurn, partitionRuntimeTools } from "./pi-agent-tools.js";
 import type { CodexLiveCatalog } from "./pi-codex-catalog.js";
 import { codexLiveModel, liveThinkingLevels } from "./pi-codex-catalog.js";
 import { toOAuthCredential } from "./pi-credentials.js";
@@ -754,6 +755,7 @@ import {
   isRoutinePromptTool,
   isScheduleTimingOnlyUpdate,
   listSchedulesFromTool,
+  loadActiveSchedulesContext,
   ownsRecurringScheduleUpdateTarget,
   routinePromptSites,
   routineSiteApprovalDetails,
@@ -805,6 +807,7 @@ import {
 import type { T3AttachmentSource } from "./t3-attachment-source.js";
 import {
   buildT3LosslessEnvelopePrompt,
+  resolveT3LaunchModelSelection,
   T3_LAUNCH_TOOL,
   T3_SEND_TOOL,
   t3LaunchArgs,
@@ -867,7 +870,13 @@ import {
   updateTicket,
 } from "./ticket-tools.js";
 import type { LoopGuardStreak } from "./tool-loop.js";
-import { advanceToolCallLoopGuard, loopGuardStopText, toolResultFingerprint } from "./tool-loop.js";
+import {
+  advanceToolCallLoopGuard,
+  hasNonEnglishPromptLanguage,
+  inferStopMessageLocale,
+  loopGuardStopText,
+  toolResultFingerprint,
+} from "./tool-loop.js";
 import { isFailedToolResult, toolResultError } from "./tool-result-error.js";
 import { textContentArg } from "./tool-text.js";
 import {
@@ -3189,17 +3198,16 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const callEndRun = run.trigger === "call_end";
         const callClientNonceForRun = callEndRun ? run.clientNonce : sourceClientNonce;
         const voiceCall = callEndRun || isCallClientNonce(sourceClientNonce);
-        const directOwnedChat =
+        const ownerMessage =
           !voiceCall &&
           !messagingChannelRun &&
-          !thread.groupId &&
           !thread.externalConversationId &&
           !channelId &&
           thread.userId === run.userId &&
-          thread.botId === bot.id &&
           (run.trigger === "user" || run.trigger === "follow_up") &&
           sourceMessage?.role === "user" &&
           sourceMessage.authorUserId === run.userId;
+        const directOwnedChat = ownerMessage && !thread.groupId && thread.botId === bot.id;
         const directOwnedRoutine = isOwnerDedicatedCloudRoutine({
           voiceCall,
           messagingChannelRun,
@@ -3210,8 +3218,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           task,
         });
         const directOwnedCloudT3 = directOwnedChat || directOwnedRoutine;
-        const privateOwnerChat =
-          directOwnedChat &&
+        const ownerRun =
+          ownerMessage &&
           bot.userId === run.userId &&
           !(bot.teamAccessKey && bot.sharedChat) &&
           !run.parentRunId &&
@@ -3219,8 +3227,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
           !run.memberGrant &&
           !thread.memberBotId &&
           !thread.teamBotId;
+        const privateOwnerChat = directOwnedChat && ownerRun;
         const usageCheckEnabled = privateOwnerChat && !scopedTask;
-        const allowSubagentReplies = privateOwnerChat && !scopedTask && !scripted;
+        const allowSubagentControl =
+          ownerRun && (directOwnedChat || Boolean(thread.groupId)) && !scopedTask && !scripted;
         const checkT3ReadRules: T3ReadDispatchCheck = async (toolName, _route, tx) => {
           const connectorProviders = connectedPlugins.map((plugin) => plugin.provider);
           const currentRules = await loadApprovalRules(tx);
@@ -4211,6 +4221,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
           Boolean(thread.externalConversationId || messagingChannelRun || channelId),
         );
         const appConnectionsEnabled = directOwnedChat && Boolean(deps.connectors?.managedProviders);
+        const discoverApps =
+          appConnectionsEnabled &&
+          privateOwnerChat &&
+          !scopedTask &&
+          !scripted &&
+          !task.connectionIds?.length
+            ? createAppDiscovery(
+                () => deps.connectors?.managedProviders?.() ?? [],
+                context,
+                storedConnections,
+              )
+            : undefined;
         const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
         const pageBrowserAllowed =
           graphical && browser.describe().capabilities.page && !heldForTakeover;
@@ -4604,7 +4626,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             : dedicatedT3 && cloudMode === "inspect"
               ? "This dedicated T3 MCP connection is read-only. Use project and thread discovery. Do not launch or continue tasks. Never use desktop GUI tools (`computer_act` / `computer_observe`) to operate T3. "
               : dedicatedT3 && cloudMode
-                ? `Use the native T3 MCP tools for this computer. Ignore earlier CLI instructions. Shell /workspace is an isolated offline checkout that cannot see Cloud T3 projects under /home/rakazo/T3-Starter or /home/rakazo/t3-projects/... and cannot run persistent servers for them. ${cloudT3Env ? `${formatCloudT3EnvInstruction(cloudT3Env)} ` : ""}${!cloudT3Env?.projects.length ? "If the known projects list is absent or stale, call t3_project_list (or t3_project_inspect with the project title/name) directly. " : ""}Never use list_files, shell, or computer_observe to locate Cloud T3 projects. T3 rules: use t3_thread_send on the original thread for follow-ups and t3_thread_launch for a new task; if an existing T3 thread is stuck in repeated provider retries or fails with a stale-session / upstream endpoint unavailable error (for example after sleeping overnight or re-authorizing a provider), stop it with t3_thread_interrupt and launch a fresh thread via t3_thread_launch on the same project/worktree instead of retrying the dead thread; keep Co-Authored-By: CogineBot <noreply@cogine.bot> on new commits; if runtimeMode is rejected, ask the owner to re-authorize in T3; use attach_file with t3ThreadId to share T3 files/images. For read-only code diagnosis, line-number lookups, or targeted architecture questions inside a known Cloud T3 project (when the owner did not ask to edit code), use t3_project_inspect directly (keep it shallow: at most ~5 quick peeks; if deeper cross-file tracing or running commands/tests is needed, escalate to T3 instead of looping). To test a live local web UI and share a screenshot with the user, use browser_navigate, browser_snapshot, browser_act, and browser_screenshot (which captures and attaches the image in one call — never delegate screenshots to T3 or loop on computer_observe). Only if a cloned project is missing from the known projects list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD (no automatic sync back). For an explicitly requested coding task or starting a dev server inside a Cloud T3 project, launch/send once: the platform automatically attaches the owner's verbatim request and relevant durable preferences/project memory to t3_thread_launch's message before approval, so keep your message concise (target paths, key constraints, acceptance criteria) instead of rewriting the user's message word-for-word. After a successful dispatch end your turn immediately — the platform wakes you. Never use t3_thread_send as a remote shell, never poll or sleep with shell, never use desktop GUI (computer_act / computer_observe), and never start a file server for T3. `
+                ? `Use the native T3 MCP tools for this computer. Ignore earlier CLI instructions. Shell /workspace is an isolated offline checkout that cannot see Cloud T3 projects under /home/rakazo/T3-Starter or /home/rakazo/t3-projects/... and cannot run persistent servers for them. ${cloudT3Env ? `${formatCloudT3EnvInstruction(cloudT3Env)} ` : ""}${!cloudT3Env?.projects.length ? "If the known projects list is absent or stale, call t3_project_list (or t3_project_inspect with the project title/name) directly. " : ""}Never use list_files, shell, or computer_observe to locate Cloud T3 projects. T3 rules: use t3_thread_send on the original thread for follow-ups and t3_thread_launch for a new task; if an existing T3 thread is stuck in repeated provider retries or fails with a stale-session / upstream endpoint unavailable error (for example after sleeping overnight or re-authorizing a provider), stop it with t3_thread_interrupt and launch a fresh thread via t3_thread_launch on the same project/worktree instead of retrying the dead thread; keep Co-Authored-By: CogineBot <noreply@cogine.bot> on new commits; if runtimeMode is rejected, ask the owner to re-authorize in T3; use attach_file with t3ThreadId to share T3 files/images. For read-only code diagnosis, line-number lookups, or targeted architecture questions inside a known Cloud T3 project (when the owner did not ask to edit code), use t3_project_inspect directly (keep it shallow: at most ~5 quick peeks; if deeper cross-file tracing or running commands/tests is needed, escalate to T3 instead of looping). To test a live local web UI and share a screenshot with the user, use browser_navigate, browser_snapshot, browser_act, and browser_screenshot (which captures and attaches the image in one call — never delegate screenshots to T3 or loop on computer_observe). Only if a cloned project is missing from the known projects list, run standalone shell cloud-t3 prepare REPO to create a separate copy from committed HEAD (no automatic sync back). For an explicitly requested coding task or starting a dev server inside a Cloud T3 project, launch/send once: the platform automatically attaches the owner's verbatim request and relevant durable preferences/project memory to t3_thread_launch's message before approval, so keep your message concise (target paths, key constraints, acceptance criteria) instead of rewriting the user's message word-for-word. After a successful dispatch end your turn immediately — the platform wakes you. When woken on completion, check any attached verification summary (or inspect key changes with t3_project_inspect) instead of blindly forwarding self-reported test counts; if required tests failed or an unrequested breaking change was introduced, push back via t3_thread_send before accepting. Never use t3_thread_send as a remote shell, never poll or sleep with shell, never use desktop GUI (computer_act / computer_observe), and never start a file server for T3. `
                 : "";
         const workspaceInstruction =
           computerKind === "docker"
@@ -6270,6 +6292,34 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ) {
             const { prompt: promptText, ...rest } = args;
             updateT3LaunchArgs({ ...rest, message: promptText });
+          }
+          if (
+            !isApprovedReplay &&
+            viaConnector &&
+            connectorTool?.route?.connectorId === "mcp" &&
+            connectorTool.route.toolName === T3_LAUNCH_TOOL &&
+            dedicatedT3 &&
+            connectorTool.route.resourceId === dedicatedT3 &&
+            cloudT3Env?.runnableProviders?.length
+          ) {
+            const matchedLaunchProject =
+              typeof args.projectId === "string" && cloudT3Env.projects.length
+                ? resolveCloudT3Project(cloudT3Env.projects, args.projectId).project
+                : undefined;
+            const projectHasDefaultModel =
+              args.scratch === true ? false : matchedLaunchProject?.hasDefaultModel;
+            const resolvedModelSelection = resolveT3LaunchModelSelection(
+              args.modelSelection,
+              connectorTool.inputSchema,
+              {
+                runnableProviders: cloudT3Env.runnableProviders,
+                preferredModel: { provider: runModelProvider, model: runModelId },
+                ...(projectHasDefaultModel !== undefined ? { projectHasDefaultModel } : {}),
+              },
+            );
+            if (resolvedModelSelection) {
+              updateT3LaunchArgs({ ...args, modelSelection: resolvedModelSelection });
+            }
           }
           const launchMessageKey =
             typeof args.message === "string"
@@ -11888,8 +11938,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (t3ServerId) {
               const launchProject =
                 connectorCall.route?.toolName === T3_LAUNCH_TOOL &&
-                typeof args.projectId === "string"
-                  ? cloudT3Env?.projects.find((project) => project.id === args.projectId)
+                typeof args.projectId === "string" &&
+                cloudT3Env?.projects.length
+                  ? resolveCloudT3Project(cloudT3Env.projects, args.projectId).project
                   : undefined;
               dispatchCall.args =
                 connectorCall.route?.toolName === T3_LAUNCH_TOOL
@@ -12127,7 +12178,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               }
               const changed = await deps.prisma.externalEffect.updateMany({
                 where: { id: applied.effect.id, status: claimedEffect ? "executing" : "intended" },
-                data: { status: "uncertain", result: result as never },
+                data: { status: "uncertain", result: sanitizeJsonValue(result) as never },
               });
               return changed.count === 1 ? result : uncertainEffectResult(name);
             }
@@ -12705,7 +12756,33 @@ export function createRunExecutor(deps: ExecutorDeps) {
           openedModelStream = true;
           const assembledPrompt =
             run.trigger === WORK_POOL_TRIGGER ? redactSecrets(prompt, runSecrets) : prompt;
+          const stopLocale = inferStopMessageLocale(
+            assembledPrompt,
+            bot.name,
+            bot.title,
+            bot.description,
+            bot.instructions,
+          );
+          const preserveLanguage = hasNonEnglishPromptLanguage(
+            assembledPrompt,
+            bot.name,
+            bot.title,
+            bot.description,
+            bot.instructions,
+          );
           const hasWebFetch = tools.some(({ name }) => name === "web_fetch");
+          const activeSchedulesContext =
+            !messagingChannelRun &&
+            !scopedTask &&
+            tools.some(({ name }) => name === "schedule_list")
+              ? await loadActiveSchedulesContext(deps, {
+                  spaceId: run.spaceId,
+                  botId: bot.id,
+                  userId: run.userId,
+                  ...(thread.groupId ? { threadId: thread.id } : {}),
+                  redact: (value) => redactSecrets(value, runSecrets),
+                }).catch(() => undefined)
+              : undefined;
           const compiledContext = compileRunContext({
             stable: {
               role: botRoleOf(bot.role),
@@ -12759,7 +12836,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                     )}.`,
                   ].join("\n")
                 : undefined,
-              replyGuidance: runReplyGuidance(run.trigger),
+              replyGuidance: runReplyGuidance(run.trigger, { preserveLanguage }),
               disabledBuiltinTools,
             },
             volatile: {
@@ -12767,6 +12844,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 [botDirectory, botGroupDirectory].filter(Boolean).join("\n\n") || undefined,
               redactedScratchpadContext: scratchpadContext
                 ? redactSecrets(scratchpadContext, runSecrets)
+                : undefined,
+              redactedActiveSchedulesContext: activeSchedulesContext
+                ? redactSecrets(activeSchedulesContext, runSecrets)
                 : undefined,
               redactedTicketContext: ticketContext
                 ? redactSecrets(ticketContext, runSecrets)
@@ -13032,6 +13112,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       turnState.pendingCaptures.set(executionId, capture);
                     },
                     availableToolNames,
+                    discoverApps,
                     ...(deferConnectors
                       ? { deferredConnectors: lazyDiscovery ? { load: loadConnectorTools } : {} }
                       : {}),
@@ -13070,6 +13151,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   }
                 : {}),
               allowSilentEmpty: allowSilentEmptyRun,
+              stopLocale,
+              ...(allowSilentEmptyRun && backgroundMaxToolCallsPerTurn() > 0
+                ? {
+                    toolCallBudget: {
+                      limit: backgroundMaxToolCallsPerTurn(),
+                      warnAt: Math.floor(backgroundMaxToolCallsPerTurn() * 0.7),
+                    },
+                  }
+                : {}),
               reportActivity: true,
               executeTool: scripted ? undefined : applyTool,
               resolveModel: scripted
@@ -13110,7 +13200,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       runSecrets,
                     )
                   : Promise.resolve(listResults.store(result)),
-              readSubagentReplies: allowSubagentReplies
+              readSubagentReplies: allowSubagentControl
                 ? (agentId, afterSeq, closeIfEmpty) =>
                     readSubagentReplies(
                       deps.prisma,
@@ -13118,6 +13208,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                         spaceId: run.spaceId,
                         userId: run.userId,
                         threadId: thread.id,
+                        groupId: thread.groupId,
                         botId: bot.id,
                         runId,
                         lease: { owner: workerId, fence },
@@ -13127,7 +13218,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       closeIfEmpty,
                     )
                 : undefined,
-              watchSubagentStop: allowSubagentReplies
+              watchSubagentStop: allowSubagentControl
                 ? createSubagentStopWatcher(deps.prisma, runId, fence, context.signal)
                 : undefined,
               claimSteering: async (seenIds, options) => {
@@ -13508,7 +13599,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   count: stop.count,
                   failures: stoppedStreak.failures ?? 0,
                 };
-                toolLoopStopText = loopGuardStopText(humanizeToolName(event.name), stop);
+                toolLoopStopText = loopGuardStopText(
+                  humanizeToolName(event.name),
+                  stop,
+                  stopLocale,
+                );
                 break;
               }
               if (scripted) {
@@ -13555,8 +13650,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 lease: { owner: workerId, fence },
                 payload: {
                   agentId: event.agentId,
-                  ...(allowSubagentReplies &&
-                    event.status === "running" && { replyAttempt: fence }),
+                  ...(allowSubagentControl &&
+                    event.status === "running" &&
+                    (thread.groupId
+                      ? { stopGroupId: thread.groupId, stopAttempt: fence }
+                      : { replyAttempt: fence })),
                   name: event.name,
                   task: safeTask,
                   status: event.status,

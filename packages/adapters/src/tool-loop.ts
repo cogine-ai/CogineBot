@@ -4,6 +4,36 @@ import { trackToolCallStreak } from "@rakazo/core";
 import { stableJsonValue } from "@rakazo/core/node/approval-effect-key";
 import { toolResultError } from "./tool-result-error.js";
 
+export type StopMessageLocale = "zh" | "en";
+
+const HAN_CHAR_PATTERN = /[\u4e00-\u9fff]/u;
+const KANA_OR_HANGUL_PATTERN = /[\u3040-\u30ff\uac00-\ud7af]/u;
+const NON_ASCII_LETTER_PATTERN = /(?![A-Za-z])\p{L}/u;
+
+export function inferStopMessageLocale(
+  ...samples: ReadonlyArray<string | null | undefined>
+): StopMessageLocale {
+  let hasHan = false;
+  for (const sample of samples) {
+    if (!sample) continue;
+    // Japanese (Hiragana/Katakana) and Korean (Hangul) can mix with Han/Kanji;
+    // do not force Chinese stop strings on those threads.
+    if (KANA_OR_HANGUL_PATTERN.test(sample)) return "en";
+    if (HAN_CHAR_PATTERN.test(sample)) hasHan = true;
+  }
+  return hasHan ? "zh" : "en";
+}
+
+/** True when any prompt/bot-profile text uses non-ASCII letters (e.g. CJK, Cyrillic, accented scripts). */
+export function hasNonEnglishPromptLanguage(
+  ...samples: ReadonlyArray<string | null | undefined>
+): boolean {
+  for (const sample of samples) {
+    if (sample && NON_ASCII_LETTER_PATTERN.test(sample)) return true;
+  }
+  return false;
+}
+
 const LOOP_GUARD_STOP_PREFIX = "I got stuck calling ";
 const LOOP_GUARD_STOP_COUNT_PATTERN =
   " with (?:(?:nearly )?the same input|the same result|too many actions) ";
@@ -12,6 +42,8 @@ const LOOP_GUARD_STOP_SUFFIX =
 const LOOP_GUARD_STOP_PATTERN = new RegExp(
   `^${LOOP_GUARD_STOP_PREFIX}.+${LOOP_GUARD_STOP_COUNT_PATTERN}\\d+${LOOP_GUARD_STOP_SUFFIX.replaceAll(".", "\\.")}$`,
 );
+const LOOP_GUARD_STOP_ZH_PATTERN =
+  /^我连续 \d+ 次调用「.+」（(?:完全相同的参数|几乎相同的参数|返回相同结果|过多操作)）均未取得进展，已提前中止。请换一种说法，或让我改用其他方式尝试。$/;
 
 /**
  * Which run stopped the loop and the count its stop message gives: one call repeated exactly,
@@ -48,12 +80,25 @@ const LOOP_GUARD_STOP_REPEATS = {
   same_result: "the same result",
 };
 
-export function loopGuardStopText(toolName: string, { kind, count }: LoopGuardStop): string {
+const LOOP_GUARD_STOP_REPEATS_ZH = {
+  identical: "完全相同的参数",
+  similar: "几乎相同的参数",
+  same_result: "返回相同结果",
+};
+
+export function loopGuardStopText(
+  toolName: string,
+  { kind, count }: LoopGuardStop,
+  locale: StopMessageLocale = "en",
+): string {
+  if (locale === "zh") {
+    return `我连续 ${count} 次调用「${toolName}」（${LOOP_GUARD_STOP_REPEATS_ZH[kind]}）均未取得进展，已提前中止。请换一种说法，或让我改用其他方式尝试。`;
+  }
   return `${LOOP_GUARD_STOP_PREFIX}${toolName} with ${LOOP_GUARD_STOP_REPEATS[kind]} ${count}${LOOP_GUARD_STOP_SUFFIX}`;
 }
 
 export function isLoopGuardStopText(text: string): boolean {
-  return LOOP_GUARD_STOP_PATTERN.test(text);
+  return LOOP_GUARD_STOP_PATTERN.test(text) || LOOP_GUARD_STOP_ZH_PATTERN.test(text);
 }
 
 // Same tool, same arguments, failing this many times in a row means the agent is stuck.

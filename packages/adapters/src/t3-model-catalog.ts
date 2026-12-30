@@ -11,6 +11,7 @@ const effortOptions = new Set(["effort", "reasoning", "reasoning_effort", "reaso
 const capabilitiesSchema = z.object({
   providers: z.array(
     z.object({
+      driverKind: z.string().optional(),
       providerInstanceId: z.string(),
       canRunChildTask: z.boolean(),
       models: z.array(
@@ -22,6 +23,36 @@ const capabilitiesSchema = z.object({
     }),
   ),
 });
+
+export type T3RunnableProvider = {
+  providerInstanceId: string;
+  driverKind?: string;
+  models: string[];
+};
+
+export function parseT3RunnableProviders(value: unknown): T3RunnableProvider[] {
+  const result = capabilitiesSchema.safeParse(value);
+  if (!result.success) return [];
+  const providers: T3RunnableProvider[] = [];
+  for (const provider of result.data.providers) {
+    if (!provider.canRunChildTask || !identifier.safeParse(provider.providerInstanceId).success)
+      continue;
+    const models = provider.models
+      .map(({ id }) => id)
+      .filter((id) => identifier.safeParse(id).success);
+    if (models.length === 0) continue;
+    const driverKind =
+      provider.driverKind && identifier.safeParse(provider.driverKind).success
+        ? provider.driverKind
+        : undefined;
+    providers.push({
+      providerInstanceId: provider.providerInstanceId,
+      ...(driverKind ? { driverKind } : {}),
+      models: [...new Set(models)],
+    });
+  }
+  return providers;
+}
 
 export function t3McpOrigin(endpoint: string | null): string | undefined {
   const url = URL.parse(endpoint ?? "");

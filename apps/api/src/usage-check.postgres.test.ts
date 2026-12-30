@@ -323,9 +323,7 @@ describe.skipIf(!enabled)("private bot usage checks", () => {
         },
         {
           expect(request) {
-            expect(request.messages.at(-1)?.content).toContain(
-              "must not have additional properties",
-            );
+            expect(request.messages.at(-1)?.content).toContain("botId: unknown field");
             expect(request.messages.at(-1)?.content).not.toContain("841");
           },
           response: {

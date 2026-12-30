@@ -3,7 +3,7 @@ import type { ManagedConnectorProvider } from "@rakazo/adapter-kit";
 import type { ConnectionCatalogItem } from "@rakazo/contracts";
 import { asSystem, createDb } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { connectApp } from "./connect-app.js";
+import { connectApp, createAppDiscovery } from "./connect-app.js";
 import type { ExecutorDeps } from "./executor.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -116,7 +116,7 @@ describePostgres("chat app connection cards (PostgreSQL)", () => {
         { id, expectedStatus: options?.expectedStatus ?? "intended" },
         async () => undefined,
       );
-    return { prisma, target, run, notify, effect, messages, execute };
+    return { prisma, target, run, notify, effect, messages, execute, context };
   }
 
   it("deduplicates simultaneous calls and commits the message, event and effect together", async () => {
@@ -146,6 +146,18 @@ describePostgres("chat app connection cards (PostgreSQL)", () => {
         where: { id: { in: calls.map(({ id }) => id) }, status: "completed" },
       }),
     ).toBe(2);
+  });
+
+  it("does not write during discovery and checks availability again before offering a card", async () => {
+    const source = provider("managed", [entry("managed")]);
+    const { context, effect, execute, messages } = await fixture([source]);
+    const discover = createAppDiscovery(() => [source], context, []);
+    const [match] = await discover("查收件箱");
+    expect(match).toEqual({ name: "Gmail", app: "gmail" });
+    expect(await messages()).toEqual([]);
+    vi.mocked(source.catalog).mockResolvedValueOnce([]);
+    expect(await execute((await effect()).id, match!.app)).toHaveProperty("error");
+    expect(await messages()).toEqual([]);
   });
 
   it("reuses the stored receipt when two deliveries share an effect", async () => {

@@ -3278,7 +3278,7 @@ for (const { provider, providerName, modelId, rejection, rejectionText, variant 
   {
     provider: "together",
     providerName: "Together",
-    modelId: "openai/gpt-oss-120b",
+    modelId: "zai-org/GLM-5.3",
     rejection: "model",
     rejectionText: /cannot use the selected model/,
   },
@@ -3320,7 +3320,7 @@ for (const { provider, providerName, modelId, rejection, rejectionText, variant 
   {
     provider: "fireworks",
     providerName: "Fireworks",
-    modelId: "accounts/fireworks/models/gpt-oss-120b",
+    modelId: "accounts/fireworks/models/ember-1",
     rejection: "model",
     rejectionText: /cannot use the selected model/,
   },
@@ -3399,7 +3399,7 @@ for (const { provider, providerName, modelId, rejection, rejectionText, variant 
     provider: "vercel-ai-gateway",
     providerName: "Vercel AI Gateway",
     variant: "o-series",
-    modelId: "openai/o4-mini",
+    modelId: "openai/o3-mini",
     rejection: "model",
     rejectionText: /cannot use the selected model/,
   },

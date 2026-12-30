@@ -4187,10 +4187,10 @@ describe("model credential persistence", () => {
     },
     {
       provider: "together",
-      modelId: "openai/gpt-oss-120b",
+      modelId: "zai-org/GLM-5.3",
       endpoint: "https://api.together.ai/v1/chat/completions",
       acceptedFrame:
-        'data: {"id":"gen-fixture","object":"chat.completion.chunk","model":"openai/gpt-oss-120b","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}]}\n\ndata: [DONE]\n\n',
+        'data: {"id":"gen-fixture","object":"chat.completion.chunk","model":"zai-org/GLM-5.3","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}]}\n\ndata: [DONE]\n\n',
       rejection: { code: 403, message: "Requested model is not available for this account" },
       distinctFailure: "model",
       transient: { code: 429 },
@@ -4252,10 +4252,10 @@ describe("model credential persistence", () => {
     },
     {
       provider: "fireworks",
-      modelId: "accounts/fireworks/models/gpt-oss-120b",
+      modelId: "accounts/fireworks/models/ember-1",
       endpoint: "https://api.fireworks.ai/inference/v1/messages",
       acceptedFrame:
-        'event: message_start\ndata: {"type":"message_start","message":{"id":"msg-fixture","type":"message","role":"assistant","model":"accounts/fireworks/models/gpt-oss-120b"}}\n\n',
+        'event: message_start\ndata: {"type":"message_start","message":{"id":"msg-fixture","type":"message","role":"assistant","model":"accounts/fireworks/models/ember-1"}}\n\n',
       rejection: {
         code: "NOT_FOUND",
         message: "Model not found, inaccessible, and/or not deployed",
@@ -4365,11 +4365,11 @@ describe("model credential persistence", () => {
     },
     {
       provider: "vercel-ai-gateway",
-      modelId: "openai/o4-mini",
+      modelId: "openai/o3-mini",
       endpoint: "https://ai-gateway.vercel.sh/v1/messages",
       keyHeader: "x-api-key",
       acceptedFrame:
-        'event: message_start\ndata: {"type":"message_start","message":{"id":"msg-fixture","type":"message","role":"assistant","model":"openai/o4-mini"}}\n\n',
+        'event: message_start\ndata: {"type":"message_start","message":{"id":"msg-fixture","type":"message","role":"assistant","model":"openai/o3-mini"}}\n\n',
       rejection: {
         type: "forbidden",
         message: "Select a model approved for your team.",
@@ -4463,8 +4463,8 @@ describe("model credential persistence", () => {
   );
 
   it.each([
-    ["together", "openai/gpt-oss-120b", "first connection"],
-    ["together", "openai/gpt-oss-120b", "key replacement"],
+    ["together", "zai-org/GLM-5.3", "first connection"],
+    ["together", "zai-org/GLM-5.3", "key replacement"],
     ["cerebras", "qwen-3.8-27b", "first connection"],
     ["cerebras", "qwen-3.8-27b", "key replacement"],
     ["moonshotai", "kimi-k3", "first connection"],
@@ -4996,7 +4996,7 @@ describe("model credential persistence", () => {
 
   it.each([
     ["github-copilot", "GitHub Copilot"],
-    ["openai-codex", "OpenAI Codex (legacy)"],
+    ["openai-codex", "OpenAI Codex"],
     ["anthropic", "Anthropic"],
     ["opencode-go", "OpenCode Go"],
     ["opencode", "OpenCode Zen"],
@@ -8337,7 +8337,7 @@ describe("saved model catalog checks", () => {
     ["xai", "grok-4.7"],
     ["kimi-coding", "k3-256k"],
     ["minimax", "MiniMax-M3"],
-    ["fireworks", "accounts/fireworks/models/gpt-oss-120b"],
+    ["fireworks", "accounts/fireworks/models/ember-1"],
     ["vercel-ai-gateway", "anthropic/claude-haiku-4.5"],
   ])("only probes the saved %s connection when it owns an API key", async (provider, modelId) => {
     const { infer, inference, probe, state } = fixture(false, provider);

@@ -422,11 +422,14 @@ async function ready(page: Page) {
   await expect(page.getByRole("combobox", { name: "Message Chief", exact: true })).toBeVisible();
 }
 
-async function startComparison(stream: Awaited<ReturnType<typeof controlledStream>>) {
+async function startComparison(
+  stream: Awaited<ReturnType<typeof controlledStream>>,
+  groupId?: string,
+) {
   const start: ProductEvent = {
     id: "compare-started",
     spaceId: "space-primary",
-    threadId: "thread-chief",
+    threadId: `thread-${groupId ?? "chief"}`,
     botId: "chief",
     runId: "compare",
     seq: 0,
@@ -445,7 +448,7 @@ async function startComparison(stream: Awaited<ReturnType<typeof controlledStrea
         name,
         task: `Count orders in the ${name} region`,
         status: "running",
-        replyAttempt: 1,
+        ...(groupId ? { stopGroupId: groupId, stopAttempt: 1 } : { replyAttempt: 1 }),
       },
     }),
   );
@@ -515,6 +518,63 @@ test("subtask details follow the live result and switch to inline on narrow scre
   await expect(details).toHaveAccessibleDescription(
     "Count orders in the East region 142 paid orders",
   );
+  expect(state.sends).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("group helpers offer stop for the selected run without a reply action", async ({
+  page,
+}, testInfo) => {
+  const { state, errors } = await mockChat(page);
+  const stream = await controlledStream(page);
+  state.groups = [
+    {
+      id: "orders",
+      spaceId: "space-primary",
+      name: "Regional orders",
+      pinned: false,
+      sectionId: null,
+      archivedAt: null,
+      threadId: "thread-orders",
+      preview: "Ready",
+      unread: false,
+      members: state.bots.slice(0, 2).map(({ id, name, color }) => ({ botId: id, name, color })),
+      updatedAt: stamp,
+      createdAt: stamp,
+    },
+  ];
+  await ready(page);
+  await page.goto("/app/g/orders");
+  await expect(page.getByRole("combobox", { name: "Message Regional orders" })).toBeVisible();
+  await expect.poll(stream.activeTargets).toContain("group:orders");
+  const start = await startComparison(stream, "orders");
+  const stop = page.getByRole("button", { name: "Stop · East", exact: true });
+  await expect(stop).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^Reply · / })).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "group-subagent-stop");
+  await stop.click();
+  await expect
+    .poll(() => state.helperStops)
+    .toEqual([
+      {
+        groupId: "orders",
+        botId: "chief",
+        threadId: "thread-orders",
+        runId: "compare",
+        agentId: "east",
+      },
+    ]);
+  await stream.emit([
+    {
+      ...start,
+      id: "east-stopped",
+      seq: 3,
+      type: "thread.subagent",
+      payload: { agentId: "east", name: "East", task: "Count orders", status: "stopped" },
+    },
+  ]);
+  await expect(stop).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Stop · West" })).toBeEnabled();
   expect(state.sends).toEqual([]);
   expect(errors).toEqual([]);
 });

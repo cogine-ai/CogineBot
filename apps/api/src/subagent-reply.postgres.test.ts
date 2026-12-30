@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ThreadMessage } from "@rakazo/contracts";
+import type { Group, ThreadMessage } from "@rakazo/contracts";
 import {
   appendEvent,
   createThreadEvents,
   loadRunHistoryMessages,
   readHistory,
   readSubagentReplies,
+  requestSubagentStop,
   searchHistory,
 } from "@rakazo/db";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -21,7 +22,7 @@ import { createApp } from "./app.js";
 const enabled = process.env.VERIFY_DATABASE === "1" && Boolean(process.env.DATABASE_URL);
 const origin = "http://127.0.0.1:5173";
 
-async function ownerChat() {
+async function ownerChat(inGroup = false) {
   const dataDir = await mkdtemp(join(tmpdir(), "subagent-reply-"));
   onTestFinished(() => rm(dataDir, { recursive: true, force: true }));
   const handles = await createApp({
@@ -69,14 +70,23 @@ async function ownerChat() {
     data: { ...identity, name: "Scout", color: "slate", thread: { create: identity } },
     select: { id: true, thread: { select: { id: true } } },
   });
-  const threadId = bot.thread!.id;
   const botId = bot.id;
+  let group: Group | undefined;
+  if (inGroup) {
+    const peer = await prisma.bot.create({
+      data: { ...identity, name: "Peer", color: "teal", thread: { create: identity } },
+    });
+    const response = await call("groups/create", { name: "Orders", botIds: [botId, peer.id] });
+    expect(response.status).toBe(200);
+    group = ((await response.json()) as { json: Group }).json;
+  }
+  const threadId = group?.threadId ?? bot.thread!.id;
   const scope = { ...identity, botId, threadId };
-  return { handles, prisma, signup, call, scope, identity };
+  return { handles, prisma, signup, call, scope, identity, group };
 }
 
-async function fixture() {
-  const { prisma, signup, call, scope } = await ownerChat();
+async function fixture(inGroup = false) {
+  const { prisma, signup, call, scope, group } = await ownerChat(inGroup);
   const { botId } = scope;
   const task = await prisma.task.create({
     data: { ...scope, status: "running", prompt: "Compare" },
@@ -97,7 +107,13 @@ async function fixture() {
       ...scope,
       runId: run.id,
       type: "thread.subagent",
-      payload: { agentId, name: agentId, task: "Count orders", status, replyAttempt: attempt },
+      payload: {
+        agentId,
+        name: agentId,
+        task: "Count orders",
+        status,
+        ...(group ? { stopAttempt: attempt, stopGroupId: group.id } : { replyAttempt: attempt }),
+      },
     });
   const input = {
     botId,
@@ -109,16 +125,22 @@ async function fixture() {
   const read = (agentId: string, afterSeq = -1, closeIfEmpty = false) =>
     readSubagentReplies(
       prisma,
-      { ...scope, runId: run.id, lease: { owner: "worker", fence: run.leaseFence } },
+      {
+        ...scope,
+        groupId: group?.id,
+        runId: run.id,
+        lease: { owner: "worker", fence: run.leaseFence },
+      },
       agentId,
       afterSeq,
       closeIfEmpty,
     );
-  return { prisma, signup, call, scope, run, announce, input, send, read };
+  return { prisma, signup, call, scope, group, run, announce, input, send, read };
 }
 
-async function prepareHelperChat() {
-  const { handles, prisma, call, scope, identity } = await ownerChat();
+async function prepareHelperChat(inGroup = false) {
+  const { handles, prisma, call, scope, identity, signup, group } = await ownerChat(inGroup);
+  const target = group ? { groupId: group.id } : { botId: scope.botId };
   const computer = await prisma.computer.create({
     data: {
       ...identity,
@@ -180,14 +202,18 @@ async function prepareHelperChat() {
     });
     expect(updated.status).toBe(200);
     const { botId } = scope;
-    const sent = await call("threads/send", { botId, text: "Compare both regions." });
+    const sent = await call("threads/send", {
+      ...target,
+      ...(group && { mentions: [{ kind: "bot", id: botId }] }),
+      text: "Compare both regions.",
+    });
     expect(sent.status).toBe(200);
     const {
       json: { runId },
     } = (await sent.json()) as { json: { runId: string } };
     return { botId, runId, release, model };
   }
-  return { handles, prisma, call, scope, start };
+  return { handles, prisma, call, scope, start, target, group, signup };
 }
 
 describe.skipIf(!enabled)("live subagent replies", () => {
@@ -274,63 +300,112 @@ describe.skipIf(!enabled)("live subagent replies", () => {
     expect(await prisma.run.count({ where: scope })).toBe(1);
   }, 25000);
 
-  it("interrupts only the selected Pi helper while its sibling is waiting on the model", async () => {
-    const { prisma, call, scope, start } = await prepareHelperChat();
-    const { botId, runId, release, model } = await start([
-      {
-        expect(request) {
-          const history = JSON.stringify(request.messages);
-          expect(history).toContain("stopped by the user");
-          expect(history).toContain("Initial count");
-        },
-        response: { type: "text", text: "Only West completed." },
-      },
-    ]);
-    const cards = async () => {
-      model.assertNoFailures();
-      const { json } = (await (await call("threads/get", { botId })).json()) as {
-        json: { messages: ThreadMessage[] };
-      };
-      return json.messages.flatMap(({ blocks }) =>
-        blocks.filter((block) => block.kind === "subagent"),
+  it.each(["direct", "group"])(
+    "stops only the selected helper in %s chat",
+    async (kind) => {
+      const { prisma, call, scope, start, target, group, signup } = await prepareHelperChat(
+        kind === "group",
       );
-    };
-    try {
-      await expect.poll(cards, { timeout: 10000 }).toHaveLength(2);
-      const east = (await cards()).find((block) => block.name === "East")!;
-      const stop = await call("threads/stopSubagent", {
-        botId,
-        threadId: scope.threadId,
-        runId,
-        agentId: east.agentId,
-      });
-      expect(stop.status).toBe(200);
-      await expect
-        .poll(async () => (await cards()).find((c) => c.name === "East")?.status, { timeout: 6000 })
-        .toBe("stopped");
-      expect((await cards()).find((c) => c.name === "West")?.status).toBe("running");
-      expect((await prisma.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("running");
-    } finally {
-      release();
-    }
-    await expect
-      .poll(
-        async () => {
-          model.assertNoFailures();
-          return (await prisma.run.findUniqueOrThrow({ where: { id: runId } })).status;
+      const { botId, runId, release, model } = await start([
+        {
+          expect(request) {
+            const history = JSON.stringify(request.messages);
+            expect(history).toContain("stopped by the user");
+            expect(history).toContain("Initial count");
+          },
+          response: { type: "text", text: "Only West completed." },
         },
-        { timeout: 10000 },
-      )
-      .toBe("completed");
-    expect((await cards()).map((block) => [block.name, block.status])).toEqual(
-      expect.arrayContaining([
-        ["East", "stopped"],
-        ["West", "completed"],
-      ]),
-    );
-    model.assertComplete();
-    expect(await prisma.run.count({ where: scope })).toBe(1);
-  }, 30000);
+      ]);
+      const cards = async () => {
+        model.assertNoFailures();
+        const { json } = (await (await call("threads/get", target)).json()) as {
+          json: { messages: ThreadMessage[] };
+        };
+        return json.messages.flatMap(({ blocks }) =>
+          blocks.filter((block) => block.kind === "subagent"),
+        );
+      };
+      try {
+        await expect.poll(cards, { timeout: 10000 }).toHaveLength(2);
+        const east = (await cards()).find((block) => block.name === "East")!;
+        const input = {
+          ...target,
+          botId,
+          threadId: scope.threadId,
+          runId,
+          agentId: east.agentId,
+        };
+        if (group) {
+          expect(east.acceptsReplies).toBeUndefined();
+          expect(east.stopGroupId).toBe(group.id);
+          const peer = group.members.find((m) => m.botId !== botId)!;
+          const stop = (changes: object) => call("threads/stopSubagent", { ...input, ...changes });
+          expect((await (await signup())("threads/stopSubagent", input)).status).toBe(403);
+          expect((await stop({ groupId: undefined })).status).toBe(403);
+          expect((await stop({ groupId: randomUUID() })).status).toBe(403);
+          expect((await stop({ threadId: randomUUID() })).status).toBe(403);
+          expect((await stop({ botId: randomUUID() })).status).toBe(403);
+          expect((await stop({ botId: peer.botId })).status).toBe(409);
+          expect((await stop({ runId: randomUUID() })).status).toBe(409);
+          expect((await stop({ agentId: randomUUID() })).status).toBe(409);
+          const reply = await call("threads/send", {
+            ...target,
+            text: "Recount",
+            replyToMessageId: `subagent:${east.agentId}`,
+          });
+          expect(reply.status).toBe(403);
+        }
+        const stop = await call("threads/stopSubagent", input);
+        expect(stop.status).toBe(200);
+        await expect
+          .poll(async () => (await cards()).find((c) => c.name === "East")?.status, {
+            timeout: 6000,
+          })
+          .toBe("stopped");
+        expect((await call("threads/stopSubagent", input)).status).toBe(409);
+        expect((await cards()).find((c) => c.name === "West")?.status).toBe("running");
+        expect((await prisma.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe(
+          "running",
+        );
+      } finally {
+        release();
+      }
+      await expect
+        .poll(
+          async () => {
+            model.assertNoFailures();
+            return (await prisma.run.findUniqueOrThrow({ where: { id: runId } })).status;
+          },
+          { timeout: 10000 },
+        )
+        .toBe("completed");
+      expect((await cards()).map((block) => [block.name, block.status])).toEqual(
+        expect.arrayContaining([
+          ["East", "stopped"],
+          ["West", "completed"],
+        ]),
+      );
+      model.assertComplete();
+      expect(await prisma.run.count({ where: scope })).toBe(1);
+    },
+    30000,
+  );
+
+  it("rechecks group membership, live attempts and closure before recording a stop", async () => {
+    const { prisma, group, scope, run, announce, read } = await fixture(true);
+    const input = { groupId: group!.id, runId: run.id, agentId: "east" };
+    const stop = () => requestSubagentStop(prisma, scope, input);
+    await announce("east", "running", 1);
+    expect(await stop()).toBeUndefined();
+    await announce("east");
+    expect(await read("east", -1, true)).toEqual([]);
+    expect(await stop()).toBeUndefined();
+    await announce("east");
+    await prisma.chatGroupMember.deleteMany({
+      where: { groupId: input.groupId, botId: scope.botId },
+    });
+    expect(await stop()).toBeUndefined();
+  });
 
   it("authorizes an exact live card once and fences stale, foreign and sealed stops", async () => {
     const { call, announce, signup, send, prisma, scope, run, read } = await fixture();

@@ -319,6 +319,20 @@ describe("browser tools", () => {
     }
   });
 
+  it("guides the agent away from file:// and local paths before invoking the browser", async () => {
+    const browser = new FakeBrowserProvider();
+    browser.navigateError = new Error("must not invoke browser");
+    for (const raw of ["file:///workspace/report.html", "/workspace/report.html", "./index.html"]) {
+      const result = await browserNavigateFromTool(browser, computer, context, { url: raw });
+      expect(result).toMatchObject({
+        error: expect.stringContaining("save_page"),
+      });
+      expect(String((result as { error?: string }).error)).toContain(
+        "Local files cannot be opened",
+      );
+    }
+  });
+
   it("navigates, snapshots, and acts through the tool helpers", async () => {
     const browser = new FakeBrowserProvider({
       pages: {

@@ -571,6 +571,48 @@ describe("provider adapters and boundary verification", () => {
     expect(out.image.mimeType).toBe("image/png");
   });
 
+  it("sends OpenRouter Images requests with references and keeps the reported cost", async () => {
+    const modelId = "black-forest-labs/flux-3-1-image";
+    const target = resolveImageTargetFromSecret({
+      provider: "openrouter",
+      credentialId: "fixture",
+      apiKey: "fixture",
+      requestedModelId: modelId,
+    })!;
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      expect(String(url)).toMatch(/\/api\/v1\/images$/);
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        model: modelId,
+        prompt: "Edit",
+        aspect_ratio: "4:3",
+        response_format: "b64_json",
+        input_references: [
+          { type: "image_url", image_url: { url: `data:image/png;base64,${samplePngBase64}` } },
+        ],
+      });
+      return Response.json({
+        id: "image-request",
+        data: [{ b64_json: samplePngBase64, media_type: "image/png" }],
+        usage: { prompt_tokens: 5, completion_tokens: 40, total_tokens: 45, cost: 0.012 },
+      });
+    });
+    const result = await executeImageGeneration({
+      target,
+      prompt: "Edit",
+      references: [{ name: "ref.png", bytes: samplePngBytes, mimeType: "image/png" }],
+      aspectRatio: "4:3",
+      signal: new AbortController().signal,
+      fetchImpl,
+    });
+    expect(result.image.width).toBe(64);
+    expect(result.usage).toMatchObject({
+      providerRequestId: "image-request",
+      totalTokens: 45,
+      costUsd: 0.012,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it("handles OpenRouter image generation and rejects empty image outputs instead of silently succeeding", async () => {
     let emptyReply = false;
     const mockFetch: typeof globalThis.fetch = async () =>

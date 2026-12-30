@@ -4161,7 +4161,9 @@ export function ShellPage() {
       inline: !panelVisible,
       stop: async (target) => {
         const current = () =>
-          activeBotId.current === target.botId &&
+          (target.groupId
+            ? activeGroupId.current === target.groupId
+            : !activeGroupId.current && activeBotId.current === target.botId) &&
           snapshotRef.current?.threadId === target.threadId &&
           !snapshotRef.current.memberGrant;
         if (!current()) return;
@@ -8669,7 +8671,8 @@ export function ShellPage() {
                         );
                       const intervalChanged =
                         targetRoutine.intervalBased !== undefined &&
-                        targetRoutine.intervalBased !== intervalBased;
+                        (previousSchedules.length === 1 &&
+                          previousSchedules[0]?.freq === "Interval") !== intervalBased;
                       let runAt: string | undefined;
                       if (armOneShot) {
                         const runTime = routineDraft.runAt;

@@ -1654,9 +1654,13 @@ function modelRequestFetch(
   };
 }
 
-// These SDKs reject a fetch override other than globalThis.fetch. Their start event
-// arrives after the response is opened and arms the same idle watchdog.
-const APIS_WITHOUT_CUSTOM_FETCH = new Set<Api>(["google-generative-ai", "google-vertex"]);
+// Bedrock rejects injected fetch. Preserve the native Google transports too.
+// Their post-header start event arms the same idle watchdog.
+const NATIVE_FETCH_APIS = new Set<Api>([
+  "google-generative-ai",
+  "google-vertex",
+  "bedrock-converse-stream",
+]);
 
 export function reliableModelStream(
   models: Models,
@@ -1675,7 +1679,7 @@ export function reliableModelStream(
       {
         ...options,
         signal: watchdog.signal,
-        fetch: APIS_WITHOUT_CUSTOM_FETCH.has(model.api)
+        fetch: NATIVE_FETCH_APIS.has(model.api)
           ? options?.fetch
           : modelRequestFetch(options?.fetch, MODEL_STREAM_IDLE_TIMEOUT_MS, watchdog.signal),
         // Error bodies are bounded separately. A caller's hook still sees every status.
@@ -1727,6 +1731,10 @@ export function reliableStreamOptions(
       operatorMaxTokens(model),
     ),
   };
+
+  // Conversation IDs span credential changes and replays. Keep sending the full
+  // transcript so PI cannot reuse a provider thread or retry outside our budget.
+  if (model.api === "anthropic-messages") next.disableContinuation = true;
 
   if (isCodexModel(model)) {
     // Pi cannot fall back after a WebSocket has emitted its start event. Long tool

@@ -211,6 +211,8 @@ vi.mock("react-native", () => {
   };
 });
 
+const noSlack = { available: false, workspaces: [] };
+
 const item = {
   connectorId: "test",
   slug: "example",
@@ -257,7 +259,13 @@ beforeEach(() => {
     .mockImplementation((proc: string) =>
       proc === "connections/catalog"
         ? pending
-        : Promise.resolve(proc === "connections/list" ? [account] : []),
+        : Promise.resolve(
+            proc === "connections/list"
+              ? [account]
+              : proc === "messaging/installations/list"
+                ? noSlack
+                : [],
+          ),
     );
   container = document.createElement("div");
   document.body.append(container);
@@ -423,11 +431,10 @@ it("keeps cached rows after a refresh failure and offers Retry", async () => {
     (button) => button.textContent === "Retry",
   );
   expect(retry).toBeDefined();
-  state.rpc.mockImplementation((proc: string) =>
-    Promise.resolve(
-      proc === "connections/catalog" ? [item] : proc === "connections/list" ? [account] : [],
-    ),
-  );
+  state.rpc.mockImplementation(async (proc: string) => {
+    if (proc === "messaging/installations/list") return noSlack;
+    return proc === "connections/catalog" ? [item] : proc === "connections/list" ? [account] : [];
+  });
   await act(async () => retry?.click());
   expect(container.textContent).not.toContain("Retry");
 });
@@ -598,6 +605,137 @@ it("paints persisted cached rows while identity is pending or offline", async ()
   await act(async () => rejectIdentity(new Error("offline")));
   expect(container.textContent).toContain("Example appConnectedManage");
   expect(container.textContent).toContain("Retry");
+});
+
+const slackWorkspace = {
+  id: "workspace-one",
+  botId: "bot-one",
+  workspaceName: "Harbor Studio",
+  installerName: "Installer",
+  status: "active",
+  revision: 1,
+};
+
+function serveSlack(list: () => unknown) {
+  const original = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation(async (proc: string) =>
+    proc === "messaging/installations/list" ? list() : original(proc),
+  );
+}
+
+it("searches Slack workspaces by name without extra reads or caching installations", async () => {
+  serveSlack(() => ({ available: true, workspaces: [slackWorkspace] }));
+  await render();
+  await act(async () => resolveCatalog([item]));
+  expect(container.textContent).toContain("Slack workspaces");
+  expect(container.textContent).not.toContain("Harbor Studio");
+  await fillSource("Search apps", "  HArBor ");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  expect(container.textContent).toMatch(/All appsConnected.*Slack workspaces.*Harbor Studio/);
+  await press("Harbor Studio");
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/slack-workspaces",
+    params: { spaceId: "space-a", installationId: "workspace-one" },
+  });
+  expect(state.rpc.mock.calls.filter(([proc]) => proc.startsWith("messaging/"))).toHaveLength(1);
+  expect(state.write).toHaveBeenCalledWith(expect.anything(), {
+    catalog: [item],
+    connections: [account],
+  });
+  await fillSource("Search apps", "");
+  expect(container.textContent).not.toContain("Harbor Studio");
+});
+
+it("filters the Slack shortcut and does not report an empty search alongside it", async () => {
+  serveSlack(() => ({ available: true, workspaces: [] }));
+  await render();
+  await act(async () => resolveCatalog([item]));
+  await fillSource("Search apps", "Example");
+  expect(container.textContent).toContain("Example app");
+  expect(container.textContent).not.toContain("Slack workspaces");
+  await fillSource("Search apps", "  sLack ");
+  expect(container.textContent).toContain("Slack workspaces");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await press("Connected");
+  expect(container.textContent).not.toContain("Slack workspaces");
+  expect(container.textContent).toContain("No apps match your search.");
+});
+
+it("limits connected Slack results to active installations in the verified Space", async () => {
+  serveSlack(() => ({
+    available: true,
+    workspaces: [
+      slackWorkspace,
+      { ...slackWorkspace, id: "paused", workspaceName: "Harbor Press", status: "paused" },
+    ],
+  }));
+  await render();
+  await act(async () => resolveCatalog([item]));
+  await fillSource("Search apps", "harbor");
+  expect(container.textContent).toContain("Harbor Press");
+  await press("Connected");
+  expect(container.textContent).toContain("Harbor Studio");
+  expect(container.textContent).not.toContain("Harbor Press");
+  await act(async () => changeScope());
+  expect(container.textContent).not.toContain("Harbor Studio");
+  expect(state.push).not.toHaveBeenCalled();
+});
+
+it("hides Slack management in an account-only flow", async () => {
+  state.params = { accountOnly: "1" };
+  serveSlack(() => ({ available: true, workspaces: [slackWorkspace] }));
+  await render();
+  await act(async () => resolveCatalog([item]));
+  expect(container.textContent).not.toContain("Slack workspaces");
+  await fillSource("Search apps", "Harbor");
+  expect(container.textContent).not.toContain("Harbor Studio");
+  expect(container.textContent).toContain("No apps match your search.");
+  expect(state.rpc.mock.calls.some(([proc]) => proc === "messaging/installations/list")).toBe(
+    false,
+  );
+});
+
+it("does not flash an empty Slack result during discovery or accept a late reply from another Space", async () => {
+  const pending = importDeferred<unknown>();
+  serveSlack(() => pending.promise);
+  await render();
+  await act(async () => resolveCatalog([item]));
+  await fillSource("Search apps", "Harbor");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  await act(async () => changeScope());
+  await act(async () => pending.resolve({ available: true, workspaces: [slackWorkspace] }));
+  expect(container.textContent).not.toContain("Harbor Studio");
+  expect(container.textContent).toContain("No apps match your search.");
+});
+
+it("keeps the Slack search during a failed read and only opens results in a settled Space", async () => {
+  let available = false;
+  serveSlack(() => {
+    if (!available) throw new Error("Offline");
+    return { available, workspaces: [slackWorkspace] };
+  });
+  await render();
+  await act(async () => resolveCatalog([item]));
+  await fillSource("Search apps", "Harbor");
+  expect(container.textContent).toContain("Couldn't load messaging settings");
+  expect(container.textContent).not.toContain("No apps match your search.");
+  available = true;
+  await press("Retry");
+  expect(container.textContent).not.toContain("Couldn't load messaging settings");
+  state.recovering = true;
+  await press("Harbor Studio");
+  expect(state.push).not.toHaveBeenCalled();
+});
+
+it("keeps disabled Slack installations manageable without calling them connected", async () => {
+  serveSlack(() => ({ available: false, workspaces: [slackWorkspace] }));
+  await render();
+  await act(async () => resolveCatalog([item]));
+  await fillSource("Search apps", "Harbor");
+  expect(container.textContent).toContain("Harbor Studio");
+  await press("Connected");
+  expect(container.textContent).not.toContain("Harbor Studio");
+  expect(container.textContent).toContain("No apps match your search.");
 });
 
 it("opens native Slack settings for the verified Space after retrying a failed read", async () => {
@@ -821,11 +959,12 @@ it("ignores an old focus identity error after the new focus succeeds", async () 
   state.focused = false;
   await render();
   state.scope.mockResolvedValue({ userId: "user-a", spaceId: "space-b" });
-  state.rpc.mockImplementation((proc: string) =>
-    Promise.resolve(
-      proc === "connections/catalog" ? [{ ...item, name: "New space app", connected: false }] : [],
-    ),
-  );
+  state.rpc.mockImplementation(async (proc: string) => {
+    if (proc === "messaging/installations/list") return noSlack;
+    return proc === "connections/catalog"
+      ? [{ ...item, name: "New space app", connected: false }]
+      : [];
+  });
   state.focused = true;
   await render();
   expect(container.textContent).toContain("New space appAdd");

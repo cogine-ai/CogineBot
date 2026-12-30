@@ -39,6 +39,14 @@ function trigger(spec: NativeRoutineEventSpec, id = spec.kind): NativeRoutineTri
 }
 
 describe("mobile routine drafts", () => {
+  it("keeps an oversized saved step intact when renaming a routine", () => {
+    const original = routine({ crons: ["0 */24 * * *"], intervalBased: true });
+    const draft = newRoutineDraft(original);
+    expect(draft.schedules[0]).toMatchObject({ freq: "Advanced", cron: original.crons[0] });
+    draft.name = "Daily summary";
+    expect(routineChanges(draft, "UTC", original)).toEqual({ name: draft.name });
+  });
+
   it("edits webhook conditions without resubmitting unchanged rules or silently widening invalid ones", () => {
     const webhookFilter = {
       keywords: ["paid", "ready"],
