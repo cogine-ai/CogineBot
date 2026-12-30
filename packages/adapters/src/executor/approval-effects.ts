@@ -548,14 +548,14 @@ export async function completeDirectAction(
     select: { id: true },
   });
   if (!stopped) return { saved };
-  // This is a thread invalidation, never another write to the cancelled run.
-  // Only the authorized snapshot can disclose actions on visible source rows.
+  // Reference the run without reopening its history. The subscriber projects
+  // the currently visible actions, never the provider result or log IDs.
   const event = await appendEventInTransaction(tx, {
     spaceId: run.spaceId,
     threadId: run.threadId,
     botId: run.botId,
     type: "thread.meta",
-    payload: { cancelledActionsChanged: true },
+    payload: { cancelledActionRunId: run.id },
   });
   return { saved, seq: event.seq };
 }

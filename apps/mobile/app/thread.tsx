@@ -2462,6 +2462,7 @@ function Thread({
                 event.type === "thread.cloud_agent" ||
                 (event.type === "thread.meta" &&
                   (event.payload?.memoryCleanupUnconfirmed === true ||
+                    Array.isArray(event.payload?.cancelledActions) ||
                     typeof event.payload?.memoryCleanupPending === "boolean")) ||
                 event.type === "thread.cleared" ||
                 event.type === "run.waiting_input" ||
@@ -2495,9 +2496,6 @@ function Thread({
               ) {
                 readVisibleTarget.current = null;
                 markReadIfVisible();
-              }
-              if (event.type === "thread.meta" && event.payload?.cancelledActionsChanged === true) {
-                void refresh().catch(() => undefined);
               }
               if (isRunTerminalEvent(event)) {
                 void refreshMentionBots();

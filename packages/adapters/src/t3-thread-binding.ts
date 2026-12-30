@@ -590,7 +590,8 @@ export async function recordT3ThreadBinding(
 ): Promise<T3Registration | undefined> {
   if (!T3_BINDING_TOOLS.has(input.toolName)) return undefined;
   if (isT3ToolError(input.result)) return undefined;
-  const receipt = receiptSchema.safeParse(t3ToolPayload(input.result));
+  const payload = t3ToolPayload(input.result);
+  const receipt = receiptSchema.safeParse(payload);
   // A send names its thread in the call; a launch names it in the receipt.
   const argThread =
     input.toolName === "t3_thread_send" &&
@@ -601,7 +602,17 @@ export async function recordT3ThreadBinding(
       : undefined;
   const parsed = receipt.success ? receipt.data : undefined;
   const t3ThreadId = parsed?.threadId ?? argThread;
-  if (!t3ThreadId || (argThread && argThread !== t3ThreadId)) return undefined;
+  // A malformed optional field must not hide an explicit reply to a different thread.
+  if (
+    !t3ThreadId ||
+    (argThread &&
+      payload &&
+      typeof payload === "object" &&
+      "threadId" in payload &&
+      payload.threadId != null &&
+      payload.threadId !== argThread)
+  )
+    return undefined;
   const runId = parsed?.runId;
   const status = parsed?.status;
   const messageId = parsed?.messageId;

@@ -459,6 +459,73 @@ describe("thread event reduction", () => {
     expect(next).toBe(cleared);
   });
 
+  it.each(["succeeded", "failed", "unsent"] as const)(
+    "updates only the stopped source outside the latest 100 messages (%s)",
+    (outcome) => {
+      const source = {
+        ...message("source", [], 1),
+        role: "user" as const,
+        cancelledActions: [{ effectId: "order", state: "unknown" as const }],
+      };
+      const recent = Array.from({ length: 100 }, (_, index) =>
+        message(`later-${index}`, [], index + 2),
+      );
+      const previous = { ...snapshot([source, ...recent]), cursor: 110 };
+      const head = { ...snapshot(recent, 2), cursor: 111 };
+      const loaded = reconcileRefreshedThread(previous, head, null, true).snapshot;
+      expect(loaded.messages[0]?.id).toBe(source.id);
+      const actions = outcome === "unsent" ? [] : [{ effectId: "order", state: outcome }];
+      const update = event({
+        type: "thread.meta",
+        threadId: "thread-1",
+        seq: 112,
+        runId: undefined,
+        payload: { messageId: source.id, cancelledActions: actions },
+      });
+      const next = reduceThreadSnapshot(loaded, update)!;
+      expect(next.messages[0]?.cancelledActions).toEqual(actions.length ? actions : undefined);
+      expect(next.messages.slice(1).some((message) => message.cancelledActions)).toBe(false);
+      expect(next.messages).toHaveLength(101);
+      expect(next.cursor).toBe(112);
+      expect(
+        reduceThreadSnapshot(next, {
+          ...update,
+          seq: 111,
+          payload: { messageId: source.id, cancelledActions: source.cancelledActions },
+        })?.messages[0]?.cancelledActions,
+      ).toEqual(actions.length ? actions : undefined);
+      expect(reduceThreadSnapshot(snapshot([]), update)?.messages).toEqual([]);
+    },
+  );
+
+  it("keeps terminal-only receipts across later activity and refuses a different thread", () => {
+    const source = { ...message("source", [], 1), role: "user" as const };
+    const initial = snapshot([source]);
+    const stopped = event({
+      type: "run.cancelled",
+      seq: 4,
+      threadId: "thread-1",
+      runId: "old",
+      payload: { messageId: "source", cancelledActions: [{ effectId: "one", state: "unknown" }] },
+    });
+    const next = reduceThreadSnapshot(initial, stopped)!;
+    expect(next.messages[0]?.cancelledActions?.[0]?.state).toBe("unknown");
+    const active = { ...next, cursor: 6 };
+    const receipt = event({
+      type: "thread.meta",
+      seq: 5,
+      threadId: "thread-1",
+      payload: { messageId: "source", cancelledActions: [{ effectId: "one", state: "succeeded" }] },
+    });
+    expect(reduceThreadSnapshot(active, { ...receipt, threadId: "other" })).toBe(active);
+    const updated = reduceThreadSnapshot(active, receipt)!;
+    expect(updated.cursor).toBe(6);
+    expect(updated.messages[0]?.cancelledActions?.[0]?.state).toBe("succeeded");
+    expect(reduceThreadSnapshot(updated, stopped)?.messages[0]?.cancelledActions?.[0]?.state).toBe(
+      "succeeded",
+    );
+  });
+
   it("rejects in-flight receipts after a missed clear and a multi-page refresh", () => {
     const old = { ...snapshot([message("before", [], 9)], 9), cursor: 15, clearGeneration: 1 };
     const fresh = { ...snapshot([message("after", [], 29)], 29), cursor: 30, clearGeneration: 2 };

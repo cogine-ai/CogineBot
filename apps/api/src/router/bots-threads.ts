@@ -118,6 +118,7 @@ import {
   projectThreadEventPageFallback,
   projectThreadPageFallbacks,
   projectWorkPoolThreadEvent,
+  readCancelledActions,
   threadEventRunTrigger,
 } from "../thread-message-pages.js";
 import type { ThreadTarget } from "../thread-target.js";
@@ -562,6 +563,39 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           )
             return null;
           if (event.type === "run.activity" && !includeRunActivity) return null;
+          // Stop can follow a completed dispatch or precede its late result.
+          // Both update just the original row, even outside the latest page.
+          const changed =
+            event.type === "thread.meta" && typeof event.payload.cancelledActionRunId === "string";
+          const actionRunId = changed
+            ? event.payload.cancelledActionRunId
+            : event.type === "run.cancelled"
+              ? event.runId
+              : undefined;
+          if (
+            typeof actionRunId === "string" &&
+            anchor.kind === "bot" &&
+            !anchor.sharedChat &&
+            !anchor.memberGrant &&
+            anchor.threadId === event.threadId &&
+            anchor.viewerId === context.actor.userId
+          ) {
+            const actions = await readCancelledActions(
+              deps.prisma,
+              anchor.threadId,
+              anchor.botId,
+              anchor.viewerId,
+              { runId: actionRunId },
+            );
+            for (const [messageId, cancelledActions] of actions) {
+              if (changed || cancelledActions.length)
+                return {
+                  ...event,
+                  payload: { ...(!changed && event.payload), messageId, cancelledActions },
+                };
+            }
+          }
+          if (changed) return null;
           let sourceRunId = event.runId;
           if (
             !sourceRunId &&

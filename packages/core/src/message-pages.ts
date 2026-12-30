@@ -1,4 +1,5 @@
 import type { ThreadMessage } from "@rakazo/contracts";
+import { ThreadMessageSchema } from "@rakazo/contracts";
 
 interface MessageIdentity {
   cancelledActions?: ThreadMessage["cancelledActions"];
@@ -16,8 +17,8 @@ export interface ThreadHistory<TMessage extends MessageIdentity> {
   olderCursor: number | null;
 }
 
-// An effect can settle without advancing the thread cursor. A slower read may
-// still carry "unknown". Never restore a message or an action omitted by the server.
+// A slower read may still carry "unknown". Never restore a message or an action
+// omitted by the server.
 function keepConfirmedActions<T extends MessageIdentity>(
   incoming: T,
   previous?: MessageIdentity,
@@ -32,6 +33,39 @@ function keepConfirmedActions<T extends MessageIdentity>(
         ? (prior.find((item) => item.effectId === action.effectId) ?? action)
         : action,
     ),
+  };
+}
+
+/** A stopped action belongs to its visible source, independently of newer run activity. */
+export function applyCancelledActionEvent<
+  T extends {
+    messages: readonly (MessageIdentity & { role: string; observedEventSeq?: number })[];
+  },
+>(snapshot: T, event: { type: string; seq?: number; payload?: Record<string, unknown> }): T {
+  if (
+    (event.type !== "thread.meta" && event.type !== "run.cancelled") ||
+    event.seq === undefined ||
+    typeof event.payload?.messageId !== "string"
+  )
+    return snapshot;
+  const id = event.payload.messageId;
+  const source = snapshot.messages.find((message) => message.id === id);
+  if (source?.role !== "user" || event.seq <= (source.observedEventSeq ?? -1)) return snapshot;
+  const actions = ThreadMessageSchema.shape.cancelledActions.safeParse(
+    event.payload.cancelledActions,
+  );
+  if (!actions.success || !actions.data) return snapshot;
+  const updated = keepConfirmedActions(
+    {
+      ...source,
+      cancelledActions: actions.data.length ? actions.data : undefined,
+      observedEventSeq: event.seq,
+    },
+    source,
+  );
+  return {
+    ...snapshot,
+    messages: snapshot.messages.map((row) => (row === source ? updated : row)),
   };
 }
 

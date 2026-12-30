@@ -2098,6 +2098,7 @@ export function ShellPage() {
         if (
           event.type === "thread.cleared" ||
           event.type === "thread.meta" ||
+          (event.type === "run.cancelled" && Array.isArray(event.payload.cancelledActions)) ||
           event.type === "thread.message.created" ||
           event.type === "thread.message.updated" ||
           event.type === "group.handoff" ||
@@ -2926,7 +2927,6 @@ export function ShellPage() {
           void refreshBots().catch(() => undefined);
         if (
           isRunTerminalEvent(event) ||
-          (event.type === "thread.meta" && event.payload.cancelledActionsChanged === true) ||
           event.type === "run.waiting_input" ||
           event.type === "thread.message.updated" ||
           event.type === "routine.created" ||

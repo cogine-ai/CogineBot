@@ -996,7 +996,7 @@ describeIntegration("run executor lifecycle", () => {
           where: {
             threadId: view.threadId,
             type: "thread.meta",
-            payload: { path: ["cancelledActionsChanged"], equals: true },
+            payload: { path: ["cancelledActionRunId"], equals: runId },
           },
           select: { runId: true, payload: true, seq: true },
         });
@@ -1007,7 +1007,7 @@ describeIntegration("run executor lifecycle", () => {
         if (notices.length) {
           expect(notices[0]!.seq).toBeGreaterThan(stopped!.cursor);
           expect(notices[0]!.runId).toBeNull();
-          expect(notices[0]!.payload).toEqual({ cancelledActionsChanged: true });
+          expect(notices[0]!.payload).toEqual({ cancelledActionRunId: runId });
         }
         if (scenario === "clear") {
           expect(stopped?.messages.some((message) => message.cancelledActions)).toBe(true);
@@ -1090,6 +1090,8 @@ describeIntegration("run executor lifecycle", () => {
     ["displaced", "unknown"],
     ["registered", "succeeded"],
     ["wrong thread", "unknown"],
+    ["wrong thread malformed field", "unknown"],
+    ["wrong thread in text", "unknown"],
     ["text accepted", "unknown"],
     ["structured accepted", "unknown"],
     ["interrupt running", "unknown"],
@@ -1180,6 +1182,10 @@ describeIntegration("run executor lifecycle", () => {
             displaced: accepted,
             registered: accepted,
             "wrong thread": { structuredContent: { threadId: "another", runId: "successor" } },
+            "wrong thread malformed field": {
+              structuredContent: { threadId: "another", runId: "successor", environmentId: null },
+            },
+            "wrong thread in text": text({ threadId: "another", environmentId: null }),
             "text accepted": text(unconfirmed),
             "structured accepted": { structuredContent: unconfirmed },
             "interrupt running": { structuredContent: { threadId: t3ThreadId, status: "running" } },
@@ -1219,7 +1225,7 @@ describeIntegration("run executor lifecycle", () => {
             where: {
               threadId: thread.id,
               type: "thread.meta",
-              payload: { path: ["cancelledActionsChanged"], equals: true },
+              payload: { path: ["cancelledActionRunId"], equals: runId },
             },
           }),
         ).toBe(state === "unknown" ? 0 : 1);
@@ -1245,7 +1251,7 @@ describeIntegration("run executor lifecycle", () => {
           expect(saved.pendingSend).toBeNull();
           expect(saved.runId).toBe(registered ? "successor" : "prior");
           if (interrupt) expect(saved.watching).toBe(scenario !== "interrupt confirmed");
-          if (scenario === "wrong thread")
+          if (scenario.startsWith("wrong thread"))
             expect(effect.result).toMatchObject({
               note: expect.stringContaining("could not register"),
             });

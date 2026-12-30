@@ -252,8 +252,19 @@ export async function loadMessagePage(
             : [],
         ),
       );
-      if (visible.size)
-        await projectCancelledActions(prisma, threadId, viewer.botId, viewer.viewerId, visible);
+      if (visible.size) {
+        const actions = await readCancelledActions(
+          prisma,
+          threadId,
+          viewer.botId,
+          viewer.viewerId,
+          [...visible.keys()],
+        );
+        for (const [id, items] of actions) {
+          const message = visible.get(id);
+          if (message && items.length) message.cancelledActions = items;
+        }
+      }
     }
     return projectMessagingDelivery(prisma, messages);
   }
@@ -353,24 +364,38 @@ export async function loadMessagePage(
 
 // Only decorate visible source rows. Clear deletes the source and detaches its
 // runs, so even a later completion cannot re-create a message or move the cursor.
-async function projectCancelledActions(
+export async function readCancelledActions(
   prisma: MessageDb,
   threadId: string,
   botId: string,
   userId: string,
-  visible: Map<string, ThreadMessage>,
+  source: string[] | { runId: string },
 ) {
+  const scope = {
+    threadId,
+    userId,
+    botId,
+    origin: "human",
+    trigger: { in: ["user", "follow_up"] },
+    parentRunId: null,
+    memberGrant: null,
+    status: "cancelled",
+  };
   const runs = await prisma.run.findMany({
     where: {
-      threadId,
-      userId,
-      botId,
-      origin: "human",
-      trigger: { in: ["user", "follow_up"] },
-      parentRunId: null,
-      memberGrant: null,
-      status: "cancelled",
-      sourceMessageId: { in: [...visible.keys()] },
+      ...scope,
+      // A stream event can refer to a message outside the latest page. Read
+      // all its actions together and recheck the original author on replay.
+      ...(Array.isArray(source)
+        ? { sourceMessageId: { in: source } }
+        : {
+            sourceMessage: {
+              threadId,
+              role: "user",
+              authorUserId: userId,
+              sourceRuns: { some: { ...scope, id: source.runId } },
+            },
+          }),
     },
     select: {
       sourceMessageId: true,
@@ -384,16 +409,18 @@ async function projectCancelledActions(
       },
     },
   });
+  const byMessage = new Map<string, NonNullable<ThreadMessage["cancelledActions"]>>();
   for (const run of runs) {
-    const message = run.sourceMessageId && visible.get(run.sourceMessageId);
-    if (!message) continue;
+    if (!run.sourceMessageId) continue;
+    const items = byMessage.get(run.sourceMessageId) ?? [];
+    byMessage.set(run.sourceMessageId, items);
     for (const effect of run.effects) {
       const receipt = ApprovalReceiptSchema.safeParse(effect.approvalReceipt).data;
       const state = effect.status === "completed" ? (receipt?.state ?? "unknown") : "unknown";
-      message.cancelledActions ??= [];
-      message.cancelledActions.push({ effectId: effect.id, state });
+      items.push({ effectId: effect.id, state });
     }
   }
+  return byMessage;
 }
 
 async function projectMessagingDelivery(prisma: MessageDb, messages: ThreadMessage[]) {

@@ -32,6 +32,7 @@ import {
 import {
   aiConsentTarget,
   aiDataUsesForProcedure,
+  applyCancelledActionEvent,
   applyThreadClearReceipt,
   cancelResponseBody,
   ensureAiDataConsent,
@@ -1765,6 +1766,7 @@ export function applyMobileThreadEvent(
 ): MobileSnapshot | null {
   if (!prev || event.type === "heartbeat" || (event.threadId && event.threadId !== prev.threadId))
     return prev;
+  prev = applyCancelledActionEvent(prev, event);
   const original = prev;
   const cleanup = observeMemoryCleanup(
     prev,
@@ -1821,6 +1823,7 @@ export function applyMobileThreadEvent(
   if (
     event.type === "thread.meta" &&
     (event.payload?.memoryCleanupUnconfirmed === true ||
+      Array.isArray(event.payload?.cancelledActions) ||
       typeof event.payload?.memoryCleanupPending === "boolean")
   ) {
     return cleanup === prev && (event.seq ?? -1) <= (prev.cursor ?? -1)

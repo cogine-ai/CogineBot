@@ -490,11 +490,11 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
     expect(next?.textContent).not.toContain("Stopped");
   });
 
-  it("rechecks stopped actions on a late receipt without polling or replaying the turn", async () => {
+  it("updates a stopped action on a late receipt without reloading the thread", async () => {
     const stream = sseResponse();
     openStreams.push(stream);
-    const thread = (state: "unknown" | "succeeded") => ({
-      cursor: state === "unknown" ? 149 : 150,
+    const thread = {
+      cursor: 149,
       messages: [
         {
           id: "stopped",
@@ -503,14 +503,13 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
           role: "user" as const,
           blocks: [{ kind: "text" as const, text: "Send the order" }],
           createdAt: STAMP,
-          cancelledActions: [{ effectId: "order", state }],
+          cancelledActions: [{ effectId: "order", state: "unknown" as const }],
         },
       ],
-    });
-    let settled = false;
-    const threadGet = vi.fn(() => makeSnapshot(thread(settled ? "succeeded" : "unknown")));
+    };
+    const threadGet = vi.fn(() => makeSnapshot(thread));
     installFetch({
-      bootstrap: () => makeBootstrap(thread("unknown")),
+      bootstrap: () => makeBootstrap(thread),
       threadGet,
       subscribe: () => stream.response,
     });
@@ -519,7 +518,6 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
     const row = () => container.querySelector('[data-message-id="stopped"]')?.textContent;
     expect(row()).toContain("Stopped · Result unconfirmed");
     const reads = threadGet.mock.calls.length;
-    settled = true;
     await act(async () => {
       stream.emit({
         id: "late-receipt",
@@ -529,12 +527,15 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
         seq: 150,
         type: "thread.meta",
         createdAt: STAMP,
-        payload: { cancelledActionsChanged: true },
+        payload: {
+          messageId: "stopped",
+          cancelledActions: [{ effectId: "order", state: "succeeded" }],
+        },
       });
     });
     await flush(12);
     expect(row()).toContain("Stopped · Action completed");
-    expect(threadGet).toHaveBeenCalledTimes(reads + 1);
+    expect(threadGet).toHaveBeenCalledTimes(reads);
     expect(container.querySelectorAll('[data-message-id="stopped"]')).toHaveLength(1);
   });
 
