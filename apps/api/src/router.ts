@@ -2553,6 +2553,7 @@ async function memberSpaceNavigation(
           isDefault: true,
           createdByUserId: true,
           deletingAt: true,
+          _count: { select: { computers: { where: { scope: "member" } } } },
           allowBotCollaboration: true,
           collaborationRevision: true,
           allowAllWebsites: true,
@@ -2641,6 +2642,7 @@ async function memberSpaceNavigation(
           !membership.space.isDefault &&
           memberships.length > 1 &&
           !spacesWithContent.has(membership.spaceId) &&
+          membership.space._count.computers === 0 &&
           (membership.space.deletingAt === null || membership.space.deletingAt < staleClaimBefore),
         bots: spaceBots.map((bot) => ({
           id: bot.id,

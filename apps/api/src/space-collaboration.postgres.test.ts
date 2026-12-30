@@ -4163,6 +4163,61 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     }
   });
 
+  it("blocks Space deletion until the last detached private computer is reclaimed", async () => {
+    const { id: spaceId } = await call<{ id: string }>("spaces/create", { name: "Temporary" });
+    const { id: botId } = await call<Bot>(
+      "bots/create",
+      { name: "Planner", audience: "everyone", computerMode: "dedicated" },
+      ownerCookie,
+      spaceId,
+    );
+    const target = { botId, spaceId };
+    const change = async (change: ChangeAudience["change"]) => {
+      const { revision } = await call<BotAudience>("bots/audience", target, ownerCookie, spaceId);
+      await call("bots/changeAudience", { ...target, revision, change }, ownerCookie, spaceId);
+    };
+    await change({ kind: "mode", sharedChat: false });
+    await change({ kind: "assign", userId: member.userId });
+    const { memberGrant, threadId } = await call<ThreadSnapshot>(
+      "threads/get",
+      { botId },
+      memberCookie,
+      spaceId,
+    );
+    await call("computer/status", { botId, memberGrant }, memberCookie, spaceId);
+    const { id } = await handles.prisma.computer.update({
+      where: { memberThreadId: threadId },
+      data: { kind: "createos", state: "quarantined", providerRef: null, restorePending: true },
+    });
+    const navigation = async () =>
+      (await call<SpaceNavigation>("spaces/list")).spaces.find((space) => space.id === spaceId);
+    try {
+      await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
+      await call("bots/remove", { botId, deleteMemories: true }, ownerCookie, spaceId);
+      const remove = await request("spaces/remove", { spaceId });
+      expect(await handles.prisma.computer.findUnique({ where: { id } })).toMatchObject({
+        state: "quarantined",
+        memberThreadId: null,
+        memberCleanup: "retire",
+        providerRef: null,
+      });
+      expect(remove.status).toBe(409);
+      expect(await navigation()).toMatchObject({ canDelete: false, hasContent: false });
+      // Once the missing allocation has been accounted for, let the usual worker finish.
+      await handles.prisma.computer.update({
+        where: { id },
+        data: { kind: "fake", state: "stopped" },
+      });
+      await reconcilePrivateComputers();
+      expect(await handles.prisma.computer.findUnique({ where: { id } })).toBeNull();
+      expect(await navigation()).toMatchObject({ canDelete: true });
+      await call("spaces/remove", { spaceId });
+      expect(await handles.prisma.space.findUnique({ where: { id: spaceId } })).toBeNull();
+    } finally {
+      await handles.prisma.computer.deleteMany({ where: { id } });
+    }
+  });
+
   it("removes only the private computers reviewed before a Space departure", async () => {
     const { spaceId, userId, cookie, change, openPrivate } = await memberComputerFixture();
     const allocate = async () => call("computer/status", await openPrivate(), cookie, spaceId);

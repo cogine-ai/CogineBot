@@ -24,7 +24,9 @@ import type { Prisma, RowSecurityPolicyStatus } from "@rakazo/db";
 import {
   answerRunInput,
   applyRowSecurityPolicies,
+  claimEmptySpaceDeletionForMember,
   createDb,
+  createSpaceForMember,
   createThreadEvents,
   currentDbContext,
   describeRowSecurity,
@@ -40,6 +42,7 @@ import {
   runAsSystem,
   runAsSystemInTransaction,
   runAsTenant,
+  SpaceDeletionInProgressError,
   scramSha256Verifier,
   toTicketCommentDto,
   verifyRuntimeDatabase,
@@ -3634,6 +3637,40 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       expect(await read()).toBeNull();
     },
   );
+
+  it("blocks Space deletion for a retiring private computer hidden from the Space owner", async () => {
+    const { id: spaceId } = await createSpaceForMember(owner.prisma, {
+      currentSpaceId: spaceA,
+      userId: userA,
+      name: "Temporary",
+    });
+    onTestFinished(async () => {
+      await owner.prisma.space.deleteMany({ where: { id: spaceId } });
+    });
+    const db = runtime!.prisma;
+    const computer = await owner.prisma.computer.create({
+      data: {
+        spaceId,
+        userId: userB,
+        scope: "member",
+        scopeKey: id("retired-scope"),
+        homeKey: id("private-home"),
+        memberCleanup: "retire",
+        kind: "fake",
+        providerRef: id("retiring-provider"),
+      },
+    });
+    await runAsTenant({ spaceId, userId: userA }, async () => {
+      expect(await db.computer.findUnique({ where: { id: computer.id } })).toBeNull();
+      await expect(
+        claimEmptySpaceDeletionForMember(db, { currentSpaceId: spaceA, spaceId, userId: userA }),
+      ).rejects.toBeInstanceOf(SpaceDeletionInProgressError);
+    });
+    expect(await owner.prisma.space.findUnique({ where: { id: spaceId } })).toMatchObject({
+      deletionClaimId: null,
+      deletingAt: null,
+    });
+  });
 
   it("keeps the missing create receipt system-only while the member resets to a new allocation", async () => {
     const create = vi.fn().mockRejectedValue(new Error("Lost create response"));
