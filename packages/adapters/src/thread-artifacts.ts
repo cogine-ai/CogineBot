@@ -72,7 +72,7 @@ export async function attachWorkspaceFileToThread(
     userId: string;
     botId: string;
     groupId?: string;
-    member?: { threadId: string; grant: string; lease: RunLease };
+    member?: { threadId: string; grant: string; lease: RunLease; authorize: () => Promise<void> };
     runId: string;
     filePath: string;
     bytes: Uint8Array;
@@ -106,7 +106,10 @@ export async function attachWorkspaceFileToThread(
     botId: input.botId,
     signal: new AbortController().signal,
   };
-  const stored = await deps.artifacts.put({ name, mimeType, bytes: input.bytes }, context);
+  const stored = await deps.artifacts.put(
+    { name, mimeType, bytes: input.bytes, authorizeMemberUpload: input.member?.authorize },
+    context,
+  );
   const hash = createHash("sha256").update(input.bytes).digest("hex");
   const publish = deps.publish;
   const { artifactId, version, block, committed } = await withResolvedArtifactVersion(

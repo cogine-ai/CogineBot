@@ -378,6 +378,146 @@ function withViewOnly(url: string, viewOnly: boolean) {
   }
 }
 
+async function computerSessionUrl(
+  deps: RouterDeps,
+  actor: Actor,
+  input: { botId: string; memberGrant?: string },
+  view: "screen" | "terminal",
+) {
+  let bot = await computerBot(deps, actor, input);
+  if (await expireStaleComputerControl(deps, bot.computer)) {
+    bot = await computerBot(deps, actor, input);
+  }
+  const computer = bot.computer;
+  if (
+    !computer?.providerRef ||
+    computer.stopRequestedAt ||
+    (computer.state !== "running" && computer.state !== "booting")
+  ) {
+    return { url: null };
+  }
+  const ref = toControlRef(computer);
+  const provider = powerProvider(deps.sandbox, ref);
+  if (!provider) return { url: null };
+  const ready = computer.state === "running" && !computer.restorePending;
+  const controlToken = ready && computer.controlBotId === bot.id ? computer.controlLeaseId : null;
+  const interactive = Boolean(controlToken && hasActiveComputerControl(computer));
+  let connect: (context: AdapterContext) => Promise<{ url: string | null }>;
+  if (view === "terminal") {
+    const open = provider.connectTerminal?.bind(provider);
+    if (!ready || !open || !computerSupportsTerminal(computer.kind)) return { url: null };
+    if (!interactive || !controlToken) {
+      throw new ORPCError("FORBIDDEN", { message: "Take control first." });
+    }
+    if (!(await touchInteractiveComputer(deps.prisma, bot.id, computer))) return { url: null };
+    const cwd = resolveBotWorkspaceCwd(parseComputerMode(computer.scope), bot.id, undefined);
+    connect = (context) => open(ref, { controlToken, cwd }, context);
+  } else {
+    if (interactive) await deps.billing?.assertAccess(actor);
+    connect = (context) =>
+      provider.connectScreen(
+        ref,
+        {
+          view: "stream",
+          interactive,
+          ...(provider.billsWhileRunning?.(ref) === true ? { onlyIfRunning: true } : {}),
+          controlToken: controlToken ?? undefined,
+        },
+        context,
+      );
+  }
+
+  const screenContext = await computerScreenContext(deps.prisma, actor, computer.id, bot.id, view);
+  // A failed response can still have installed the token. Check control
+  // directly so a routing outage cannot terminate a live terminal.
+  const cleanupUnverifiedScreen = async () => {
+    if (!interactive || !computer.controlLeaseId) return;
+    const active = await deps.prisma.computer.findFirst({
+      where: {
+        id: computer.id,
+        providerRef: computer.providerRef,
+        kind: computer.kind,
+        state: "running",
+        restorePending: false,
+        stopRequestedAt: null,
+        controlHolder: "user",
+        controlBotId: bot.id,
+        controlLeaseId: computer.controlLeaseId,
+        controlLeaseExpiresAt: { gt: new Date() },
+        ...(input.memberGrant && {
+          memberCleanup: null,
+          memberThread: { memberBotId: bot.id, memberGrant: input.memberGrant },
+        }),
+      },
+      select: { id: true },
+    });
+    if (!active)
+      await revokeScreenControl(deps, computer, screenContext, computer.controlLeaseId, {
+        clearGoneRef: false,
+      });
+  };
+  const cleanupAfterFailure = () =>
+    cleanupUnverifiedScreen().catch(() => {
+      getLogger().warn("Unverified screen control revocation pending");
+    });
+  const session = await connect(screenContext).catch(async (error: unknown) => {
+    await cleanupAfterFailure();
+    if (isComputerScreenUnavailable(error)) {
+      throw new ORPCError("CONFLICT", { message: error.message });
+    }
+    return clearGoneSandbox(deps, computer, error);
+  });
+  if (!session?.url) {
+    if (session) await cleanupAfterFailure();
+    return { url: null };
+  }
+  const current = await computerBot(deps, actor, input).catch(async (error: unknown) => {
+    await cleanupAfterFailure();
+    throw error;
+  });
+  const sameComputer =
+    current.computer?.id === computer.id &&
+    current.computer.providerRef === computer.providerRef &&
+    current.computer.kind === computer.kind &&
+    current.computer.homeKey === computer.homeKey &&
+    !current.computer.stopRequestedAt &&
+    ["running", "booting"].includes(current.computer.state);
+  const sameHumanControl =
+    sameComputer &&
+    current.computer?.state === "running" &&
+    !current.computer?.restorePending &&
+    hasActiveComputerControl(current.computer) &&
+    current.computer?.controlBotId === bot.id &&
+    current.computer.controlLeaseId === computer.controlLeaseId;
+  if (
+    !sameComputer ||
+    current.screenGeneration !== bot.screenGeneration ||
+    current.computer?.screenGeneration !== computer.screenGeneration ||
+    (interactive && !sameHumanControl)
+  ) {
+    if (interactive && !sameHumanControl)
+      await revokeScreenControl(
+        deps,
+        computer,
+        screenContext,
+        computer.controlLeaseId ?? undefined,
+        { clearGoneRef: false },
+      );
+    throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
+  }
+  scheduleComputerSleep(deps.jobs, computer.id);
+  const viewUrl = withViewOnly(session.url, !interactive);
+  return {
+    url: addScreenProxyCapability(viewUrl, deps.env.screenProxySecret, deps.env.webOrigin, {
+      botId: bot.id,
+      computerId: computer.id,
+      botGeneration: bot.screenGeneration,
+      computerGeneration: computer.screenGeneration,
+      controlLeaseId: computer.controlLeaseId,
+    }),
+  };
+}
+
 export function createComputerRoutes({
   computerStorageDeps,
   deps,
@@ -1254,201 +1394,10 @@ export function createComputerRoutes({
     }),
     terminalUrl: newWork.computer.terminalUrl
       .use(memberAccess)
-      .handler(async ({ context, input }) => {
-        let bot = await computerBot(deps, context.actor, input);
-        if (await expireStaleComputerControl(deps, bot.computer)) {
-          bot = await computerBot(deps, context.actor, input);
-        }
-        const computer = bot.computer;
-        if (
-          !computer?.providerRef ||
-          computer.state !== "running" ||
-          computer.restorePending ||
-          !deps.sandbox.connectTerminal ||
-          !computerSupportsTerminal(computer.kind)
-        ) {
-          return { url: null };
-        }
-        // Same rule as the interactive screen: only the user holding this bot's control lease.
-        if (
-          !hasActiveComputerControl(computer) ||
-          computer.controlBotId !== bot.id ||
-          !computer.controlLeaseId
-        ) {
-          throw new ORPCError("FORBIDDEN", { message: "Take control first." });
-        }
-        if (!(await touchInteractiveComputer(deps.prisma, bot.id, computer))) {
-          return { url: null };
-        }
-        const session = await deps.sandbox
-          .connectTerminal(
-            toComputerRef(computer),
-            {
-              controlToken: computer.controlLeaseId,
-              cwd: resolveBotWorkspaceCwd(parseComputerMode(computer.scope), bot.id, undefined),
-            },
-            await computerScreenContext(
-              deps.prisma,
-              context.actor,
-              computer.id,
-              bot.id,
-              "terminal",
-            ),
-          )
-          .catch((error: unknown) => clearGoneSandbox(deps, computer, error));
-        if (!session) return { url: null };
-        scheduleComputerSleep(deps.jobs, computer.id);
-        return {
-          url: addScreenProxyCapability(
-            withViewOnly(session.url, false),
-            deps.env.screenProxySecret,
-            deps.env.webOrigin,
-            {
-              botId: bot.id,
-              computerId: computer.id,
-              botGeneration: bot.screenGeneration,
-              computerGeneration: computer.screenGeneration,
-              controlLeaseId: computer.controlLeaseId,
-            },
-          ),
-        };
-      }),
-    screenUrl: authed.computer.screenUrl.use(memberAccess).handler(async ({ context, input }) => {
-      let bot = await computerBot(deps, context.actor, input);
-      if (await expireStaleComputerControl(deps, bot.computer)) {
-        bot = await computerBot(deps, context.actor, input);
-      }
-      if (
-        !bot.computer?.providerRef ||
-        bot.computer.stopRequestedAt ||
-        (bot.computer.state !== "running" && bot.computer.state !== "booting")
-      ) {
-        return { url: null };
-      }
-      const computer = bot.computer;
-      const ref = toControlRef(computer);
-      const provider = powerProvider(deps.sandbox, ref);
-      if (!provider) return { url: null };
-      const interactive =
-        computer.state === "running" &&
-        !computer.restorePending &&
-        hasActiveComputerControl(computer) &&
-        computer.controlBotId === bot.id;
-      if (interactive) await deps.billing?.assertAccess(context.actor);
-      const screenContext = await computerScreenContext(
-        deps.prisma,
-        context.actor,
-        computer.id,
-        bot.id,
-        "screen",
-      );
-      // A failed response can still have installed the token. Check control
-      // directly so a routing outage cannot terminate a live terminal.
-      const cleanupUnverifiedScreen = async () => {
-        if (!interactive || !computer.controlLeaseId) return;
-        const active = await deps.prisma.computer.findFirst({
-          where: {
-            id: computer.id,
-            providerRef: computer.providerRef,
-            kind: computer.kind,
-            state: "running",
-            restorePending: false,
-            stopRequestedAt: null,
-            controlHolder: "user",
-            controlBotId: bot.id,
-            controlLeaseId: computer.controlLeaseId,
-            controlLeaseExpiresAt: { gt: new Date() },
-            ...(input.memberGrant && {
-              memberCleanup: null,
-              memberThread: { memberBotId: bot.id, memberGrant: input.memberGrant },
-            }),
-          },
-          select: { id: true },
-        });
-        if (!active)
-          await revokeScreenControl(deps, computer, screenContext, computer.controlLeaseId, {
-            clearGoneRef: false,
-          });
-      };
-      const cleanupAfterFailure = () =>
-        cleanupUnverifiedScreen().catch(() => {
-          getLogger().warn("Unverified screen control revocation pending");
-        });
-      const session = await provider
-        .connectScreen(
-          ref,
-          {
-            view: "stream",
-            interactive,
-            ...(provider.billsWhileRunning?.(ref) === true ? { onlyIfRunning: true } : {}),
-            controlToken:
-              computer.state === "running" &&
-              !computer.restorePending &&
-              computer.controlBotId === bot.id
-                ? (computer.controlLeaseId ?? undefined)
-                : undefined,
-          },
-          screenContext,
-        )
-        .catch(async (error: unknown) => {
-          await cleanupAfterFailure();
-          if (isComputerScreenUnavailable(error)) {
-            throw new ORPCError("CONFLICT", { message: error.message });
-          }
-          return clearGoneSandbox(deps, computer, error);
-        });
-      if (!session?.url) {
-        if (session) await cleanupAfterFailure();
-        return { url: null };
-      }
-      const current = await computerBot(deps, context.actor, input).catch(
-        async (error: unknown) => {
-          await cleanupAfterFailure();
-          throw error;
-        },
-      );
-      const sameComputer =
-        current.computer?.id === computer.id &&
-        current.computer.providerRef === computer.providerRef &&
-        current.computer.kind === computer.kind &&
-        current.computer.homeKey === computer.homeKey &&
-        !current.computer.stopRequestedAt &&
-        ["running", "booting"].includes(current.computer.state);
-      const sameHumanControl =
-        sameComputer &&
-        current.computer?.state === "running" &&
-        !current.computer?.restorePending &&
-        hasActiveComputerControl(current.computer) &&
-        current.computer?.controlBotId === bot.id &&
-        current.computer.controlLeaseId === computer.controlLeaseId;
-      if (
-        !sameComputer ||
-        current.screenGeneration !== bot.screenGeneration ||
-        current.computer?.screenGeneration !== computer.screenGeneration ||
-        (interactive && !sameHumanControl)
-      ) {
-        if (interactive && !sameHumanControl)
-          await revokeScreenControl(
-            deps,
-            computer,
-            screenContext,
-            computer.controlLeaseId ?? undefined,
-            { clearGoneRef: false },
-          );
-        throw new ORPCError("CONFLICT", { message: "Computer control changed; try again" });
-      }
-      scheduleComputerSleep(deps.jobs, bot.computer.id);
-      const viewUrl = withViewOnly(session.url, !interactive);
-      return {
-        url: addScreenProxyCapability(viewUrl, deps.env.screenProxySecret, deps.env.webOrigin, {
-          botId: bot.id,
-          computerId: computer.id,
-          botGeneration: bot.screenGeneration,
-          computerGeneration: computer.screenGeneration,
-          controlLeaseId: computer.controlLeaseId,
-        }),
-      };
-    }),
+      .handler(({ context, input }) => computerSessionUrl(deps, context.actor, input, "terminal")),
+    screenUrl: authed.computer.screenUrl
+      .use(memberAccess)
+      .handler(({ context, input }) => computerSessionUrl(deps, context.actor, input, "screen")),
     heartbeat: authed.computer.heartbeat.use(memberAccess).handler(async ({ context, input }) => {
       const bot = await computerBot(deps, context.actor, input);
       if (bot.computer?.state === "running" && bot.computer.providerRef) {

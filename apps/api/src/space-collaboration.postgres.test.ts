@@ -1451,6 +1451,30 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     return { spaceId, userId, cookie, change, openPrivate, machine, runPrivateTurn };
   }
 
+  it("erases an unregistered attachment from a member's private computer", async () => {
+    const { openPrivate, runPrivateTurn, cookie } = await memberComputerFixture();
+    const target = await openPrivate();
+    const runId = await runPrivateTurn(target, "Share my notes.", async function* () {
+      const path = "notes.txt";
+      yield {
+        type: "tool",
+        name: "write_file",
+        args: { path, content: "Personal notes" },
+        executionId: "write",
+      };
+      yield { type: "tool", name: "attach_file", args: { path }, executionId: "share" };
+      yield { type: "text", text: "Attached." };
+    });
+    const file = await handles.prisma.artifact.findFirstOrThrow({ where: { runId } });
+    const path = localArtifactPath(dataDir, file.storageKey, file);
+    // Reproduce the disk state after a crash between storage and the database commit.
+    await handles.prisma.artifact.delete({ where: { id: file.id } });
+    expect((await stat(path)).size).toBeGreaterThan(0);
+    const deletion = await eraseAccount(cookie);
+    expect(deletion.status, await deletion.text()).toBe(200);
+    await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("requires a private screen release before manual stop", async () => {
     const { spaceId, cookie, openPrivate, change, machine } = await memberComputerFixture();
     const target = await openPrivate();
@@ -2507,6 +2531,43 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       status: "saved",
     });
     expect(statuses).toEqual([404, 404]);
+  });
+
+  it("revokes only the old terminal when control changes during connection", async () => {
+    const { spaceId, cookie, openPrivate, machine } = await memberComputerFixture();
+    const target = await openPrivate();
+    await call("computer/boot", target, cookie, spaceId);
+    const takeover = () => call<{ leaseId: string }>("computer/takeover", target, cookie, spaceId);
+    const first = await takeover();
+    const revoke = vi.spyOn(handles.sandbox, "setScreenControl");
+    let replacement: string | undefined;
+    const connect = vi
+      .spyOn(handles.sandbox, "connectTerminal")
+      .mockImplementationOnce(async () => {
+        await call("computer/release", target, cookie, spaceId);
+        replacement = (await takeover()).leaseId;
+        revoke.mockClear();
+        return { url: "https://terminal.example.test/old" };
+      });
+    try {
+      const response = await request("computer/terminalUrl", target, cookie, spaceId);
+      expect(response.status).toBe(409);
+      expect(revoke).toHaveBeenCalledOnce();
+      expect(revoke).toHaveBeenCalledWith(
+        expect.anything(),
+        false,
+        expect.anything(),
+        first.leaseId,
+      );
+      expect(replacement).toBeTruthy();
+      expect((await machine()).controlLeaseId).toBe(replacement);
+      connect.mockResolvedValueOnce({ url: "https://terminal.example.test/new" });
+      const renewed = await call<{ url: string }>("computer/terminalUrl", target, cookie, spaceId);
+      expect(renewed.url).toBeTruthy();
+    } finally {
+      connect.mockRestore();
+      revoke.mockRestore();
+    }
   });
 
   it("denies a private screen if access ends after status while the provider connects", async () => {

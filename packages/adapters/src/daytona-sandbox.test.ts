@@ -1059,20 +1059,34 @@ describe("DaytonaSandboxProvider", () => {
     expect(fixture.executeCommand).toHaveBeenCalledOnce();
   });
 
+  const retained = {
+    id: "box",
+    botId: "bot",
+    kind: "daytona",
+    providerRef: "daytona-box",
+  } as const;
+
   it("treats a missing retained computer as already released without starting one", async () => {
     const fixture = daytonaFixture();
-    fixture.get.mockRejectedValueOnce({ statusCode: 404 });
+    fixture.get.mockRejectedValue({ statusCode: 404 });
     const provider = new DaytonaSandboxProvider({ apiKey: "test-key" }, fixture.client);
-    await expect(
-      provider.releaseScreen(
-        { id: "daytona-box", botId: "home", kind: "daytona", providerRef: "daytona-box" },
-        { ...context, botId: "bot-a", screenLeaseId: "run-a:2" },
-        { onlyIfRunning: true },
-      ),
-    ).resolves.toBeUndefined();
+    const screen = { ...context, botId: "bot-a", screenLeaseId: "run-a:2" };
+    await provider.releaseScreen(retained, screen, { onlyIfRunning: true });
+    await provider.setScreenControl(retained, false, screen, "expired-control");
     expect(fixture.start).not.toHaveBeenCalled();
     expect(fixture.create).not.toHaveBeenCalled();
     expect(fixture.executeCommand).not.toHaveBeenCalled();
+  });
+
+  it("propagates lookup outages and 404s inside a live desktop during control release", async () => {
+    const fixture = daytonaFixture();
+    const provider = new DaytonaSandboxProvider({ apiKey: "test-key" }, fixture.client);
+    const release = () => provider.setScreenControl(retained, false, context, "expired-control");
+    fixture.get.mockRejectedValueOnce({ statusCode: 503 });
+    await expect(release()).rejects.toMatchObject({ statusCode: 503 });
+    expect(fixture.executeCommand).not.toHaveBeenCalled();
+    fixture.executeCommand.mockRejectedValueOnce({ statusCode: 404 });
+    await expect(release()).rejects.toMatchObject({ statusCode: 404 });
   });
 
   it("forwards an optional snapshot name to create()", async () => {

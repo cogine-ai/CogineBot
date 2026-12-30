@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ArtifactStore, ManagedConnectorProvider, SandboxProvider } from "@rakazo/adapter-kit";
-import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
+import { routineJobKey, SecretStoreUnavailableError } from "@rakazo/adapter-kit";
 import {
+  archiveSpawnedBot,
   ComputerBusyError,
   createBackgroundJobHandlers,
   createRunExecutor,
@@ -24,6 +25,7 @@ import type { Prisma, RowSecurityPolicyStatus } from "@rakazo/db";
 import {
   answerRunInput,
   applyRowSecurityPolicies,
+  botAudience,
   claimEmptySpaceDeletionForMember,
   createDb,
   createSpaceForMember,
@@ -31,6 +33,7 @@ import {
   currentDbContext,
   describeRowSecurity,
   describeRowSecurityPolicies,
+  ensureMemberChat,
   IsolationError,
   issueMessagingLinkCode,
   listTicketComments,
@@ -3760,6 +3763,74 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       expect(await read()).toBeNull();
     },
   );
+
+  it("does not restart another member's private routine after restoring a child bot", async () => {
+    const prisma = runtime!.prisma;
+    const parentBotId = id("bot-a");
+    const botId = id("shared-child");
+    const actor = { spaceId: spaceA, userId: userA };
+    const member = { spaceId: spaceA, userId: userB };
+    const bot = await owner.prisma.bot.create({
+      data: {
+        ...actor,
+        id: botId,
+        parentBotId,
+        name: "Reminder",
+        color: "#3EC5A8",
+        teamMaintainerId: userA,
+        teamAccessKey: id("child-share"),
+      },
+    });
+    onTestFinished(async () => {
+      await owner.prisma.thread.deleteMany({ where: { memberBotId: botId } });
+      await owner.prisma.bot.delete({ where: { id: botId } });
+    });
+    const open = () => ensureMemberChat(prisma, member, botId, { allowShared: false });
+    const { thread } = await open();
+    const routine = await owner.prisma.routine.create({
+      data: {
+        ...member,
+        botId,
+        memberThreadId: thread.id,
+        name: "Private reminder",
+        prompt: "Read my notes.",
+        crons: ["0 8 * * *"],
+        active: true,
+        nextRunAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const read = () => prisma.routine.findUnique({ where: { id: routine.id } });
+    expect(await inA(read)).toBeNull();
+    expect(await runAsTenant(member, read)).toMatchObject({ active: true });
+    const jobs = { enqueue: vi.fn(), cancel: vi.fn(), close: vi.fn() };
+    const result = await inA(() =>
+      archiveSpawnedBot(
+        {
+          prisma,
+          jobs,
+          sandbox: new FakeSandboxProvider(),
+          home: new LocalAgentHomeStore(tmpdir()),
+        },
+        { ...actor, botId, spawnedByBotId: parentBotId, confirmName: bot.name },
+        {
+          ...actor,
+          botId: parentBotId,
+          operationId: id("archive"),
+          traceId: id("trace"),
+          signal: new AbortController().signal,
+        },
+      ),
+    );
+    expect(result).toMatchObject({ archiveOutcome: "archived" });
+    const client = await auditRouterFor(userA, spaceA);
+    await inA(() => client.bots.restore({ botId }));
+    const target = { spaceId: spaceA, botId };
+    const { revision } = await botAudience(prisma, actor, target);
+    await botAudience(prisma, actor, { ...target, revision, change: { kind: "resume" } });
+    await open();
+    expect(await runAsTenant(member, read)).toMatchObject({ active: false, nextRunAt: null });
+    expect(jobs.cancel).toHaveBeenCalledWith(routineJobKey(routine.id));
+  });
 
   it("restricts private chats and their contents to the current grant, including for a Space owner", async () => {
     const botId = id("bot-a");

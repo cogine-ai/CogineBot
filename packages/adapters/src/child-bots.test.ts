@@ -1915,7 +1915,7 @@ describe("archiveBot", () => {
     );
 
     expect(disableRoutines).toHaveBeenCalledWith({
-      where: { botId: "bot-1" },
+      where: { spaceId: "workspace-1", botId: "bot-1" },
       data: { active: false, nextRunAt: null, latestRunId: null, autoCompletedRunId: null },
     });
     expect(updateBot).toHaveBeenCalledWith({

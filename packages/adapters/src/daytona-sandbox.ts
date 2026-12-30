@@ -278,9 +278,8 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     controlToken?: string,
   ): Promise<void> {
     if (!interactive && controlToken) {
-      const id = computer.providerRef || computer.id;
-      const sandbox = await withAbort(this.client.get(id), context.signal);
-      if (sandbox.id !== id) throw new SandboxUnavailableError();
+      const sandbox = await withAbort(this.retainedSandbox(computer), context.signal);
+      if (!sandbox) return;
       if (sandbox.state === SandboxState.STOPPED || sandbox.state === SandboxState.ARCHIVED) return;
       if (sandbox.state !== SandboxState.STARTED) throw new SandboxUnavailableError();
       return this.desktops.setScreenControl(
@@ -404,12 +403,23 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     return { id: observation.frameId, createdAt: observation.capturedAt };
   }
 
+  // A missing instance has no screen to release. Errors inside a live desktop still need a retry.
+  private async retainedSandbox(computer: ComputerRef) {
+    const id = computer.providerRef || computer.id;
+    let sandbox: Sandbox;
+    try {
+      sandbox = await this.client.get(id);
+    } catch (error) {
+      if (isUnrecoverableDaytonaError(error)) return undefined;
+      throw error;
+    }
+    if (sandbox.id !== id) throw new SandboxUnavailableError();
+    return sandbox;
+  }
+
   async keepAlive(computer: ComputerRef, options?: { onlyIfRunning?: boolean }): Promise<void> {
     const sandbox = options?.onlyIfRunning
-      ? await this.client.get(computer.providerRef || computer.id).catch((error) => {
-          if (isUnrecoverableDaytonaError(error)) return undefined;
-          throw error;
-        })
+      ? await this.retainedSandbox(computer)
       : await this.box(computer);
     if (!sandbox || (options?.onlyIfRunning && sandbox.state !== SandboxState.STARTED)) return;
     await sandbox.refreshActivity();
@@ -421,10 +431,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     options?: { onlyIfRunning?: boolean },
   ): Promise<void> {
     if (!options?.onlyIfRunning) return this.desktops.releaseScreen(computer, context);
-    const sandbox = await this.client.get(computer.providerRef || computer.id).catch((error) => {
-      if (isUnrecoverableDaytonaError(error)) return undefined;
-      throw error;
-    });
+    const sandbox = await this.retainedSandbox(computer);
     if (!sandbox || sandbox.state !== SandboxState.STARTED) return;
     return this.desktops.releaseScreen(
       computer,

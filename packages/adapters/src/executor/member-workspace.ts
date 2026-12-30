@@ -191,7 +191,6 @@ export function memberWorkspace(
         filePath: path,
       });
       if ("error" in read) return read;
-      await authorize();
       const result = await attachWorkspaceFileToThread(
         { prisma: deps.prisma, artifacts: read.artifacts },
         {
@@ -199,7 +198,7 @@ export function memberWorkspace(
           userId,
           botId,
           runId,
-          member,
+          member: { ...member, authorize },
           filePath: path,
           bytes: read.bytes,
           operationId: executionId,
