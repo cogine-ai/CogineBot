@@ -24,6 +24,8 @@ describe("actionable image errors", () => {
     ['{"error":{"code":"image_too_large","message":"Invalid request."}}', size],
     ["Too many images in the request", count],
     ["This model requires at most 4 images.", count],
+    ["This model accepts no more than 4 images.", count],
+    ["You cannot send more than 4 images.", count],
     ["The configured model image limit is 2, but required context contains 3 images.", count],
     [
       "The configured model image limit is 1, but the prompt contains 2 non-screenshot images.",
@@ -57,6 +59,8 @@ describe("actionable image errors", () => {
     '400: {"message":"Bad request","metadata":{"note":"Image too large"}}',
     '400: {"input":"Too many images"}',
     "The model accepts at most 4 images per month but none are available.",
+    '400: {"error":{"message":"This comparison requires more than 1 image."}}',
+    "Please provide more than 2 images.",
   ])("does not infer a fix for %s", (raw) => {
     expect(normalizeRunError(raw).summary).toBe("The model provider returned an error.");
   });

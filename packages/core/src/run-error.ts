@@ -181,7 +181,7 @@ function imageInputAdvice(message: string, code: unknown): string | undefined {
     return IMAGE_TOO_LARGE;
   if (
     code === "too_many_images" ||
-    /\btoo many images\b|\b(?:at most|up to|maximum of|more than) \d+ images?\b(?! per (?:day|week|month|hour|minute))/i.test(
+    /\btoo many images\b|\b(?:at most|up to|maximum of|no more than|can(?:not|'t) (?:send|accept|process|contain) more than) \d+ images?\b(?! per (?:day|week|month|hour|minute))/i.test(
       message,
     )
   )
