@@ -653,4 +653,20 @@ describe("tool result fidelity", () => {
       text: "Timeline turn 44: verified output details.",
     });
   });
+
+  it("bounds compaction work on deeply nested overlapping arrays with an oversized protected id", () => {
+    let nested: unknown = [{ id: "inner-a" }, { id: "inner-b" }];
+    for (let depth = 0; depth < 55; depth++) {
+      nested = [nested, { id: `sibling-${depth}`, text: "x".repeat(400) }];
+    }
+    const source = JSON.stringify({ id: "k".repeat(20_000), data: nested });
+    const startedAt = performance.now();
+    const result = parse(boundToolResultText(source, 12_000, {}, reference));
+    expect(performance.now() - startedAt).toBeLessThan(500);
+    expect(result).toMatchObject({
+      contextTruncated: true,
+      error: "budget_error",
+      historyReference: reference,
+    });
+  });
 });

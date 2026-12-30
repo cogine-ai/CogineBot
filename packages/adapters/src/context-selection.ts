@@ -899,41 +899,47 @@ function compactOversizedStructuredArrays(
         typeof (item as { omittedItems?: unknown }).omittedItems === "number" &&
         (item as { notice?: unknown }).notice === marker,
     );
+  // Select arrays by item count (O(1) per array, never re-serializing nested ancestors inside
+  // the loop) and batch-compact all largest arrays per pass so deeply nested payloads stay fast.
   let encoded = encode();
   let compactedAny = false;
-  for (let pass = 0; pass < 16 && encoded.length > size; pass++) {
-    let largest: unknown[] | undefined;
-    let largestBytes = 0;
+  for (let pass = 0; pass < 12 && encoded.length > size; pass++) {
+    let maxRealCount = 0;
+    const realCounts = new Map<unknown[], number>();
     for (const candidate of arrays) {
       const realCount = candidate.reduce<number>(
         (count, item) => count + (isOmissionMarker(item) ? 0 : 1),
         0,
       );
       if (realCount <= 1) continue;
-      const bytes = JSON.stringify(candidate).length;
-      if (bytes > largestBytes) {
-        largest = candidate;
-        largestBytes = bytes;
-      }
+      realCounts.set(candidate, realCount);
+      if (realCount > maxRealCount) maxRealCount = realCount;
     }
-    if (!largest) break;
-    const realItems = largest.filter((item) => !isOmissionMarker(item));
-    const priorOmitted = omittedByArray.get(largest) ?? 0;
-    const keepTotal = realItems.length > 2 ? Math.max(2, Math.floor(realItems.length / 2)) : 1;
-    const keepHead = keepTotal >= 3 ? 1 : 0;
-    const keepTail = keepTotal - keepHead;
-    const droppedCount = realItems.length - keepHead - keepTail;
-    if (droppedCount <= 0) break;
-    const totalOmitted = priorOmitted + droppedCount;
-    omittedByArray.set(largest, totalOmitted);
-    largest.splice(
-      0,
-      largest.length,
-      ...realItems.slice(0, keepHead),
-      { omittedItems: totalOmitted, notice: marker },
-      ...realItems.slice(realItems.length - keepTail),
-    );
-    compactedAny = true;
+    if (maxRealCount <= 1) break;
+    const threshold = Math.max(2, Math.ceil(maxRealCount / 2));
+    let changed = false;
+    for (const [target, realCount] of realCounts) {
+      if (realCount < threshold) continue;
+      const realItems = target.filter((item) => !isOmissionMarker(item));
+      const priorOmitted = omittedByArray.get(target) ?? 0;
+      const keepTotal = realItems.length > 2 ? Math.max(2, Math.floor(realItems.length / 2)) : 1;
+      const keepHead = keepTotal >= 3 ? 1 : 0;
+      const keepTail = keepTotal - keepHead;
+      const droppedCount = realItems.length - keepHead - keepTail;
+      if (droppedCount <= 0) continue;
+      const totalOmitted = priorOmitted + droppedCount;
+      omittedByArray.set(target, totalOmitted);
+      target.splice(
+        0,
+        target.length,
+        ...realItems.slice(0, keepHead),
+        { omittedItems: totalOmitted, notice: marker },
+        ...realItems.slice(realItems.length - keepTail),
+      );
+      changed = true;
+      compactedAny = true;
+    }
+    if (!changed) break;
     encoded = encode();
   }
   return compactedAny ? encoded : undefined;
