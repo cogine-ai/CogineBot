@@ -2926,6 +2926,7 @@ export function ShellPage() {
           void refreshBots().catch(() => undefined);
         if (
           isRunTerminalEvent(event) ||
+          (event.type === "thread.meta" && event.payload.cancelledActionsChanged === true) ||
           event.type === "run.waiting_input" ||
           event.type === "thread.message.updated" ||
           event.type === "routine.created" ||

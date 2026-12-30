@@ -456,17 +456,15 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
       ["Confirm the delivery", "unknown", "Result unconfirmed"],
     ] as const;
     const messages: ThreadSnapshot["messages"] = [
-      ...turns.map(
-        ([text, state], seq): ThreadSnapshot["messages"][number] => ({
-          id: `turn-${seq}`,
-          seq,
-          threadId: "thread-chief",
-          role: "user",
-          blocks: [{ kind: "text", text }],
-          createdAt: STAMP,
-          cancelledActions: [{ effectId: `action-${seq}`, state }],
-        }),
-      ),
+      ...turns.map(([text, state], seq): ThreadSnapshot["messages"][number] => ({
+        id: `turn-${seq}`,
+        seq,
+        threadId: "thread-chief",
+        role: "user",
+        blocks: [{ kind: "text", text }],
+        createdAt: STAMP,
+        cancelledActions: [{ effectId: `action-${seq}`, state }],
+      })),
       {
         id: "next-turn",
         seq: turns.length,
@@ -490,6 +488,54 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
     const next = container.querySelector('[data-message-id="next-turn"]');
     expect(next?.textContent).toContain("What is the current status?");
     expect(next?.textContent).not.toContain("Stopped");
+  });
+
+  it("rechecks stopped actions on a late receipt without polling or replaying the turn", async () => {
+    const stream = sseResponse();
+    openStreams.push(stream);
+    const thread = (state: "unknown" | "succeeded") => ({
+      cursor: state === "unknown" ? 149 : 150,
+      messages: [
+        {
+          id: "stopped",
+          seq: 1,
+          threadId: "thread-chief",
+          role: "user" as const,
+          blocks: [{ kind: "text" as const, text: "Send the order" }],
+          createdAt: STAMP,
+          cancelledActions: [{ effectId: "order", state }],
+        },
+      ],
+    });
+    let settled = false;
+    const threadGet = vi.fn(() => makeSnapshot(thread(settled ? "succeeded" : "unknown")));
+    installFetch({
+      bootstrap: () => makeBootstrap(thread("unknown")),
+      threadGet,
+      subscribe: () => stream.response,
+    });
+    mountShell();
+    await flush(12);
+    const row = () => container.querySelector('[data-message-id="stopped"]')?.textContent;
+    expect(row()).toContain("Stopped · Result unconfirmed");
+    const reads = threadGet.mock.calls.length;
+    settled = true;
+    await act(async () => {
+      stream.emit({
+        id: "late-receipt",
+        spaceId: "space-1",
+        threadId: "thread-chief",
+        botId: "chief",
+        seq: 150,
+        type: "thread.meta",
+        createdAt: STAMP,
+        payload: { cancelledActionsChanged: true },
+      });
+    });
+    await flush(12);
+    expect(row()).toContain("Stopped · Action completed");
+    expect(threadGet).toHaveBeenCalledTimes(reads + 1);
+    expect(container.querySelectorAll('[data-message-id="stopped"]')).toHaveLength(1);
   });
 
   it("stops the thread subscription retry loop on non-recoverable 403 read error until explicit user retry", async () => {

@@ -860,6 +860,39 @@ describeIntegration("run executor lifecycle", () => {
     expect(handles.connector.records).toHaveLength(recordsBefore);
   });
 
+  it("settles only the stopped task and leaves the next turn runnable", async () => {
+    const { cookie, bot, task, run } = await seedRun("stop-queued", "Stop this queued turn");
+    const other = await seedRun("stop-unrelated", "Unrelated queued turn");
+    const held = holdContinuationJobs(bot.id);
+    const target = { botId: bot.id };
+    const status = async (id: string) =>
+      (await handles.prisma.task.findUniqueOrThrow({ where: { id } })).status;
+    try {
+      await rpc(cookie, "threads/stop", target);
+      await rpc(cookie, "threads/stop", target);
+      expect(await status(task.id)).toBe("cancelled");
+      expect(await status(other.task.id)).toBe("queued");
+      expect(
+        await handles.prisma.event.count({ where: { runId: run.id, type: "run.cancelled" } }),
+      ).toBe(1);
+      const next = await rpc<{ taskId: string; runId: string }>(cookie, "threads/send", {
+        ...target,
+        text: "Reply to this new request",
+        clientNonce: "new-after-stop",
+      });
+      expect(next.taskId).not.toBe(task.id);
+      // A delayed delivery of the original job must not steal or restart this turn.
+      await handles.executor.continueRun(run.id, "redelivered-worker");
+      expect(await handles.prisma.attempt.count({ where: { runId: run.id } })).toBe(0);
+      expect(await status(next.taskId)).toBe("queued");
+      await handles.executor.continueRun(next.runId, "next-worker");
+      expect(await status(next.taskId)).toBe("completed");
+      expect(await status(task.id)).toBe("cancelled");
+    } finally {
+      await cleanupHeldRuns([bot.id, other.bot.id], held.restore);
+    }
+  });
+
   it.each([
     ["late success", "succeeded", 1],
     ["logged success", "succeeded", 1],
@@ -959,6 +992,23 @@ describeIntegration("run executor lifecycle", () => {
         expect(dispatch).toHaveBeenCalledOnce();
         expect(handles.connector.records).toHaveLength(records + writes);
         const view = await snapshot();
+        const notices = await handles.prisma.event.findMany({
+          where: {
+            threadId: view.threadId,
+            type: "thread.meta",
+            payload: { path: ["cancelledActionsChanged"], equals: true },
+          },
+          select: { runId: true, payload: true, seq: true },
+        });
+        const changed =
+          (state && state !== "unknown" && scenario !== "early success") ||
+          scenario === "admitted but unsent";
+        expect.soft(notices).toHaveLength(changed ? 1 : 0);
+        if (notices.length) {
+          expect(notices[0]!.seq).toBeGreaterThan(stopped!.cursor);
+          expect(notices[0]!.runId).toBeNull();
+          expect(notices[0]!.payload).toEqual({ cancelledActionsChanged: true });
+        }
         if (scenario === "clear") {
           expect(stopped?.messages.some((message) => message.cancelledActions)).toBe(true);
           expect(view.messages).toEqual([]);
@@ -967,6 +1017,8 @@ describeIntegration("run executor lifecycle", () => {
         const effect = await handles.prisma.externalEffect.findFirstOrThrow({ where: { runId } });
         const current = await handles.prisma.run.findUniqueOrThrow({ where: { id: runId } });
         expect(current.status).toBe(scenario === "normal" ? "completed" : "cancelled");
+        const task = await handles.prisma.task.findUniqueOrThrow({ where: { id: current.taskId } });
+        expect(task.status).toBe(current.status);
         expect(effect.status).toBe("completed");
         expect(
           await handles.prisma.event.count({ where: { runId, type: "effect.recorded" } }),
@@ -994,6 +1046,9 @@ describeIntegration("run executor lifecycle", () => {
         if (scenario === "late success") {
           const other = await signup(`other-${stamp}@rakazo.test`, "Other");
           await expect(rpc(other, "threads/get", target)).rejects.toThrow("404");
+          await handles.executor.continueRun(runId, "late-job-redelivery");
+          expect(dispatch).toHaveBeenCalledOnce();
+          expect(handles.connector.records).toHaveLength(records + writes);
           const peerView = await rpc<Pick<ThreadSnapshot, "messages">>(cookie, "threads/messages", {
             ...target,
             includePeerRuns: true,
@@ -1027,6 +1082,8 @@ describeIntegration("run executor lifecycle", () => {
 
   it.each([
     ["text refusal", "failed"],
+    ["empty refusal", "failed"],
+    ["unconfirmed refusal", "unknown"],
     ["structured refusal", "failed"],
     ["flagged refusal", "failed"],
     ["pending", "unknown"],
@@ -1115,6 +1172,8 @@ describeIntegration("run executor lifecycle", () => {
           const unconfirmed = { ...accepted.structuredContent, deliveryVerified: false };
           const data = {
             "text refusal": text(refusal),
+            "empty refusal": text({ error: "" }),
+            "unconfirmed refusal": { structuredContent: { error: false, deliveryVerified: false } },
             "structured refusal": { structuredContent: refusal },
             "flagged refusal": { isError: true },
             pending: accepted,
@@ -1155,6 +1214,15 @@ describeIntegration("run executor lifecycle", () => {
         const effect = await handles.prisma.externalEffect.findFirstOrThrow({
           where: { runId, kind: name },
         });
+        expect(
+          await handles.prisma.event.count({
+            where: {
+              threadId: thread.id,
+              type: "thread.meta",
+              payload: { path: ["cancelledActionsChanged"], equals: true },
+            },
+          }),
+        ).toBe(state === "unknown" ? 0 : 1);
         expect(effect.status).toBe("completed");
         const saved = await handles.prisma.t3ThreadBinding.findUniqueOrThrow({
           where: { id: binding.id },

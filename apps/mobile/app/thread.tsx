@@ -2496,6 +2496,9 @@ function Thread({
                 readVisibleTarget.current = null;
                 markReadIfVisible();
               }
+              if (event.type === "thread.meta" && event.payload?.cancelledActionsChanged === true) {
+                void refresh().catch(() => undefined);
+              }
               if (isRunTerminalEvent(event)) {
                 void refreshMentionBots();
                 if (!jumpScrollTarget.current && !expandedHistoryThread.current) {

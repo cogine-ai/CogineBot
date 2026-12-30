@@ -7,6 +7,7 @@ import {
   stableJsonValue,
 } from "@rakazo/core/node/approval-effect-key";
 import type { Prisma, PrismaClient } from "@rakazo/db";
+import { appendEventInTransaction } from "@rakazo/db";
 import type { EffectReceipt } from "../approval-effect.js";
 import {
   approvedEffectOccurrence,
@@ -517,6 +518,46 @@ export async function completeEffect(
     storedResult as never,
     approvalReceipt,
   );
+}
+
+/** Serialize a changed private receipt with Stop, Clear and snapshot reads. */
+export async function completeDirectAction(
+  tx: Prisma.TransactionClient,
+  run: { id: string; userId: string; spaceId: string; threadId: string; botId: string },
+  fence: number,
+  effectId: string,
+  result: unknown,
+  receipt: EffectReceipt,
+) {
+  // If completion wins, the subsequent stop already sees the result. If Stop
+  // wins, an open client needs a new cursor after the terminal event.
+  await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR UPDATE`;
+  const saved = await completeEffect({ prisma: tx }, effectId, "executing", result, receipt);
+  if (!saved) return { saved };
+  const stopped = await tx.run.findFirst({
+    where: {
+      id: run.id,
+      spaceId: run.spaceId,
+      threadId: run.threadId,
+      botId: run.botId,
+      userId: run.userId,
+      leaseFence: fence,
+      status: "cancelled",
+      sourceMessage: { threadId: run.threadId, authorUserId: run.userId, role: "user" },
+    },
+    select: { id: true },
+  });
+  if (!stopped) return { saved };
+  // This is a thread invalidation, never another write to the cancelled run.
+  // Only the authorized snapshot can disclose actions on visible source rows.
+  const event = await appendEventInTransaction(tx, {
+    spaceId: run.spaceId,
+    threadId: run.threadId,
+    botId: run.botId,
+    type: "thread.meta",
+    payload: { cancelledActionsChanged: true },
+  });
+  return { saved, seq: event.seq };
 }
 
 export function uncertainEffectError(toolName: string): Error {

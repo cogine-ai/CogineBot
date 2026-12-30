@@ -2173,9 +2173,17 @@ export async function stopThreadRuns(
     });
     if (question && !cancelled.length) throw new ORPCError("CONFLICT");
     await clearEndedRunState(tx, cancelled);
-    if ((question || (target.kind === "bot" && target.memberGrant)) && cancelled.length) {
+    if (cancelled.length) {
+      // Only settle tasks whose last active run was stopped by this transaction.
+      // A targeted stop can leave another run of the same task active.
       await tx.task.updateMany({
-        where: { id: { in: cancelled.map((run) => run.taskId) } },
+        where: {
+          spaceId: actor.spaceId,
+          threadId: target.threadId,
+          id: { in: cancelled.map((run) => run.taskId) },
+          status: { in: [...ACTIVE_RUN_STATUSES] },
+          runs: { none: { status: { in: [...ACTIVE_RUN_STATUSES] } } },
+        },
         data: { status: "cancelled" },
       });
     }

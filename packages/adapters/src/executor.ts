@@ -444,6 +444,7 @@ import {
   approvalReplayEffectToolName,
   boundConnectionEffectKeyMatches,
   buildApprovalContinuation,
+  completeDirectAction,
   completeEffect,
   findRecordedEffect,
   isBoundAgentConnectionRequest,
@@ -1088,13 +1089,17 @@ function directT3ActionReceipt(
   // the receipt view so outer delivery flags and the original replay both survive.
   const payload = t3ToolPayload(result);
   const receipt = directActionReceipt(
-    result && typeof result === "object" && payload !== undefined && payload !== result
-      ? { ...result, structuredContent: payload }
+    result && typeof result === "object"
+      ? {
+          ...result,
+          ...(payload !== undefined && payload !== result && { structuredContent: payload }),
+          // T3 treats any non-null error (even an empty string) as refusal.
+          ...(refused && { isError: true }),
+        }
       : result,
     "result",
   );
   if (receipt.state !== "succeeded") return receipt;
-  if (refused) return { direct: true, state: "failed" } as const;
   if (toolName === T3_STOP_TOOL && !t3InterruptReceipt(result, args)) return directActionReceipt();
   return receipt;
 }
@@ -8663,7 +8668,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (early !== undefined) return early;
           }
           let directAdmissions = 0;
-          const persistEffectResult = (
+          let bindingReceiptSeq: number | undefined;
+          const persistEffectResult = async (
             result: unknown,
             outcome?: "result" | "error",
             replay?: {
@@ -8671,24 +8677,43 @@ export function createRunExecutor(deps: ExecutorDeps) {
               tx?: Prisma.TransactionClient;
               directReceipt?: ReturnType<typeof directActionReceipt> | typeof Prisma.DbNull;
             },
-          ) =>
-            applied
-              ? completeEffect(
-                  replay?.tx ? { prisma: replay.tx } : deps,
-                  applied.effect.id,
-                  claimedEffect
-                    ? "executing"
-                    : name === "connect_app" && applied.effect.status === "approved"
-                      ? "approved"
-                      : "intended",
-                  replay ? replay.value : result,
-                  claimedApproval && run.origin === "bot_peer"
-                    ? approvedActionReceipt(result, outcome)
-                    : directAdmissions > 0
-                      ? (replay?.directReceipt ?? directActionReceipt(result, outcome))
-                      : undefined,
-                )
-              : Promise.resolve(true);
+          ) => {
+            if (!applied) return true;
+            const effect = applied.effect;
+            const value = replay ? replay.value : result;
+            const direct =
+              directAdmissions > 0
+                ? (replay?.directReceipt ?? directActionReceipt(result, outcome))
+                : undefined;
+            // The admission already displays as unknown. Only a definitive outcome
+            // or the withdrawal of an unsent admission changes the visible state.
+            if (direct && (!("state" in direct) || direct.state !== "unknown")) {
+              const save = (tx: Prisma.TransactionClient) =>
+                completeDirectAction(tx, run, fence, effect.id, value, direct);
+              if (replay?.tx) {
+                const settled = await save(replay.tx);
+                bindingReceiptSeq = settled.seq;
+                return settled.saved;
+              }
+              const settled = await withTransactionRetry(() => deps.prisma.$transaction(save));
+              if (settled.seq !== undefined)
+                await deps.events.notify(thread.id, settled.seq).catch(() => undefined);
+              return settled.saved;
+            }
+            return completeEffect(
+              replay?.tx ? { prisma: replay.tx } : deps,
+              effect.id,
+              claimedEffect
+                ? "executing"
+                : name === "connect_app" && effect.status === "approved"
+                  ? "approved"
+                  : "intended",
+              value,
+              claimedApproval && run.origin === "bot_peer"
+                ? approvedActionReceipt(result, outcome)
+                : direct,
+            );
+          };
           const appliedReviewAdmission = () =>
             claimedEffect && !claimedApproval && appliedReviewDecision === "pass"
               ? new Date()
@@ -12662,6 +12687,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
                   },
                 ),
               ).catch(() => undefined);
+              // The T3 binding owns the transaction. Wake readers only after commit.
+              if (registered && bindingReceiptSeq !== undefined)
+                await deps.events.notify(thread.id, bindingReceiptSeq).catch(() => undefined);
               let fallback: unknown = {
                 receipt: result,
                 note: "T3 accepted the call, but the platform could not register a wake for this thread.",
