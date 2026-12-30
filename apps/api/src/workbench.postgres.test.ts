@@ -130,6 +130,17 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("Bots
     expect((await prisma.run.findUniqueOrThrow({ where: { id: other.runId } })).status).toBe(
       "running",
     );
+
+    // A targeted stop is not a stop of the whole thread. A different live
+    // run can still own the task while this particular question is cancelled.
+    const { taskId } = await prisma.run.findUniqueOrThrow({ where: { id: latest.runId } });
+    const next = await prisma.run.create({
+      data: { ...scope, taskId, trigger: "follow_up", status: "queued" },
+    });
+    expect((await cancel(latest)).status).toBe(200);
+    expect(
+      await prisma.run.findUniqueOrThrow({ where: { id: next.id }, include: { task: true } }),
+    ).toMatchObject({ status: "queued", task: { status: "running" } });
   });
 
   it("limits both ends and all count inputs to the viewer, even for a space owner", async () => {

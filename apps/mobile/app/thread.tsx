@@ -2462,6 +2462,7 @@ function Thread({
                 event.type === "thread.cloud_agent" ||
                 (event.type === "thread.meta" &&
                   (event.payload?.memoryCleanupUnconfirmed === true ||
+                    Array.isArray(event.payload?.cancelledActions) ||
                     typeof event.payload?.memoryCleanupPending === "boolean")) ||
                 event.type === "thread.cleared" ||
                 event.type === "run.waiting_input" ||

@@ -801,6 +801,21 @@ export const Transcript = memo(function Transcript({
                           )
                         }
                       />
+                      {!item.duplicate && message.cancelledActions?.length ? (
+                        <div className="mt-1 text-end text-xs text-muted-foreground">
+                          {t`Stopped`}
+                          {message.cancelledActions.map(({ effectId, state }) => (
+                            <span key={effectId}>
+                              {" · "}
+                              {state === "succeeded"
+                                ? t`Action completed`
+                                : state === "failed"
+                                  ? t`Action failed`
+                                  : t`Result unconfirmed`}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
                       {!item.duplicate && message.messagingDelivery ? (
                         <MessagingDeliveryLabel
                           delivery={message.messagingDelivery}

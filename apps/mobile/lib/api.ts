@@ -16,6 +16,7 @@ import type {
   RunStatus,
   Space,
   SpaceNavigation,
+  ThreadMessage,
 } from "@rakazo/contracts";
 import {
   accountSecuritySchema,
@@ -31,6 +32,7 @@ import {
 import {
   aiConsentTarget,
   aiDataUsesForProcedure,
+  applyCancelledActionEvent,
   applyThreadClearReceipt,
   cancelResponseBody,
   ensureAiDataConsent,
@@ -1360,6 +1362,7 @@ export type MobileMessage = {
   /** Last durable event applied, independent of the message's history position. */
   observedEventSeq?: number;
   messagingDelivery?: MessagingDelivery;
+  cancelledActions?: ThreadMessage["cancelledActions"];
   runId?: string;
   role: "user" | "bot" | "system";
   /** Set when the message was sent from a live voice call; groups one call's transcript. */
@@ -1401,6 +1404,7 @@ type MobileRun = {
 };
 
 export type MobileSnapshot = {
+  clearGeneration?: number;
   memberGrant?: string;
   sharedChat?: true;
   botId?: string;
@@ -1762,6 +1766,7 @@ export function applyMobileThreadEvent(
 ): MobileSnapshot | null {
   if (!prev || event.type === "heartbeat" || (event.threadId && event.threadId !== prev.threadId))
     return prev;
+  prev = applyCancelledActionEvent(prev, event);
   const original = prev;
   const cleanup = observeMemoryCleanup(
     prev,
@@ -1818,6 +1823,7 @@ export function applyMobileThreadEvent(
   if (
     event.type === "thread.meta" &&
     (event.payload?.memoryCleanupUnconfirmed === true ||
+      Array.isArray(event.payload?.cancelledActions) ||
       typeof event.payload?.memoryCleanupPending === "boolean")
   ) {
     return cleanup === prev && (event.seq ?? -1) <= (prev.cursor ?? -1)
@@ -2197,6 +2203,7 @@ export function applyMobileThreadEvent(
       seq: typeof event.payload?.messageSeq === "number" ? event.payload.messageSeq : known?.seq,
       observedEventSeq: event.seq ?? known?.observedEventSeq,
       messagingDelivery: known?.messagingDelivery,
+      cancelledActions: known?.cancelledActions,
       createdAt: known?.createdAt ?? event.createdAt,
       runId: event.runId ?? known?.runId,
       role: (event.payload?.role as MobileMessage["role"]) ?? "bot",

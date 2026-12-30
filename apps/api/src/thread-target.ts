@@ -450,6 +450,7 @@ export async function resolveThreadTarget(
       kind: "bot",
       botId: bot.id,
       threadId: bot.thread.id,
+      viewerId: actor.userId,
       bot,
     };
   }
@@ -549,22 +550,20 @@ export async function threadSnapshot(
           } else if (target.memberGrant && cleanupState?.memberGrant !== target.memberGrant)
             throw new IsolationError();
           // Sender names require a scoped system read. Do it outside the parallel tenant queries.
-          const sharedPage = target.sharedChat
-            ? await loadMessagePage(
-                tx,
-                target.threadId,
-                undefined,
-                THREAD_MESSAGE_PAGE_SIZE,
-                undefined,
-                false,
-                false,
-                target.viewerId,
-              )
-            : null;
+          const page = loadMessagePage(
+            tx,
+            target.threadId,
+            undefined,
+            THREAD_MESSAGE_PAGE_SIZE,
+            undefined,
+            false,
+            false,
+            target,
+          );
+          if (target.sharedChat) await page;
           const [messagePage, last, waitingRuns, busyOrFailed, quotaRuns, poolRuns, attention] =
             await Promise.all([
-              sharedPage ??
-                loadMessagePage(tx, target.threadId, undefined, THREAD_MESSAGE_PAGE_SIZE),
+              page,
               tx.event.findFirst({
                 where: { threadId: target.threadId },
                 orderBy: { seq: "desc" },
@@ -2174,9 +2173,17 @@ export async function stopThreadRuns(
     });
     if (question && !cancelled.length) throw new ORPCError("CONFLICT");
     await clearEndedRunState(tx, cancelled);
-    if ((question || (target.kind === "bot" && target.memberGrant)) && cancelled.length) {
+    if (cancelled.length) {
+      // Only settle tasks whose last active run was stopped by this transaction.
+      // A targeted stop can leave another run of the same task active.
       await tx.task.updateMany({
-        where: { id: { in: cancelled.map((run) => run.taskId) } },
+        where: {
+          spaceId: actor.spaceId,
+          threadId: target.threadId,
+          id: { in: cancelled.map((run) => run.taskId) },
+          status: { in: [...ACTIVE_RUN_STATUSES] },
+          runs: { none: { status: { in: [...ACTIVE_RUN_STATUSES] } } },
+        },
         data: { status: "cancelled" },
       });
     }

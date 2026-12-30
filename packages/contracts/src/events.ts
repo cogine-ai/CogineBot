@@ -495,6 +495,10 @@ export const ThreadMessageSchema = z.object({
   role: MessageRole,
   blocks: z.array(MessageBlock),
   messagingDelivery: MessagingDeliverySchema.optional(),
+  /** Connector results on the owner's original turn. Never include payloads or URLs. */
+  cancelledActions: z
+    .array(z.object({ effectId: Id, state: ApprovalReceiptSchema.shape.state }))
+    .optional(),
   botId: Id.optional(),
   replyToMessageId: Id.optional(),
   replyQuote: z.string().optional(),

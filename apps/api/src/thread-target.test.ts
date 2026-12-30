@@ -3916,11 +3916,24 @@ describe("stopThreadRuns", () => {
       thread: {
         update: vi.fn(async () => ({ nextEventSeq: ++nextEventSeq })),
       },
+      task: { updateMany: vi.fn().mockResolvedValue({ count: 2 }) },
       run: {
         updateMany: vi.fn().mockResolvedValue({ count: 0 }),
         updateManyAndReturn: vi.fn().mockResolvedValue([
-          { id: "run-a", botId: "bot-a", spaceId: "workspace-1", userId: "user-1" },
-          { id: "run-b", botId: "bot-b", spaceId: "workspace-1", userId: "user-1" },
+          {
+            id: "run-a",
+            taskId: "task-a",
+            botId: "bot-a",
+            spaceId: "workspace-1",
+            userId: "user-1",
+          },
+          {
+            id: "run-b",
+            taskId: "task-b",
+            botId: "bot-b",
+            spaceId: "workspace-1",
+            userId: "user-1",
+          },
         ]),
         findUnique: vi.fn().mockResolvedValue({ status: "cancelled" }),
       },
@@ -4059,13 +4072,18 @@ describe("stopThreadRuns", () => {
       thread: {
         update: vi.fn().mockResolvedValue({ nextEventSeq: 5 }),
       },
+      task: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
       run: {
         updateMany: vi.fn().mockResolvedValue({ count: 0 }),
-        updateManyAndReturn: vi
-          .fn()
-          .mockResolvedValue([
-            { id: "run-a", botId: "bot-a", spaceId: "workspace-1", userId: "user-1" },
-          ]),
+        updateManyAndReturn: vi.fn().mockResolvedValue([
+          {
+            id: "run-a",
+            taskId: "task-a",
+            botId: "bot-a",
+            spaceId: "workspace-1",
+            userId: "user-1",
+          },
+        ]),
         findUnique: vi.fn().mockResolvedValue({ status: "cancelled" }),
       },
       steeringMessage: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
@@ -4174,11 +4192,24 @@ describe("stopThreadRuns", () => {
       thread: {
         update: vi.fn(async () => ({ nextEventSeq: ++nextEventSeq })),
       },
+      task: { updateMany: vi.fn().mockResolvedValue({ count: 2 }) },
       run: {
         updateMany: vi.fn().mockResolvedValue({ count: 0 }),
         updateManyAndReturn: vi.fn().mockResolvedValue([
-          { id: "run-a", botId: "bot-a", spaceId: "workspace-1", userId: "user-1" },
-          { id: "run-b", botId: "bot-b", spaceId: "workspace-1", userId: "user-1" },
+          {
+            id: "run-a",
+            taskId: "task-a",
+            botId: "bot-a",
+            spaceId: "workspace-1",
+            userId: "user-1",
+          },
+          {
+            id: "run-b",
+            taskId: "task-b",
+            botId: "bot-b",
+            spaceId: "workspace-1",
+            userId: "user-1",
+          },
         ]),
         // appendEventInTransaction re-reads the run after the flip.
         findUnique: vi.fn().mockResolvedValue({ status: "cancelled" }),
@@ -4231,6 +4262,14 @@ describe("stopThreadRuns", () => {
       target,
     );
 
+    expect(transaction.task.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        spaceId: "workspace-1",
+        threadId: "thread-1",
+        id: { in: ["task-a", "task-b"] },
+      }),
+      data: { status: "cancelled" },
+    });
     expect(created).toEqual([
       expect.objectContaining({
         spaceId: "workspace-1",

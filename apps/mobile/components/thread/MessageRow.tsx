@@ -606,6 +606,28 @@ export const MessageRow = memo(function MessageRow({
               </NewestPageCards.Provider>
             </ThreadReadOnlyContext.Provider>
           </MessageContextMenu>
+          {message.cancelledActions?.length ? (
+            <Text
+              style={{
+                color: tokens.mutedForeground,
+                fontSize: 12,
+                marginTop: 4,
+                textAlign: "right",
+              }}
+            >
+              {t("Stopped")}
+              {message.cancelledActions.map(({ effectId, state }) => (
+                <Text key={effectId}>
+                  {" · "}
+                  {state === "succeeded"
+                    ? t("Action completed")
+                    : state === "failed"
+                      ? t("Action failed")
+                      : t("Result unconfirmed")}
+                </Text>
+              ))}
+            </Text>
+          ) : null}
           {deliveryLabel ? (
             <Text
               testID="message-channel-delivery"

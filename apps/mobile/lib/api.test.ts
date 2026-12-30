@@ -5735,6 +5735,131 @@ describe("mobile cleared takeover history barrier", () => {
     const empty = { ...snapshot(), cursor: 30 };
     expect(applyMobileThreadEvent(empty, { ...oldCard(), seq: 24 })).toBe(empty);
   });
+  it.each(["succeeded", "failed", "unsent"] as const)(
+    "updates only the stopped source outside the latest 100 messages (%s)",
+    (outcome) => {
+      const source = {
+        ...mobileMessage("source", [], 1),
+        role: "user" as const,
+        cancelledActions: [{ effectId: "order", state: "unknown" as const }],
+      };
+      const recent = Array.from({ length: 100 }, (_, index) =>
+        mobileMessage(`later-${index}`, [], index + 2),
+      );
+      const previous = { ...snapshot([source, ...recent]), cursor: 110 };
+      const head = { ...snapshot(recent, 2), cursor: 111 };
+      const loaded = mergeMobileSnapshot(previous, head, true);
+      expect(loaded.messages[0]?.id).toBe(source.id);
+      const actions = outcome === "unsent" ? [] : [{ effectId: "order", state: outcome }];
+      const update = {
+        type: "thread.meta",
+        threadId: "thread-1",
+        seq: 112,
+        payload: { messageId: source.id, cancelledActions: actions },
+      };
+      const next = applyMobileThreadEvent(loaded, update)!;
+      expect(next.messages[0]?.cancelledActions).toEqual(actions.length ? actions : undefined);
+      expect(next.messages.slice(1).some((message) => message.cancelledActions)).toBe(false);
+      expect(next.messages).toHaveLength(101);
+      expect(next.cursor).toBe(112);
+      expect(
+        applyMobileThreadEvent(next, {
+          ...update,
+          seq: 111,
+          payload: { messageId: source.id, cancelledActions: source.cancelledActions },
+        })?.messages[0]?.cancelledActions,
+      ).toEqual(actions.length ? actions : undefined);
+      expect(applyMobileThreadEvent(snapshot([]), update)?.messages).toEqual([]);
+
+      // An older-page request saw "unknown" before the receipt arrived, but
+      // the browser only receives its response after a new latest-page read.
+      const unloaded = applyMobileThreadEvent(head, update)!;
+      const refreshed = mergeMobileSnapshot(unloaded, { ...head, cursor: 113 }, true);
+      const page = { threadId: head.threadId, messages: [source], olderCursor: null };
+      const delayed = prependMobileMessagePage(refreshed, page, head.cursor)!;
+      expect(delayed.messages[0]?.id).toBe(source.id);
+      expect(delayed.messages[0]?.cancelledActions).toEqual(actions.length ? actions : undefined);
+      expect(delayed.messages).toHaveLength(101);
+      expect(delayed.cursor).toBe(113);
+      if (outcome !== "unsent") {
+        const olderRead = { ...head, cursor: update.seq, messages: [source] };
+        const refresh = mergeMobileSnapshot(unloaded, olderRead);
+        expect(refresh.messages[0]?.cancelledActions).toEqual(actions);
+        expect(
+          prependMobileMessagePage(unloaded, page, update.seq)?.messages[0]?.cancelledActions,
+        ).toEqual(actions);
+        const other = [{ effectId: "other", state: "unknown" as const }];
+        const replaced = { ...olderRead, messages: [{ ...source, cancelledActions: other }] };
+        expect(mergeMobileSnapshot(unloaded, replaced).messages[0]?.cancelledActions).toEqual(
+          other,
+        );
+        const removed = { ...olderRead, messages: [{ ...source, cancelledActions: undefined }] };
+        expect(
+          mergeMobileSnapshot(unloaded, removed).messages[0]?.cancelledActions,
+        ).toBeUndefined();
+      }
+    },
+  );
+
+  it("keeps terminal-only receipts across later activity and refuses a different thread", () => {
+    const source = { ...mobileMessage("source", [], 1), role: "user" as const };
+    const initial = snapshot([source]);
+    const stopped = {
+      type: "run.cancelled",
+      seq: 4,
+      threadId: "thread-1",
+      runId: "old",
+      payload: { messageId: "source", cancelledActions: [{ effectId: "one", state: "unknown" }] },
+    };
+    const next = applyMobileThreadEvent(initial, stopped)!;
+    expect(next.messages[0]?.cancelledActions?.[0]?.state).toBe("unknown");
+    const active = { ...next, cursor: 6 };
+    const receipt = {
+      type: "thread.meta",
+      seq: 5,
+      threadId: "thread-1",
+      payload: { messageId: "source", cancelledActions: [{ effectId: "one", state: "succeeded" }] },
+    };
+    expect(applyMobileThreadEvent(active, { ...receipt, threadId: "other" })).toBe(active);
+    const updated = applyMobileThreadEvent(active, receipt)!;
+    expect(updated.cursor).toBe(6);
+    expect(updated.messages[0]?.cancelledActions?.[0]?.state).toBe("succeeded");
+    expect(
+      applyMobileThreadEvent(updated, stopped)?.messages[0]?.cancelledActions?.[0]?.state,
+    ).toBe("succeeded");
+  });
+
+  it("rejects in-flight receipts after a missed clear and a multi-page refresh", () => {
+    const old = {
+      ...snapshot([mobileMessage("before", [], 9)], 9),
+      cursor: 15,
+      clearGeneration: 1,
+    };
+    const fresh = {
+      ...snapshot([mobileMessage("after", [], 29)], 29),
+      cursor: 30,
+      clearGeneration: 2,
+    };
+    const current = mergeMobileSnapshot(old, fresh, true);
+    const page = {
+      threadId: old.threadId,
+      olderCursor: 5,
+      messages: [
+        {
+          ...mobileMessage("old receipt", [], 5),
+          cancelledActions: [{ effectId: "write", state: "succeeded" as const }],
+        },
+      ],
+    };
+    const late = prependMobileMessagePage(current, page, old.cursor);
+    expect(late?.messages.map((m) => m.id)).toEqual(["after"]);
+    expect(late?.olderCursor).toBe(29);
+    const valid = { ...page, messages: [mobileMessage("earlier", [], 28)], olderCursor: 28 };
+    expect(
+      prependMobileMessagePage(current, valid, fresh.cursor)?.messages.map((m) => m.id),
+    ).toEqual(["earlier", "after"]);
+  });
+
   it("keeps its clear barrier across fresh pages without dropping post-clear history", () => {
     const cleared = applyMobileThreadEvent(snapshot(), { type: "thread.cleared", seq: 20 })!;
     const page = { ...snapshot([mobileMessage("recent", [], 9)], 9), cursor: 30 };

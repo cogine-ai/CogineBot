@@ -401,4 +401,86 @@ describe.skipIf(!enabled)("message sequence metadata through the authenticated t
     expect(after.messages.find((message) => message.id === card.id)?.seq).toBe(0);
     expect(await handles.prisma.run.count()).toBe(0);
   });
+
+  it("projects only the visible stopped action across live, paged and replayed reads", async () => {
+    const { prisma } = handles;
+    const { target } = await createTestThread();
+    const { botId, threadId } = target;
+    const { messageId } = await sendUserMessage(prisma, {
+      ...target,
+      userId: actor.userId,
+      clientNonce: "stopped-action",
+      trigger: "user",
+      prompt: "Write",
+      blocks: [{ kind: "text", text: "Write" }],
+      createRun: false,
+    });
+    const scope = { ...target, userId: actor.userId, status: "cancelled" };
+    const task = await prisma.task.create({ data: { ...scope, prompt: "Write" } });
+    onTestFinished(async () => {
+      await prisma.task.delete({ where: { id: task.id } });
+    });
+    const { id: runId } = await prisma.run.create({
+      data: { ...scope, taskId: task.id, trigger: "user", sourceMessageId: messageId },
+    });
+    const { id: effectId } = await prisma.externalEffect.create({
+      data: {
+        spaceId: actor.spaceId,
+        runId,
+        idempotencyKey: runId,
+        kind: "mcp__test__write",
+        status: "executing",
+        request: { text: "Private" },
+        approvalReceipt: { direct: true, state: "unknown" },
+      },
+    });
+    const terminal = await appendEvent(prisma, {
+      ...target,
+      type: "run.cancelled",
+      runId,
+      payload: {},
+    });
+    const pending = await firstEvent({ botId }, terminal.seq - 1);
+    expect(pending.payload).toEqual({
+      messageId,
+      cancelledActions: [{ effectId, state: "unknown" }],
+    });
+    await prisma.message.createMany({
+      data: Array.from({ length: 100 }, (_, i) => ({
+        threadId,
+        botId,
+        seq: i + 1,
+        role: "bot",
+        blocks: [{ kind: "text", text: "Later" }],
+      })),
+    });
+    const latest = await rpc<ThreadSnapshot>("threads/get", { botId });
+    expect(latest.messages).toHaveLength(100);
+    expect(latest.messages.some((m) => m.id === messageId)).toBe(false);
+    await prisma.externalEffect.update({
+      where: { id: effectId },
+      data: {
+        status: "completed",
+        result: { text: "Private result" },
+        approvalReceipt: { direct: true, state: "succeeded", url: "https://example.test/private" },
+      },
+    });
+    const marker = { type: "thread.meta" as const, payload: { cancelledActionRunId: runId } };
+    const update = await appendEvent(prisma, { ...target, ...marker });
+    const confirmed = { messageId, cancelledActions: [{ effectId, state: "succeeded" }] };
+    const live = await firstEvent({ botId }, terminal.seq);
+    expect(live.seq).toBe(update.seq);
+    expect(live.payload).toEqual(confirmed);
+    expect((await firstEvent({ botId }, terminal.seq - 1)).payload).toEqual(confirmed);
+    const page = await rpc<ThreadMessagePage>("threads/messages", { botId, around: { messageId } });
+    expect(page.messages.find((m) => m.id === messageId)?.cancelledActions).toEqual(
+      confirmed.cancelledActions,
+    );
+
+    // The internal pointer cannot expose a receipt in another chat.
+    const { target: other } = await createTestThread();
+    const hidden = await appendEvent(prisma, { ...other, ...marker });
+    const next = await appendEvent(prisma, { ...other, type: "thread.meta", payload: {} });
+    expect((await firstEvent({ botId: other.botId }, hidden.seq - 1)).seq).toBe(next.seq);
+  });
 });

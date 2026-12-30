@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   appendNewerThreadPage,
+  applyCancelledActionEvent,
   forwardProbeAfterPage,
   leaveThreadWindow,
+  mergeThreadHistory,
   openThreadWindow,
   prependThreadHistoryPage,
+  protectObservedThreadPage,
   threadWindowMessages,
   upsertMessageById,
 } from "./message-pages.js";
@@ -27,6 +30,92 @@ const latest = () => ({
   ...page(200, 299),
   cursor: 7,
   messages: [...range(200, 299), { id: "progress:run" }],
+});
+
+it("keeps a confirmed connector result when a slower snapshot or page has the same cursor", () => {
+  const snapshot = (state: "succeeded" | "unknown") => ({
+    threadId: "thread",
+    olderCursor: null,
+    messages: [{ id: "question", cancelledActions: [{ effectId: "write", state }] }],
+  });
+  const confirmed = snapshot("succeeded");
+  const pending = snapshot("unknown");
+  expect(mergeThreadHistory(pending, confirmed)).toEqual(confirmed);
+  expect(mergeThreadHistory(confirmed, pending)).toEqual(confirmed);
+  expect(protectObservedThreadPage(confirmed, pending, 5)?.messages[0]?.cancelledActions).toEqual(
+    confirmed.messages[0]?.cancelledActions,
+  );
+  expect(mergeThreadHistory(confirmed, { ...pending, messages: [] }).messages).toEqual([]);
+});
+
+it("retains a terminal receipt only for an older page in flight and drops it on clear", () => {
+  const current = { ...latest(), clearGeneration: 1 };
+  const cancelledActions = [{ effectId: "order", state: "failed" as const }];
+  const event = { type: "run.cancelled", seq: 8, payload: { messageId: "m1", cancelledActions } };
+  const pending = applyCancelledActionEvent(current, event);
+  const older = { ...page(1, 1), messages: [{ id: "m1", role: "user" }] };
+  expect(applyCancelledActionEvent(pending, { ...event, seq: 6 })).toBe(pending);
+  expect(protectObservedThreadPage(pending, older, 7)?.messages[0]).toMatchObject({
+    cancelledActions,
+  });
+  expect(protectObservedThreadPage(pending, older, 8)?.messages[0]).not.toHaveProperty(
+    "cancelledActions",
+  );
+  const bot = {
+    ...current,
+    cursor: 8,
+    messages: [
+      {
+        id: "m1",
+        role: "bot",
+        cancelledActions: [{ effectId: "order", state: "unknown" as const }],
+      },
+    ],
+  };
+  expect(mergeThreadHistory(pending, bot).messages).toEqual(bot.messages);
+  expect(protectObservedThreadPage(pending, bot, 8)?.messages).toMatchObject(bot.messages);
+  const cleared = applyCancelledActionEvent(pending, { type: "thread.cleared", seq: 9 });
+  expect(protectObservedThreadPage(cleared, older, 7, 9)).toBeNull();
+  const missed = mergeThreadHistory(pending, { ...current, cursor: 10, clearGeneration: 2 }, true);
+  expect(protectObservedThreadPage(missed, older, 7)).toBeNull();
+  expect(protectObservedThreadPage(missed, older, 10)?.messages[0]).not.toHaveProperty(
+    "cancelledActions",
+  );
+});
+
+it("rejects stale pages when unseen receipts exceed the replay window", () => {
+  let current = latest();
+  for (let seq = 8; seq <= 108; seq++) {
+    current = applyCancelledActionEvent(current, {
+      type: "thread.meta",
+      seq,
+      payload: { messageId: `m${seq}`, cancelledActions: [] },
+    });
+  }
+  expect(protectObservedThreadPage(current, page(0, 100), 7)).toBeNull();
+  expect(protectObservedThreadPage(current, page(0, 100), 108)).not.toBeNull();
+});
+
+it("drops loaded receipts across a clear even when the new history spans multiple pages", () => {
+  const old = {
+    ...page(0, 0),
+    clearGeneration: 1,
+    messages: [
+      { id: "old", seq: 0, cancelledActions: [{ effectId: "write", state: "succeeded" as const }] },
+    ],
+  };
+  const recent = { ...page(200, 299), clearGeneration: 2 };
+  expect(mergeThreadHistory(old, recent, true)).toEqual(recent);
+});
+
+it("remembers the page boundary through further refreshes of the same generation", () => {
+  const before = { ...page(5, 10), clearGeneration: 1, cursor: 15 };
+  const after = { ...page(22, 25), clearGeneration: 2, cursor: 30 };
+  const current = mergeThreadHistory(before, after, true);
+  const refreshed = mergeThreadHistory(current, { ...after, cursor: 35 });
+  expect(protectObservedThreadPage(refreshed, page(1, 4), 15)).toBeNull();
+  expect(protectObservedThreadPage(refreshed, page(17, 21), 30)).not.toBeNull();
+  expect(mergeThreadHistory(refreshed, before)).toBe(refreshed);
 });
 
 describe("thread windows", () => {
