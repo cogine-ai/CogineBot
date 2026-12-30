@@ -16,7 +16,7 @@ set -eo pipefail
 umask 077
 trusted=$(git rev-parse --verify refs/remotes/origin/main)
 tools=$(mktemp -d)
-git archive "$trusted" .agents/skills/pr-acceptance | tar -x -C "$tools"
+git archive "$trusted" .agents/skills/pr-acceptance .agents/skills/pr-watch/SKILL.md | tar -x -C "$tools"
 tool="$tools/.agents/skills/pr-acceptance/shadow.mjs"
 work=$(mktemp -d)
 node "$tool" plan feature bug > "$work/report.json"
@@ -24,7 +24,7 @@ node "$tool" plan feature bug > "$work/report.json"
 
 Choose all applicable types. Before implementation, fill the requirement,
 observable goal, risk and rationale, affected surfaces, environment and method
-in the plan. Record the starting behavior. Use the prompts from [v1.json](v1.json).
+in the plan. Record the starting behavior in `baseline`. Use the prompts from [v1.json](v1.json).
 After testing, fill each result and proof (link, trace reference or reproducible
 command), limitations and full verified head. Distinguish real, closest available,
 simulated and untested behavior. A substitute only proves its side of the boundary.

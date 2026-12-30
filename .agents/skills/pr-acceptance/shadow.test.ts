@@ -30,6 +30,8 @@ const claim = {
   requirement: "Prevent accidental external navigation",
   goal: "Only confirmed links open once",
   rationale: "Existing viewer and unchanged destination policy",
+  surfaces: "Reader",
+  baseline: "Links skip confirmation",
   environment: "Local browser with controlled destination",
   method: "Select a nested link, cancel and confirm",
   limits: "No native device",
@@ -51,7 +53,7 @@ function run(args: string[], input: unknown = {}) {
 function assess(
   report: unknown = claim,
   current: object = {},
-  reviews: object[] = [],
+  reviews: (object | string)[] = [],
   trust = true,
 ) {
   const root = mkdtempSync(join(tmpdir(), "shadow-test-"));
@@ -59,9 +61,10 @@ function assess(
     const pins: Record<string, string> = {};
     const files = reviews.map((review, i) => {
       const path = join(root, `${i}.json`);
-      const bytes = JSON.stringify(review);
+      const bytes = typeof review === "string" ? review : JSON.stringify(review);
       writeFileSync(path, bytes, { mode: 0o600 });
-      if (trust) pins[JSON.parse(bytes).agent] = createHash("sha256").update(bytes).digest("hex");
+      if (trust && typeof review !== "string")
+        pins[JSON.parse(bytes).agent] = createHash("sha256").update(bytes).digest("hex");
       return path;
     });
     const path = join(root, "snapshot.json");
@@ -147,7 +150,7 @@ describe("independent acceptance CLI", () => {
   });
   it("starts with evidence prompts and never clears a proposal by itself", () => {
     const draft = run(["plan", "feature", "bug"]);
-    expect(draft.version).toBe("v1");
+    expect(draft).toMatchObject({ version: "v1", surfaces: "", baseline: "" });
     expect(Object.keys(draft.checks).sort()).toEqual(["after", "before", "boundary", "normal"]);
     expect(assess(draft).decision).toBe("HOLD");
     expect(assess({ ...claim, decision: "PASS", reviews: [review("invented")] }).decision).toBe(
@@ -199,9 +202,37 @@ describe("independent acceptance CLI", () => {
     expect(assess(report, ctx, [a]).decision).toBe("HOLD");
     expect(assess(report, ctx, [a, { ...b, agent: "Checker" }]).decision).toBe("HOLD");
     expect(assess(report, ctx, [a, { ...b, critical: "" }]).decision).toBe("HOLD");
+    expect(assess(report, ctx, [a, { ...b, critical: "not verified" }]).decision).toBe("HOLD");
     expect(assess(report, ctx, [a, b]).decision).toBe("PASS");
     expect(assess(claim, { minimum: 2 }).minimum).toBe(2);
   });
+  it("preserves a verified rejection when another receipt is unreadable", () => {
+    const ctx = { minimum: 2 };
+    const { binding } = assess(claim, ctx);
+    const reject = review(binding, "first", "REJECT");
+    for (const records of [
+      [reject, "{"],
+      ["{", reject],
+      [reject, "null"],
+    ]) {
+      const result = assess(claim, ctx, records);
+      expect(result).toMatchObject({ binding, decision: "REJECT" });
+      expect(result.reasons).toContain("Invalid private receipt");
+    }
+  });
+  it.each(["not tested", "Not verified.", "unverified", "unknown", "未验证"])(
+    "refuses an unsupported PASS with %s",
+    (placeholder) => {
+      const report = {
+        ...claim,
+        checks: { ...claim.checks, normal: { result: placeholder, proof: placeholder } },
+      };
+      expect(assess(report, {}, [review(assess(report).binding)]).decision).toBe("HOLD");
+      const r = review(assess().binding);
+      expect(assess(claim, {}, [{ ...r, reason: placeholder }]).decision).toBe("HOLD");
+      expect(assess(claim, {}, [{ ...r, proof: placeholder }]).decision).toBe("HOLD");
+    },
+  );
   it("keeps missing evidence on hold and requires a verified reason for rejection", () => {
     const { binding } = assess();
     expect(assess(claim, {}, [review(binding, "checker", "REJECT")]).decision).toBe("REJECT");

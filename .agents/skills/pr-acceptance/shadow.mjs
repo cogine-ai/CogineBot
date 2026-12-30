@@ -7,8 +7,24 @@ const text = (value) =>
   typeof value === "string" &&
   value.trim() !== "" &&
   !/^(?:todo|tbd|n\/a|pass|done|ok|yes|true|[x✓]|<.*>)$/i.test(value.trim());
+// Reject explicit absence of evidence without censoring limitations.
+// Verifiers still need to judge whether the observations prove the claim.
+const evidence = (value) =>
+  text(value) &&
+  !/^(?:untested|unverified|unknown|not (?:tested|verified|run|checked|applicable)|no evidence|missing|none|pending|skipped|未验证|未测试|未执行|无证据|未知)[.。!]?$/i.test(
+    value.trim(),
+  );
 const identity = (value) => value.trim().toLowerCase();
-const demands = ["requirement", "goal", "rationale", "environment", "method", "limits"];
+const demands = [
+  "requirement",
+  "goal",
+  "rationale",
+  "surfaces",
+  "baseline",
+  "environment",
+  "method",
+  "limits",
+];
 
 function required(policy, types) {
   if (
@@ -105,10 +121,13 @@ function assess(policy, [snapshotPath, ...receipts]) {
   )
     reasons.push("Check scope");
   if (report.risk !== (high ? "high" : "normal")) reasons.push("Check risk classification");
-  for (const field of demands) if (!text(report[field])) reasons.push(`Missing ${field}`);
+  for (const field of demands) {
+    const present = field === "limits" ? text : evidence;
+    if (!present(report[field])) reasons.push(`Missing ${field}`);
+  }
   for (const key of Object.keys(prompts)) {
     const check = report.checks?.[key];
-    if (!text(check?.result) || !text(check?.proof))
+    if (!evidence(check?.result) || !evidence(check?.proof))
       reasons.push(`Missing result or proof for ${key}`);
   }
   if (gate !== "green") reasons.push("Hard gate not verified green");
@@ -117,8 +136,16 @@ function assess(policy, [snapshotPath, ...receipts]) {
   let passes = 0;
   let rejected = false;
   for (const path of receipts) {
-    const bytes = privateBytes(path);
-    const r = JSON.parse(bytes);
+    let bytes;
+    let r;
+    try {
+      bytes = privateBytes(path);
+      r = JSON.parse(bytes);
+      if (!r || typeof r !== "object" || Array.isArray(r)) throw new Error("Invalid receipt");
+    } catch {
+      reasons.push("Invalid private receipt");
+      continue;
+    }
     const id = text(r.agent) ? identity(r.agent) : "";
     if (
       !id ||
@@ -126,8 +153,8 @@ function assess(policy, [snapshotPath, ...receipts]) {
       !Object.hasOwn(pins, id) ||
       pins[id] !== hash(bytes) ||
       r.binding !== binding ||
-      !text(r.reason) ||
-      !text(r.proof) ||
+      !evidence(r.reason) ||
+      !evidence(r.proof) ||
       !["PASS", "HOLD", "REJECT"].includes(r.decision)
     ) {
       reasons.push("Unverified, duplicate or stale receipt");
@@ -138,7 +165,7 @@ function assess(policy, [snapshotPath, ...receipts]) {
       rejected = true;
       reasons.push("Independent verifier found a failure");
     } else if (r.decision === "HOLD") reasons.push("Independent verifier needs evidence");
-    else if (high && !text(r.critical)) reasons.push("Missing critical risk verification");
+    else if (high && !evidence(r.critical)) reasons.push("Missing critical risk verification");
     else passes++;
   }
   if (Object.keys(pins).length !== seen.size - 1) reasons.push("Missing pinned receipt");
