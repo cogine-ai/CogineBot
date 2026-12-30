@@ -16,7 +16,19 @@ describe("read-file-slice", () => {
       ok: true,
       range: { startLine: 5, endLine: 15 },
     });
+    // Models on strict schemas frequently pass endLine 0 / -1 / "" to mean "read to EOF".
+    expect(parseReadFileLineRange({ startLine: 1, endLine: 0 })).toEqual({
+      ok: true,
+      range: { startLine: 1 },
+    });
+    expect(parseReadFileLineRange({ startLine: 10, endLine: -1 })).toEqual({
+      ok: true,
+      range: { startLine: 10 },
+    });
+    expect(parseReadFileLineRange({ endLine: 0 })).toEqual({ ok: true });
+    expect(parseReadFileLineRange({ startLine: "", endLine: "" })).toEqual({ ok: true });
     expect(parseReadFileLineRange({ startLine: 0 })).toMatchObject({ ok: false });
+    expect(parseReadFileLineRange({ endLine: -2 })).toMatchObject({ ok: false });
     expect(parseReadFileLineRange({ startLine: 10, endLine: 5 })).toMatchObject({ ok: false });
     expect(parseReadFileLineRange({ endLine: "20" })).toMatchObject({ ok: false });
   });

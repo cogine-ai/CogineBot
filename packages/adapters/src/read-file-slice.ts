@@ -9,20 +9,30 @@ export type ParsedReadFileRange =
   | { ok: true; range?: { startLine: number; endLine?: number } }
   | { ok: false; error: string };
 
-function parsePositiveInt(value: unknown): number | undefined | null {
+function parsePositiveInt(value: unknown, allowEofSentinel = false): number | undefined | null {
   if (value === undefined || value === null) return undefined;
+  if (typeof value === "string" && value.trim() === "") return undefined;
+  if (allowEofSentinel && (value === 0 || value === -1)) return undefined;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) return null;
   return value;
 }
 
 export function parseReadFileLineRange(args: Record<string, unknown>): ParsedReadFileRange {
   const startLine = parsePositiveInt(args.startLine);
-  const endLine = parsePositiveInt(args.endLine);
+  const endLine = parsePositiveInt(args.endLine, true);
   if (startLine === null) {
-    return { ok: false, error: "startLine must be a positive integer (1-indexed)" };
+    return {
+      ok: false,
+      error:
+        "startLine must be a positive integer (1-indexed), or omit startLine/endLine to read the whole file",
+    };
   }
   if (endLine === null) {
-    return { ok: false, error: "endLine must be a positive integer (1-indexed)" };
+    return {
+      ok: false,
+      error:
+        "endLine must be a positive integer (1-indexed), or omit endLine to read to end of file",
+    };
   }
   if (startLine === undefined && endLine === undefined) {
     return { ok: true };
