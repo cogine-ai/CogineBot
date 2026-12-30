@@ -1268,6 +1268,8 @@ print(json.dumps(out))
       if (part === "&&") return script.replace(/\n?$/, " &&\n");
       return script ? `${script}\n${part}` : part;
     }, "");
+    // Control may have changed while the provider tried to open a tab.
+    await context.assertScreenInput?.();
     await this.executeChecked(
       computer,
       [

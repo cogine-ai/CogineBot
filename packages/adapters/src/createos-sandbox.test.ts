@@ -230,6 +230,25 @@ describe("CreateOSSandboxProvider", () => {
     expect(fixture.calls.some((route) => route.endsWith("/keyboard/press"))).toBe(false);
   });
 
+  it("does not relaunch the browser if control changed while trying an existing tab", async () => {
+    const fixture = createosFixture();
+    const target = provider(fixture);
+    const denied = new Error("Control changed");
+    await expect(
+      target.act(
+        computer,
+        { actions: [{ kind: "open", path: "https://example.test" }], observe: false },
+        {
+          ...context,
+          assertScreenInput: async () => {
+            if (fixture.execs.some(({ command }) => command.includes("/json/new"))) throw denied;
+          },
+        },
+      ),
+    ).rejects.toBe(denied);
+    expect(fixture.execs.some(({ command }) => command.includes("google-chrome"))).toBe(false);
+  });
+
   it("retains the per-bot interactive screen across a cleanup-only Run handback", async () => {
     const fixture = createosFixture({
       connectionUrl: "https://novnc.sb.createos.sh/vnc.html",

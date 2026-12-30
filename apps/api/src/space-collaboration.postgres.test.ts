@@ -4025,21 +4025,25 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       data: { state: "restoring", updatedAt: new Date(0) },
     });
     await change({ kind: "pause" });
-    const stop = vi
-      .spyOn(handles.sandbox, "stop")
-      .mockRejectedValueOnce(new Error("unconfirmed stop"));
+    const stopComputer = handles.sandbox.stop.bind(handles.sandbox);
+    let attempts = 0;
+    const stop = vi.spyOn(handles.sandbox, "stop").mockImplementation((ref, context) => {
+      if (ref.providerRef === providerRef) {
+        attempts++;
+        if (attempts === 1) return Promise.reject(new Error("unconfirmed stop"));
+      }
+      return stopComputer(ref, context);
+    });
     try {
       await reconcilePrivateComputers();
+      expect(attempts).toBe(0);
       expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: "stop" });
       await reconcilePrivateComputers();
-      expect(stop).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ providerRef }),
-        expect.anything(),
-      );
+      expect(attempts).toBe(1);
       expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: "stop" });
       expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(true);
       await reconcilePrivateComputers();
-      expect(stop).toHaveBeenCalledTimes(2);
+      expect(attempts).toBe(2);
       expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(false);
       expect(await machine()).toMatchObject({
         state: "needs_recovery",
