@@ -108,6 +108,7 @@ class ShellConnection {
   private lastExternalSignature = new Map<string, string>();
   private lastSequence: number | undefined;
   private queue: Promise<void> = Promise.resolve();
+  private externalQueue: Promise<void> = Promise.resolve();
   private socket: WebSocket | undefined;
   private synced = false;
   modelContext: string | undefined;
@@ -385,7 +386,7 @@ class ShellConnection {
       latestCommitTitle: metaParsed.data.latestCommitTitle ?? null,
       environmentId: metaParsed.data.environmentId ?? null,
     };
-    this.queue = this.queue
+    this.externalQueue = this.externalQueue
       .then(() => onExternalThread(target, threadId, observation, meta))
       .catch((error) => {
         this.lastExternalSignature.delete(threadId);

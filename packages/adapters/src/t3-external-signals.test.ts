@@ -1036,4 +1036,76 @@ describe("external T3 sessions -> signal-pool", () => {
     expect(unauthRes).toEqual({ enqueued: 0, skippedBound: 0 });
     expect(hUnauthorized.signals).toHaveLength(0);
   });
+
+  it("retains distinct pending-request dedupe keys across multiple approval requests in one run", async () => {
+    const h = makeHarness({
+      bots: [{ id: "bot-chief", spaceId: "space-1", userId: "user-1", name: "Chief" }],
+      servers: [
+        {
+          id: "srv-1",
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: "https://t3.example.test/mcp",
+          enabled: true,
+        },
+      ],
+    });
+    h.readThread.mockImplementation(async (binding) => ({
+      ok: true as const,
+      data: {
+        thread: {
+          threadId: binding.t3ThreadId,
+          title: "Needs approval twice",
+          status: "waiting_input",
+          latestRunId: "run-same",
+          activeRunId: "run-same",
+          pendingRequestCount: 1,
+        },
+        items: [],
+      },
+    }));
+    const now = new Date("2026-12-30T10:10:00.000Z");
+    const first = await handleExternalT3PushObservation(
+      h,
+      { serverIds: ["srv-1"] },
+      "demo-pending-twice",
+      completedObs("p1", {
+        status: "waiting_input",
+        latestRunId: "run-same",
+        activeRunId: "run-same",
+        pending: { id: "req-1", kind: "approval", blocking: true, userOnly: false },
+      }),
+      {
+        trustedOrigin: "https://t3.example.test",
+        isSnapshot: false,
+        updatedAt: now,
+        processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+        now,
+      },
+    );
+    const second = await handleExternalT3PushObservation(
+      h,
+      { serverIds: ["srv-1"] },
+      "demo-pending-twice",
+      completedObs("p2", {
+        status: "waiting_input",
+        latestRunId: "run-same",
+        activeRunId: "run-same",
+        pending: { id: "req-2", kind: "approval", blocking: true, userOnly: false },
+      }),
+      {
+        trustedOrigin: "https://t3.example.test",
+        isSnapshot: false,
+        updatedAt: now,
+        processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+        now,
+      },
+    );
+    expect(first.enqueued).toBe(1);
+    expect(second.enqueued).toBe(1);
+    expect(h.signals.map((sig) => sig.dedupeKey)).toEqual([
+      "t3:external:srv-1:demo-pending-twice:run-same:pending:req-1",
+      "t3:external:srv-1:demo-pending-twice:run-same:pending:req-2",
+    ]);
+  });
 });

@@ -418,8 +418,41 @@ export async function handleExternalT3PushObservation(
       environmentId: options.environmentId ?? null,
     })
     .catch(() => ({ ok: false as const, reason: "readThread failed" }));
+  const pushPendingId = observation.pending?.id
+    ? sanitizeExternalField(observation.pending.id, 128)
+    : "";
+  const readPendingId = (() => {
+    if (!verified.ok || !verified.data || typeof verified.data !== "object") return "";
+    const record = verified.data as Record<string, unknown>;
+    const threadObj =
+      record.thread && typeof record.thread === "object"
+        ? (record.thread as Record<string, unknown>)
+        : undefined;
+    const directReq =
+      (threadObj?.pendingRuntimeRequest as { id?: unknown } | undefined)?.id ??
+      (record.pendingRuntimeRequest as { id?: unknown } | undefined)?.id;
+    if (typeof directReq === "string" && directReq.trim()) {
+      return sanitizeExternalField(directReq, 128);
+    }
+    if (Array.isArray(record.pendingRequests)) {
+      const first = record.pendingRequests[0] as { id?: unknown } | undefined;
+      if (typeof first?.id === "string" && first.id.trim()) {
+        return sanitizeExternalField(first.id, 128);
+      }
+    }
+    return "";
+  })();
+  const pendingRequestIds = readPendingId
+    ? [readPendingId]
+    : pushPendingId
+      ? [pushPendingId]
+      : undefined;
   const verifiedObservation = verified.ok
-    ? readT3ThreadObservation({ source: "read", read: verified.data })
+    ? readT3ThreadObservation({
+        source: "read",
+        read: verified.data,
+        ...(pendingRequestIds ? { pendingRequestIds } : {}),
+      })
     : undefined;
   if (!verifiedObservation || !isT3ReportableExternalStatus(verifiedObservation)) {
     return { enqueued: 0, skippedBound: 0 };
