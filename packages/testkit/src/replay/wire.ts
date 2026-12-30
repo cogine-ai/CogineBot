@@ -22,7 +22,7 @@ export interface ParsedModelResponse {
   failure: string | null;
 }
 
-type Frame = Record<string, any>;
+type Frame = Record<string, unknown>;
 
 function frames(text: string): Frame[] {
   const parsed: Frame[] = [];
@@ -74,16 +74,22 @@ export function parseResponsesStream(text: string): ParsedModelResponse {
       }
     } else if (frame.type === "response.completed" || frame.type === "response.incomplete") {
       result.completed = frame.type === "response.completed";
-      const usage = frame.response?.usage as Frame | undefined;
+      const response = frame.response as Frame | undefined;
+      const usage = response?.usage as Frame | undefined;
       if (usage) {
+        const inputDetails = usage.input_tokens_details as Frame | undefined;
+        const outputDetails = usage.output_tokens_details as Frame | undefined;
         result.inputTokens = numberOrNull(usage.input_tokens);
         result.outputTokens = numberOrNull(usage.output_tokens);
-        result.cachedInputTokens = numberOrNull(usage.input_tokens_details?.cached_tokens);
-        result.reasoningTokens = numberOrNull(usage.output_tokens_details?.reasoning_tokens);
+        result.cachedInputTokens = numberOrNull(inputDetails?.cached_tokens);
+        result.reasoningTokens = numberOrNull(outputDetails?.reasoning_tokens);
       }
     } else if (frame.type === "response.failed" || frame.type === "error") {
+      const response = frame.response as Frame | undefined;
+      const responseError = response?.error as Frame | undefined;
+      const frameError = frame.error as Frame | undefined;
       result.failure = String(
-        frame.response?.error?.message ?? frame.message ?? frame.error?.message ?? frame.type,
+        responseError?.message ?? frame.message ?? frameError?.message ?? frame.type,
       );
     }
   }

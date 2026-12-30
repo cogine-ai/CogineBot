@@ -7,14 +7,16 @@ import { z } from "zod";
 import type { McpConnector } from "./mcp-connector.js";
 import { assertSafeRemoteUrl, createSafeLookup } from "./remote-mcp.js";
 import { parseT3EventsOrigin, readT3EventsToken, T3TokenUnavailable } from "./t3-environment.js";
+import { handleExternalT3PushObservation, parseExternalTimestamp } from "./t3-external-signals.js";
 import { createT3ModelContextReader } from "./t3-model-catalog.js";
 import { applyT3PushObservation } from "./t3-thread-binding.js";
+import type { T3ThreadReader } from "./t3-thread-poll.js";
 import { requestT3WatchRead } from "./t3-thread-poll.js";
+import type { T3Observation } from "./t3-thread-wake.js";
 import {
   isT3TerminalStatus,
   readT3ThreadObservation,
   T3_INTERRUPT_CONFIRM_MS,
-  type T3Observation,
 } from "./t3-thread-wake.js";
 
 const REQUEST_ID = "1";
@@ -28,6 +30,13 @@ const MAX_WATCHED = 5000;
 /** The T3 servers (by endpoint origin) that have watched threads, with those threads. */
 export type T3ShellTarget = { origin: string; serverIds: string[]; threadIds: string[] };
 
+export type T3ExternalThreadMeta = {
+  isSnapshot: boolean;
+  updatedAt: Date | null;
+  latestCommitTitle?: string | null;
+  environmentId?: string | null;
+};
+
 export type T3ShellStreamDeps = {
   /** Path of a 0600 file holding an `orchestration:read` session token. Unset disables push. */
   tokenFile: string | undefined;
@@ -36,6 +45,12 @@ export type T3ShellStreamDeps = {
     target: Pick<T3ShellTarget, "serverIds">,
     threadId: string,
     observation: T3Observation,
+  ): Promise<void>;
+  onExternalThread?(
+    target: Pick<T3ShellTarget, "serverIds">,
+    threadId: string,
+    observation: T3Observation,
+    meta: T3ExternalThreadMeta,
   ): Promise<void>;
   allowPrivateEndpoint?: boolean;
   refreshMs?: number;
@@ -83,13 +98,17 @@ function signature(observation: T3Observation): string {
   return JSON.stringify([status, latestRunId, activeRunId, pending?.id ?? null, pending?.blocking]);
 }
 
+const MAX_EXTERNAL_SIGNATURES = 2_000;
+
 /** One long-lived subscription to a T3 server's thread list, re-established when it drops. */
 class ShellConnection {
   private serverIds: string[] = [];
   private watched = new Set<string>();
   private lastSignature = new Map<string, string>();
+  private lastExternalSignature = new Map<string, string>();
   private lastSequence: number | undefined;
   private queue: Promise<void> = Promise.resolve();
+  private externalQueue: Promise<void> = Promise.resolve();
   private socket: WebSocket | undefined;
   private synced = false;
   modelContext: string | undefined;
@@ -104,10 +123,17 @@ class ShellConnection {
   }
 
   update(target: T3ShellTarget) {
+    const prevKey = [...this.serverIds].sort().join(",");
+    const nextKey = [...target.serverIds].sort().join(",");
     this.serverIds = target.serverIds;
     this.watched = new Set(target.threadIds);
     for (const id of this.lastSignature.keys())
       if (!this.watched.has(id)) this.lastSignature.delete(id);
+    if (prevKey !== nextKey) {
+      this.lastExternalSignature.clear();
+    } else {
+      for (const id of this.watched) this.lastExternalSignature.delete(id);
+    }
   }
 
   get healthy(): boolean {
@@ -217,7 +243,7 @@ class ShellConnection {
         socket.addEventListener(
           "open",
           () => {
-            if (this.deps.onThread) {
+            if (this.deps.onThread || this.deps.onExternalThread) {
               socket.send(
                 JSON.stringify({
                   _tag: "Request",
@@ -306,30 +332,65 @@ class ShellConnection {
       this.synced = true;
       if (entry.snapshot.snapshotSequence !== undefined)
         this.lastSequence = entry.snapshot.snapshotSequence;
-      for (const thread of entry.snapshot.threads) this.dispatch(thread);
+      for (const thread of entry.snapshot.threads) this.dispatch(thread, true);
       return;
     }
     this.lastSequence = Math.max(this.lastSequence ?? 0, entry.sequence);
-    this.dispatch(entry.thread);
+    this.dispatch(entry.thread, false);
   }
 
-  private dispatch(thread: unknown) {
+  private dispatch(thread: unknown, isSnapshot: boolean) {
     const onThread = this.deps.onThread;
-    if (!onThread) return;
+    const onExternalThread = this.deps.onExternalThread;
+    if (!onThread && !onExternalThread) return;
     const observation = readT3ThreadObservation({ source: "push", shell: thread });
-    const id = z.object({ id: z.string() }).safeParse(thread);
-    if (!observation || !id.success || !this.watched.has(id.data.id)) return;
-    // Message-only updates change nothing the Bot is woken for.
+    const metaParsed = z
+      .object({
+        id: z.string(),
+        updatedAt: z.string().nullish(),
+        latestCommitTitle: z.string().nullish(),
+        environmentId: z.string().nullish(),
+      })
+      .safeParse(thread);
+    if (!observation || !metaParsed.success) return;
+    const threadId = metaParsed.data.id;
     const next = signature(observation);
-    if (this.lastSignature.get(id.data.id) === next) return;
-    this.lastSignature.set(id.data.id, next);
     const target = { serverIds: this.serverIds };
-    this.queue = this.queue
-      .then(() => onThread(target, id.data.id, observation))
+    if (this.watched.has(threadId)) {
+      if (!onThread) return;
+      // Message-only updates change nothing the Bot is woken for.
+      if (this.lastSignature.get(threadId) === next) return;
+      this.lastSignature.set(threadId, next);
+      this.queue = this.queue
+        .then(() => onThread(target, threadId, observation))
+        .catch((error) => {
+          // Let the next update or the reconciling read deliver it.
+          this.lastSignature.delete(threadId);
+          getLogger().warn("T3 push update was not applied", {
+            reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+          });
+        });
+      return;
+    }
+    if (!onExternalThread || this.serverIds.length === 0) return;
+    const externalKey = JSON.stringify([isSnapshot, metaParsed.data.updatedAt ?? null, next]);
+    if (this.lastExternalSignature.get(threadId) === externalKey) return;
+    if (this.lastExternalSignature.size >= MAX_EXTERNAL_SIGNATURES) {
+      const oldest = this.lastExternalSignature.keys().next().value;
+      if (oldest !== undefined) this.lastExternalSignature.delete(oldest);
+    }
+    this.lastExternalSignature.set(threadId, externalKey);
+    const meta: T3ExternalThreadMeta = {
+      isSnapshot,
+      updatedAt: parseExternalTimestamp(metaParsed.data.updatedAt),
+      latestCommitTitle: metaParsed.data.latestCommitTitle ?? null,
+      environmentId: metaParsed.data.environmentId ?? null,
+    };
+    this.externalQueue = this.externalQueue
+      .then(() => onExternalThread(target, threadId, observation, meta))
       .catch((error) => {
-        // Let the next update or the reconciling read deliver it.
-        this.lastSignature.delete(id.data.id);
-        getLogger().warn("T3 push update was not applied", {
+        this.lastExternalSignature.delete(threadId);
+        getLogger().warn("T3 external push update was not applied", {
           reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
         });
       });
@@ -413,29 +474,47 @@ export function startT3ShellStream(deps: T3ShellStreamDeps): T3ShellStream {
   };
 }
 
-/** Targets for the worker: every watched thread, grouped by the origin of its T3 server. */
-export async function listT3ShellTargets(prisma: PrismaClient): Promise<T3ShellTarget[]> {
+/**
+ * Targets for the worker: every watched thread grouped by server origin, plus any enabled
+ * non-stdio MCP server pointing at `trustedOrigin` so unbound human-opened sessions on the
+ * trusted origin still receive push updates.
+ */
+export async function listT3ShellTargets(
+  prisma: PrismaClient,
+  trustedOrigin?: string,
+): Promise<T3ShellTarget[]> {
   return runAsSystem("list the T3 threads being watched", async () => {
+    const parsedTrustedOrigin = parseT3EventsOrigin(trustedOrigin);
     const bindings = await prisma.t3ThreadBinding.findMany({
       where: { watching: true },
       select: { serverId: true, t3ThreadId: true },
       take: MAX_WATCHED,
     });
-    if (bindings.length === 0) return [];
+    const boundServerIds = [...new Set(bindings.map((binding) => binding.serverId))];
+    if (boundServerIds.length === 0 && !parsedTrustedOrigin) return [];
     const servers = await prisma.mcpServer.findMany({
       where: {
-        id: { in: [...new Set(bindings.map((binding) => binding.serverId))] },
         enabled: true,
         transport: { not: "stdio" },
         endpoint: { not: null },
+        ...(parsedTrustedOrigin
+          ? {
+              OR: [
+                ...(boundServerIds.length > 0 ? [{ id: { in: boundServerIds } }] : []),
+                { endpoint: { startsWith: parsedTrustedOrigin, mode: "insensitive" } },
+              ],
+            }
+          : { id: { in: boundServerIds } }),
       },
       select: { id: true, endpoint: true },
     });
     const origins = new Map<string, { serverIds: Set<string>; threadIds: Set<string> }>();
     const originOf = new Map<string, string>();
+    const boundServerIdSet = new Set(boundServerIds);
     for (const server of servers) {
       const origin = URL.parse(server.endpoint ?? "")?.origin;
       if (!origin || origin === "null") continue;
+      if (!boundServerIdSet.has(server.id) && origin !== parsedTrustedOrigin) continue;
       originOf.set(server.id, origin);
       const group = origins.get(origin) ?? { serverIds: new Set(), threadIds: new Set() };
       group.serverIds.add(server.id);
@@ -481,11 +560,15 @@ export function startT3PushWatcher(
   deps: T3ModelCatalogDeps & {
     jobs: JobPublisher;
     events: Pick<ThreadEvents, "append" | "notify">;
+    readThread?: T3ThreadReader;
+    processReadyCutoff?: Date;
   },
 ): T3ShellStream {
+  const trustedOrigin = parseT3EventsOrigin(deps.catalogOrigin);
+  const processReadyCutoff = deps.processReadyCutoff ?? new Date();
   const stream: T3ShellStream = startT3ShellStream({
     ...modelCatalogStreamOptions(deps),
-    listTargets: () => listT3ShellTargets(deps.prisma),
+    listTargets: () => listT3ShellTargets(deps.prisma, trustedOrigin),
     onThread: async (target, threadId, observation) => {
       if (isT3TerminalStatus(observation.status)) {
         const delay = observation.status === "interrupted" ? T3_INTERRUPT_CONFIRM_MS : 0;
@@ -500,6 +583,13 @@ export function startT3PushWatcher(
       }
       await applyT3PushObservation(deps, target.serverIds, threadId, observation, {
         pushHealthy: stream.healthy(),
+      });
+    },
+    onExternalThread: async (target, threadId, observation, meta) => {
+      await handleExternalT3PushObservation(deps, target, threadId, observation, {
+        trustedOrigin,
+        processReadyCutoff,
+        ...meta,
       });
     },
   });

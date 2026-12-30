@@ -239,7 +239,8 @@ describe("CI result gate", () => {
     REPOSITORY_RESULT: "success",
     CHECKS_SELECTED: "true",
     CHECKS_RESULT: "success",
-    SCREENSHOTS_SELECTED: "true",
+    EVENT_NAME: "pull_request",
+    WEB_SELECTED: "true",
     SCREENSHOTS_RESULT: "success",
   };
   function gate(environment: Record<string, string> = {}) {
@@ -249,9 +250,11 @@ describe("CI result gate", () => {
     }).status;
   }
 
-  it("accepts a main push with passing checks and skipped PR screenshots", () => {
-    const main = { SCREENSHOTS_SELECTED: "false", SCREENSHOTS_RESULT: "skipped" };
+  it("accepts a main push with passing checks and rejects unsuccessful checks", () => {
+    const main = { EVENT_NAME: "push", SCREENSHOTS_RESULT: "skipped" };
     expect(gate(main)).toBe(0);
+    expect(gate({ ...main, EVENT_NAME: "workflow_dispatch" })).toBe(0);
+    expect(gate({ ...main, EVENT_NAME: "" })).not.toBe(0);
     for (const status of ["failure", "cancelled", "skipped"]) {
       expect(gate({ ...main, CHECKS_RESULT: status }), status).not.toBe(0);
     }
@@ -264,16 +267,24 @@ describe("CI result gate", () => {
       gate({
         CHECKS_SELECTED: "false",
         CHECKS_RESULT: "skipped",
-        SCREENSHOTS_SELECTED: "false",
+        WEB_SELECTED: "false",
         SCREENSHOTS_RESULT: "skipped",
       }),
     ).toBe(0);
   });
 
+  it("only skips screenshot verification outside a web PR", () => {
+    expect(gate({ WEB_SELECTED: "false", SCREENSHOTS_RESULT: "skipped" })).toBe(0);
+    expect(gate({ WEB_SELECTED: "", SCREENSHOTS_RESULT: "skipped" })).not.toBe(0);
+    expect(gate({ WEB_SELECTED: "false" })).not.toBe(0);
+    expect(gate({ CHECKS_SELECTED: "false", CHECKS_RESULT: "skipped" })).not.toBe(0);
+    expect(gate({ CHECKS_SELECTED: "", CHECKS_RESULT: "skipped" })).not.toBe(0);
+  });
+
   it.each(["REPOSITORY_RESULT", "CHECKS_RESULT", "SCREENSHOTS_RESULT"])(
     "rejects unsuccessful selected dependency %s",
     (dependency) => {
-      for (const status of ["failure", "cancelled", "skipped"]) {
+      for (const status of ["", "failure", "cancelled", "skipped", "neutral", "pending"]) {
         expect(gate({ [dependency]: status }), `${dependency}: ${status}`).not.toBe(0);
       }
     },

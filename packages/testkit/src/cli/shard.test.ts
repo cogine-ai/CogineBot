@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_INTEGRATION_CONCURRENCY,
   parseIntegrationConcurrency,
   parseShard,
   runWithConcurrency,
@@ -72,7 +73,7 @@ describe("harness sharding", () => {
   });
 
   it("defaults and clamps integration concurrency and rejects invalid values", () => {
-    expect(parseIntegrationConcurrency(undefined, 10)).toBe(2);
+    expect(parseIntegrationConcurrency(undefined, 10)).toBe(DEFAULT_INTEGRATION_CONCURRENCY);
     expect(parseIntegrationConcurrency("", 1)).toBe(1);
     expect(parseIntegrationConcurrency("8", 4)).toBe(4);
     expect(parseIntegrationConcurrency("1", 10)).toBe(1);

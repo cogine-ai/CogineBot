@@ -151,6 +151,7 @@ export function buildApprovalAskBlock(
     sharedPageUpdate?: SharedPageApprovalSummary;
     resolvedScope?: ResolvedApprovalScope;
     draftRequest?: unknown;
+    externalT3Target?: { threadId: string; title: string };
   },
 ): Extract<MessageBlock, { kind: "ask" }> {
   if (toolName === "save_page" && options?.sharedPageUpdate) {
@@ -217,7 +218,9 @@ export function buildApprovalAskBlock(
     };
   }
   const reviewArgs = options?.resolvedScope ? redactToolArgsForApproval(args, secrets) : undefined;
+  const externalT3Target = options?.externalT3Target;
   if (
+    !externalT3Target &&
     options?.draftRequest &&
     options.resolvedScope &&
     reviewArgs &&
@@ -264,38 +267,58 @@ export function buildApprovalAskBlock(
   const batch = options?.batch;
   const batchSummary = batch?.actions.join(", ");
   const summaryArgs = options?.resolvedScope ? (reviewArgs ?? {}) : args;
-  const summary = describeApprovalAction(toolName, summaryArgs);
-  const detail = batch
+  const summary = externalT3Target
+    ? `${toolName} → ${externalT3Target.threadId} (${externalT3Target.title})`
+    : describeApprovalAction(toolName, summaryArgs);
+  const externalT3Detail = externalT3Target
     ? [
-        batchSummary,
-        batch.complete ? undefined : "Some batch actions could not be identified.",
-        options?.reviewReason,
+        "First interaction with unbound external T3 session. Confirm target before continuing.",
+        `threadId: ${externalT3Target.threadId}`,
+        `title: ${externalT3Target.title}`,
+        options?.reviewReason?.trim(),
       ]
         .filter(Boolean)
         .join("\n")
-    : formatApprovalDetail(
-        toolName,
-        summaryArgs,
-        options?.reviewReason,
-        fetchSite ? (typeof summaryArgs.url === "string" ? summaryArgs.url : undefined) : undefined,
-      );
+    : undefined;
+  const detail = externalT3Detail
+    ? externalT3Detail
+    : batch
+      ? [
+          batchSummary,
+          batch.complete ? undefined : "Some batch actions could not be identified.",
+          options?.reviewReason,
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : formatApprovalDetail(
+          toolName,
+          summaryArgs,
+          options?.reviewReason,
+          fetchSite
+            ? typeof summaryArgs.url === "string"
+              ? summaryArgs.url
+              : undefined
+            : undefined,
+        );
   const safeDetail =
     options?.routineSiteDetail ?? (detail ? redactSecrets(detail, secrets) : undefined);
   const displayedDetail = safeDetail
     ? truncate(escapeApprovalBidi(safeDetail), MAX_APPROVAL_DETAIL_LENGTH)
     : undefined;
   const batchRules = batch && displayedBatchApprovalRuleNames(batch, displayedDetail);
-  const alwaysLabel = siteSending
-    ? fetchSite && SITE_SENDING_TOOLS.has(toolName) && options?.allowSiteAlways !== false
-      ? `Always allow ${fetchSite}`
-      : undefined
-    : batch
-      ? options?.allowBatchAlways !== false && batchRules && !containsSecret(batchRules, secrets)
-        ? "Always allow these actions"
+  const alwaysLabel = externalT3Target
+    ? undefined
+    : siteSending
+      ? fetchSite && SITE_SENDING_TOOLS.has(toolName) && options?.allowSiteAlways !== false
+        ? `Always allow ${fetchSite}`
         : undefined
-      : options?.allowToolAlways !== false
-        ? "Always allow this tool"
-        : undefined;
+      : batch
+        ? options?.allowBatchAlways !== false && batchRules && !containsSecret(batchRules, secrets)
+          ? "Always allow these actions"
+          : undefined
+        : options?.allowToolAlways !== false
+          ? "Always allow this tool"
+          : undefined;
   const text = routineSiteApproval
     ? "Allow this Routine to use these sites each time it runs?"
     : toolName === "create_space" || toolName === "spawn_bot"

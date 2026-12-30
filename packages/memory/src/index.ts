@@ -30,6 +30,10 @@ import {
   withTransactionRetry,
 } from "@rakazo/db";
 
+// Independent paths can share PostgreSQL predicate locks. Stagger retries so
+// a burst of writers does not keep taking overlapping serializable snapshots.
+const MEMORY_RETRY_WINDOWS_MS = [8, 16, 32, 64, 80, 80, 80];
+
 export class MarkdownMemoryStore implements MemoryStore {
   constructor(private readonly prisma: PrismaClient) {}
 
@@ -104,8 +108,8 @@ export class MarkdownMemoryStore implements MemoryStore {
     // A save replaces the current content and appends its history atomically.
     // Conflicts retry the whole transaction so revision numbers use fresh state.
     try {
-      return await withTransactionRetry(() =>
-        this.prisma.$transaction(
+      return await withTransactionRetry(() => {
+        return this.prisma.$transaction(
           async (tx) => {
             if (request.memberChat)
               await lockMemberGrant(
@@ -213,15 +217,14 @@ export class MarkdownMemoryStore implements MemoryStore {
             };
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-        ),
-      );
+        );
+      }, MEMORY_RETRY_WINDOWS_MS);
     } catch (error) {
       if (
         receiptId &&
         error &&
         typeof error === "object" &&
-        "code" in error &&
-        (error.code === "P2002" || isRetryableTransactionConflict(error))
+        (("code" in error && error.code === "P2002") || isRetryableTransactionConflict(error))
       ) {
         // A concurrent winner may have saved this receipt. The failed transaction
         // has rolled back; return only a verified result for this exact request.

@@ -217,6 +217,77 @@ it("scopes signal_pool readTargets strictly to DB-verified bindings for t3_threa
   ).toBe(false);
 });
 
+it("enables read-only fleet tools on signal_pool T3 triage while blocking all writes and unlisted thread reads", () => {
+  const fleetAccess = {
+    threadId: "ext-thread-1",
+    environmentId: "desktop",
+    readTargets: [{ threadId: "bound-thread-1", environmentId: undefined }],
+    readOnlyFleet: true,
+    allowSend: false,
+  };
+  const fleetCtx = { ...base, [cloudAccess]: fleetAccess };
+
+  expect(cloudWakeAllowedTools(fleetAccess, "full-access")).toEqual(
+    new Set(["t3_thread_list", "t3_thread_read", "list_thread_pull_requests"]),
+  );
+  expect(
+    permitsCloud(registration, server, fleetCtx, { name: "t3_thread_list", args: { limit: 20 } }),
+  ).toBe(true);
+  expect(
+    permitsCloud(registration, server, fleetCtx, {
+      name: "t3_thread_read",
+      args: { threadId: "ext-thread-1", environmentId: "desktop" },
+    }),
+  ).toBe(true);
+  expect(
+    permitsCloud(registration, server, fleetCtx, {
+      name: "list_thread_pull_requests",
+      args: { threadId: "bound-thread-1" },
+    }),
+  ).toBe(true);
+  expect(
+    permitsCloud(registration, server, fleetCtx, {
+      name: "list_thread_pull_requests",
+      args: { threadId: "unlisted-thread" },
+    }),
+  ).toBe(false);
+  expect(
+    permitsCloud(registration, server, fleetCtx, {
+      name: "t3_thread_read",
+      args: { threadId: "unlisted-thread", environmentId: "desktop" },
+    }),
+  ).toBe(false);
+  for (const forbidden of [
+    "t3_thread_send",
+    "t3_thread_launch",
+    "t3_thread_interrupt",
+    "t3_pending_request",
+  ]) {
+    expect(
+      permitsCloud(registration, server, fleetCtx, {
+        name: forbidden,
+        args: { threadId: "ext-thread-1", environmentId: "desktop" },
+      }),
+    ).toBe(false);
+  }
+  // If allowSend were ever set alongside readOnlyFleet, fleet tools stay hidden and blocked.
+  const contradictory = { ...fleetAccess, allowSend: true, sendsUsed: 0, maxSendsInRun: 1 };
+  expect(cloudWakeAllowedTools(contradictory, "full-access")).toEqual(
+    new Set(["t3_thread_read", "t3_thread_send"]),
+  );
+  expect(
+    permitsCloud(
+      registration,
+      { ...server },
+      { ...base, [cloudAccess]: contradictory },
+      {
+        name: "t3_thread_list",
+        args: {},
+      },
+    ),
+  ).toBe(false);
+});
+
 it("enforces open non-standing holding and consecutive auto-send budget since latest owner message", async () => {
   const holdingCreatedAt = new Date("2026-12-21T10:00:00Z");
   const ownerMessageAt = new Date("2026-12-21T10:30:00Z");
