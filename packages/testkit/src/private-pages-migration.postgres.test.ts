@@ -109,6 +109,7 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
       "team_notes",
       "team_suggestions",
       "bot_signals",
+      "computer_allocation_cleanups",
     ];
     // Pages fingerprints the exact pre-Pages policies. Before member chats
     // and private tools these tables only checked the current Space.
