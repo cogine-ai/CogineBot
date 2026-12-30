@@ -175,7 +175,11 @@ const historyTextOffset = {
   description: "Text cursor from nextRead.",
 };
 
-export const PAGEABLE_LIST_TOOLS: ReadonlySet<string> = new Set(["list_files", "holding_list"]);
+export const PAGEABLE_LIST_TOOLS: ReadonlySet<string> = new Set([
+  "list_files",
+  "holding_list",
+  "schedule_list",
+]);
 
 export const storedHistoryResultProperties = {
   toolResultId: { type: "string", description: "Stored tool result reference." },
@@ -293,7 +297,7 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "browser_navigate",
     description:
-      'Open a URL in the page browser on this bot\'s computer and return the page like browser_snapshot. Prefer this over pixel clicks for web pages. If the result includes fallback:"computer_act", inspect the current state before continuing with the desktop tools.',
+      'Open an http(s) URL (not file:// or local paths) in the page browser and return the page like browser_snapshot. Prefer this over pixel clicks for web pages. If the result includes fallback:"computer_act", inspect the current state before continuing with the desktop tools.',
     inputSchema: {
       type: "object",
       properties: {
@@ -388,10 +392,14 @@ export const builtinAgentTools: ConnectorTool[] = [
   {
     name: "read_file",
     description:
-      "Read a UTF-8 text file from this bot's home. On a Team Computer, relative paths use the bot folder and shared/... accesses shared work. Open visual or binary files with open_path instead.",
+      "Read UTF-8 text from this bot's home (optional 1-indexed startLine/endLine; Team shared/...). Use open_path for binary/visual files.",
     inputSchema: {
       type: "object",
-      properties: { path: { type: "string" } },
+      properties: {
+        path: { type: "string" },
+        startLine: { type: "integer" },
+        endLine: { type: "integer" },
+      },
       required: ["path"],
     },
   },
@@ -1105,7 +1113,7 @@ export const builtinAgentTools: ConnectorTool[] = [
           type: "string",
           maxLength: HOLDING_STAGE_NOTE_MAX,
           description:
-            "Replace the owner's progress sentence when this item changes stage. An empty string clears it.",
+            'Held items only (not "standing"): replace the owner\'s progress sentence, or "" to clear.',
         },
         requestIds: {
           type: "array",

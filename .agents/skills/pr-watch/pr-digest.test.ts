@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -13,16 +14,27 @@ const fixture = JSON.parse(readFileSync(process.env.FIXTURE, "utf8"));
 const print = (value) => console.log(typeof value === "string" ? value : JSON.stringify(value));
 if (args[0] === "repo" && args[1] === "view") print("example/project");
 else if (args[0] === "pr" && args[1] === "view") {
-  if (args.includes("--jq")) print("abc");
-  else print({ headRefOid: "abc", state: "OPEN", mergeable: "MERGEABLE", headRefName: "topic", reviewDecision: "" });
+  const second = require("node:fs").existsSync(process.env.FIXTURE+".seen");
+  appendFileSync(process.env.FIXTURE+".seen","1");
+  print({ headRefOid: second ? fixture.finalHead ?? "abc" : "abc", state: "OPEN", mergeable: "MERGEABLE", headRefName: "topic", baseRefName:"main", changedFiles:1, reviewDecision: "", ...fixture.meta });
 } else if (args[0] === "api") {
   const endpoint = args.find((arg) => arg === "graphql" || arg.startsWith("repos/"));
-  if (endpoint === "graphql") print("viewer");
+  if (endpoint === "graphql") {
+    if (args.includes("--paginate")) print([{data:{repository:{pullRequest:{reviewThreads:{nodes:fixture.threads ?? []}}}}}]);
+    else print("viewer");
+  }
   else if (endpoint.endsWith("/replies")) {
     appendFileSync(process.env.CALLS, "POST\n");
     process.exit(1);
   } else if (endpoint.includes("/pulls/comments/")) print("1");
-  else if (endpoint.includes("/check-runs?")) print(fixture.check ?? { name: "tests", status: "completed", conclusion: "success", html_url: "" });
+  else if (endpoint.includes("/check-runs?")) {
+    const jobs = (fixture.jobs ?? ["Repository documentation and workflow checks","CI result"]).map(name=>({name, ...fixture.job?.[name]}));
+    if(fixture.check) jobs.push(fixture.check);
+    if(fixture.rabbit !== null) jobs.push({name:"CodeRabbit",app:{slug:"coderabbitai"},started_at:"2025-12-31T23:59:00Z",...fixture.rabbit});
+    print([{check_runs:jobs.map(j=>({status:"completed",conclusion:"success",head_sha:"abc",html_url:"https://example.org/run/1",app:{slug:"github-actions"}, check_suite:{id:1},...j}))}]);
+  }
+  else if(endpoint.includes("/actions/runs?")) print([{workflow_runs:[{id:1, event:"pull_request",path:".github/workflows/repository-ci.yml",head_sha:"abc",check_suite_id:1,pull_requests:[{number:1}],status:"completed",conclusion:"success",...fixture.workflow}]}]);
+  else if(endpoint.includes("/files?")) print([[{filename:fixture.file ?? "README.md"}]]);
   else if (endpoint.includes("/actions/jobs/")) {
     const result = require("node:child_process").spawnSync("jq", ["-r", args[args.indexOf("--jq") + 1]], {
       input: JSON.stringify({ steps: fixture.steps ?? [] }), encoding: "utf8"
@@ -31,9 +43,14 @@ else if (args[0] === "pr" && args[1] === "view") {
     process.stderr.write(result.stderr);
     process.exit(result.status);
   }
-  else if (endpoint.includes("/status?")) {}
+  else if (endpoint.includes("/status?")) print([{statuses:fixture.statuses ?? []}]);
   else if (endpoint.includes("/issues/")) print(fixture.conversation ?? []);
-  else if (endpoint.includes("/reviews?")) print(fixture.reviews ?? []);
+  else if (endpoint.includes("/reviews?")) {
+    const seen = process.env.FIXTURE + ".reviews";
+    const later = require("node:fs").existsSync(seen);
+    appendFileSync(seen,"1");
+    print((later && fixture.lateReviews) || fixture.reviews || []);
+  }
   else if (endpoint.includes("/comments?")) print(fixture.inline ?? []);
   else process.exit(2);
 } else process.exit(2);
@@ -61,21 +78,69 @@ function runDigest(
     conversation?: object[];
     inline?: object[];
     reviews?: object[];
+    lateReviews?: object[];
     check?: object;
     steps?: object[];
+    meta?: object;
+    threads?: object[];
+    finalHead?: string;
+    checkoutTool?: boolean;
+    changedTool?: string;
+    jobs?: string[];
+    job?: Record<string, object>;
+    workflow?: object;
+    file?: string;
+    statuses?: object[];
+    rabbit?: object | null;
+    evidence?: object | null;
   },
   ...args: string[]
 ) {
   const root = mkdtempSync(join(tmpdir(), "pr-digest-test-"));
   try {
+    writeFileSync(
+      join(root, "git"),
+      `#!/bin/sh
+if [ "$1" = branch ]; then echo topic
+elif [ "$2" = --show-toplevel ]; then echo "${fixture.checkoutTool ? join(script, "../../../..") : root}"
+elif [ "$1" = rev-parse ] && [ "$3" = "abc:${fixture.changedTool}" ]; then echo changed
+else echo abc; fi
+`,
+      { mode: 0o755 },
+    );
     writeFileSync(join(root, "gh"), mockGh, { mode: 0o755 });
     writeFileSync(join(root, "fixture"), JSON.stringify(fixture));
+    const review = {
+      agent: "reviewer-a",
+      head: "abc",
+      scope: "Checked affected callers",
+      evidence: "Focused regression passed",
+      decision: "clear",
+    };
+    const feedback = createHash("sha256")
+      .update(
+        JSON.stringify([fixture.inline ?? [], fixture.conversation ?? [], fixture.reviews ?? []]),
+      )
+      .digest("hex");
+    const record = {
+      repo: "example/project",
+      pr: 1,
+      head: "abc",
+      implementer: "builder",
+      risk: "normal",
+      feedback,
+      reviews: [review],
+      ...fixture.evidence,
+    };
+    writeFileSync(join(root, "review.json"), JSON.stringify(record));
     const callsPath = join(root, "calls");
     const result = spawnSync("bash", [script, ...(args.length ? args : ["1"])], {
       cwd: root,
       env: {
         ...process.env,
         PATH: `${root}${delimiter}${process.env.PATH}`,
+        PR_DIGEST_DEADLINE: "0",
+        PR_DIGEST_REVIEW: fixture.evidence === null ? "" : join(root, "review.json"),
         FIXTURE: join(root, "fixture"),
         CALLS: callsPath,
         PR_DIGEST_SEEN_DIR: join(root, "seen"),
@@ -96,6 +161,20 @@ const reply = (body: string) =>
   comment({ id: 13, body, user: "viewer", updated: "2026-01-02T00:00:00Z" });
 
 describe("pr-digest", () => {
+  it.each(["cancelled", "skipped", "neutral", "failure", null])(
+    "rejects a completed CI result of %s",
+    (conclusion) => {
+      expect(runDigest({ job: { "CI result": { conclusion } } }).status).toBe(10);
+    },
+  );
+  it("requires CI result even when a review passes", () => {
+    expect(runDigest({ jobs: ["Repository documentation and workflow checks"] }).status).toBe(12);
+  });
+  it("requires independent evidence for this exact head", () => {
+    expect(runDigest({ evidence: null }).status).toBe(13);
+    expect(runDigest({ evidence: { head: "old" } }).status).toBe(13);
+    expect(runDigest({ evidence: { implementer: "reviewer-a" } }).status).toBe(13);
+  });
   it.each(["Run pnpm test:integration", "Install dependencies"])(
     "does not infer whether tests ran from skipped steps after %s",
     (name) => {
@@ -155,6 +234,169 @@ describe("pr-digest", () => {
     "> [!WARNING]",
     "> ## Review limit reached",
   ].join("\n");
+  const pending = { status: "in_progress", conclusion: null };
+  const limited = { ...pending, output: { title: "Review rate limited" } };
+  const substitute = { reason: "rate-limited", url: "https://example.org/run/1" };
+  const reviewers = ["first", "second"].map((agent) => ({
+    agent,
+    head: "abc",
+    decision: "clear",
+    scope: "Read the full diff",
+    evidence: "Checked routing against the workflow",
+  }));
+  const evidence = { reviews: reviewers, substitute };
+  it("requires an exact-head independent substitute even for a terminal limit", () => {
+    const rabbit = { ...limited, status: "completed", conclusion: "neutral" };
+    expect(runDigest({ rabbit }).status).toBe(13);
+    expect(runDigest({ rabbit, evidence: { reviews: reviewers } }).status).toBe(13);
+    expect(runDigest({ rabbit, evidence }).status).toBe(0);
+  });
+  it("stops waiting only on a verified exception and records the signal", () => {
+    const result = runDigest({ rabbit: limited, evidence }, "--watch", "1");
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(
+      "SUBSTITUTE CodeRabbit abc rate-limited https://example.org/run/1",
+    );
+    expect(
+      runDigest({
+        rabbit: { ...pending, output: { title: "Service unavailable" } },
+        evidence: { ...evidence, substitute: { ...substitute, reason: "unavailable" } },
+      }).status,
+    ).toBe(0);
+  });
+  it("binds a quota notice to the bot, PR and head", () => {
+    const notice = comment({
+      kind: "Bot",
+      user: "coderabbitai[bot]",
+      body: `${limit}\n<!-- {"headCommitId":"abc"} -->`,
+    });
+    const receipt = { ...evidence, substitute: { ...substitute, url: notice.html_url } };
+    for (const started_at of ["2026-01-02T00:00:00Z", null]) {
+      expect(
+        runDigest({ rabbit: { ...pending, started_at }, conversation: [notice], evidence: receipt })
+          .status,
+      ).toBe(12);
+    }
+    expect(runDigest({ rabbit: pending, conversation: [notice], evidence: receipt }).status).toBe(
+      0,
+    );
+    expect(
+      runDigest({
+        rabbit: pending,
+        conversation: [{ ...notice, body: notice.body.replace("abc", "old") }],
+        evidence: receipt,
+      }).status,
+    ).toBe(12);
+    expect(
+      runDigest({
+        rabbit: pending,
+        conversation: [{ ...notice, user: { login: "unknown", type: "User" } }],
+        evidence: receipt,
+      }).status,
+    ).not.toBe(0);
+  });
+  it.each([null, pending, { ...pending, output: { title: "Review in progress" } }])(
+    "holds ordinary missing or pending CodeRabbit signals",
+    (rabbit) => {
+      expect(runDigest({ rabbit, evidence }, "--watch", "1").status).toBe(12);
+    },
+  );
+  it.each(["cancelled", "failure", "skipped", "neutral"])(
+    "never excuses an ordinary %s review",
+    (conclusion) => {
+      expect(runDigest({ rabbit: { conclusion }, evidence }).status).toBe(10);
+    },
+  );
+  it("keeps real failures and unrelated statuses blocking during an exception", () => {
+    expect(
+      runDigest({ rabbit: { ...limited, status: "completed", conclusion: "failure" }, evidence })
+        .status,
+    ).toBe(10);
+    expect(
+      runDigest({ rabbit: limited, evidence, statuses: [{ context: "legacy", state: "pending" }] })
+        .status,
+    ).toBe(12);
+    expect(
+      runDigest({ rabbit: limited, evidence, statuses: [{ context: "legacy", state: "error" }] })
+        .status,
+    ).toBe(10);
+  });
+  it("blocks late findings, edits to summaries, and unanswered threads despite a substitute", () => {
+    expect(runDigest({ rabbit: limited, evidence, inline: [original] }).status).toBe(11);
+    expect(runDigest({ rabbit: limited, evidence, threads: [{ isResolved: false }] }).status).toBe(
+      11,
+    );
+    const old = createHash("sha256").update("[[],[],[]]").digest("hex");
+    expect(
+      runDigest({
+        rabbit: limited,
+        evidence: { ...evidence, feedback: old },
+        reviews: [{ ...original, state: "COMMENTED" }],
+      }).status,
+    ).toBe(13);
+  });
+  it.each([
+    "scripts/ci-router.mjs",
+    ".agents/skills/pr-watch/gate.mjs",
+    ".agents/skills/pr-watch/pr-digest",
+  ])("stops before loading a changed %s", (changedTool) => {
+    const result = runDigest({ changedTool });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("trusted installation differs");
+    expect(result.stdout).not.toContain("CI repository-ci");
+  });
+  it("requires a separate trusted installation", () => {
+    const result = runDigest({ checkoutTool: true });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("outside the PR checkout");
+  });
+  it("rechecks feedback after provider completion before green", () => {
+    expect(runDigest({ lateReviews: [{ ...original, state: "COMMENTED" }] }).status).toBe(11);
+  });
+  it("rejects an unassociated run even with a matching head", () => {
+    expect(runDigest({ workflow: { pull_requests: [] } }).status).toBe(12);
+  });
+  it("requires distinct clear reviewers on high risk changes", () => {
+    expect(runDigest({ evidence: { risk: "high" } }).status).toBe(13);
+    expect(
+      runDigest({ evidence: { risk: "high", reviews: [reviewers[0], reviewers[0]] } }).status,
+    ).toBe(13);
+    expect(runDigest({ evidence: { risk: "high", reviews: reviewers } }).status).toBe(0);
+  });
+  it("requires the selected matrix, related workflows and the correct run", () => {
+    const result = runDigest({ file: "apps/web/src/example.ts" });
+    expect(result.status).toBe(12);
+    expect(result.stdout).toContain("missing workflow publish-server-image");
+    expect(result.stdout).toContain("missing repository-ci / Verify UI acceptance screenshots");
+    expect(result.stdout).toContain("missing repository-ci / Lint and typecheck");
+    expect(runDigest({ workflow: { check_suite_id: 2 } }).status).toBe(12);
+    expect(runDigest({ workflow: { head_sha: "old" } }).status).toBe(12);
+    expect(runDigest({ workflow: pending }).status).toBe(12);
+    expect(runDigest({ workflow: { conclusion: "cancelled" } }).status).toBe(10);
+  });
+  it("allows only known skips, never a pending aggregate or a changed head", () => {
+    expect(
+      runDigest({ check: { name: "Verify UI acceptance screenshots", conclusion: "skipped" } })
+        .status,
+    ).toBe(0);
+    expect(runDigest({ check: { name: "Other tests", conclusion: "skipped" } }).status).toBe(10);
+    expect(
+      runDigest({ rabbit: limited, evidence, job: { "CI result": pending } }, "--watch", "1")
+        .status,
+    ).toBe(12);
+    expect(runDigest({ finalHead: "next" }).status).toBe(20);
+    expect(runDigest({ meta: { isDraft: true }, rabbit: null }).status).toBe(11);
+    expect(runDigest({ meta: { isDraft: true }, workflow: pending }).status).toBe(12);
+    expect(runDigest({ meta: { state: "MERGED" } }).status).toBe(21);
+  });
+  it("holds conflicts, unknown mergeability and empty requests for changes", () => {
+    expect(runDigest({ meta: { mergeable: "CONFLICTING" } }).status).toBe(11);
+    expect(runDigest({ meta: { mergeable: "UNKNOWN" } }).status).toBe(12);
+    expect(
+      runDigest({ reviews: [{ ...original, state: "CHANGES_REQUESTED", body: "" }] }).status,
+    ).toBe(11);
+  });
+
   const summary = () => {
     const clean = {
       commit_sha: "abc",

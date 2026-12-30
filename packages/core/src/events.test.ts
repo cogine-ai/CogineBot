@@ -1022,6 +1022,25 @@ describe("sanitizeUtf16ForJson", () => {
     }
   });
 
+  it("replaces NUL bytes in strings and nested JSON values while preserving Date instances", () => {
+    const when = new Date("2026-12-29T10:00:00.000Z");
+    expect(sanitizeUtf16ForJson("\x7fELF\0bin\0")).toBe("\x7fELF\uFFFDbin\uFFFD");
+    expect(
+      sanitizeJsonValue({
+        stdout: "head\0tail\uD83D",
+        nested: ["a\0b"],
+        // biome-ignore lint/complexity/useLiteralKeys: intentional NUL-containing key fixture
+        ["k\0"]: 1,
+        when,
+      }),
+    ).toEqual({
+      stdout: "head\uFFFDtail\uFFFD",
+      nested: ["a\uFFFDb"],
+      "k\uFFFD": 1,
+      when,
+    });
+  });
+
   it("sanitizes nested object keys and disambiguates collisions after replacement", () => {
     expect(
       sanitizeJsonValue({

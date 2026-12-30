@@ -484,6 +484,10 @@ export function subagentBlockFromPayload(
     agentId: String(payload.agentId ?? ""),
     ...(status === "running" &&
       Number.isSafeInteger(payload.replyAttempt) && { acceptsReplies: true as const }),
+    ...(status === "running" &&
+      Number.isSafeInteger(payload.stopAttempt) &&
+      typeof payload.stopGroupId === "string" &&
+      payload.stopGroupId && { stopGroupId: payload.stopGroupId }),
     name: String(payload.name ?? "subagent"),
     task: String(payload.task ?? ""),
     status:
@@ -588,6 +592,7 @@ export function sanitizeJsonValue<T>(value: T): T {
   if (typeof value === "string") return sanitizeUtf16ForJson(value) as T;
   if (Array.isArray(value)) return value.map((item) => sanitizeJsonValue(item)) as T;
   if (value && typeof value === "object") {
+    if (value instanceof Date) return value;
     const out: Record<string, unknown> = {};
     const used = new Map<string, number>();
     for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {

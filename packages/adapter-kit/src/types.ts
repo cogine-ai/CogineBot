@@ -651,6 +651,8 @@ export interface AgentRunRequest {
   onCheckpoint?: (capture: () => string, executionId: string) => void | Promise<void>;
   /** Live known secrets for sanitizing runtime output and private Page transcripts. */
   pageToolSecrets?: () => string[];
+  /** Optional bounded lookup against the private memory omitted from this owner's opening prompt. */
+  recallToolMemory?: (result: string) => string | undefined;
   /** Pre-loaded scoped memory documents for bounded, read-only subagent memory injection. */
   memoryDocuments?: ReadonlyArray<{
     scope: "bot" | "user";
@@ -673,6 +675,8 @@ export interface AgentRunRequest {
   resumeUnreleasedTakeoverExecutionId?: string;
   /** Current offered subset; discovery does not change the stable model tool list. */
   availableToolNames?: () => Promise<readonly string[]>;
+  /** Read-only suggestions for an owner chat. These are never executable tools. */
+  discoverApps?: (query: string) => Promise<readonly { app: string; name: string }[]>;
   /** Revalidate private saved ownership against the current authorized service. */
   restoreMcpResultRoute?: (route: ConnectorRoute) => Promise<ConnectorRoute | undefined>;
   /** Exclusive workflow cost bucket; retrieval tool turns are detected for answer calls. */
@@ -739,6 +743,10 @@ export interface AgentRunRequest {
    * When set, skip synthetic empty-turn fallbacks (including after tools).
    */
   allowSilentEmpty?: boolean;
+  /** Locale for runtime-emitted stop/guardrail messages (defaults to "en"). */
+  stopLocale?: "zh" | "en";
+  /** Optional per-turn tool-call ceiling and visible soft-convergence threshold. */
+  toolCallBudget?: { limit: number; warnAt?: number };
   /** Contextual fallback when a non-silent run produces no written response. */
   emptyResponseText?: string;
   executeTool?: (

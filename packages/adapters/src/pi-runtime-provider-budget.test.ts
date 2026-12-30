@@ -116,7 +116,7 @@ describe("Pi provider request budgets over HTTP", () => {
       },
     },
     {
-      model: { ...compatible, provider: "groq", id: "llama-3.3-70b-versatile", baseUrl: undefined },
+      model: { ...compatible, provider: "groq", id: "openai/gpt-oss-120b", baseUrl: undefined },
       url: "https://api.groq.com/openai/v1/chat/completions",
       status: 413,
       error: {
@@ -207,7 +207,7 @@ describe("Pi provider request budgets over HTTP", () => {
     const model = {
       ...compatible,
       provider: "groq",
-      id: "llama-3.3-70b-versatile",
+      id: "openai/gpt-oss-120b",
       baseUrl: undefined,
       maxTokens: 4_096,
     };

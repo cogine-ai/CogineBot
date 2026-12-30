@@ -121,7 +121,10 @@ export async function addScratchpadItemFromTool(
   if (!title) return { error: "title is required." };
   if (title.length > TITLE_MAX) return { error: `title must be at most ${TITLE_MAX} characters.` };
   const notes = (input.notes ?? "").trim();
-  if (notes.length > NOTES_MAX) return { error: `notes must be at most ${NOTES_MAX} characters.` };
+  if (notes.length > NOTES_MAX)
+    return {
+      error: `notes must be at most ${NOTES_MAX} characters (received ${notes.length}, over by ${notes.length - NOTES_MAX}).`,
+    };
 
   let status: ScratchpadStatus = "open";
   if (input.status !== undefined) {
@@ -169,9 +172,10 @@ export type ScratchpadNotesEdit = {
 /** Times an edit is re-applied when another write changed the notes between its read and write. */
 const NOTES_EDIT_ATTEMPTS = 3;
 
-function notesLimitError() {
+function notesLimitError(currentLength: number, attemptedLength: number) {
+  const overBy = attemptedLength - NOTES_MAX;
   return {
-    error: `notes would pass ${NOTES_MAX} characters. Remove finished lines with replaceInNotes (new: "") or rewrite a shorter version with notes.`,
+    error: `notes would pass ${NOTES_MAX} characters (${attemptedLength} chars vs ${NOTES_MAX} limit; currently ${currentLength} chars, over by ${overBy}). Remove finished lines with replaceInNotes (new: "") or rewrite a shorter version with notes.`,
   };
 }
 
@@ -185,6 +189,7 @@ export function applyNotesEdit(
   stored: string,
   edit: ScratchpadNotesEdit,
 ): { notes: string } | { error: string } {
+  const previousLength = stored.length;
   let notes = stored;
   const replace = edit.replaceInNotes;
   if (replace !== undefined) {
@@ -207,7 +212,7 @@ export function applyNotesEdit(
     notes = notes.trim() ? `${notes.trim()}\n${addition}` : addition;
   }
   notes = notes.trim();
-  return notes.length > NOTES_MAX ? notesLimitError() : { notes };
+  return notes.length > NOTES_MAX ? notesLimitError(previousLength, notes.length) : { notes };
 }
 
 /** Rejects a notes edit that is malformed or mixes a whole replacement with an in-place edit. */
@@ -266,7 +271,9 @@ export async function updateScratchpadItemFromTool(
   if (input.notes !== undefined) {
     const notes = input.notes.trim();
     if (notes.length > NOTES_MAX)
-      return { error: `notes must be at most ${NOTES_MAX} characters.` };
+      return {
+        error: `notes must be at most ${NOTES_MAX} characters (received ${notes.length}, over by ${notes.length - NOTES_MAX}).`,
+      };
     data.notes = notes;
   }
   const inPlace = editsNotesInPlace(input);

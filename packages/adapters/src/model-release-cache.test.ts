@@ -3,13 +3,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ModelReleaseCache } from "./model-release-cache.js";
-import { listPiCatalog } from "./pi-models.js";
+import * as piModels from "./pi-models.js";
 
 let dir: string;
 let now: number;
 const day = 86_400_000;
-const model = (provider: string, id: string) =>
-  listPiCatalog().find((row) => row.provider === provider && row.id === id)!;
+// Keep historical alias fixtures independent of provider retirements.
+const catalog = [...piModels.listPiCatalog()];
+vi.spyOn(piModels, "listPiCatalog").mockReturnValue(catalog);
+function model(provider: string, id: string, label = id) {
+  const existing = catalog.find((row) => row.provider === provider && row.id === id);
+  if (existing) return existing;
+  const row: piModels.PiCatalogEntry = {
+    provider,
+    id,
+    providerName: provider,
+    label,
+    billing: "fixture",
+    auth: "api-key",
+    subscription: false,
+  };
+  catalog.push(row);
+  return row;
+}
 const openai = model("openai", "gpt-5.5");
 const id = "openai/gpt-5.5";
 const snapshot = (date = "2026-04-23") => ({
@@ -86,9 +102,7 @@ it("uses exact provider aliases, never sharing provider dates with namesakes or 
 });
 
 it("rejects partial, impossible, future and mismatched dates", async () => {
-  const rows = listPiCatalog()
-    .filter((row) => row.provider === "google")
-    .slice(0, 6);
+  const rows = catalog.filter((row) => row.provider === "google").slice(0, 6);
   const dates = ["2025-09", "2025-02-29", "2027-01-01", "1970-01-01", 12, "2025-02-13"];
   const models = Object.fromEntries(
     rows.map(({ id }, i) => [id, { id: i === 5 ? "another-model" : id, release_date: dates[i] }]),
@@ -363,7 +377,7 @@ it("resolves exact nested gateway IDs and image namespaces without suffix matchi
   const models = labDates([
     "deepseek/deepseek-v4-flash-0731",
     "mistral/mistral-large-2407",
-    "xai/grok-imagine-image-quality",
+    "xai/grok-imagine-image-2.0",
     "unknown/inkling",
   ]);
   const cache = new ModelReleaseCache(dir, {
@@ -386,7 +400,7 @@ it("resolves exact nested gateway IDs and image namespaces without suffix matchi
   const image = {
     provider: "openrouter",
     providerName: "OpenRouter",
-    modelId: "x-ai/grok-imagine-image-quality",
+    modelId: "x-ai/grok-imagine-image-2.0",
     modelLabel: "Image",
     credentialId: "fixture",
     connectionLabel: "A",
@@ -500,10 +514,10 @@ it("requires unique lab IDs, preserves version boundaries and checks transport w
   const entries = [
     model("openrouter", "bytedance-seed/seed-1.6"),
     model("openrouter", "bytedance-seed/seed-1.6-flash"),
-    model("amazon-bedrock", "us.amazon.nova-premier-v1:0"),
+    model("amazon-bedrock", "us.amazon.nova-premier-v1:0", "Nova Premier (US)"),
     model("cloudflare-ai-gateway", `workers-ai/${worker}`),
     model("qwen-token-plan-cn", "deepseek-v3.2"),
-    model("openrouter", "poolside/laguna-xs-2.1:free"),
+    model("openrouter", "poolside/laguna-xs-2.1:free", "Poolside: Laguna XS 2.1 (free)"),
   ];
   expect((await cache.annotate(entries)).map((row) => row.releaseDate)).toEqual([
     "2026-07-01",

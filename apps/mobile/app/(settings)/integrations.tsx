@@ -10,7 +10,12 @@ import type {
   OpenApiImportConfirmation,
   OpenApiImportPreview,
 } from "@rakazo/contracts";
-import { GithubRepositoriesSchema, Id, NativeAppIdSchema } from "@rakazo/contracts";
+import {
+  GithubRepositoriesSchema,
+  Id,
+  MessagingInstallationsSchema,
+  NativeAppIdSchema,
+} from "@rakazo/contracts";
 import type { ConnectionApp, OpenApiImportReviewState } from "@rakazo/core";
 import {
   abortableDelay,
@@ -32,6 +37,7 @@ import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  AppState,
   BackHandler,
   Linking,
   Pressable,
@@ -124,11 +130,12 @@ export default function Integrations() {
   const [catalogFilter, setCatalogFilter] = useState<"all" | "connected">("all");
   const [notice, setNotice] = useState<string | null>(null);
   const [slackTarget, setSlackTarget] = useState<{
-    spaceId: string;
+    owner: IntegrationsCacheScope;
     scope: ReturnType<typeof captureMobileScope>;
-  } | null>(null);
-  const [slackError, setSlackError] = useState(false);
+    list?: MessagingInstallations | null;
+  }>();
   const messagingRequest = useRef<AbortController | null>(null);
+  const slackBackgrounded = useRef(false);
   const [unconfirmedRemovalId, setUnconfirmedRemovalId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(CONNECTION_CATALOG_PAGE_SIZE);
   const [sources, setSources] = useState<CapabilityInstall[]>([]);
@@ -188,8 +195,7 @@ export default function Integrations() {
       subscribeMobileScope(() => {
         invalidateSourceReview();
         messagingRequest.current?.abort();
-        setSlackTarget(null);
-        setSlackError(false);
+        setSlackTarget(undefined);
         setCredential("");
         setSourceKind(null);
         setSourceError(null);
@@ -321,6 +327,55 @@ export default function Integrations() {
     isIntegrationsScopeCurrent(messagingTarget) &&
     t("External messaging").toLowerCase().includes(searchTerm);
 
+  const slackLabel = t("Slack workspaces");
+  const slack =
+    slackTarget &&
+    accountOnly !== "1" &&
+    slackTarget.owner === messagingTarget &&
+    isIntegrationsScopeCurrent(slackTarget.owner) &&
+    isMobileScopeCurrent(slackTarget.scope)
+      ? slackTarget
+      : undefined;
+  const slackList = slack?.list;
+  const slackWorkspaces =
+    slackList?.workspaces.filter(
+      (row) => catalogFilter === "all" || (slackList.available && row.status === "active"),
+    ) ?? [];
+  const showSlack =
+    ((catalogFilter === "all" && slackList?.available) || slackWorkspaces.length > 0) &&
+    slackLabel.toLowerCase().includes(searchTerm);
+  const matchingWorkspaces = searchTerm
+    ? slackWorkspaces.filter((row) => row.workspaceName.toLowerCase().includes(searchTerm))
+    : [];
+
+  const hasSlackResults = showSlack || matchingWorkspaces.length > 0;
+
+  function openSlack(installationId?: string) {
+    if (
+      !slack?.list ||
+      !mounted.current ||
+      !isSpaceSelectionSettled() ||
+      cacheScope.current !== slack.owner ||
+      !isMobileScopeCurrent(slack.scope) ||
+      !isIntegrationsScopeCurrent(slack.owner)
+    )
+      return;
+    router.push({
+      pathname: "/slack-workspaces",
+      params: { spaceId: slack.owner.spaceId, ...(installationId && { installationId }) },
+    });
+  }
+
+  const slackShortcut = showSlack ? (
+    <SettingsRow
+      title={slackLabel}
+      accessibilityRole="button"
+      accessibilityLabel={slackLabel}
+      chevron="right"
+      onPress={() => openSlack()}
+    />
+  ) : null;
+
   const detailItem = useMemo(() => {
     if (!detailKey) return null;
     return (
@@ -361,7 +416,13 @@ export default function Integrations() {
   }
 
   async function refreshSlack(owner: IntegrationsCacheScope) {
-    if (!mounted.current || !isIntegrationsScopeCurrent(owner)) return;
+    if (
+      accountOnly === "1" ||
+      slackBackgrounded.current ||
+      !mounted.current ||
+      !isIntegrationsScopeCurrent(owner)
+    )
+      return;
     messagingRequest.current?.abort();
     const controller = new AbortController();
     messagingRequest.current = controller;
@@ -371,21 +432,14 @@ export default function Integrations() {
       !controller.signal.aborted &&
       isMobileScopeCurrent(scope) &&
       isIntegrationsScopeCurrent(owner);
-    setSlackError(false);
+    setSlackTarget({ owner, scope });
     try {
-      const { available, workspaces } = await rpc<MessagingInstallations>(
-        "messaging/installations/list",
-        {},
-        { signal: controller.signal },
+      const list = MessagingInstallationsSchema.parse(
+        await rpc("messaging/installations/list", {}, { signal: controller.signal }),
       );
-      if (current()) {
-        setSlackTarget(available || workspaces?.length ? { spaceId: owner.spaceId, scope } : null);
-      }
+      if (current()) setSlackTarget({ owner, scope, list });
     } catch {
-      if (current()) {
-        setSlackTarget(null);
-        setSlackError(true);
-      }
+      if (current()) setSlackTarget({ owner, scope, list: null });
     }
   }
 
@@ -510,6 +564,18 @@ export default function Integrations() {
     useCallback(() => {
       mounted.current = true;
       focusGeneration.current += 1;
+      // Returning from another app does not refocus this route. Ignore transient system overlays.
+      slackBackgrounded.current = AppState.currentState === "background";
+      const subscription = AppState.addEventListener("change", (state) => {
+        if (state === "background") {
+          slackBackgrounded.current = true;
+          messagingRequest.current?.abort();
+          setSlackTarget((target) => target && { owner: target.owner, scope: target.scope });
+        } else if (state === "active" && slackBackgrounded.current) {
+          slackBackgrounded.current = false;
+          if (cacheScope.current) void refreshSlack(cacheScope.current);
+        }
+      });
       let cancelled = false;
       clearStaleScope();
       void (async () => {
@@ -527,6 +593,7 @@ export default function Integrations() {
       });
       return () => {
         cancelled = true;
+        subscription.remove();
         invalidateSourceReview();
         mounted.current = false;
         sourceCard.current = null;
@@ -534,6 +601,7 @@ export default function Integrations() {
         refreshGeneration.current += 1;
         sourcesGeneration.current += 1;
         messagingRequest.current?.abort();
+        setSlackTarget(undefined);
         connectionAttempt.current?.abort();
         cancelNativeAttempt(false);
         setNativeAccount(null);
@@ -1469,28 +1537,10 @@ export default function Integrations() {
                 }}
               />
             ) : null}
-            {slackTarget && isMobileScopeCurrent(slackTarget.scope) ? (
-              <SettingsRow
-                title={t("Slack workspaces")}
-                accessibilityRole="button"
-                accessibilityLabel={t("Slack workspaces")}
-                chevron="right"
-                onPress={() => {
-                  if (
-                    isMobileScopeCurrent(slackTarget.scope) &&
-                    cacheScope.current?.spaceId === slackTarget.spaceId
-                  ) {
-                    router.push({
-                      pathname: "/slack-workspaces",
-                      params: { spaceId: slackTarget.spaceId },
-                    });
-                  }
-                }}
-              />
-            ) : null}
+            {!searchTerm ? slackShortcut : null}
           </SettingsGroup>
         ) : null}
-        {!detailItem && slackError ? (
+        {!detailItem && slackList === null ? (
           <View style={styles.catalogStack}>
             <Text style={styles.error}>{t("Couldn't load messaging settings")}</Text>
             <NativeActionButton
@@ -1553,7 +1603,7 @@ export default function Integrations() {
               </View>
             ) : null}
 
-            {catalogReady && catalog.length === 0 ? (
+            {catalogReady && catalog.length === 0 && !(searchTerm && hasSlackResults) ? (
               <Text style={styles.secondary}>{t(EMPTY_PLUGIN_CATALOG_MESSAGE)}</Text>
             ) : null}
 
@@ -1571,6 +1621,21 @@ export default function Integrations() {
                 ]}
               />
             ) : null}
+            {searchTerm && hasSlackResults ? (
+              <SettingsGroup label={showSlack ? undefined : slackLabel}>
+                {slackShortcut}
+                {matchingWorkspaces.map((row) => (
+                  <SettingsRow
+                    key={row.id}
+                    title={row.workspaceName}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${row.workspaceName}, ${slackLabel}`}
+                    chevron="right"
+                    onPress={() => openSlack(row.id)}
+                  />
+                ))}
+              </SettingsGroup>
+            ) : null}
             {renderedApps.some((app) => app.firstParty) ? (
               <View style={styles.catalogStack}>
                 <Text style={styles.section}>{t("By Cogine")}</Text>
@@ -1584,7 +1649,9 @@ export default function Integrations() {
             catalog.length > 0 &&
             !catalogApps.length &&
             !(matchesExecutor && executorAccess !== null) &&
-            !((showMcp || showMessaging) && searchTerm) ? (
+            !hasSlackResults &&
+            (!slack || slackList) &&
+            !(searchTerm && (showMcp || showMessaging)) ? (
               <Text style={styles.secondary}>
                 {query.trim() ? t("No apps match your search.") : t("No connected apps.")}
               </Text>

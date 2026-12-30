@@ -248,24 +248,28 @@ it.each([
   { provider: "google", api: "google-generative-ai", missingConfig: "No API key" },
   { provider: "google-vertex", api: "google-vertex", missingConfig: "requires a project ID" },
 ])(
-  "keeps $provider evals on the SDK transport when injection is unsupported",
+  "supports diagnostic fetch for $provider and checks configuration first",
   async ({ provider, api, missingConfig }) => {
     const originalFetch = globalThis.fetch;
     vi.stubEnv("GOOGLE_CLOUD_PROJECT", "");
     vi.stubEnv("GCLOUD_PROJECT", "");
-    const { model, models } = resolveRuntimeModel({ provider, id: "gemini-2.5-flash" });
+    const { model, models } = resolveRuntimeModel({ provider, id: "gemini-3.5-flash" });
     expect(model?.api).toBe(api);
     if (!model) throw new Error("Fixture model missing");
     const sdk = models.getProvider(provider);
     if (!sdk) throw new Error("Fixture provider missing");
     const injected = vi.fn<typeof fetch>().mockRejectedValue(new Error("Unexpected model request"));
-    const context = { messages: [] };
+    const context = { messages: [{ role: "user" as const, content: "Fixture", timestamp: 1 }] };
     const withInjected = sdk.stream(model, context, {
-      apiKey: "",
+      apiKey: "fixture",
       env: {},
+      maxRetries: 0,
       fetch: injected,
     });
-    expect((await withInjected.result()).errorMessage).toContain("Custom fetch is not supported");
+    expect(supportsDiagnosticFetchInjection(model.api)).toBe(true);
+    expect((await withInjected.result()).errorMessage).toContain("Unexpected model request");
+    expect(injected).toHaveBeenCalledOnce();
+    injected.mockClear();
     const modelFetch = supportsDiagnosticFetchInjection(model.api) ? injected : undefined;
     const withSdk = sdk.stream(model, context, { apiKey: "", env: {}, fetch: modelFetch });
     expect((await withSdk.result()).errorMessage).toContain(missingConfig);
@@ -283,4 +287,5 @@ it("allows diagnostic injection for an actual compatible API without claiming pr
   expect(model?.api).toBe("openai-completions");
   expect(supportsDiagnosticFetchInjection(model?.api)).toBe(true);
   expect(supportsDiagnosticFetchInjection("anthropic-messages")).toBe(true);
+  expect(supportsDiagnosticFetchInjection("bedrock-converse-stream")).toBe(false);
 });

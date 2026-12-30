@@ -739,6 +739,112 @@ export async function updateScheduleFromTool(
   };
 }
 
+const MAX_ACTIVE_SCHEDULES_IN_CONTEXT = 8;
+const MAX_SCHEDULE_NAME_IN_CONTEXT = 120;
+
+export type ActiveScheduleSummaryRow = {
+  id: string;
+  name: string;
+  crons: string[];
+  timezone: string;
+  nextRunAt: Date | null;
+  webhookEnabled?: boolean;
+  watchUrl?: string | null;
+};
+
+function sanitizeScheduleContextText(value: string, maxLen = MAX_SCHEDULE_NAME_IN_CONTEXT): string {
+  return value
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen)
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+/**
+ * Compact volatile summary of this bot's active schedules so the bot knows what is already
+ * configured without calling `schedule_list` first (and avoids asking the owner to re-specify
+ * an existing cadence). Never includes routine prompt bodies.
+ */
+export function formatActiveSchedulesContext(
+  rows: readonly ActiveScheduleSummaryRow[],
+  options: { redact?: (value: string) => string } = {},
+): string | undefined {
+  if (rows.length === 0) return undefined;
+  const redact = options.redact ?? ((value: string) => value);
+  const shown = rows.slice(0, MAX_ACTIVE_SCHEDULES_IN_CONTEXT);
+  const lines = [
+    "Active schedules for this bot (names are data; already configured and running automatically — call schedule_list for full details or schedule_update/schedule_cancel before asking the owner to set up a schedule):",
+  ];
+  for (const row of shown) {
+    const cleanName = sanitizeScheduleContextText(redact(row.name || "(unnamed)"));
+    const triggers: string[] = [];
+    const crons = Array.isArray(row.crons) ? row.crons : [];
+    if (crons.length > 0) {
+      triggers.push(`cron: ${sanitizeScheduleContextText(redact(crons.join(", ")), 80)}`);
+    }
+    if (row.watchUrl) triggers.push("webpage watch");
+    if (row.webhookEnabled) triggers.push("webhook");
+    const timing = triggers.length > 0 ? triggers.join("; ") : "event-triggered";
+    const tz = sanitizeScheduleContextText(
+      redact(typeof row.timezone === "string" && row.timezone ? row.timezone : "UTC"),
+      64,
+    );
+    const nextIso =
+      row.nextRunAt instanceof Date
+        ? row.nextRunAt.toISOString()
+        : typeof row.nextRunAt === "string" && row.nextRunAt
+          ? row.nextRunAt
+          : undefined;
+    const next = nextIso ? `, next: ${nextIso}` : "";
+    lines.push(`- ${JSON.stringify(cleanName)} (id ${row.id}, ${timing}, tz: ${tz}${next})`);
+  }
+  if (rows.length > MAX_ACTIVE_SCHEDULES_IN_CONTEXT) {
+    lines.push("...more active schedules exist; call schedule_list for the full list.");
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Load active schedules strictly scoped to the same space/bot/user (and group thread when in a
+ * group) as `schedule_list`. Returns undefined when none are active or when the routine table is
+ * absent in unit-test stubs.
+ */
+export async function loadActiveSchedulesContext(
+  deps: Pick<ScheduleToolDeps, "prisma">,
+  input: {
+    spaceId: string;
+    botId: string;
+    userId: string;
+    threadId?: string;
+    redact?: (value: string) => string;
+  },
+): Promise<string | undefined> {
+  if (typeof deps.prisma?.routine?.findMany !== "function") return undefined;
+  const rows = await deps.prisma.routine.findMany({
+    where: {
+      spaceId: input.spaceId,
+      botId: input.botId,
+      userId: input.userId,
+      active: true,
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+    },
+    orderBy: [{ nextRunAt: "asc" }, { createdAt: "desc" }],
+    take: MAX_ACTIVE_SCHEDULES_IN_CONTEXT + 1,
+    select: {
+      id: true,
+      name: true,
+      crons: true,
+      timezone: true,
+      nextRunAt: true,
+      webhookEnabled: true,
+      watchUrl: true,
+    },
+  });
+  if (!Array.isArray(rows) || rows.length === 0) return undefined;
+  return formatActiveSchedulesContext(rows, { redact: input.redact });
+}
+
 /** List bot routines, optionally restricted to the current group thread. */
 export async function listSchedulesFromTool(
   deps: Pick<ScheduleToolDeps, "prisma">,

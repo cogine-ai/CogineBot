@@ -3,14 +3,18 @@ import { ReplyPreviewSchema } from "@rakazo/contracts";
 
 type ReplyTarget = { id: string; blocks: readonly MessageBlock[] };
 
-export function replyableSubagent(message?: ReplyTarget | null) {
+function liveSubagent(message?: ReplyTarget | null) {
   const block = message?.blocks[0];
   return block?.kind === "subagent" &&
     block.status === "running" &&
-    block.acceptsReplies &&
     message?.id === `subagent:${block.agentId}`
     ? block
     : undefined;
+}
+
+export function replyableSubagent(message?: ReplyTarget | null) {
+  const block = liveSubagent(message);
+  return block?.acceptsReplies && !block.stopGroupId ? block : undefined;
 }
 
 /** Capture the exact invocation on the live card. Never infer a target from the active chat. */
@@ -21,10 +25,16 @@ export function subagentStopTarget(
     runId?: string;
   },
 ) {
-  const block = replyableSubagent(message);
+  const block = liveSubagent(message);
   const { botId, threadId, runId } = message;
-  if (!block || !botId || !threadId || !runId) return;
-  return { botId, threadId, runId, agentId: block.agentId };
+  if ((!block?.acceptsReplies && !block?.stopGroupId) || !botId || !threadId || !runId) return;
+  return {
+    botId,
+    ...(block.stopGroupId && { groupId: block.stopGroupId }),
+    threadId,
+    runId,
+    agentId: block.agentId,
+  };
 }
 
 export type SubagentStopTarget = NonNullable<ReturnType<typeof subagentStopTarget>>;

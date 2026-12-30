@@ -229,6 +229,7 @@ import { syncSavedGroupSnapshot } from "../lib/group-settings-state";
 import { formatHoldingNextTime, formatHoldingSummaryLine } from "../lib/holding-summary";
 import { localTimezone } from "../lib/local-timezone";
 import { groupCreationIntent, newChatDraft } from "../lib/new-chat";
+import { hideNotificationDetails } from "../lib/notification-privacy";
 import { projectPageCards } from "../lib/page-cards";
 import type { PageSession } from "../lib/pages";
 import { PAGE_PARAM, PagesProvider, usePagesForChat } from "../lib/pages";
@@ -1778,6 +1779,7 @@ export function ShellPage() {
       currentBot.name || pending.botName,
       {
         enabled: pending.groupNotification || currentBot.notifyOnFinish,
+        hideDetails: hideNotificationDetails(),
         pageVisible: document.visibilityState === "visible",
         windowFocused: document.hasFocus(),
         permission: Notification.permission,
@@ -4161,7 +4163,9 @@ export function ShellPage() {
       inline: !panelVisible,
       stop: async (target) => {
         const current = () =>
-          activeBotId.current === target.botId &&
+          (target.groupId
+            ? activeGroupId.current === target.groupId
+            : !activeGroupId.current && activeBotId.current === target.botId) &&
           snapshotRef.current?.threadId === target.threadId &&
           !snapshotRef.current.memberGrant;
         if (!current()) return;
@@ -8669,7 +8673,8 @@ export function ShellPage() {
                         );
                       const intervalChanged =
                         targetRoutine.intervalBased !== undefined &&
-                        targetRoutine.intervalBased !== intervalBased;
+                        (previousSchedules.length === 1 &&
+                          previousSchedules[0]?.freq === "Interval") !== intervalBased;
                       let runAt: string | undefined;
                       if (armOneShot) {
                         const runTime = routineDraft.runAt;

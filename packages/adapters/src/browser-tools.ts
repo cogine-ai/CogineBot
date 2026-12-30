@@ -107,6 +107,19 @@ function isLoopbackNavigationFailure(result: { url?: string; error?: string }): 
   return typeof result.url === "string" && result.url.startsWith("chrome-error://");
 }
 
+function looksLikeLocalFilePath(raw: string): boolean {
+  return (
+    /^file:/i.test(raw) ||
+    raw.startsWith("/") ||
+    raw.startsWith("./") ||
+    raw.startsWith("../") ||
+    /^[a-zA-Z]:[\\/]/.test(raw)
+  );
+}
+
+const LOCAL_FILE_NAVIGATE_ERROR =
+  "An HTTP(S) URL without embedded credentials is required. Local files cannot be opened directly in browser_navigate; use save_page to publish HTML, attach_file to share a file, or inspect/verify local HTML inside a single shell command.";
+
 export async function browserNavigateFromTool(
   browser: BrowserProvider,
   computer: ComputerRef,
@@ -114,6 +127,7 @@ export async function browserNavigateFromTool(
   args: Record<string, unknown>,
 ) {
   const url = String(args.url ?? "").trim();
+  if (looksLikeLocalFilePath(url)) return refusedInput(LOCAL_FILE_NAVIGATE_ERROR);
   if (!URL.canParse(url))
     return refusedInput("An HTTP(S) URL without embedded credentials is required");
   let isDockerLoopback = false;

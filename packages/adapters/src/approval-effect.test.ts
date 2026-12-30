@@ -584,6 +584,63 @@ describe("completeExternalEffect", () => {
       data: { status: "completed", result },
     });
   });
+
+  it("sanitizes NUL bytes and unpaired surrogates before persisting JSONB tool results", async () => {
+    const store = {
+      externalEffect: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    const binaryShellResult = {
+      exitCode: 0,
+      stdout: "\x7fELF\0\uD83Dbinary",
+      stderr: "warn\0end",
+    };
+
+    await expect(
+      completeExternalEffect(store, "effect-bin", "intended", binaryShellResult),
+    ).resolves.toBe(true);
+    expect(store.externalEffect.updateMany).toHaveBeenCalledWith({
+      where: { id: "effect-bin", status: "intended" },
+      data: {
+        status: "completed",
+        result: {
+          exitCode: 0,
+          stdout: "\x7fELF\uFFFD\uFFFDbinary",
+          stderr: "warn\uFFFDend",
+        },
+      },
+    });
+  });
+
+  it("sanitizes NUL bytes when replacing a completed effect result or settling an uncertain effect", async () => {
+    const store = {
+      externalEffect: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUnique: vi.fn(),
+      },
+    };
+
+    await expect(
+      replaceCompletedExternalEffectResult(store, "effect-2", { output: "a\0b" }),
+    ).resolves.toBe(true);
+    expect(store.externalEffect.updateMany).toHaveBeenCalledWith({
+      where: { id: "effect-2", status: "completed" },
+      data: { result: { output: "a\uFFFDb" } },
+    });
+
+    await settleUncertainEffect(store, "effect-3", "shell", { note: "bad\0chunk" });
+    expect(store.externalEffect.updateMany).toHaveBeenCalledWith({
+      where: { id: "effect-3", status: "executing" },
+      data: {
+        status: "uncertain",
+        result: expect.objectContaining({
+          uncertain: true,
+          recovery: { note: "bad\uFFFDchunk" },
+        }),
+      },
+    });
+  });
 });
 
 describe("approved effect resume", () => {

@@ -2119,8 +2119,31 @@ async function ensureManagedScreenAttempt(
     if (info.State?.StartedAt) computerScreenBoots.set(id, info.State.StartedAt);
   }
   const screenKey = screenId || botId || id;
+  const staleReleasing = assigned.get(screenKey);
+  if (
+    staleReleasing?.releasing &&
+    (!screenLeaseId ||
+      !staleReleasing.leaseId ||
+      staleReleasing.leaseId === screenLeaseId ||
+      canTakeScreenLease(staleReleasing.leaseId, screenLeaseId))
+  ) {
+    // Callers hold withComputerScreenLock(id), so a slot still marked releasing
+    // is an abandoned teardown from an earlier failed release/setup. Finish its
+    // teardown here so the screen recovers on the same boot instead of 500-looping.
+    await teardownReleasedScreen(assigned, screenKey, staleReleasing.index, () =>
+      runBoundedScreenCommand(
+        container,
+        ["bash", "-c", stopExtraScreenCommand(staleReleasing.index, screenKey)],
+        { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+      ),
+    );
+  }
   if (!assigned.has(screenKey) && assigned.size >= teamScreenLimit) {
-    const evictedScreenId = oldestIdleScreen(assigned, teamScreenLimit);
+    const evictedScreenId =
+      oldestIdleScreen(assigned, teamScreenLimit) ??
+      [...assigned.entries()].find(
+        ([, slot]) => slot.releasing && slot.index < teamScreenLimit,
+      )?.[0];
     const evicted = evictedScreenId ? assigned.get(evictedScreenId) : undefined;
     if (evictedScreenId && evicted) {
       const evictedIndex = releaseAssignedScreen(assigned, evictedScreenId, evicted.leaseId);

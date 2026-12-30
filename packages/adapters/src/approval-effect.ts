@@ -1,5 +1,6 @@
 import type { AgentToolExecutionResult } from "@rakazo/adapter-kit";
 import type { ApprovalReceipt } from "@rakazo/contracts";
+import { sanitizeJsonValue } from "@rakazo/core";
 import type { ApprovalBatchResolutionContext, Prisma } from "@rakazo/db";
 import { COMPOSIO_MULTI_EXECUTE_TOOL, connectorBatchActionNames } from "./composio-batch.js";
 import { catalogIdForRoute } from "./lazy-tool-catalog.js";
@@ -514,7 +515,7 @@ export async function settleUncertainEffect(
     where: { id: effectId, status: "executing" },
     data: {
       status: "uncertain",
-      result: JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
+      result: sanitizeJsonValue(JSON.parse(JSON.stringify(result))) as Prisma.InputJsonValue,
     },
   });
   if (settled.count === 1) return result;
@@ -561,12 +562,14 @@ export async function completeExternalEffect(
   result: unknown,
   approvalReceipt?: ApprovalReceipt,
 ): Promise<boolean> {
+  const safeResult = sanitizeJsonValue(result);
+  const safeReceipt = approvalReceipt ? sanitizeJsonValue(approvalReceipt) : undefined;
   const completed = await store.externalEffect.updateMany({
     where: { id: effectId, status: expectedStatus },
     data: {
       status: "completed",
-      result: result as never,
-      ...(approvalReceipt ? { approvalReceipt } : {}),
+      result: safeResult as never,
+      ...(safeReceipt ? { approvalReceipt: safeReceipt } : {}),
     },
   });
   return completed.count === 1;
@@ -667,7 +670,7 @@ export async function replaceCompletedExternalEffectResult(
 ): Promise<boolean> {
   const replaced = await store.externalEffect.updateMany({
     where: { id: effectId, status: "completed" },
-    data: { result: result as never },
+    data: { result: sanitizeJsonValue(result) as never },
   });
   return replaced.count === 1;
 }

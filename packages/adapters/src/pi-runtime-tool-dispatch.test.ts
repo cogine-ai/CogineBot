@@ -385,10 +385,13 @@ vi.mock("./pi-openai-compatible-provider.js", () => ({
 
 import { toolCompletionAuditPayload } from "./executor.js";
 import {
+  backgroundMaxToolCallsPerTurn,
+  consumeToolCallBudgetNotice,
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   maxToolCallsPerTurn,
   PiAgentRuntime,
   providerFailureText,
+  resolveEffectiveToolCallBudget,
 } from "./pi-runtime.js";
 import { TOOL_RESULT_TEXT_LIMIT } from "./pi-runtime-limits.js";
 import { toolResultFingerprint } from "./tool-loop.js";
@@ -1895,6 +1898,57 @@ describe("Pi connector tool dispatch", () => {
     expect(maxToolCallsPerTurn({ MAX_TOOL_CALLS_PER_TURN: " 12.9 " })).toBe(12);
   });
 
+  it("defaults BACKGROUND_MAX_TOOL_CALLS_PER_TURN to 160 and allows explicit disable", () => {
+    expect(backgroundMaxToolCallsPerTurn({})).toBe(160);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "" })).toBe(160);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "0" })).toBe(0);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "OFF" })).toBe(0);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "0.5" })).toBe(160);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "120" })).toBe(120);
+  });
+
+  it("emits visible soft-convergence notices at warnAt (70%) and final tier (90%) independently per agent", () => {
+    const budget = { count: 111, exceeded: false, limit: 160, inFlight: 1, warnAt: 112 };
+    expect(consumeToolCallBudgetNotice(budget, "en")).toBeUndefined();
+
+    // A helper consuming the 70% tier must not silence the parent's own 70% notice.
+    budget.count = 112;
+    expect(consumeToolCallBudgetNotice(budget, "en", "subagent-1")).toContain(
+      "112/160 tool calls used (48 remaining)",
+    );
+    const first = consumeToolCallBudgetNotice(budget, "en", "main");
+    expect(first).toContain("112/160 tool calls used (48 remaining)");
+    // Repeated calls before 90% do not spam the same notice.
+    budget.count = 120;
+    expect(consumeToolCallBudgetNotice(budget, "en", "main")).toBeUndefined();
+
+    budget.count = 144;
+    const urgent = consumeToolCallBudgetNotice(budget, "zh", "main");
+    expect(urgent).toContain("144/160");
+    expect(urgent).toContain("仅剩 16 次");
+    budget.count = 150;
+    expect(consumeToolCallBudgetNotice(budget, "zh", "main")).toBeUndefined();
+  });
+
+  it("recalculates warnAt against the effective ceiling when MAX_TOOL_CALLS_PER_TURN lowers the limit", () => {
+    expect(
+      resolveEffectiveToolCallBudget(
+        { limit: 160, warnAt: 112 },
+        { MAX_TOOL_CALLS_PER_TURN: "100" },
+      ),
+    ).toEqual({ limit: 100, warnAt: 70 });
+    expect(
+      resolveEffectiveToolCallBudget(
+        { limit: 160, warnAt: 80 },
+        { MAX_TOOL_CALLS_PER_TURN: "100" },
+      ),
+    ).toEqual({ limit: 100, warnAt: 80 });
+    expect(resolveEffectiveToolCallBudget({ limit: 160, warnAt: 112 }, {})).toEqual({
+      limit: 160,
+      warnAt: 112,
+    });
+  });
+
   it("lets a parallel tool batch finish before the optional fuse aborts", async () => {
     process.env.MAX_TOOL_CALLS_PER_TURN = "2";
     fakeAgentState.mode = "parent-parallel";
@@ -2298,5 +2352,61 @@ describe("Pi connector tool dispatch", () => {
       undefined,
       { beforeInputPause: expect.any(Function), onShellStillRunning: expect.any(Function) },
     );
+  });
+
+  it("preserves read_file startLine and endLine while omitting strict null placeholders", async () => {
+    const readFileTool: ConnectorTool = {
+      name: "read_file",
+      description: "Read a file or line range.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          startLine: { type: "integer" },
+          endLine: { type: "integer" },
+        },
+        required: ["path"],
+      },
+    };
+    const runtime = new PiAgentRuntime();
+
+    const runWithArgs = async (args: Record<string, unknown>) => {
+      fakeAgentState.invoke = { name: "read_file", args };
+      const executeTool = vi.fn(async (_name: string, _args: Record<string, unknown>) => ({
+        content: "ok",
+      }));
+      for await (const _event of runtime.run(
+        {
+          botId: "b",
+          threadId: "t",
+          runId: "r",
+          prompt: "read lines",
+          instructions: "Use read_file.",
+          history: [],
+          tools: [readFileTool],
+          model: { provider: "test", id: "dispatch-test-model" },
+          executeTool,
+        },
+        {
+          operationId: "read-range",
+          traceId: "read-range",
+          spaceId: "w",
+          userId: "u",
+          signal: new AbortController().signal,
+        },
+      )) {
+        // Exhaust stream.
+      }
+      return executeTool.mock.calls[0]?.[1];
+    };
+
+    expect(await runWithArgs({ path: "logs/app.log", startLine: 10, endLine: 25 })).toEqual({
+      path: "logs/app.log",
+      startLine: 10,
+      endLine: 25,
+    });
+    expect(await runWithArgs({ path: "logs/app.log", startLine: null, endLine: null })).toEqual({
+      path: "logs/app.log",
+    });
   });
 });

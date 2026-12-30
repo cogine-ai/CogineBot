@@ -1,5 +1,5 @@
-import { Type } from "@earendil-works/pi-ai";
 import { askUserActions, MAX_ASK_USER_QUESTIONS } from "@rakazo/core";
+import { Type } from "typebox";
 
 const MAX_QUESTION_LENGTH = 240;
 const MAX_OPTION_LENGTH = 80;

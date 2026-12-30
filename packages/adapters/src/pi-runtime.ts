@@ -80,6 +80,8 @@ import { createProtectedToolTranscriptSanitizer } from "./protected-tool-checkpo
 import type { RuntimeContextDecision } from "./runtime-context.js";
 import { createRuntimeContextPolicy } from "./runtime-context.js";
 import { deliverFinishedShells } from "./shell-command-stream.js";
+import { withoutThinkingFrom } from "./thinking-signatures.js";
+import { createToolMemoryView } from "./tool-memory-view.js";
 import {
   completedToolBatch,
   restoreTurnCheckpoint,
@@ -90,6 +92,8 @@ import { midTaskMessagePrompt } from "./user-progress.js";
 import { isVerbatimMcpResult, markMcpToolResultRoute } from "./verbatim-mcp-result.js";
 
 export {
+  backgroundMaxToolCallsPerTurn,
+  consumeToolCallBudgetNotice,
   describeToolActivity,
   jsonField,
   jsonSchemaParameters,
@@ -267,7 +271,7 @@ export class PiAgentRuntime implements AgentRuntime {
           });
         const nestedAgents = new Set<Agent>();
         const completionModel = modelForCompletion(model, request.model.maxTokens);
-        trackedBudget = toolCallBudgetFor(request.runId);
+        trackedBudget = toolCallBudgetFor(request.runId, request.toolCallBudget);
         const initialModelTarget: RuntimeModelTarget = {
           config: request.model,
           models,
@@ -452,7 +456,13 @@ export class PiAgentRuntime implements AgentRuntime {
         }
 
         const contextRequest = restored ? { ...request, contextRestored: true } : request;
+        const toolMemory =
+          request.recallToolMemory && !restored
+            ? createToolMemoryView(request.recallToolMemory)
+            : undefined;
+        host.recordMemorySource = toolMemory?.record;
         let contextPolicy = createRuntimeContextPolicy(contextRequest, context, {
+          toolMemory,
           credentialScope: apiKey,
           imageTokens: createPiImageTokenEstimator(initialModelTarget.model),
         });
@@ -467,7 +477,10 @@ export class PiAgentRuntime implements AgentRuntime {
             contextWindow: target.providerContextWindow,
             preserveInput: correction?.kind === "output",
           });
-          sentContext = { context: prepared, sourceLength: ctx.messages.length };
+          sentContext = {
+            context: toolMemory ? contextPolicy.checkpointContext(prepared) : prepared,
+            sourceLength: ctx.messages.length,
+          };
           return prepared;
         };
         const usageHooks = {
@@ -588,6 +601,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 credentialScope: target.credentials?.accessToken ?? target.apiKey,
                 imageTokens: createPiImageTokenEstimator(target.model),
                 reserveFallbackMargin: true,
+                toolMemory,
               },
             );
             host.activeModel = target;
@@ -685,13 +699,19 @@ export class PiAgentRuntime implements AgentRuntime {
         // Pi publishes parallel results into state only after the entire batch.
         // Retain completed siblings separately so a pause can include them now.
         const finishedCalls = new Map<string, Message>();
-        const checkpointMessages = () =>
-          (sentContext
-            ? [
-                ...sentContext.context.messages,
-                ...agent.state.messages.slice(sentContext.sourceLength),
-              ]
-            : [...agent.state.messages]) as Message[];
+        const checkpointMessages = () => {
+          const messages = (
+            sentContext
+              ? [
+                  ...sentContext.context.messages,
+                  ...agent.state.messages.slice(sentContext.sourceLength),
+                ]
+              : [...agent.state.messages]
+          ) as Message[];
+          // Omitting a model-only hint changes the prefix of later signed replies.
+          const firstHint = toolMemory ? messages.findIndex(toolMemory.hasHint) : -1;
+          return firstHint < 0 ? messages : withoutThinkingFrom(messages, firstHint);
+        };
         const saveCompletedStep = async () => {
           if (
             !request.onCompletedStep ||
@@ -748,6 +768,9 @@ export class PiAgentRuntime implements AgentRuntime {
             historyMessageIds: [...representedHistoryIds],
           };
           await request.onCheckpoint(() => {
+            // Sequential results are already in the snapshot. PI later emits abort
+            // results for unstarted calls, which must remain pending on resume.
+            if (sequential) return serializeTurnCheckpoint(checkpoint);
             const unresolved = new Set(unresolvedTurnCheckpointCalls(messages as Message[]));
             const siblings = messages.flatMap((message) =>
               message.role === "assistant"
@@ -1186,7 +1209,17 @@ export class PiAgentRuntime implements AgentRuntime {
               ? MODEL_PARTIAL_FAILURE_ERROR
               : MODEL_OUTPUT_CUT_ERROR
             : undefined);
-        if (error && !budgetExceeded && (!host.pausePending || signal.aborted)) {
+        // PI can append an aborted terminal while skipping the remaining tools after a takeover stop.
+        const stoppedTakeover =
+          signal.aborted &&
+          host.controlFailure.nonResumableStop &&
+          error === "Model request was aborted";
+        if (
+          error &&
+          !budgetExceeded &&
+          !stoppedTakeover &&
+          (!host.pausePending || signal.aborted)
+        ) {
           const message = sanitizeProviderError(activeStreamTarget.model.provider, error);
           const ownCredential = activeStreamTarget.config.modelCredentialId != null;
           if (!signal.aborted && (lastRecoveryKind || fallbackState.outputRecoveryFailed))
@@ -1230,7 +1263,10 @@ export class PiAgentRuntime implements AgentRuntime {
           }
         }
         if (budgetExceeded) {
-          const budgetMessage = toolCallBudgetExceededMessage(host.toolCallBudget.limit);
+          const budgetMessage = toolCallBudgetExceededMessage(
+            host.toolCallBudget.limit,
+            request.stopLocale,
+          );
           if (streamed.trim()) {
             const suffix = `\n\n${budgetMessage}`;
             queue.push({ type: "text", text: suffix });
@@ -1370,18 +1406,52 @@ function withoutSteeringMessages(
   return result;
 }
 
-function toolCallBudgetFor(runId: string): ToolCallBudget {
+export function resolveEffectiveToolCallBudget(
+  requestBudget?: { limit: number; warnAt?: number },
+  env: NodeJS.ProcessEnv = process.env,
+): {
+  limit: number;
+  warnAt: number;
+} {
+  const envLimit = maxToolCallsPerTurn(env);
+  const reqLimit =
+    requestBudget && Number.isFinite(requestBudget.limit) && requestBudget.limit > 0
+      ? Math.floor(requestBudget.limit)
+      : 0;
+  const limit =
+    envLimit > 0 && reqLimit > 0
+      ? Math.min(envLimit, reqLimit)
+      : envLimit > 0
+        ? envLimit
+        : reqLimit;
+  if (limit <= 0) return { limit: 0, warnAt: 0 };
+  const defaultWarnAt = limit >= 10 ? Math.floor(limit * 0.7) : 0;
+  const requestedWarn =
+    requestBudget?.warnAt && Number.isFinite(requestBudget.warnAt) && requestBudget.warnAt > 0
+      ? Math.floor(requestBudget.warnAt)
+      : 0;
+  const warnAt = requestedWarn > 0 && requestedWarn < limit ? requestedWarn : defaultWarnAt;
+  return { limit, warnAt };
+}
+
+function toolCallBudgetFor(
+  runId: string,
+  requestBudget?: { limit: number; warnAt?: number },
+): ToolCallBudget {
+  const resolved = resolveEffectiveToolCallBudget(requestBudget);
   const existing = toolCallBudgetsByRun.get(runId);
   if (existing) {
     existing.inFlight = 0;
-    existing.limit = maxToolCallsPerTurn();
+    existing.limit = resolved.limit;
+    existing.warnAt = resolved.warnAt;
     return existing;
   }
   const budget: ToolCallBudget = {
     count: 0,
     exceeded: false,
-    limit: maxToolCallsPerTurn(),
+    limit: resolved.limit,
     inFlight: 0,
+    warnAt: resolved.warnAt,
   };
   if (budget.limit > 0) toolCallBudgetsByRun.set(runId, budget);
   return budget;
