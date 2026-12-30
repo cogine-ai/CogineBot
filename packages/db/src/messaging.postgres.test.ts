@@ -191,4 +191,156 @@ describePostgres("provisionMessagingIdentity (PostgreSQL)", () => {
       await prisma.user.deleteMany({ where: { id: first.userId } });
     }
   });
+
+  it("rejects malformed addresses and throws when an existing identity has no thread", async () => {
+    for (const bad of ["", "+1 (555) 123-4567", "has space", "a".repeat(129)]) {
+      await expect(
+        provisionMessagingIdentity(
+          prisma,
+          { provider, address: bad },
+          { signupsEnabled: undefined, signupAllowlist: undefined },
+        ),
+      ).rejects.toThrow(/Invalid messaging address/);
+    }
+
+    const noThreadAddress = "+15550004444";
+    const created = await provisionMessagingIdentity(
+      prisma,
+      { provider, address: noThreadAddress },
+      { signupsEnabled: undefined, signupAllowlist: undefined },
+    );
+    try {
+      await prisma.thread.deleteMany({ where: { botId: created.botId } });
+      await expect(
+        provisionMessagingIdentity(
+          prisma,
+          { provider, address: noThreadAddress },
+          { signupsEnabled: undefined, signupAllowlist: undefined },
+        ),
+      ).rejects.toThrow(/thread/i);
+    } finally {
+      await prisma.messagingIdentity.deleteMany({
+        where: { provider, address: noThreadAddress },
+      });
+      await prisma.organization.deleteMany({ where: { id: created.spaceId } });
+      await prisma.user.deleteMany({ where: { id: created.userId } });
+    }
+  });
+
+  it("resolves the winning bot and thread on a concurrent create race and propagates DB failures", async () => {
+    const raceAddress = "+15550005555";
+    let winner: { userId: string; spaceId: string; botId: string; threadId: string } | null = null;
+    try {
+      // Seed the loser's user/space/bot first, then race a distinct winning bot on identity insert.
+      const seeded = await provisionMessagingIdentity(
+        prisma,
+        { provider, address: raceAddress },
+        { signupsEnabled: undefined, signupAllowlist: undefined },
+      );
+      await prisma.messagingIdentity.deleteMany({ where: { provider, address: raceAddress } });
+      const winnerBot = await prisma.bot.create({
+        data: { spaceId: seeded.spaceId, userId: seeded.userId, name: "Winner", color: "blue" },
+      });
+      const winnerThread = await prisma.thread.create({
+        data: { spaceId: seeded.spaceId, userId: seeded.userId, botId: winnerBot.id },
+      });
+      winner = {
+        userId: seeded.userId,
+        spaceId: seeded.spaceId,
+        botId: winnerBot.id,
+        threadId: winnerThread.id,
+      };
+
+      const racingPrisma = prisma.$extends({
+        query: {
+          messagingIdentity: {
+            async create({ args, query }) {
+              await prisma.messagingIdentity.create({
+                data: {
+                  provider,
+                  address: raceAddress,
+                  userId: seeded.userId,
+                  spaceId: seeded.spaceId,
+                  botId: winnerBot.id,
+                },
+              });
+              return query(args);
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+
+      const result = await provisionMessagingIdentity(
+        racingPrisma,
+        { provider, address: raceAddress },
+        { signupsEnabled: undefined, signupAllowlist: undefined },
+      );
+      expect(result).toEqual({
+        provider,
+        address: raceAddress,
+        userId: winner.userId,
+        spaceId: winner.spaceId,
+        botId: winner.botId,
+        threadId: winner.threadId,
+        created: false,
+      });
+
+      // Non-unique DB errors on user.create must propagate instead of being treated as races.
+      const brokenPrisma = prisma.$extends({
+        query: {
+          user: {
+            async create() {
+              throw new Error("database unavailable");
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      await expect(
+        provisionMessagingIdentity(
+          brokenPrisma,
+          { provider, address: "+15550006666" },
+          { signupsEnabled: undefined, signupAllowlist: undefined },
+        ),
+      ).rejects.toThrow("database unavailable");
+    } finally {
+      await prisma.messagingIdentity.deleteMany({ where: { provider, address: raceAddress } });
+      if (winner) {
+        await prisma.organization.deleteMany({ where: { id: winner.spaceId } });
+        await prisma.user.deleteMany({ where: { id: winner.userId } });
+      }
+    }
+  });
+
+  it("keeps punctuation, long addresses, case, and tuple boundaries distinct", async () => {
+    const requests = [
+      ["slack", "a-b"],
+      ["slack", "ab"],
+      ["slack", "AB"],
+      ["slack", `${"a".repeat(70)}1`],
+      ["slack", `${"a".repeat(70)}2`],
+      ["slack-a", "b"],
+    ] as const;
+    const results: Array<{ provider: string; address: string; userId: string; spaceId: string }> =
+      [];
+    try {
+      for (const [reqProvider, reqAddress] of requests) {
+        results.push(
+          await provisionMessagingIdentity(
+            prisma,
+            { provider: reqProvider, address: reqAddress },
+            { signupsEnabled: "true", signupAllowlist: "" },
+          ),
+        );
+      }
+      expect(new Set(results.map((r) => r.userId)).size).toBe(requests.length);
+    } finally {
+      for (const r of results) {
+        await prisma.messagingIdentity.deleteMany({
+          where: { provider: r.provider, address: r.address },
+        });
+        await prisma.organization.deleteMany({ where: { id: r.spaceId } });
+        await prisma.user.deleteMany({ where: { id: r.userId } });
+      }
+    }
+  });
 });
