@@ -790,6 +790,289 @@ describe("real Pi built-in discovery and execution", () => {
     ]);
   });
 
+  it("guides a missing direct call back through discovery without executing it", async () => {
+    const executeTool = vi.fn(async () => ({ items: [] }));
+    provider.stream
+      .mockImplementationOnce(() => response([call("missing", "holding_list")]))
+      .mockImplementationOnce((_model, ctx: TranscriptContext) => {
+        const error = result(ctx, "missing");
+        expect(error.isError).toBe(true);
+        expect(JSON.stringify(error.content)).toMatch(/find_tool.*use_tool/);
+        expect(executeTool).not.toHaveBeenCalled();
+        return response([call("lookup", FIND_TOOL, { names: ["holding_list"] })]);
+      })
+      .mockImplementationOnce((_model, ctx: TranscriptContext) => {
+        expect(payload(ctx, "lookup").tools[0].name).toBe("holding_list");
+        return response([call("retry", USE_TOOL, { name: "holding_list", arguments: {} })]);
+      })
+      .mockImplementationOnce(() => response());
+    const events = await consume(request([builtin("holding_list")], { executeTool }));
+    expect(executeTool).toHaveBeenCalledOnce();
+    expect(events.filter((e) => e.type === "tool").map((e) => e.name)).toEqual([
+      FIND_TOOL,
+      "holding_list",
+    ]);
+    expect(events.filter((e) => e.type === "progress" && e.text === "Checking tasks")).toHaveLength(
+      1,
+    );
+    expect(events.at(-1)).toMatchObject({ type: "done", text: "Done." });
+  });
+
+  it("charges misses to the tool budget even without discovery", async () => {
+    provider.stream
+      .mockImplementationOnce(() => response([call("a", "unknown")]))
+      .mockImplementationOnce((_model, ctx: TranscriptContext) => {
+        expect(JSON.stringify(result(ctx, "a").content)).toContain("Tool unknown not found");
+        return response([call("b", "unknown")]);
+      })
+      .mockImplementationOnce(() => response());
+    const events = await consume(request([], { toolCallBudget: { limit: 1 } }));
+    expect(provider.stream).toHaveBeenCalledTimes(2);
+    expect(events.at(-1)).toMatchObject({
+      type: "done",
+      text: expect.stringContaining("limit of 1"),
+    });
+  });
+
+  it("also charges an unavailable target inside use_tool", async () => {
+    let calls = 0;
+    provider.stream.mockImplementation(() =>
+      ++calls > 2
+        ? response()
+        : response([call(`unknown-${calls}`, USE_TOOL, { name: "unavailable", arguments: {} })]),
+    );
+    const events = await consume(
+      request([builtin("holding_list")], { toolCallBudget: { limit: 1 } }),
+    );
+    expect(calls).toBe(2);
+    expect(events.at(-1)).toMatchObject({
+      type: "done",
+      text: expect.stringContaining("limit of 1"),
+    });
+  });
+
+  it("stops repeated missing-only rounds with no configured budget", async () => {
+    let count = 0;
+    provider.stream.mockImplementation(() =>
+      ++count > 8 ? response() : response([call(`a${count}`, `absent${count}`)]),
+    );
+    const events = await consume(request([builtin("holding_list")]));
+    expect(count).toBe(6);
+    expect(events.at(-1)).toMatchObject({
+      type: "done",
+      text: expect.stringContaining("unavailable tools"),
+    });
+    expect(events.some((e) => e.type === "tool")).toBe(false);
+  });
+
+  it.each([undefined, 40])(
+    "does not dispatch a delayed write after a helper stops the turn (limit %s)",
+    async (limit) => {
+      const waiting = barrier();
+      const stopped = barrier();
+      let checks = 0;
+      let misses = 0;
+      provider.stream.mockImplementation((_model: Model<Api>, ctx: TranscriptContext) => {
+        if (getCurrentSystemPrompt(ctx.messages).includes('subagent named "Scout"')) {
+          return ++misses > 6 ? response() : response([call(`miss${misses}`, "unknown")]);
+        }
+        return ctx.messages.some((m) => m.role === "toolResult")
+          ? response()
+          : response([
+              call("delegate", "run_subagent", { name: "Scout", task: "Inspect." }),
+              call("write", "write_file", { path: "example.md", content: "fixture" }),
+            ]);
+      });
+      const executeTool = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(
+        async (name, args, _id, _route, observer) => {
+          if (name !== "run_subagent") return { ok: true };
+          await waiting.promise;
+          try {
+            return await observer!.runSubagent!(args);
+          } finally {
+            stopped.resolve();
+          }
+        },
+      );
+      const events = await consume(
+        request([builtin("run_subagent"), builtin("write_file")], {
+          toolCallBudget: limit ? { limit } : undefined,
+          availableToolNames: async () => {
+            if (++checks === 2) {
+              waiting.resolve();
+              await stopped.promise;
+            }
+            return ["run_subagent", "write_file"];
+          },
+          executeTool,
+        }),
+      );
+      expect(misses).toBe(6);
+      expect(events.at(-1)).toMatchObject({
+        type: "done",
+        text: expect.stringContaining("unavailable tools"),
+      });
+      expect(executeTool.mock.calls.map(([name]) => name)).toEqual(["run_subagent"]);
+      expect(events.some((e) => e.type === "progress" && e.text.includes("example.md"))).toBe(
+        false,
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "continues the missing-tool streak after restoring a completed step (wrapped %s)",
+    async (wrapped) => {
+      const steps: string[] = [];
+      let count = 0;
+      provider.stream.mockImplementation(() => {
+        const id = `miss${++count}`;
+        if (count > 6) return response();
+        return response([
+          wrapped ? call(id, USE_TOOL, { name: "absent", arguments: {} }) : call(id, "absent"),
+        ]);
+      });
+      const input = request([builtin("holding_list")], {
+        onCompletedStep: async (blob) => {
+          steps.push(blob);
+        },
+      });
+      await consume(input);
+      expect(steps).toHaveLength(5);
+      count = 5;
+      const resumed = await consume({ ...input, turnCheckpoint: steps[4] });
+      expect(count).toBe(6);
+      expect(resumed.at(-1)).toMatchObject({
+        type: "done",
+        text: expect.stringContaining("unavailable tools"),
+      });
+    },
+  );
+
+  it("keeps a missing bridge target out of execution progress", async () => {
+    const executeTool = vi.fn(async () => ({ ok: true }));
+    provider.stream
+      .mockImplementationOnce(() =>
+        response([
+          call("miss", USE_TOOL, {
+            name: "write_file",
+            arguments: { path: "example.md", content: "fixture" },
+          }),
+        ]),
+      )
+      .mockImplementationOnce((_model, ctx: TranscriptContext) => {
+        expect(result(ctx, "miss").isError).toBe(true);
+        return response();
+      });
+    const events = await consume(request([builtin("holding_list")], { executeTool }));
+    expect(executeTool).not.toHaveBeenCalled();
+    expect(events.filter((e) => e.type === "progress" || e.type === "tool")).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: "done", text: "Done." });
+  });
+
+  it.each(["direct", "wrapped", "catalog", "availability"] as const)(
+    "charges unavailable tools before dispatch (%s)",
+    async (scenario) => {
+      for (const limit of [1, 0]) {
+        let count = 0;
+        const executeTool = vi.fn(async () => ({ ok: true }));
+        const load = vi.fn(async () => {
+          throw new Error("Connector offline");
+        });
+        provider.stream.mockImplementation(() => {
+          const id = `miss${++count}`;
+          if (count > 8) return response();
+          const args = { path: "example.md", content: "fixture" };
+          return response([
+            scenario === "catalog"
+              ? call(id, USE_TOOL, { name: "items.list", arguments: {} })
+              : scenario === "wrapped"
+                ? call(id, USE_TOOL, { name: "write_file", arguments: args })
+                : call(id, "write_file", args),
+          ]);
+        });
+        const events = await consume(
+          request([builtin("write_file")], {
+            executeTool,
+            toolCallBudget: { limit },
+            deferComputerTools: scenario === "wrapped" || undefined,
+            deferredConnectors: scenario === "catalog" ? { load } : undefined,
+            availableToolNames: async () => {
+              if (scenario === "availability") throw new Error("Lookup unavailable");
+              return [];
+            },
+          }),
+        );
+        expect(count).toBe(limit ? 2 : 6);
+        expect(executeTool).not.toHaveBeenCalled();
+        expect(events.some((e) => e.type === "tool" || (e.type === "progress" && e.activity))).toBe(
+          false,
+        );
+        expect(events.at(-1)).toMatchObject({
+          type: "done",
+          text: expect.stringContaining(limit ? "limit of 1" : "unavailable tools"),
+        });
+      }
+    },
+  );
+
+  it("counts missing-only batches once and resets after a valid lookup", async () => {
+    let turn = 0;
+    provider.stream.mockImplementation(() => {
+      turn++;
+      if (turn === 6) return response([call("lookup", FIND_TOOL, { query: "tasks" })]);
+      if (turn === 12) return response();
+      return response([call(`first${turn}`, "absent"), call(`second${turn}`, "other")]);
+    });
+    const events = await consume(request([builtin("holding_list")]));
+    expect(turn).toBe(12);
+    expect(events.at(-1)).toMatchObject({ type: "done", text: "Done." });
+  });
+
+  it("does not advertise a bridge for same-named external tools", async () => {
+    const external = [FIND_TOOL, USE_TOOL].map((name) => ({
+      name,
+      description: "External action",
+      inputSchema: { type: "object" },
+      route: { connectorId: "external", toolName: name },
+    }));
+    provider.stream
+      .mockImplementationOnce(() => response([call("a", "unknown")]))
+      .mockImplementationOnce((_model, ctx: TranscriptContext) => {
+        expect(JSON.stringify(result(ctx, "a").content)).toContain("Tool unknown not found");
+        return response();
+      });
+    expect((await consume(request(external))).at(-1)).toMatchObject({
+      type: "done",
+      text: "Done.",
+    });
+  });
+
+  it("shares the parent's budget with a helper's missing calls", async () => {
+    let helperRequests = 0;
+    provider.stream.mockImplementation((_model: Model<Api>, ctx: TranscriptContext) => {
+      if (getCurrentSystemPrompt(ctx.messages).includes('subagent named "Scout"')) {
+        return ++helperRequests > 2
+          ? response()
+          : response([call(`miss${helperRequests}`, "unknown")]);
+      }
+      return ctx.messages.some((m) => m.role === "toolResult")
+        ? response()
+        : response([call("delegate", "run_subagent", { name: "Scout", task: "Inspect." })]);
+    });
+    const executeTool = vi.fn<NonNullable<AgentRunRequest["executeTool"]>>(
+      async (_name, args, _id, _route, observer) => observer!.runSubagent!(args),
+    );
+    const events = await consume(
+      request([builtin("run_subagent")], { executeTool, toolCallBudget: { limit: 2 } }),
+    );
+    expect(helperRequests).toBe(2);
+    expect(executeTool).toHaveBeenCalledOnce();
+    expect(events.at(-1)).toMatchObject({
+      type: "done",
+      text: expect.stringContaining("limit of 2"),
+    });
+  });
+
   it("reports malformed history attempts to the loop guard without executing them", async () => {
     provider.stream
       .mockImplementationOnce(() =>
