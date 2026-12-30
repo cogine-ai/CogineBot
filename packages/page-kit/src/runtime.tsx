@@ -140,8 +140,8 @@ function mount(boot: PageBoot) {
   reportHeight();
   const host =
     document.getElementById("root") ?? document.body.appendChild(document.createElement("div"));
-  // After the viewer guard and before any authored document or React handlers.
-  document.addEventListener("click", capturePageLink, true);
+  // Register after the viewer guard and before authored window capture handlers.
+  window.addEventListener("click", capturePageLink, true);
   const root = createRoot(host);
   if (boot.citeLabel && document.documentElement.hasAttribute("data-reply"))
     installPageSelection(host, boot.citeLabel);
