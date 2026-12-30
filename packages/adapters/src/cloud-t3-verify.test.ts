@@ -1343,4 +1343,125 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
       expect(blockedJudge).not.toHaveBeenCalled();
     }
   });
+
+  it("scopes cold review to the current sub-task when multiple sibling T3 sessions share sourceRunId", async () => {
+    const serverId = cloudIdentity("bot-1", "comp-1").id;
+    const updatedAt = new Date("2026-12-30T07:00:00Z");
+    const multiPrompt =
+      "Launch 3 parallel read-only audit threads: 1) Audit A: HTTP API routes; 2) Audit B: Slowest tests; 3) Audit C: Config/CLI parity. Then publish a combined fleet roster.";
+
+    const prisma = {
+      bot: { findFirst: vi.fn().mockResolvedValue(null) },
+      t3ThreadBinding: {
+        findMany: vi.fn().mockResolvedValue([
+          { id: "bind-a", title: "Audit A: HTTP API routes" },
+          { id: "bind-b", title: "Audit B: Slowest tests" },
+          { id: "bind-c", title: "Audit C: Config/CLI parity" },
+        ]),
+      },
+      message: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: "m-fanout",
+            blocks: [{ kind: "text", text: multiPrompt }],
+            createdAt: new Date("2026-12-30T06:44:00Z"),
+            seq: 1,
+          },
+        ]),
+        findFirst: vi.fn().mockResolvedValue({ createdAt: new Date("2026-12-30T06:44:00Z") }),
+      },
+      event: {
+        findMany: vi.fn().mockResolvedValue([]),
+        findFirst: vi.fn().mockResolvedValue(null),
+        count: vi.fn().mockResolvedValue(0),
+      },
+    } as unknown as PrismaClient;
+
+    const passPayload = {
+      thread: { threadId: "mcp:a", status: "completed", latestRunId: "run-a-1" },
+      items: [
+        {
+          position: 1,
+          runId: "run-a-1",
+          type: "assistant_message",
+          status: "completed",
+          text: "Completed Audit A: inventoried 50 HTTP API routes and 3 error-handling gaps.",
+        },
+      ],
+      hasMore: false,
+      nextPosition: 1,
+    };
+
+    const judgeSpy = vi.fn().mockResolvedValue({
+      verdict: "pass",
+      summary: "Audit A satisfied its assigned HTTP API route scope without modifying files.",
+      blockingIssues: [],
+    });
+    const sendSpy = vi.fn();
+    const verifier = createCloudT3Verifier({
+      prisma,
+      sandbox: {} as SandboxProvider,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: passPayload }),
+      controller: { send: sendSpy, interrupt: vi.fn() },
+      events: { append: vi.fn() },
+      coldReviewJudge: judgeSpy,
+    });
+
+    const result = await verifier(
+      {
+        id: "bind-a",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:a",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: -1,
+        ownerMessageIds: ["m-fanout"],
+        sourceRunId: "run-fanout-1",
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-a-1",
+        activeRunId: null,
+        pending: null,
+        latestMessage: {
+          role: "assistant",
+          text: "Completed Audit A: inventoried 50 HTTP API routes and 3 error-handling gaps.",
+        },
+      },
+      passPayload,
+    );
+
+    expect(result?.retried).toBe(false);
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(judgeSpy).toHaveBeenCalledTimes(1);
+    const judgePrompt = judgeSpy.mock.calls[0]?.[0]?.prompt as string;
+    expect(judgePrompt).toContain("## Parallel Multi-Session Scope");
+    expect(judgePrompt).toContain("1 of 3 parallel sibling sessions");
+    expect(judgePrompt).toContain('"Audit A: HTTP API routes"');
+    expect(judgePrompt).toContain('"Audit B: Slowest tests"');
+    expect(judgePrompt).toContain('"Audit C: Config/CLI parity"');
+    expect(judgePrompt).toContain("NEVER fail it for omitting sibling sub-tasks");
+
+    // Single-session prompts remain unchanged without parallelScope.
+    const singlePrompt = buildColdReviewPrompt({
+      ownerRequirements: ["Audit HTTP API routes"],
+      evidence: {
+        activity: {
+          commands: [],
+          unrecoveredFailedCommands: [],
+          passedSafeTestCommands: [],
+          fileChanges: [],
+        },
+      },
+      executorFinalText: "Done.",
+    });
+    expect(singlePrompt).not.toContain("Parallel Multi-Session Scope");
+  });
 });
