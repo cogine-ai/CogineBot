@@ -276,15 +276,41 @@ export function stopBrowserCommand(screenId: string, env = DEFAULT_DESKTOP_ENV) 
   );
 }
 
-/** Close one Chromium profile with Browser.close, then SIGTERM, before a checkpoint copies it. */
+/** Close one Chromium profile with Browser.close, then SIGTERM/SIGKILL across all matching PIDs, before a checkpoint copies it. */
 export function stopBrowserProfileCommand(profile: string, pidFile: string) {
   return [
     ...browserRunningFunction(profile, pidFile),
+    "signal_browsers() {",
+    '  sig="$1"',
+    '  signaled=""',
+    "  if [ -d /proc ]; then",
+    "    for proc_dir in /proc/[0-9]*; do",
+    '      [ -d "$proc_dir" ] || continue',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
+    '      cand="${proc_dir#/proc/}"',
+    '      if browser_matches "$cand"; then',
+    '        kill "$sig" "$cand" 2>/dev/null || true',
+    "        signaled=1",
+    "      fi",
+    "    done",
+    "  fi",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
+    '  if [ -z "$signaled" ] && [ -n "${pid:-}" ]; then kill "$sig" "$pid" 2>/dev/null || true; fi',
+    "}",
     `if browser_running; then`,
     `  python3 -c ${shellQuote(CLOSE_BROWSER)} "$pid" ${shellQuote(profile)} >/dev/null 2>&1 || true`,
     `  for i in $(seq 1 40); do browser_running || break; sleep 0.25; done`,
-    `  if browser_running; then kill "$pid" 2>/dev/null || true; for i in $(seq 1 40); do browser_running || break; sleep 0.25; done; fi`,
-    `  browser_running && kill -KILL "$pid" 2>/dev/null || true`,
+    `  if browser_running; then`,
+    `    signal_browsers -TERM`,
+    `    for i in $(seq 1 40); do browser_running || break; sleep 0.25; done`,
+    `  fi`,
+    `  if browser_running; then`,
+    `    for i in $(seq 1 20); do`,
+    `      signal_browsers -KILL`,
+    `      browser_running || break`,
+    `      sleep 0.1`,
+    `    done`,
+    `  fi`,
     `fi`,
     `if browser_running; then echo 'browser still running' >&2; exit 1; fi`,
     `rm -f ${pidFile}`,
