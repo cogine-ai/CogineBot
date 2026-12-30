@@ -1,5 +1,5 @@
 import type { AssistantMessageEvent } from "@earendil-works/pi-ai";
-import type { ConnectorTool } from "@rakazo/adapter-kit";
+import type { AgentRunRequest, ConnectorTool } from "@rakazo/adapter-kit";
 import { USE_TOOL } from "./builtin-tool-bridge.js";
 import type { EventQueue } from "./pi-agent-tools.js";
 
@@ -10,7 +10,17 @@ const INTERVAL_MS = 1000;
 
 export function fileGenerationReporter(
   tools: readonly ConnectorTool[],
-  { direct, hasBridge }: { direct: boolean; hasBridge: boolean },
+  {
+    direct,
+    hasBridge,
+    availableToolNames,
+    signal,
+  }: {
+    direct: boolean;
+    hasBridge: boolean;
+    availableToolNames?: AgentRunRequest["availableToolNames"];
+    signal?: AbortSignal;
+  },
   queue: Pick<EventQueue, "push">,
 ) {
   const writers = tools.filter((tool) => tool.name === "write_file");
@@ -23,11 +33,45 @@ export function fileGenerationReporter(
     let lastSize = 0;
     let nextSample = 0;
     let samples = 0;
+    let pending: symbol | undefined;
+    let disabled = false;
     function clear() {
+      pending = undefined;
       if (active) queue.push({ type: "tool_activity", executionId: active });
       active = undefined;
       index = undefined;
       lastSize = 0;
+    }
+    // Never stall the provider stream on an auxiliary permission check. Discard
+    // a late answer when the call ends, a retry starts, or the run is cancelled.
+    async function report(size: number) {
+      if (availableToolNames) {
+        const check = Symbol();
+        pending = check;
+        let allowed = false;
+        try {
+          allowed = (await availableToolNames()).includes("write_file");
+        } catch {
+          // The executor independently checks permission at dispatch.
+        }
+        if (pending !== check) return;
+        pending = undefined;
+        if (!allowed || signal?.aborted) {
+          disabled = true;
+          clear();
+          return;
+        }
+      }
+      if (size === lastSize) return;
+      lastSize = size;
+      const previous = active;
+      active = `file-generation-${++sequence}`;
+      queue.push({
+        type: "tool_activity",
+        executionId: active,
+        activity: { kind: "file", object: `draft-${size}` },
+      });
+      if (previous) queue.push({ type: "tool_activity", executionId: previous });
     }
     return {
       clear,
@@ -52,7 +96,7 @@ export function fileGenerationReporter(
           nextSample = now + INTERVAL_MS;
           return;
         }
-        if (now < nextSample) return;
+        if (disabled || pending || signal?.aborted || now < nextSample) return;
         if (samples >= MAX_SAMPLES) {
           clear();
           return;
@@ -74,16 +118,7 @@ export function fileGenerationReporter(
           clear();
           return;
         }
-        if (size === lastSize) return;
-        lastSize = size;
-        const previous = active;
-        active = `file-generation-${++sequence}`;
-        queue.push({
-          type: "tool_activity",
-          executionId: active,
-          activity: { kind: "file", object: `draft-${size}` },
-        });
-        if (previous) queue.push({ type: "tool_activity", executionId: previous });
+        if (size || active) void report(size);
       },
     };
   };

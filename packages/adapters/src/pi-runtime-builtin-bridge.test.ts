@@ -823,59 +823,124 @@ describe("real Pi built-in discovery and execution", () => {
     }
   });
 
-  it.each([false, true])(
-    "reports only file size before execution (deferred %s)",
-    async (deferred) => {
-      const stream = createAssistantMessageEventStream();
-      const content = "私".repeat(4096);
-      const args = { path: "internal.txt", content };
-      const write = deferred
-        ? call("write", USE_TOOL, { name: "write_file", arguments: args })
-        : call("write", "write_file", args);
-      const message = await response([write]).result();
-      const executeTool = vi.fn(async () => ({ ok: true }));
-      provider.stream.mockImplementationOnce(() => stream).mockImplementationOnce(() => response());
-      const now = vi.spyOn(Date, "now").mockReturnValue(100000);
+  it.each(["revoked", "failed", "late", "cancelled"] as const)(
+    "clears file progress on a %s availability check",
+    async (scenario) => {
       const events: AgentRuntimeEvent[] = [];
-      try {
-        const run = (async () => {
-          for await (const event of new PiAgentRuntime().run(
-            request([builtin("write_file")], {
-              executeTool,
-              reportActivity: true,
-              reportFileProgress: true,
-              deferComputerTools: deferred || undefined,
-            }),
-          ))
-            events.push(event);
-        })();
-        await vi.waitFor(() => expect(provider.stream).toHaveBeenCalledOnce());
-        stream.push({ type: "start", partial: { ...message, content: [] } });
-        stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
-        await nextMacrotask();
-        now.mockReturnValue(102000);
-        stream.push({ type: "toolcall_delta", contentIndex: 0, delta: "test", partial: message });
-        await nextMacrotask();
-        const before = events.filter((e) => e.type === "tool_activity");
-        const executed = executeTool.mock.calls.length;
-        stream.push({ type: "toolcall_end", contentIndex: 0, toolCall: write, partial: message });
-        stream.push({ type: "done", reason: "toolUse", message });
-        stream.end(message);
-        await run;
-        expect(executed).toBe(0);
-        expect(before).toMatchObject([{ activity: { kind: "file", object: "draft-12" } }]);
-        expect(JSON.stringify(before)).not.toMatch(/internal|私/);
-        expect(events.filter((e) => e.type === "tool_activity")[1]).toEqual({
-          type: "tool_activity",
-          executionId: before[0]?.executionId,
+      const controller = new AbortController();
+      const pending = barrier();
+      const availableToolNames = vi
+        .fn(async () => ["write_file"])
+        .mockResolvedValueOnce(["write_file"])
+        .mockImplementationOnce(async () => {
+          if (scenario === "failed") throw new Error("Unavailable");
+          if (scenario === "revoked") return [];
+          await pending.promise;
+          return ["write_file"];
         });
-        expect(executeTool).toHaveBeenCalledOnce();
+      const reporter = fileGenerationReporter(
+        [builtin("write_file")],
+        { direct: true, hasBridge: false, availableToolNames, signal: controller.signal },
+        { push: (e) => events.push(e) },
+      )!();
+      const write = call("write", "write_file", { content: "a".repeat(1024) });
+      const partial = await response([write]).result();
+      const delta = { type: "toolcall_delta", contentIndex: 0, partial, delta: "" } as const;
+      const now = vi.spyOn(Date, "now").mockReturnValue(0);
+      try {
+        reporter.observe({ type: "toolcall_start", contentIndex: 0, partial });
+        now.mockReturnValue(1100);
+        reporter.observe(delta);
+        await nextMacrotask();
+        expect(events).toMatchObject([{ activity: { kind: "file", object: "draft-1" } }]);
+        now.mockReturnValue(2200);
+        write.arguments.content = "a".repeat(2048);
+        for (let i = 0; i < 20; i++) reporter.observe(delta);
+        if (scenario === "late" || scenario === "cancelled") {
+          if (scenario === "late") reporter.clear();
+          else controller.abort();
+          pending.resolve();
+        }
+        await nextMacrotask();
+        expect(events).toEqual([
+          expect.objectContaining({ activity: { kind: "file", object: "draft-1" } }),
+          { type: "tool_activity", executionId: "file-generation-1" },
+        ]);
+        expect(availableToolNames).toHaveBeenCalledTimes(2);
       } finally {
+        pending.resolve();
         now.mockRestore();
-        stream.end(message);
       }
     },
   );
+
+  it.each([
+    [false, "allowed"],
+    [true, "allowed"],
+    [false, "revoked"],
+    [true, "revoked"],
+    [false, "check failed"],
+  ] as const)("reports only authorized file sizes (deferred %s, %s)", async (deferred, access) => {
+    const stream = createAssistantMessageEventStream();
+    const availableToolNames = vi.fn(async () => (access === "revoked" ? [] : ["write_file"]));
+    if (access === "check failed")
+      availableToolNames.mockRejectedValueOnce(new Error("Transient failure"));
+    const content = "私".repeat(4096);
+    const args = { path: "internal.txt", content };
+    const write = deferred
+      ? call("write", USE_TOOL, { name: "write_file", arguments: args })
+      : call("write", "write_file", args);
+    const message = await response([write]).result();
+    const executeTool = vi.fn(async () => ({ ok: true }));
+    provider.stream.mockImplementationOnce(() => stream).mockImplementationOnce(() => response());
+    const now = vi.spyOn(Date, "now").mockReturnValue(100000);
+    const events: AgentRuntimeEvent[] = [];
+    try {
+      const run = (async () => {
+        for await (const event of new PiAgentRuntime().run(
+          request([builtin("write_file")], {
+            executeTool,
+            reportActivity: true,
+            reportFileProgress: true,
+            availableToolNames,
+            deferComputerTools: deferred || undefined,
+          }),
+        ))
+          events.push(event);
+      })();
+      await vi.waitFor(() => expect(provider.stream).toHaveBeenCalledOnce());
+      stream.push({ type: "start", partial: { ...message, content: [] } });
+      stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
+      await nextMacrotask();
+      now.mockReturnValue(102000);
+      stream.push({ type: "toolcall_delta", contentIndex: 0, delta: "test", partial: message });
+      await nextMacrotask();
+      const before = events.filter((e) => e.type === "tool_activity");
+      const executed = executeTool.mock.calls.length;
+      stream.push({ type: "toolcall_end", contentIndex: 0, toolCall: write, partial: message });
+      stream.push({ type: "done", reason: "toolUse", message });
+      stream.end(message);
+      await run;
+      expect(executed).toBe(0);
+      if (access !== "allowed") {
+        expect(executeTool).toHaveBeenCalledTimes(access === "revoked" ? 0 : 1);
+        expect(before).toEqual([]);
+        expect(events.some((e) => e.type === "tool_activity" && e.activity)).toBe(false);
+        expect(events.at(-1)).toMatchObject({ type: "done", text: "Done." });
+        return;
+      }
+      expect(before).toMatchObject([{ activity: { kind: "file", object: "draft-12" } }]);
+      expect(JSON.stringify(before)).not.toMatch(/internal|私/);
+      expect(events.filter((e) => e.type === "tool_activity")[1]).toEqual({
+        type: "tool_activity",
+        executionId: before[0]?.executionId,
+      });
+      expect(executeTool).toHaveBeenCalledOnce();
+    } finally {
+      now.mockRestore();
+      stream.end(message);
+    }
+  });
 
   it("finishes each deferred wrapper before its following read or write in the real SDK batch", async () => {
     provider.stream

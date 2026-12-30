@@ -509,6 +509,8 @@ export class PiAgentRuntime implements AgentRuntime {
                   {
                     direct: tools.some((tool) => tool.name === "write_file"),
                     hasBridge: hasToolBridge,
+                    availableToolNames: request.availableToolNames,
+                    signal,
                   },
                   queue,
                 )
