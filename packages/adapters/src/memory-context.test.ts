@@ -1,6 +1,7 @@
 import type { AdapterContext, MemorySnapshot, MemoryStore } from "@rakazo/adapter-kit";
 import * as core from "@rakazo/core";
 import { describe, expect, it, vi } from "vitest";
+import { automated } from "./automated-messages.js";
 import {
   loadAgentMemoryDocuments,
   prepareAgentMemoryContext,
@@ -129,6 +130,61 @@ describe("agent memory context", () => {
     secrets.push("prefix\nLime invoice sample\nsuffix");
     expect(recallToolMemory?.("Hazel Lime")).toBeUndefined();
     expect(recallToolMemory?.("Green")).toContain("needs a receipt");
+  });
+
+  it("filters a whole user note before reading its omitted tail", () => {
+    const doc = {
+      ...document(
+        "user",
+        "Policy.md",
+        [
+          "x".repeat(33000),
+          'password="fixture',
+          "y".repeat(17000),
+          "Hazel invoice example",
+          'end"',
+          "Maple invoice needs a receipt.",
+        ].join("\n"),
+        2,
+      ),
+      scope: "user" as const,
+    };
+    const options = { recallFor: "Check the invoice" };
+    const { text, recallToolMemory } = prepareAgentMemoryContext(
+      [doc],
+      [],
+      512,
+      undefined,
+      options,
+    );
+    expect(text).not.toContain("Maple");
+    expect(recallToolMemory?.("Hazel")).toBeUndefined();
+    expect(recallToolMemory?.("Maple")).toContain("needs a receipt");
+
+    const oversized = { ...doc, content: "z".repeat(20000) + doc.content };
+    const skipped = prepareAgentMemoryContext([oversized], [], 512, undefined, options);
+    expect(skipped.recallToolMemory?.("Hazel")).toBeUndefined();
+  });
+
+  it("includes the automated message label in the byte budget for each hint", () => {
+    const doc = {
+      ...document(
+        "user",
+        "Policy.md",
+        ["x".repeat(800), `Hazel invoice ${"é".repeat(195)}`, "Elm invoice needs a receipt."].join(
+          "\n",
+        ),
+        2,
+      ),
+      scope: "user" as const,
+    };
+    const { recallToolMemory } = prepareAgentMemoryContext([doc], [], 512, undefined, {
+      recallFor: "Check invoice",
+    });
+    expect(recallToolMemory?.("Hazel")).toBeUndefined();
+    const hint = recallToolMemory?.("Elm");
+    expect(hint).toContain("needs a receipt");
+    expect(Buffer.byteLength(automated(hint!))).toBeLessThanOrEqual(512);
   });
 
   it("bounds late hints even when multiple different tools return matches", () => {

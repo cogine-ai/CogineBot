@@ -21,6 +21,9 @@ export function createToolMemoryView(recall: (result: string) => string | undefi
       if (MEMORY_MUTATION_TOOL_NAMES.has(name)) disabled = true;
       if (!disabled && DISCOVERY_TOOLS.has(name)) sources.add(content);
     },
+    hasHint(message: Message) {
+      return message.role === "toolResult" && hints.has(message.content);
+    },
     get(message: Message) {
       if (message.role !== "toolResult" || message.isError) return;
       const content = message.content;

@@ -415,10 +415,16 @@ describe("real Pi turn checkpoint producer and recovery", () => {
           : call("read", USE_TOOL, { name: "read_file", arguments: args });
       let modelResult = "";
       provider.stream
-        .mockImplementationOnce(() => response([read]))
+        .mockImplementationOnce(() =>
+          response([
+            { type: "thinking", thinking: "Before read", thinkingSignature: "before-read" },
+            read,
+          ]),
+        )
         .mockImplementationOnce((_model: Model<Api>, context: TranscriptContext) => {
           modelResult = resultText(context, "read");
           return response([
+            { type: "thinking", thinking: "After hint", thinkingSignature: "after-hint" },
             call("approval", "write_file", { path: "report.txt", content: "Draft" }),
           ]);
         });
@@ -427,6 +433,20 @@ describe("real Pi turn checkpoint producer and recovery", () => {
       expect(checkpoint).toContain("Juniper");
       expect(checkpoint).not.toContain(hint);
       expect(JSON.stringify(events)).not.toContain(hint);
+      let resumed = "";
+      provider.stream.mockImplementationOnce((_model: Model<Api>, context: TranscriptContext) => {
+        resumed = JSON.stringify(context.messages);
+        return response();
+      });
+      await consume({
+        ...input,
+        turnCheckpoint: checkpoint,
+        executeTool: async () => ({ receipt: "Approved write" }),
+      });
+      expect(resumed).toContain("Approved write");
+      expect(resumed).toContain("before-read");
+      expect(resumed).not.toContain(hint);
+      expect(resumed).not.toContain("after-hint");
     },
   );
 

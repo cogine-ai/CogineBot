@@ -1,5 +1,6 @@
 import { escapePromptData } from "@rakazo/core";
 import { redactSecretText } from "@rakazo/logging/redaction";
+import { automated } from "./automated-messages.js";
 import { hasCjk, tokenizeText } from "./tool-registry.js";
 import { byteLength } from "./utf8.js";
 
@@ -37,14 +38,16 @@ function candidates(docs: readonly Source[], included: string, topic: Set<string
     // The opening prompt keeps the end of a bot note and the start of a user note.
     const n = Math.min(remaining, 16384);
     if (!n) break;
-    const sample = doc.scope === "bot" ? doc.content.slice(0, n) : doc.content.slice(-n);
-    remaining -= sample.length;
-    // Redact before splitting so a quoted multi-line value cannot become a hint.
-    const lines = redactSecretText(sample).split(/\r?\n/);
-    if (sample.length < doc.content.length) {
-      if (doc.scope === "bot") lines.pop();
-      else lines.shift();
-    }
+    // A user note's tail can start inside a multi-line field. Filter from the
+    // beginning, or skip the note if that would exceed the shared scan budget.
+    const tail = doc.scope === "user";
+    const source = tail ? doc.content : doc.content.slice(0, n);
+    if (source.length > remaining) continue;
+    remaining -= source.length;
+    const safe = redactSecretText(source);
+    const lines = (tail ? safe.slice(-n) : safe).split(/\r?\n/);
+    if (tail && safe.length > n) lines.shift();
+    if (!tail && source.length < doc.content.length) lines.pop();
     for (const line of lines) {
       const value = line.trim();
       if (!value || value.length > MAX_HINT_BYTES || result.has(value)) continue;
@@ -53,7 +56,7 @@ function candidates(docs: readonly Source[], included: string, topic: Set<string
         continue;
       if (
         value.includes("[Redacted]") ||
-        byteLength(HINT + escapePromptData(value)) > MAX_HINT_BYTES
+        byteLength(automated(HINT + escapePromptData(value))) > MAX_HINT_BYTES
       )
         continue;
       result.set(value, words);
