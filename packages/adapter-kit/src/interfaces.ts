@@ -148,6 +148,8 @@ export interface SandboxProvider {
       isolateWorkspaceGeneration?: boolean;
       /** Persist restore intent before replacement. Pass the lookup key if known before allocation. */
       beforeWorkspaceReplacement?: (candidate?: ComputerRef) => Promise<void>;
+      /** Forget only a matching allocation that was never sent or was confirmed destroyed. */
+      onAllocationDiscarded?: (reference: string) => Promise<void>;
     },
     context: AdapterContext,
   ): Promise<ComputerRef>;

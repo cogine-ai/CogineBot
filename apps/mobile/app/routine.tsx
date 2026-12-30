@@ -28,7 +28,7 @@ import {
 import { native, useMobileTokens } from "../lib/native";
 import { routineStatusLine } from "../lib/routine";
 import { spaceRequestContext } from "../lib/space-request-context";
-import { errorText } from "../lib/user-error";
+import { errorText, memberAccessDenied } from "../lib/user-error";
 
 type RoutineScope = MobileScope & {
   generation: number;
@@ -184,6 +184,15 @@ export default function RoutineDetail() {
   }, [botId, routineId, readOnly, scopeKey, memberGrant, refreshVersion]);
 
   const shownScope = scopeRef.current;
+  function clearPrivateRoutine(error: unknown) {
+    if (!shownScope || !current(shownScope)) return;
+    // Invalidate pending saves before dropping the details and their history.
+    scopeRef.current = null;
+    setRoutine(null);
+    setPendingWrite(null);
+    setError(errorText(error, t("This routine no longer exists")));
+  }
+
   async function saveRoutine(
     patch:
       | "testRun"
@@ -253,7 +262,10 @@ export default function RoutineDetail() {
       setRoutine(saved);
       return true;
     } catch (err) {
-      if (eligible()) setError(errorText(err, t("Could not save")));
+      if (eligible()) {
+        if (memberGrant && memberAccessDenied(err)) clearPrivateRoutine(err);
+        else setError(errorText(err, t("Could not save")));
+      }
       return false;
     } finally {
       saveInFlight.current = false;
@@ -373,6 +385,7 @@ export default function RoutineDetail() {
           {!readOnly && shownScope?.owner.spaceId && routineId ? (
             <RoutineRunHistory
               memberGrant={memberGrant}
+              onAccessDenied={memberGrant ? clearPrivateRoutine : undefined}
               key={JSON.stringify([routeKey, historyVersion])}
               routineId={routineId}
               owner={shownScope}

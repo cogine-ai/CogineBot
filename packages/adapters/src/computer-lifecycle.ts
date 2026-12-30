@@ -684,12 +684,10 @@ export async function provisionComputer(
     restorePending = true;
   };
   let pendingAllocation = false;
-  const beforeWorkspaceReplacement = async (candidate?: ComputerRef) => {
-    if (candidate || existing.scope !== "member") return markRestorePending(candidate);
-    // A cloud create can succeed even when its response never reaches us. The
-    // previous instance's key cannot identify a replacement after a reconnect.
+  const clearProviderRef = async (reason: "replacing" | "discarded") => {
     const marked = await deps.prisma.computer.updateMany({
-      where: { ...bootClaim(), ...linked, stopRequestedAt: null },
+      where:
+        reason === "replacing" ? { ...bootClaim(), ...linked, stopRequestedAt: null } : bootClaim(),
       data: {
         providerRef: null,
         providerAuthority: null,
@@ -702,7 +700,13 @@ export async function provisionComputer(
     fallbackRef = claimRef;
     fallbackAuthority = null;
     restorePending = true;
-    pendingAllocation = true;
+    pendingAllocation = reason === "replacing";
+  };
+  const beforeWorkspaceReplacement = async (candidate?: ComputerRef) => {
+    if (candidate || existing.scope !== "member") return markRestorePending(candidate);
+    // A cloud create can succeed even when its response never reaches us. The
+    // previous instance's key cannot identify a replacement after a reconnect.
+    await clearProviderRef("replacing");
   };
   const provision = async (providerRef?: string) => {
     const restoreBeforeProvision = restorePending;
@@ -716,6 +720,11 @@ export async function provisionComputer(
         providerKind: existing.kind as ComputerRef["kind"],
         isolateWorkspaceGeneration: true,
         beforeWorkspaceReplacement,
+        onAllocationDiscarded: async (reference) => {
+          if (existing.scope !== "member" || reference !== claimRef.providerRef)
+            throw new ComputerBusyError();
+          await clearProviderRef("discarded");
+        },
       },
       context,
     );

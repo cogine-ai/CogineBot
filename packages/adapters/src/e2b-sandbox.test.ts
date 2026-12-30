@@ -24,7 +24,7 @@ const context = {
 };
 
 describe("E2B computer backend", () => {
-  it("can clean up a private allocation after losing the create receipt", async () => {
+  it("retains a lost private allocation until it appears in the provider listing", async () => {
     const record = vi.fn<(_ref?: ComputerRef) => Promise<void>>().mockResolvedValue(undefined);
     const create = vi.fn<E2BSandboxSdk["create"]>().mockRejectedValue(new Error("lost receipt"));
     const sdk = { create, pause: vi.fn(), connect: vi.fn() };
@@ -42,11 +42,13 @@ describe("E2B computer backend", () => {
     const { metadata } = create.mock.calls[0]![0];
     expect(metadata.allocation).toBeTruthy();
     await withRetainedE2BServer({ allocation: metadata }, async (requests, restarted) => {
+      await expect(restarted.stop(pending, context)).rejects.toThrow(/allocation/);
       await expect(restarted.stop(pending, context)).resolves.toBe("gone");
       const filter = requests[0]!.path.split("?")[1];
       const tags = new URLSearchParams(filter).get("metadata")!;
       expect(Object.fromEntries(new URLSearchParams(tags))).toEqual(metadata);
       expect(requests.map(({ method, path }) => [method, path.split("?")[0]])).toEqual([
+        ["GET", "/v2/sandboxes"],
         ["GET", "/v2/sandboxes"],
         ["GET", "/v2/sandboxes"],
         ["DELETE", "/sandboxes/lost"],
@@ -1736,6 +1738,11 @@ async function withRetainedE2BServer(
         request.method === "GET" &&
         request.url?.startsWith("/v2/sandboxes?")
       ) {
+        if (requests.length === 1) {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end("[]");
+          return;
+        }
         const last = request.url.includes("nextToken=second");
         const metadata = options.allocation;
         if (!last) response.setHeader("x-next-token", "second");

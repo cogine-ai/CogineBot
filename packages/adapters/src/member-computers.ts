@@ -180,7 +180,7 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
     for (const machine of rows) {
       const { id, spaceId, userId, memberCleanup, providerRef, homeKey } = machine;
       if (machine.kind === "desktop" || !homeKey.startsWith("member-")) continue;
-      let claimedRetirement = false;
+      let retirement: { state: "retiring"; updatedAt: Date } | undefined;
       try {
         if (machine.controlLeaseId) await expireComputerControl(deps, id, machine.controlLeaseId);
         if (memberCleanup === "stop") {
@@ -212,9 +212,13 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
           homeKey,
           updatedAt: machine.updatedAt,
         };
-        const claim = await deps.prisma.computer.updateMany({ where, data: { state: "retiring" } });
-        if (!claim.count) continue;
-        claimedRetirement = true;
+        const claim = {
+          state: "retiring" as const,
+          updatedAt: new Date(Math.max(Date.now(), machine.updatedAt.getTime() + 1)),
+        };
+        const { count } = await deps.prisma.computer.updateMany({ where, data: claim });
+        if (!count) continue;
+        retirement = claim;
         if (providerRef) {
           await confirmComputerStop(
             deps.sandbox,
@@ -223,10 +227,22 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
             "destroy",
             { retireWorkspace: true },
           );
+          // A successfully destroyed allocation can no longer be found by its lookup key.
+          // Save that confirmation before local cleanup, which may need a separate retry.
+          const stopped = await deps.prisma.computer.updateMany({
+            where: { ...where, ...claim },
+            data: {
+              providerRef: null,
+              providerAuthority: null,
+              stopRequestedAt: null,
+              updatedAt: claim.updatedAt,
+            },
+          });
+          if (!stopped.count) continue;
         }
         await deps.home.removeHome(homeKey);
         await deps.prisma.computer.deleteMany({
-          where: { id, scope: "member", memberCleanup, memberThreadId: null, providerRef, homeKey },
+          where: { ...where, ...claim, providerRef: null },
         });
       } catch (error) {
         // Rotate even pre-claim failures (e.g. a missing provider) behind other
@@ -235,11 +251,12 @@ export async function reconcileMemberComputers(deps: CleanupDeps) {
           where: {
             id,
             memberCleanup,
-            ...(claimedRetirement
-              ? { state: "retiring" }
-              : { screenGeneration: machine.screenGeneration, updatedAt: machine.updatedAt }),
+            ...(retirement ?? {
+              screenGeneration: machine.screenGeneration,
+              updatedAt: machine.updatedAt,
+            }),
           },
-          data: { updatedAt: new Date(), ...(claimedRetirement && { state: "retired" }) },
+          data: { updatedAt: new Date(), ...(retirement && { state: "retired" }) },
         });
         getLogger().warn("Private computer cleanup pending", {
           reason: error instanceof Error ? error.name : "Error",

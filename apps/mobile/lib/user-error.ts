@@ -2,6 +2,12 @@ import type { CredentialField } from "@rakazo/core";
 import { authErrorMessage, userErrorMessage } from "@rakazo/core";
 import { t } from "./i18n";
 
+/** Private resources also return 404 when the member grant no longer applies. */
+export function memberAccessDenied(error: unknown) {
+  const status = (error as { status?: number } | null)?.status;
+  return status === 401 || status === 403 || status === 404;
+}
+
 /** Text for a failure: human messages pass through; network and implementation detail become copy. */
 export function errorText(
   error: unknown,

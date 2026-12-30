@@ -9,6 +9,7 @@ import type { MobileScope } from "../lib/mobile-scope";
 import { isMobileScopeCurrent } from "../lib/mobile-scope";
 import { useMobileTokens } from "../lib/native";
 import { spaceRequestContext } from "../lib/space-request-context";
+import { memberAccessDenied } from "../lib/user-error";
 import { NativeActionButton } from "./native-action-button";
 import { RunErrorNotice } from "./run-error-notice";
 
@@ -16,12 +17,14 @@ import { RunErrorNotice } from "./run-error-notice";
 export function RoutineRunHistory({
   routineId,
   memberGrant,
+  onAccessDenied,
   owner,
   spaceId,
   isCurrent,
 }: {
   routineId: string;
   memberGrant?: string;
+  onAccessDenied?: (error: unknown) => void;
   owner: MobileScope;
   spaceId: string;
   isCurrent: () => boolean;
@@ -81,8 +84,10 @@ export function RoutineRunHistory({
           : next,
       );
       setFailed(false);
-    } catch {
-      if (eligible()) setFailed(true);
+    } catch (error) {
+      if (!eligible()) return;
+      if (onAccessDenied && memberAccessDenied(error)) onAccessDenied(error);
+      else setFailed(true);
     } finally {
       if (request.current === controller) request.current = null;
       if (eligible()) setLoading(false);

@@ -373,6 +373,7 @@ export class E2BSandboxProvider implements SandboxProvider {
     try {
       if (id?.startsWith(ALLOCATION_PREFIX)) {
         await this.discardAllocation(request.botId, id, _context.signal);
+        await request.onAllocationDiscarded?.(id);
       } else if (id) {
         // Before dispatch only. Once sent, keep the receipt available for lifecycle recovery.
         _context.signal.throwIfAborted();
@@ -400,7 +401,7 @@ export class E2BSandboxProvider implements SandboxProvider {
       }
       // The generation must survive box's rejection handoff until this dispatch decision.
       assertCurrent();
-      if (id) _context.signal.throwIfAborted();
+      if (id || request.isolatedOnly) _context.signal.throwIfAborted();
       // Persist a lookup key before create. A crash can lose the provider's response
       // before the lifecycle replaces this provisional reference with the sandbox ID.
       let allocation: string | undefined;
@@ -413,8 +414,13 @@ export class E2BSandboxProvider implements SandboxProvider {
           kind: "e2b",
           providerRef: pending,
         });
-        assertCurrent();
-        _context.signal.throwIfAborted();
+        try {
+          assertCurrent();
+          _context.signal.throwIfAborted();
+        } catch (error) {
+          await request.onAllocationDiscarded?.(pending);
+          throw error;
+        }
       }
       const desktop = await this.sdk.create(
         e2bCreateOptions(request.botId, this.apiKey, allocation),
@@ -796,6 +802,9 @@ export class E2BSandboxProvider implements SandboxProvider {
           ids.add(sandbox.sandboxId);
       }
     }
+    // A lost create response can precede the provider listing the new sandbox.
+    // Keep the lookup key for the next reconciliation until it is accounted for.
+    if (!ids.size) throw new Error("E2B computer allocation is not yet visible");
     for (const id of ids) {
       signal.throwIfAborted();
       this.forget(id);

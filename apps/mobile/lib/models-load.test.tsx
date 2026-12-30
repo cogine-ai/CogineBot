@@ -1471,6 +1471,44 @@ it("shows a historical Routine without loading model credentials or exposing wri
   ).toBe(false);
 });
 
+it.each(["update", "history"])(
+  "dismisses private routine content when %s loses access and ignores late responses",
+  async (source) => {
+    state.params.memberGrant = "current-grant";
+    const normal = state.rpc.getMockImplementation()!;
+    const routine = (await normal("routines/list"))[0];
+    const saving = deferred<unknown>();
+    let rejected = false;
+    state.rpc.mockImplementation(async (procedure: string, input: Record<string, unknown>) => {
+      if (procedure === "routines/update") return saving.promise;
+      if (procedure === "routines/history") {
+        if (rejected) throw Object.assign(new Error("Not found"), { status: 404 });
+        return {
+          runs: [{ id: "run", status: "completed", createdAt: 0, messageId: "message" }],
+        };
+      }
+      return normal(procedure, input);
+    });
+    await act(async () => root.render(<RoutineDetail />));
+    expect(container.textContent).toContain("Review");
+    expect(button("View chat")).toBeTruthy();
+    await act(async () => button("Pause").click());
+    expect(routineRequests("routines/update")[0]?.[1]).toMatchObject({
+      memberGrant: "current-grant",
+    });
+    if (source === "history") {
+      rejected = true;
+      await act(async () => button("Run history").click());
+      await act(async () => button("Refresh").click());
+      expect(container.textContent).not.toContain("Review");
+      await act(async () => saving.resolve({ ...routine, prompt: "Late reply" }));
+    } else {
+      await act(async () => saving.reject(Object.assign(new Error("Forbidden"), { status: 403 })));
+    }
+    expect(container.textContent).not.toMatch(/Review|View chat|Late reply|Run history|Pause/);
+  },
+);
+
 function routineRequests(name: string) {
   return state.rpc.mock.calls.filter(([procedure]) => procedure === name);
 }

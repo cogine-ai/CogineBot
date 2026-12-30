@@ -1,5 +1,6 @@
 import type { ComputerStatus } from "@rakazo/contracts";
 import { SCREEN_URL_RENEW_MS, screenRenewReadAt } from "./computer";
+import { memberAccessDenied } from "./user-error";
 
 export { SCREEN_URL_RENEW_MS };
 
@@ -24,11 +25,6 @@ function screenKey(status: ComputerStatus) {
     status.screenHeight,
     status.homeRevision,
   ].join("|");
-}
-
-function accessDenied(error: unknown) {
-  const status = (error as { status?: number } | null)?.status;
-  return status === 401 || status === 403 || status === 404;
 }
 
 /** One polling lifecycle per mounted computer target. Explicit refreshes supersede older reads. */
@@ -105,7 +101,7 @@ export function createComputerRefresh(options: {
           options.onScreen(url);
         } catch (error) {
           // Keep a working stream across transient failures, never across revoked access.
-          if (options.onAccessDenied && accessDenied(error)) throw error;
+          if (options.onAccessDenied && memberAccessDenied(error)) throw error;
         }
       }
       if (!current()) return;
@@ -114,7 +110,7 @@ export function createComputerRefresh(options: {
       return status;
     } catch (error) {
       if (!current()) return;
-      if (accessDenied(error)) options.onAccessDenied?.(error);
+      if (memberAccessDenied(error)) options.onAccessDenied?.(error);
       throw error;
     } finally {
       if (pendingRevision === requestRevision) pendingRevision = undefined;

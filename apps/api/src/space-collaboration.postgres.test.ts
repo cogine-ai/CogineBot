@@ -8,6 +8,7 @@ import {
   CreateOSSandboxProvider,
   DaytonaSandboxProvider,
   DockerSandboxProvider,
+  E2BSandboxProvider,
   expireComputerControl,
   LocalAgentHomeStore,
   localArtifactPath,
@@ -1946,6 +1947,82 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         memberCleanup: "stop",
         providerRef: null,
       });
+    } finally {
+      await handles.prisma.computer.deleteMany({ where: { id } });
+    }
+  });
+
+  it("clears the allocation key if a private create is cancelled before dispatch", async () => {
+    const create = vi.fn();
+    const sandbox = new E2BSandboxProvider("test-key", {
+      create,
+      connect: vi.fn(),
+      pause: vi.fn(),
+    });
+    const original = sandbox.provision.bind(sandbox);
+    const abort = new AbortController();
+    vi.spyOn(sandbox, "provision").mockImplementationOnce((request, context) =>
+      original(
+        {
+          ...request,
+          beforeWorkspaceReplacement: async (ref) => {
+            await request.beforeWorkspaceReplacement!(ref);
+            abort.abort(new Error("Cancelled before dispatch"));
+          },
+        },
+        { ...context, signal: abort.signal },
+      ),
+    );
+    const { id, boot, machine, change, deps } = await privateBootFixture(sandbox);
+    try {
+      await expect(boot()).rejects.toThrow("Cancelled before dispatch");
+      expect(create).not.toHaveBeenCalled();
+      expect(await machine()).toMatchObject({ providerRef: null });
+      await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
+      await reconcileMemberComputers(deps);
+      expect(await handles.prisma.computer.findUnique({ where: { id } })).toBeNull();
+    } finally {
+      await handles.prisma.computer.deleteMany({ where: { id } });
+    }
+  });
+
+  it("retries a missing private allocation and remembers its deletion across a home cleanup failure", async () => {
+    const create = vi.fn().mockRejectedValue(new Error("Lost create response"));
+    const list = vi.fn().mockReturnValue({ hasNext: false });
+    const kill = vi.fn().mockResolvedValue(true);
+    const sandbox = new E2BSandboxProvider("test-key", {
+      create,
+      list,
+      kill,
+      connect: vi.fn(),
+      pause: vi.fn(),
+    });
+    const { id, deps, boot, machine, change } = await privateBootFixture(sandbox);
+    const remove = vi.spyOn(deps.home, "removeHome").mockRejectedValueOnce(new Error("Busy"));
+    const read = () => handles.prisma.computer.findUnique({ where: { id } });
+    try {
+      await expect(boot()).rejects.toThrow("Lost create response");
+      const { providerRef } = await machine();
+      expect(providerRef).toMatch(/^allocation:/);
+      await change({ kind: "mode", sharedChat: true, deleteComputers: 1 });
+      await reconcileMemberComputers(deps);
+      expect(await read()).toMatchObject({ providerRef, memberCleanup: "retire" });
+      expect(remove).not.toHaveBeenCalled();
+
+      list.mockReturnValueOnce({
+        hasNext: true,
+        async nextItems() {
+          this.hasNext = false;
+          return [{ sandboxId: "delayed", metadata: create.mock.calls[0]![0].metadata }];
+        },
+      });
+      await reconcileMemberComputers(deps);
+      expect(kill).toHaveBeenCalledWith("delayed", expect.anything());
+      expect(await read()).toMatchObject({ providerRef: null, memberCleanup: "retire" });
+      await reconcileMemberComputers(deps);
+      expect(await read()).toBeNull();
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(remove).toHaveBeenCalledTimes(2);
     } finally {
       await handles.prisma.computer.deleteMany({ where: { id } });
     }
