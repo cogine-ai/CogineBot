@@ -353,7 +353,6 @@ export default function Integrations() {
   function openSlack(installationId?: string) {
     if (
       !slack?.list ||
-      slackBackgrounded.current ||
       !mounted.current ||
       !isSpaceSelectionSettled() ||
       cacheScope.current !== slack.owner ||

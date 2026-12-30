@@ -728,6 +728,11 @@ it("refreshes only Slack on foreground return while keeping the connected search
   status = "active";
   await appState("active");
   expect(container.textContent).toContain("Harbor Studio");
+  await press("Harbor Studio");
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/slack-workspaces",
+    params: { spaceId: "space-a", installationId: "workspace-one" },
+  });
   expect(state.rpc.mock.calls.map(([proc]) => proc)).toEqual([
     "messaging/installations/list",
     "messaging/installations/list",
