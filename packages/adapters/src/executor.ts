@@ -825,6 +825,8 @@ import {
   runIsT3Check,
   T3_BINDING_TOOLS,
   T3_STOP_TOOL,
+  t3InterruptReceipt,
+  t3ToolPayload,
 } from "./t3-thread-binding.js";
 import type { T3ReadDispatchCheck } from "./t3-thread-poll.js";
 import { createT3ThreadReader } from "./t3-thread-poll.js";
@@ -1065,6 +1067,27 @@ export function createRunWorkspaceCheckpoint(checkpoint: (target?: string) => Pr
 
 /** Cap the roster so a large Space cannot flood the prompt. */
 const BOT_DIRECTORY_LIMIT = 40;
+
+function directT3ActionReceipt(
+  result: unknown,
+  toolName: string,
+  args: Record<string, unknown>,
+  refused: boolean,
+) {
+  // T3 can return the same payload as JSON text or structured data. Normalize only
+  // the receipt view so outer delivery flags and the original replay both survive.
+  const payload = t3ToolPayload(result);
+  const receipt = directActionReceipt(
+    result && typeof result === "object" && payload !== undefined && payload !== result
+      ? { ...result, structuredContent: payload }
+      : result,
+    "result",
+  );
+  if (receipt.state !== "succeeded") return receipt;
+  if (refused) return { direct: true, state: "failed" } as const;
+  if (toolName === T3_STOP_TOOL && !t3InterruptReceipt(result, args)) return directActionReceipt();
+  return receipt;
+}
 
 const pendingRunConnection = {
   connectionStatus: "pending",
@@ -12136,11 +12159,17 @@ export function createRunExecutor(deps: ExecutorDeps) {
             }
             connectorOutcome ??= "error";
             const t3Route = dispatchCall.route;
-            const refused =
+            const t3Action =
               connectorOutcome === "result" &&
               t3Route?.connectorId === "mcp" &&
-              (T3_BINDING_TOOLS.has(t3Route.toolName) || t3Route.toolName === T3_STOP_TOOL) &&
-              isT3ToolError(result);
+              (T3_BINDING_TOOLS.has(t3Route.toolName) || t3Route.toolName === T3_STOP_TOOL)
+                ? t3Route.toolName
+                : undefined;
+            const refused = t3Action !== undefined && isT3ToolError(result);
+            const t3Receipt =
+              t3Action && directAdmissions > 0
+                ? directT3ActionReceipt(result, t3Action, dispatchCall.args, refused)
+                : undefined;
             if (blockedAtDispatch) {
               // A retry may be blocked after a previous request already reached the provider.
               if (
@@ -12215,7 +12244,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                       const saved = await persistEffectResult(result, connectorOutcome, {
                         tx,
                         value: status === "pending" ? pendingResult : result,
-                        directReceipt: status === "pending" ? directActionReceipt() : undefined,
+                        directReceipt: status === "pending" ? directActionReceipt() : t3Receipt,
                       });
                       if (!saved)
                         throw new Error("The T3 receipt is no longer owned by this execution.");
@@ -12288,9 +12317,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 directReceipt:
                   connectorOutcome === "error" && rejectedBeforeDispatch && directAdmissions === 1
                     ? Prisma.DbNull
-                    : refused
-                      ? { direct: true, state: "failed" }
-                      : undefined,
+                    : t3Receipt,
               });
               if (!saved) return uncertainEffectResult(name);
             }

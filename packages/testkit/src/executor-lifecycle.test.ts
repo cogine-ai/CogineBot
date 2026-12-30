@@ -1032,8 +1032,16 @@ describeIntegration("run executor lifecycle", () => {
     ["pending", "unknown"],
     ["displaced", "unknown"],
     ["registered", "succeeded"],
+    ["wrong thread", "unknown"],
+    ["text accepted", "unknown"],
+    ["structured accepted", "unknown"],
+    ["interrupt running", "unknown"],
+    ["interrupt mismatch", "unknown"],
+    ["interrupt text refusal", "failed"],
+    ["interrupt confirmed", "succeeded"],
+    ["interrupt idle", "succeeded"],
   ] as const)(
-    "settles a cancelled T3 send from its actual disposition (%s)",
+    "settles a cancelled T3 action from its actual disposition (%s)",
     async (scenario, state) => {
       const { me, bot, thread, cookie, run } = await seedRun(
         `t3-${scenario.replaceAll(" ", "-")}`,
@@ -1056,12 +1064,14 @@ describeIntegration("run executor lifecycle", () => {
           sourceRunId: run.id,
         },
       });
-      const name = "mcp__fixture__t3_thread_send";
+      const interrupt = scenario.startsWith("interrupt");
+      const toolName = interrupt ? "t3_thread_interrupt" : "t3_thread_send";
+      const name = `mcp__fixture__${toolName}`;
       const route = {
         connectorId: "mcp",
         resourceId: serverId,
         resourceRevision: 7,
-        toolName: "t3_thread_send",
+        toolName,
       };
       // Let the test drive this run exactly once, without starting a background T3 poll.
       const jobs = vi.spyOn(handles.jobs, "enqueue").mockResolvedValue(undefined);
@@ -1074,7 +1084,9 @@ describeIntegration("run executor lifecycle", () => {
         yield {
           type: "tool",
           name,
-          args: { threadId: t3ThreadId, message: "Continue" },
+          args: interrupt
+            ? { threadId: t3ThreadId }
+            : { threadId: t3ThreadId, message: "Continue" },
           executionId: "send-1",
         };
         yield { type: "done", text: "Done" };
@@ -1095,29 +1107,48 @@ describeIntegration("run executor lifecycle", () => {
               },
             });
           }
+          const text = (value: object) => ({
+            content: [{ type: "text", text: JSON.stringify(value) }],
+          });
           const refusal = { error: "private refusal" };
           const accepted = { structuredContent: { threadId: t3ThreadId, runId: "successor" } };
+          const unconfirmed = { ...accepted.structuredContent, deliveryVerified: false };
           const data = {
-            "text refusal": { content: [{ type: "text", text: JSON.stringify(refusal) }] },
+            "text refusal": text(refusal),
             "structured refusal": { structuredContent: refusal },
             "flagged refusal": { isError: true },
             pending: accepted,
             displaced: accepted,
             registered: accepted,
+            "wrong thread": { structuredContent: { threadId: "another", runId: "successor" } },
+            "text accepted": text(unconfirmed),
+            "structured accepted": { structuredContent: unconfirmed },
+            "interrupt running": { structuredContent: { threadId: t3ThreadId, status: "running" } },
+            "interrupt mismatch": {
+              structuredContent: { threadId: "another", status: "interrupted" },
+            },
+            "interrupt text refusal": text({ threadId: t3ThreadId, ok: false }),
+            "interrupt confirmed": {
+              structuredContent: { threadId: t3ThreadId, status: "interrupt_requested" },
+            },
+            "interrupt idle": {
+              structuredContent: { threadId: t3ThreadId, status: "no_active_run" },
+            },
           };
           yield { type: "result", data: data[scenario] };
         });
       try {
         const { runId } = await rpc<{ runId: string }>(cookie, "threads/send", {
           ...target,
-          text: "Continue T3",
+          text: interrupt ? "Stop T3" : "Continue T3",
           clientNonce: "t3-late-receipt",
         });
         await handles.executor.continueRun(runId, "t3-worker");
         expect(dispatch).toHaveBeenCalledOnce();
         expect(dispatch.mock.calls[0]![0].route).toEqual(route);
+        const registered = scenario === "registered" || scenario.endsWith("accepted");
         expect(jobs.mock.calls.filter(([job]) => job.name === "t3.thread.watch")).toHaveLength(
-          scenario === "pending" || scenario === "registered" ? 1 : 0,
+          scenario === "pending" || registered ? 1 : 0,
         );
         const current = await handles.prisma.run.findUniqueOrThrow({ where: { id: runId } });
         expect(current.status).toBe("cancelled");
@@ -1144,7 +1175,12 @@ describeIntegration("run executor lifecycle", () => {
           expect(JSON.stringify(notices)).toContain("outcome is unknown");
         } else {
           expect(saved.pendingSend).toBeNull();
-          expect(saved.runId).toBe(scenario === "registered" ? "successor" : "prior");
+          expect(saved.runId).toBe(registered ? "successor" : "prior");
+          if (interrupt) expect(saved.watching).toBe(scenario !== "interrupt confirmed");
+          if (scenario === "wrong thread")
+            expect(effect.result).toMatchObject({
+              note: expect.stringContaining("could not register"),
+            });
         }
         for (const procedure of ["threads/get", "threads/messages"]) {
           const page = await rpc<Pick<ThreadSnapshot, "messages">>(cookie, procedure, target);
