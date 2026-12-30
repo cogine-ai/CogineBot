@@ -23,7 +23,11 @@ const postgres =
     : describe.skip;
 const migration = "20261108000000_private_pages";
 const shareMigration = "20261108010000_page_share_links";
-const shareRevisionMigration = "20261108090000_page_share_revision";
+const pageUpdates = [
+  shareMigration,
+  "20261108090000_page_share_revision",
+  "20261229153000_private_page_comments",
+];
 const databasePackage = new URL("../../db/", import.meta.url);
 const identifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
@@ -158,9 +162,9 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
     await owner!.pool.query("DROP SCHEMA cogine_pages CASCADE");
     const removed = await owner!.pool.query(
       "DELETE FROM public._prisma_migrations WHERE migration_name = ANY($1::text[]) AND finished_at IS NOT NULL",
-      [[migration, shareMigration, shareRevisionMigration]],
+      [[migration, ...pageUpdates]],
     );
-    expect(removed.rowCount).toBe(3);
+    expect(removed.rowCount).toBe(1 + pageUpdates.length);
     expect(await namespace()).toBe(false);
   }
 
@@ -445,7 +449,7 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
     await verifyRestrictedPages();
   }, 150_000);
 
-  it("adds dormant share fields atomically without changing a private Page or its access", async () => {
+  it("adds share fields and empty annotations without changing a private Page or its access", async () => {
     const pool = owner!.pool;
     const userId = `share-owner-${suffix}`;
     const spaceId = `share-space-${suffix}`;
@@ -464,13 +468,14 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
     });
     await pool.query(
       `ALTER TABLE cogine_pages.pages
-       DROP COLUMN "shareTokenHash", DROP COLUMN "shareSecretId", DROP COLUMN "shareRevision"`,
+       DROP COLUMN "shareTokenHash", DROP COLUMN "shareSecretId", DROP COLUMN "shareRevision";
+       ALTER TABLE cogine_pages.page_versions DROP COLUMN "privateComments"`,
     );
     const removed = await pool.query(
       "DELETE FROM public._prisma_migrations WHERE migration_name = ANY($1::text[]) AND finished_at IS NOT NULL",
-      [[shareMigration, shareRevisionMigration]],
+      [pageUpdates],
     );
-    expect(removed.rowCount).toBe(2);
+    expect(removed.rowCount).toBe(pageUpdates.length);
     await pool.query(
       `INSERT INTO cogine_pages.pages (id,"spaceId","userId",title,"updatedAt")
        VALUES ($1,$2,$3,'Original private Page',CURRENT_TIMESTAMP)`,
@@ -542,7 +547,13 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
     await expect(verify()).resolves.toMatchObject({ connectionEnforced: true });
     const select = {
       where: { id: pageId },
-      select: { visibility: true, shareTokenHash: true, shareSecretId: true, shareRevision: true },
+      select: {
+        visibility: true,
+        shareTokenHash: true,
+        shareSecretId: true,
+        shareRevision: true,
+        versions: { select: { privateComments: true } },
+      },
     } as const;
     await expect(runtime!.prisma.page.findFirst(select)).resolves.toBeNull();
     await expect(
@@ -555,6 +566,7 @@ postgres("private Pages migration (isolated PostgreSQL)", () => {
       shareTokenHash: null,
       shareSecretId: null,
       shareRevision: 0,
+      versions: [{ privateComments: [] }],
     });
   }, 150_000);
 

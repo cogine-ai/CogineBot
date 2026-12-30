@@ -1853,6 +1853,10 @@ export const HI_MESSAGES: Record<string, string> = {
   "Calendar event": "कैलेंडर इवेंट",
   "Notion events": "Notion इवेंट",
   "Remove the subscription in Notion separately.": "Notion में भी सदस्यता अलग से हटाएँ।",
+  "If you added a new webhook in Notion, remove only that one.":
+    "अगर आपने Notion में नया वेबहुक जोड़ा है, तो सिर्फ़ उसी को हटाएँ।",
+  "Discard setup": "सेटअप छोड़ें",
+  "Discard setup?": "सेटअप छोड़ें?",
   "Stop subscription?": "सदस्यता रोकें?",
   "Waiting for Notion": "Notion की प्रतीक्षा है",
   "Verify in Notion": "Notion में पुष्टि करें",

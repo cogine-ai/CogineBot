@@ -551,6 +551,42 @@ it.each([
   expect(host.rpc.mock.calls.map(([procedure]) => procedure)).not.toContain("threads/send");
 });
 
+it("saves a private annotation, resolves and reopens it without sending a message", async () => {
+  await show();
+  await act(async () => frame().onDrawnChange?.(true));
+  const passage = { text: "April", section: "Sales" };
+  const target = { pageId: "page-1", version: 1 };
+  const saved = { ...passage, id: "note", comment: "Keep it short", resolved: false };
+  await act(async () => frame().onCite?.(passage));
+  const edit = Array.from(container.querySelectorAll("button")).find(
+    (b) => b.textContent === "Edit note",
+  );
+  await act(async () => edit!.click());
+  host.rpc.mockRejectedValueOnce(new Error("Offline"));
+  await act(async () => button("Save")!.click());
+  expect(button("Save")).toBeTruthy();
+  host.rpc.mockResolvedValueOnce([saved]);
+  await act(async () => button("Save")!.click());
+  expect(host.rpc.mock.calls.at(-1)?.slice(0, 2)).toEqual([
+    "pages/addComment",
+    { ...target, ...passage, comment: saved.comment },
+  ]);
+  expect(button("Continue in chat")).toBeNull();
+  host.rpc.mockResolvedValueOnce([saved]);
+  await act(async () => button("Annotations")!.click());
+  expect(host.rpc.mock.calls.at(-1)?.slice(0, 2)).toEqual(["pages/comments", target]);
+  expect(container.textContent).toContain(saved.comment);
+  for (const resolved of [true, false]) {
+    host.rpc.mockResolvedValueOnce([{ ...saved, resolved }]);
+    await act(async () => button(resolved ? "Mark done" : "Undo")!.click());
+    expect(host.rpc.mock.calls.at(-1)?.slice(0, 2)).toEqual([
+      "pages/setCommentResolved",
+      { ...target, id: saved.id, resolved },
+    ]);
+  }
+  expect(host.rpc.mock.calls.map(([proc]) => proc)).not.toContain("threads/send");
+});
+
 it("collects multiple passages and offers their notes for review in the original chat", async () => {
   await show();
   await act(async () => frame().onDrawnChange?.(true));

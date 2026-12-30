@@ -14,7 +14,7 @@ import {
 import { ActivityIndicator, Alert, AppState, Platform, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeActionButton } from "../components/native-action-button";
-import { usePageAnnotations } from "../components/pages/page-annotations";
+import { SavedAnnotations, usePageAnnotations } from "../components/pages/page-annotations";
 import { PageFrame } from "../components/pages/page-frame";
 import { PageLoadFailure } from "../components/pages/page-load-failure";
 import { currentApiBase } from "../lib/api";
@@ -493,7 +493,7 @@ export default function PageScreen() {
             }
             onRoutine={loaded.chat && canOfferPageRoutine(loaded.page) ? offerRoutine : undefined}
           />
-          {loaded.chat ? annotations.panel(() => offerReply("")) : null}
+          {loaded.chat ? annotations.panel(() => offerReply(""), currentView) : null}
         </View>
       ) : loaded.status === "error" ? (
         <View style={styles.center}>
@@ -510,23 +510,34 @@ export default function PageScreen() {
         </View>
       )}
       <View pointerEvents="box-none" style={[styles.controls, { top: insets.top + 6 }]}>
-        <NativeActionButton
-          accessibilityLabel={preview ? t("Back") : t("Close")}
-          icon={{
-            ios: preview ? "chevron.left" : "xmark",
-            android: preview ? "arrow-back" : "close",
-            size: 20,
-          }}
-          prominence="secondary"
-          style={round}
-          onPress={() =>
-            preview
-              ? setSelection(undefined)
-              : router.canGoBack()
-                ? router.back()
-                : router.replace("/")
-          }
-        />
+        <View style={styles.actions}>
+          <NativeActionButton
+            accessibilityLabel={preview ? t("Back") : t("Close")}
+            icon={{
+              ios: preview ? "chevron.left" : "xmark",
+              android: preview ? "arrow-back" : "close",
+              size: 20,
+            }}
+            prominence="secondary"
+            style={round}
+            onPress={() =>
+              preview
+                ? setSelection(undefined)
+                : router.canGoBack()
+                  ? router.back()
+                  : router.replace("/")
+            }
+          />
+          {loaded.status === "ready" && drawn === loaded.drawKey && (
+            <SavedAnnotations
+              key={JSON.stringify([scope, pageId, loaded.page.version])}
+              pageId={loaded.page.id}
+              version={loaded.page.version}
+              current={currentView}
+              style={round}
+            />
+          )}
+        </View>
         {loaded.status === "ready" && drawn === loaded.drawKey ? (
           preview ? (
             <NativeActionButton

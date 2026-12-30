@@ -13,6 +13,26 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/shell/PageCitations.tsx
+msgid "Save annotation"
+msgstr "주석 저장"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Annotation limit reached"
+msgstr "주석 한도에 도달했습니다"
+
+#: src/components/pages/PageComments.tsx
+msgid "Saved annotations"
+msgstr "저장된 주석"
+
+#: src/components/pages/PageComments.tsx
+msgid "No saved annotations"
+msgstr "저장된 주석이 없습니다"
+
+#: src/components/pages/PageComments.tsx
+msgid "Resolve"
+msgstr "해결"
+
 #: src/pages/Shell.tsx
 msgid "Replies"
 msgstr "답글"
