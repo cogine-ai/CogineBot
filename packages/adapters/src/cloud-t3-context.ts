@@ -375,12 +375,14 @@ export async function readCloudT3EnvSnapshot(deps: {
   computerId: string;
   context: AdapterContext;
   boundThreadIds?: ReadonlySet<string>;
+  includeThreads?: boolean;
   defaultEffort?: string;
   forceRefresh?: boolean;
   timeoutMs?: number;
   retryOnEmpty?: boolean;
   retryDelayMs?: number;
 }): Promise<CloudT3EnvSnapshot | undefined> {
+  const includeThreads = deps.includeThreads !== false;
   const key = envCacheKey(deps.serverId, deps.computerId, deps.context);
   const nowMs = performance.now();
   if (!deps.forceRefresh) {
@@ -389,7 +391,9 @@ export async function readCloudT3EnvSnapshot(deps: {
       const { rawThreads, ...rest } = cached;
       return {
         ...rest,
-        ...(rawThreads ? { threads: tagT3Threads(rawThreads, deps.boundThreadIds) } : {}),
+        ...(includeThreads && rawThreads
+          ? { threads: tagT3Threads(rawThreads, deps.boundThreadIds) }
+          : {}),
       };
     }
   }
@@ -405,9 +409,14 @@ export async function readCloudT3EnvSnapshot(deps: {
   const attemptRead = async (refreshCatalog: boolean) => {
     let projectListTool = findServerTool(deps.discoveredTools, "t3_project_list");
     let capabilitiesTool = findServerTool(deps.discoveredTools, T3_CAPABILITIES_TOOL);
-    let threadListTool = findServerTool(deps.discoveredTools, T3_THREAD_LIST_TOOL);
+    let threadListTool = includeThreads
+      ? findServerTool(deps.discoveredTools, T3_THREAD_LIST_TOOL)
+      : undefined;
     if (
-      (refreshCatalog || !projectListTool || !capabilitiesTool || !threadListTool) &&
+      (refreshCatalog ||
+        !projectListTool ||
+        !capabilitiesTool ||
+        (includeThreads && !threadListTool)) &&
       deps.connector.discoverCatalogTools
     ) {
       const catalogTools = await deps.connector
@@ -415,16 +424,20 @@ export async function readCloudT3EnvSnapshot(deps: {
         .catch(() => [] as ConnectorTool[]);
       const freshProjectListTool = findServerTool(catalogTools, "t3_project_list");
       const freshCapabilitiesTool = findServerTool(catalogTools, T3_CAPABILITIES_TOOL);
-      const freshThreadListTool = findServerTool(catalogTools, T3_THREAD_LIST_TOOL);
+      const freshThreadListTool = includeThreads
+        ? findServerTool(catalogTools, T3_THREAD_LIST_TOOL)
+        : undefined;
       projectListTool = refreshCatalog
         ? (freshProjectListTool ?? projectListTool)
         : (projectListTool ?? freshProjectListTool);
       capabilitiesTool = refreshCatalog
         ? (freshCapabilitiesTool ?? capabilitiesTool)
         : (capabilitiesTool ?? freshCapabilitiesTool);
-      threadListTool = refreshCatalog
-        ? (freshThreadListTool ?? threadListTool)
-        : (threadListTool ?? freshThreadListTool);
+      threadListTool = includeThreads
+        ? refreshCatalog
+          ? (freshThreadListTool ?? threadListTool)
+          : (threadListTool ?? freshThreadListTool)
+        : undefined;
     }
     if (!projectListTool && !capabilitiesTool && !threadListTool) {
       return {

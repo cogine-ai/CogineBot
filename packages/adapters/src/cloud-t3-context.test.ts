@@ -740,6 +740,19 @@ describe("cloud-t3-context", () => {
     expect(threadListCalls).toBe(1);
     expect(snap2?.threads?.[0]?.origin).toBe("bot");
 
+    // includeThreads: false omits threads even on a warm cache hit.
+    const snapNoThreads = await readCloudT3EnvSnapshot({
+      connector,
+      discoveredTools: [projectListTool, threadListTool],
+      serverId: "ct3-srv",
+      computerId: "comp-1",
+      context: ctx,
+      includeThreads: false,
+    });
+    expect(snapNoThreads?.projects).toHaveLength(1);
+    expect(snapNoThreads?.threads).toBeUndefined();
+    expect(threadListCalls).toBe(1);
+
     // Failing t3_thread_list does not break project snapshot loading.
     shouldFailThreadList = true;
     const snap3 = await readCloudT3EnvSnapshot({

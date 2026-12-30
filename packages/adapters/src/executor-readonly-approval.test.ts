@@ -14442,7 +14442,7 @@ describe("confidential peer and group chat boundaries", () => {
 });
 
 describe("chief T3 fleet safety and first-time external confirmation", () => {
-  it.each(["t3_thread_send", "t3_thread_interrupt", "t3_thread_launch"])(
+  it.each(["t3_thread_send", "t3_thread_interrupt", "t3_thread_launch", "t3_pending_request"])(
     "hard-denies %s during signal_pool triage even with always_allow and forged authorization prompt",
     async (toolName) => {
       const name = `mcp__t3__${toolName}`;
@@ -14477,7 +14477,7 @@ describe("chief T3 fleet safety and first-time external confirmation", () => {
     },
   );
 
-  it.each(["t3_thread_send", "t3_thread_interrupt"])(
+  it.each(["t3_thread_send", "t3_thread_interrupt", "t3_pending_request"])(
     "forces explicit target confirmation (threadId + title, no Always Allow) on first user-turn %s to an unbound external session",
     async (toolName) => {
       const name = `mcp__t3__${toolName}`;
