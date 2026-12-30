@@ -965,7 +965,7 @@ describe("real Pi built-in discovery and execution", () => {
       });
     const events = await consume(request([builtin("holding_list")], { executeTool }));
     expect(executeTool).not.toHaveBeenCalled();
-    expect(events.filter((e) => e.type === "progress")).toEqual([]);
+    expect(events.filter((e) => e.type === "progress" || e.type === "tool")).toEqual([]);
     expect(events.at(-1)).toMatchObject({ type: "done", text: "Done." });
   });
 

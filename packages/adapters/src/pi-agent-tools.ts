@@ -334,13 +334,6 @@ export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost)
             const inner = runnable.get(name);
             if (!inner) {
               recordMissingTool(host);
-              host.queue.push({
-                type: "tool",
-                name: USE_TOOL,
-                args: params as Record<string, unknown>,
-                executionId: JSON.stringify(["pi-tool", host.agentNamespace ?? "main", toolCallId]),
-                response: host.modelResponses,
-              });
               throw new Error(`${name} is not available. Use a name find_tool lists.`);
             }
             const error = inner.reportInvalidInput?.(toolCallId, args, true);
