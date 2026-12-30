@@ -157,6 +157,7 @@ function fixture({
       }),
     },
     member: { findMany: vi.fn(async () => []) },
+    computer: { findFirst: vi.fn(async () => null) },
     messagingIdentity: { deleteMany: vi.fn(async () => ({ count: 0 })) },
     organization: { deleteMany: vi.fn(async () => ({ count: 0 })) },
     spaceMember: {

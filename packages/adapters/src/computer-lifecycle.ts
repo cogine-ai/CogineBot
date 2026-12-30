@@ -285,6 +285,22 @@ export function computerStopClaimIsStale(updatedAt?: Date | null): boolean {
   return isAbandonedLifecycleClaim(updatedAt);
 }
 
+// A lost allocation response requires identification before reset can replace it.
+export function memberComputerResetStatus(computer: {
+  state: string;
+  providerRef?: string | null;
+  stopRequestedAt?: Date | null;
+  updatedAt?: Date;
+}) {
+  if (computer.state === "quarantined" && !computer.providerRef) return "unconfirmed";
+  const pendingSince =
+    computer.stopRequestedAt ?? (computer.state === "restoring" ? computer.updatedAt : null);
+  const allowed = pendingSince
+    ? computerStopClaimIsStale(pendingSince)
+    : canResetMemberComputer(computer);
+  return allowed ? "available" : "busy";
+}
+
 export async function quarantineAbandonedComputerOperation(
   prisma: PrismaClient,
   computer: {
@@ -1505,14 +1521,9 @@ export async function replaceComputer(
 
   // A delayed confirmation must never reset a member computer that has already recovered.
   if (member) {
-    if (existing.state === "quarantined" && !existing.providerRef)
-      throw new ComputerRecoveryRequiredError();
-    const pendingSince =
-      existing.stopRequestedAt ?? (existing.state === "restoring" ? existing.updatedAt : null);
-    const allowed = pendingSince
-      ? computerStopClaimIsStale(pendingSince)
-      : canResetMemberComputer(existing.state);
-    if (mode !== "reset" || !allowed) throw new ComputerBusyError();
+    const reset = memberComputerResetStatus(existing);
+    if (reset === "unconfirmed") throw new ComputerRecoveryRequiredError();
+    if (mode !== "reset" || reset !== "available") throw new ComputerBusyError();
     existing = await resolveMemberAllocation(deps, existing, context.signal);
   }
   const previousState = existing.state;

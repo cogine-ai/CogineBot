@@ -335,6 +335,39 @@ async function loadActorSpace(
   };
 }
 
+// Detached computers are invisible to the owner. Their rows are the cleanup
+// queue even when a cloud create never returned a provider ID.
+async function hasMemberComputers(tx: Prisma.TransactionClient, spaceIds: string[]) {
+  if (!spaceIds.length) return false;
+  const pending = await runAsSystemInTransaction(
+    tx,
+    "preserve private computer cleanup on Space deletion",
+    () =>
+      tx.computer.findFirst({
+        where: { spaceId: { in: spaceIds }, scope: "member" },
+        select: { spaceId: true },
+      }),
+  );
+  return pending !== null;
+}
+
+/** Account deletion cascades through all Spaces. Keep new Spaces and private
+ * allocations out until the transaction has either deleted the org or aborted. */
+export async function lockOrganizationSpacesForDeletion(
+  tx: Prisma.TransactionClient,
+  organizationIds: string[],
+) {
+  await tx.$queryRaw`SELECT id FROM public.organization
+    WHERE id IN (${Prisma.join(organizationIds)}) ORDER BY id FOR UPDATE`;
+  // ensureMemberComputer takes FOR KEY SHARE on the same Space before allocating.
+  const spaces = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM public.spaces
+    WHERE "organizationId" IN (${Prisma.join(organizationIds)}) ORDER BY id FOR UPDATE`;
+  return !(await hasMemberComputers(
+    tx,
+    spaces.map((space) => space.id),
+  ));
+}
+
 async function assertEmptySpaceDeletable(
   db: Prisma.TransactionClient,
   input: SpaceMemberTargetInput,
@@ -368,18 +401,7 @@ async function assertEmptySpaceDeletable(
     db.chatGroup.count({ where: { spaceId: input.spaceId } }),
   ]);
   if (botCount > 0 || groupCount > 0) throw new SpaceNotEmptyError();
-  // Detached computers are invisible to the owner. Their rows are the cleanup
-  // queue even when a cloud create never returned a provider ID.
-  const pending = await runAsSystemInTransaction(
-    db,
-    "preserve private computer cleanup on Space deletion",
-    () =>
-      db.computer.findFirst({
-        where: { spaceId: input.spaceId, scope: "member" },
-        select: { spaceId: true },
-      }),
-  );
-  if (pending)
+  if (await hasMemberComputers(db, [input.spaceId]))
     throw new SpaceDeletionInProgressError("This Space can be deleted after computer cleanup.");
   const computers = await db.computer.findMany({
     where: { spaceId: input.spaceId, providerRef: { not: null } },

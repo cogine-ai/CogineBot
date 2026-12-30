@@ -787,29 +787,40 @@ test("a creator reviews and shares a bot with a separate member chat", async ({
     await member.keyboard.press("Escape");
     await member.getByRole("button", { name: "Remove receipt.png", exact: true }).click();
     const computerButton = member.getByTitle("Agent computer", { exact: true });
-    // Simulate a failed boot on the first read only. A confirmed
-    // reset must refresh the member's status before the preview can be opened.
-    await member.route(
-      "**/rpc/computer/status",
-      async (route) => {
-        const response = await route.fetch();
-        const body = await response.json();
-        await member.route("**/rpc/computer/reset", (reset) => reset.fulfill({ json: body }), {
-          times: 1,
-        });
-        await route.fulfill({
-          response,
-          json: { json: { ...body.json, state: "error" } },
-        });
-      },
-      { times: 1 },
-    );
-    const status = member.waitForResponse(
-      (response) => response.url().includes("/rpc/computer/status") && response.ok(),
-    );
-    await computerButton.click();
-    const { memberGrant } = (await status).request().postDataJSON().json;
+    // The same quarantine can be reset only once the provider identifies the computer.
+    async function openQuarantinedComputer(canReset: boolean) {
+      await member.route(
+        "**/rpc/computer/status",
+        async (route) => {
+          const response = await route.fetch();
+          const body = await response.json();
+          if (canReset) {
+            await member.route("**/rpc/computer/reset", (reset) => reset.fulfill({ json: body }), {
+              times: 1,
+            });
+          }
+          await route.fulfill({
+            response,
+            json: { json: { ...body.json, state: "error", powerState: "quarantined", canReset } },
+          });
+        },
+        { times: 1 },
+      );
+      const status = member.waitForResponse(
+        (response) => response.url().includes("/rpc/computer/status") && response.ok(),
+      );
+      await computerButton.click();
+      await expect(
+        member.getByText("Computer status unconfirmed", { exact: true }).first(),
+      ).toBeVisible();
+      return (await status).request().postDataJSON().json;
+    }
+    const { memberGrant } = await openQuarantinedComputer(false);
     expect(memberGrant).toBeTruthy();
+    await expect(member.getByTestId("computer-more-button")).toHaveCount(0);
+    await captureScreenshot(member, testInfo, "space-member-computer-unconfirmed");
+    await member.getByRole("button", { name: "Close panel", exact: true }).click();
+    await openQuarantinedComputer(true);
     await member.getByTestId("computer-more-button").click();
     await expect(member.getByRole("menuitem")).toHaveCount(1);
     await member.getByRole("menuitem", { name: "Reset computer", exact: true }).click();

@@ -48,7 +48,7 @@ export function ComputerMaintenanceActions({
   const blocked = computer.recoveryBlocked === true;
   const busy =
     Boolean(computer.busyBotName) || computer.state === "booting" || computer.state === "stopping";
-  const failed = canResetMemberComputer(computer.state);
+  const failed = canResetMemberComputer(computer);
   const canReplace =
     failed ||
     computer.state === "running" ||

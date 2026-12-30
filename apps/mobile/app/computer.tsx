@@ -778,7 +778,7 @@ export default function Computer() {
       !composing &&
       !recording &&
       !teaching.busy &&
-      (!memberGrant || (viewVisible && canResetMemberComputer(computer.state))) ? (
+      (!memberGrant || (viewVisible && canResetMemberComputer(computer))) ? (
         <ComputerMaintenanceActions
           key={`maintenance:${targetKey}`}
           botId={botId ?? ""}

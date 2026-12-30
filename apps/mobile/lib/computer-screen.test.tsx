@@ -349,7 +349,22 @@ describe("computer screen", () => {
     );
   }
 
-  it.each(["needs_recovery", undefined] as const)(
+  it("does not offer a reset while a private computer is unidentified", async () => {
+    route.memberGrant = "current-grant";
+    respond({
+      ...botWorking,
+      busyBotName: null,
+      state: "error",
+      powerState: "quarantined",
+      canReset: false,
+      screenAvailable: false,
+    });
+    const view = await render();
+    expect(view.textContent).toContain("Computer status unconfirmed");
+    expect(view.textContent).not.toContain("Reset computer");
+  });
+
+  it.each(["needs_recovery", "quarantined", undefined] as const)(
     "confirms a failed member reset and refreshes private status (powerState=%s)",
     async (powerState) => {
       route.memberGrant = "current-grant";
@@ -358,6 +373,7 @@ describe("computer screen", () => {
         busyBotName: null,
         state: "error",
         powerState,
+        canReset: true,
         screenAvailable: false,
       });
       const view = await render();

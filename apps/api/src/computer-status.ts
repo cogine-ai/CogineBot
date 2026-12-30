@@ -6,6 +6,7 @@ import {
   computerStopClaimIsStale,
   computerSupportsTerminal,
   computerSupportsUpdate,
+  memberComputerResetStatus,
   powerProvider,
   toComputerRef,
 } from "@rakazo/adapters";
@@ -194,6 +195,9 @@ export function toComputerStatus(
     state: unavailable ? "error" : state,
     ...(powerState ? { powerState } : {}),
     ...(recoveryBlocked ? { recoveryBlocked: true } : {}),
+    ...(computer?.scope === "member" && !recoveryBlocked
+      ? { canReset: memberComputerResetStatus(computer) === "available" }
+      : {}),
     ...(progress?.success ? { workspaceSaveProgress: progress.data } : {}),
     ...(failure?.success ? { workspaceSaveFailure: failure.data } : {}),
     ...(requiresExplicitWake ? { requiresExplicitWake: true as const } : {}),

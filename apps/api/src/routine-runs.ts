@@ -79,7 +79,7 @@ export async function listRoutineRuns(
     : [];
   if (memberGrant) {
     const current = await prisma.routine.findFirst({
-      where: { ...where, botId: routine.botId, memberThreadId: routine.memberThreadId },
+      where,
       select: { id: true },
     });
     if (!current) throw new ORPCError("NOT_FOUND");

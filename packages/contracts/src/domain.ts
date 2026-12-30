@@ -1259,6 +1259,7 @@ export const ComputerStatusSchema = z.object({
   ]),
   powerState: z.enum(["stopping", "needs_recovery", "quarantined"]).optional(),
   recoveryBlocked: z.boolean().optional(),
+  canReset: z.boolean().optional(),
   workspaceSaveProgress: WorkspaceSaveProgressSchema.nullable().optional(),
   requiresExplicitWake: z.literal(true).optional(),
   activeLimitAt: z.iso.datetime().optional(),
@@ -1289,8 +1290,11 @@ export function computerStateRequiresRecovery(state: string | undefined): boolea
 }
 
 // A failed boot can also be retried normally. Reset is an explicit alternative.
-export function canResetMemberComputer(state: string): boolean {
-  return state === "error" || computerStateRequiresRecovery(state);
+export function canResetMemberComputer(computer: { state: string; canReset?: boolean }): boolean {
+  return (
+    computer.canReset !== false &&
+    (computer.state === "error" || computerStateRequiresRecovery(computer.state))
+  );
 }
 
 export const ComputerReleaseReasonSchema = z.enum(["done", "skipped"]);

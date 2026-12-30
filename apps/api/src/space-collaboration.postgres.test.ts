@@ -34,6 +34,7 @@ import type {
   Bot,
   BotAudience,
   ChangeAudience,
+  ComputerStatus,
   Group,
   SpaceCollaborationPolicy,
   SpaceInvitation,
@@ -125,6 +126,13 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     });
     expect(response.ok).toBe(true);
     return sessionCookieHeader(response);
+  }
+  function eraseAccount(cookie: string) {
+    return handles.app.request("/api/auth/delete-user", {
+      method: "POST",
+      headers: { cookie, origin, "content-type": "application/json" },
+      body: JSON.stringify({ password: "offline-password-123" }),
+    });
   }
   async function currentPolicy(cookie = ownerCookie) {
     const navigation = await call<SpaceNavigation>("spaces/list", {}, cookie, owner.spaceId);
@@ -3529,7 +3537,9 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         "none",
         onProgress,
       );
-    return { id, homeKey, deps, boot, machine, change, spaceId, userId };
+    const status = () => call<ComputerStatus>("computer/status", target, cookie, spaceId);
+    const reset = () => request("computer/reset", target, cookie, spaceId);
+    return { id, homeKey, deps, boot, machine, change, spaceId, userId, status, reset };
   }
 
   it("does not report a lost cloud creation response as a confirmed stop", async () => {
@@ -3946,10 +3956,12 @@ describePostgres("Space collaboration through authenticated application HTTP", (
           throw abort.signal.reason;
         },
       });
-      const { id, boot, machine } = await privateBootFixture(sandbox);
+      const { id, boot, machine, status, reset } = await privateBootFixture(sandbox);
       try {
         await expect(boot(undefined, abort.signal)).rejects.toThrow();
         expect(await machine()).toMatchObject({ state: "quarantined", providerRef: null });
+        expect((await reset()).status).toBe(409);
+        expect(await status()).toMatchObject({ powerState: "quarantined", canReset: false });
       } finally {
         await handles.prisma.computer.deleteMany({ where: { id } });
       }
@@ -4280,6 +4292,10 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         data: { state, restorePending: true },
       });
     await fail("needs_recovery");
+    expect(await call("computer/status", input, memberCookie, spaceId)).toMatchObject({
+      powerState: "needs_recovery",
+      canReset: true,
+    });
     expect(await hasUnconfirmedComputerStops(handles.prisma, true)).toBe(true);
     expect((await reset(memberGrant, ownerCookie)).ok).toBe(false);
     expect((await request("computer/boot", input, memberCookie, spaceId)).status).toBe(409);
@@ -4823,6 +4839,62 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     }
   });
 
+  it("keeps private computer cleanup when the last organization member deletes their account", async () => {
+    const creator = await signup();
+    const guest = await signup();
+    const { spaceId, userId } = await call<Actor>("me", {}, creator);
+    const { link } = await call<{ link: string }>("spaces/invite", { spaceId }, creator);
+    await call("spaces/join", { token: link.split("#/join/")[1] }, guest);
+    const { id: botId } = await call<Bot>(
+      "bots/create",
+      { name: "Planner", audience: "everyone", computerMode: "dedicated" },
+      creator,
+    );
+    const target = { spaceId, botId };
+    const { revision } = await call<BotAudience>("bots/audience", target, creator);
+    await call(
+      "bots/changeAudience",
+      {
+        ...target,
+        revision,
+        change: { kind: "mode", sharedChat: false },
+      },
+      creator,
+    );
+    const { memberGrant, threadId } = await call<ThreadSnapshot>(
+      "threads/get",
+      { botId },
+      guest,
+      spaceId,
+    );
+    await call("computer/status", { botId, memberGrant }, guest, spaceId);
+    const { id } = await handles.prisma.computer.update({
+      where: { memberThreadId: threadId },
+      data: { kind: "createos", state: "quarantined", providerRef: null },
+    });
+    const machine = () => handles.prisma.computer.findUnique({ where: { id } });
+    try {
+      expect((await eraseAccount(guest)).status).toBe(200);
+      expect(await machine()).toMatchObject({ memberThreadId: null, memberCleanup: "retire" });
+      const deletion = await eraseAccount(creator);
+      expect(await machine()).toMatchObject({ state: "quarantined", memberCleanup: "retire" });
+      expect(deletion.status).toBe(409);
+      expect(await handles.prisma.user.findUnique({ where: { id: userId } })).not.toBeNull();
+      expect(await handles.prisma.bot.findUnique({ where: { id: botId } })).not.toBeNull();
+      await handles.prisma.computer.update({
+        where: { id },
+        data: { kind: "fake", state: "stopped" },
+      });
+      await reconcilePrivateComputers();
+      expect(await machine()).toBeNull();
+      expect((await eraseAccount(creator)).status).toBe(200);
+      expect(await handles.prisma.space.findUnique({ where: { id: spaceId } })).toBeNull();
+      expect(await handles.prisma.user.findUnique({ where: { id: userId } })).toBeNull();
+    } finally {
+      await handles.prisma.computer.deleteMany({ where: { id } });
+    }
+  });
+
   it("erases a departing account's chats without cascading through teammates' private files", async () => {
     const cookie = await signup();
     const leaving = await call<Actor>("me", {}, cookie);
@@ -4872,12 +4944,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     // Make the second storage operation fail after the child version is removed.
     await rename(filePath, `${filePath}.original`);
     await mkdir(filePath);
-    const erase = () =>
-      handles.app.request("/api/auth/delete-user", {
-        method: "POST",
-        headers: { cookie, origin, "content-type": "application/json" },
-        body: JSON.stringify({ password: "offline-password-123" }),
-      });
+    const erase = () => eraseAccount(cookie);
     expect((await erase()).ok).toBe(false);
     expect(await handles.prisma.artifact.findUnique({ where: { id: version.id } })).toBeNull();
     expect(await handles.prisma.artifact.findUnique({ where: { id: erased.id } })).not.toBeNull();

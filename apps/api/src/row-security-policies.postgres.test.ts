@@ -34,6 +34,7 @@ import {
   IsolationError,
   issueMessagingLinkCode,
   listTicketComments,
+  lockOrganizationSpacesForDeletion,
   provisionRuntimeRole,
   pruneAuditEvents,
   recordToolCompletionAudit,
@@ -3670,6 +3671,11 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       deletionClaimId: null,
       deletingAt: null,
     });
+    // The auth transaction must catch a retirement that missed its initial check.
+    const canDelete = await runAsSystem("final account deletion check", () =>
+      db.$transaction((tx) => lockOrganizationSpacesForDeletion(tx, [orgA])),
+    );
+    expect(canDelete).toBe(false);
   });
 
   it("keeps the missing create receipt system-only while the member resets to a new allocation", async () => {
