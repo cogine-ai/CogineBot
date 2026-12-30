@@ -1,12 +1,22 @@
+import { randomUUID } from "node:crypto";
 import { ORPCError } from "@orpc/server";
 import type {
   Actor,
+  PageComment,
+  PageCommentInput,
+  PageCommentState,
+  PageCommentTarget,
   PageDetail,
   PageHistory,
   PageRestoreInput,
   PageSummary,
 } from "@rakazo/contracts";
-import { PageInputIdSchema, PageVersionSchema } from "@rakazo/contracts";
+import {
+  PAGE_COMMENT_LIMIT,
+  PageCommentsSchema,
+  PageInputIdSchema,
+  PageVersionSchema,
+} from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { PAGE_SHARE_SECRET_KIND, Prisma } from "@rakazo/db";
 
@@ -182,6 +192,71 @@ export async function getPage(
     code: stored.code,
     owner: { name: owner?.name ?? "", image: owner?.image ?? null },
   };
+}
+
+/** Annotations belong only to the owner and the viewed snapshot, never the public document. */
+export async function listPageComments(
+  prisma: PrismaClient,
+  actor: Actor,
+  { pageId, version }: PageCommentTarget,
+): Promise<PageComment[]> {
+  const row = await prisma.pageVersion.findUnique({
+    where: { pageId_version: { pageId, version }, page: ownerScope(actor) },
+    select: { privateComments: true },
+  });
+  if (!row) throw pageUnavailable();
+  return PageCommentsSchema.parse(row.privateComments);
+}
+
+async function changePageComments(
+  prisma: PrismaClient,
+  actor: Actor,
+  { pageId, version }: PageCommentTarget,
+  change: (items: PageComment[]) => PageComment[],
+) {
+  // Reapply an independent change if another tab just saved on this version.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const items = await listPageComments(prisma, actor, { pageId, version });
+    const next = change(items);
+    if (next === items) return items;
+    const updated = await prisma.pageVersion.updateMany({
+      where: { pageId, version, page: ownerScope(actor), privateComments: { equals: items } },
+      data: { privateComments: next },
+    });
+    if (updated.count === 1) return next;
+  }
+  throw new ORPCError("CONFLICT");
+}
+
+export function addPageComment(prisma: PrismaClient, actor: Actor, input: PageCommentInput) {
+  const { section, text, comment } = input;
+  return changePageComments(prisma, actor, input, (items) => {
+    if (
+      items.some(
+        (item) =>
+          !item.resolved &&
+          item.section === section &&
+          item.text === text &&
+          item.comment === comment,
+      )
+    )
+      return items;
+    if (items.length >= PAGE_COMMENT_LIMIT) throw new ORPCError("PRECONDITION_FAILED");
+    return [{ id: randomUUID(), section, text, comment, resolved: false }, ...items];
+  });
+}
+
+export function setPageCommentResolved(
+  prisma: PrismaClient,
+  actor: Actor,
+  input: PageCommentState,
+) {
+  return changePageComments(prisma, actor, input, (items) => {
+    const target = items.find((item) => item.id === input.id);
+    if (!target) throw pageUnavailable();
+    if (target.resolved === input.resolved) return items;
+    return items.map((item) => (item === target ? { ...item, resolved: input.resolved } : item));
+  });
 }
 
 const VERSION_LIMIT = 50;
