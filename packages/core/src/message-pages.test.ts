@@ -61,6 +61,19 @@ it("retains a terminal receipt only for an older page in flight and drops it on 
   expect(protectObservedThreadPage(pending, older, 8)?.messages[0]).not.toHaveProperty(
     "cancelledActions",
   );
+  const bot = {
+    ...current,
+    cursor: 8,
+    messages: [
+      {
+        id: "m1",
+        role: "bot",
+        cancelledActions: [{ effectId: "order", state: "unknown" as const }],
+      },
+    ],
+  };
+  expect(mergeThreadHistory(pending, bot).messages).toEqual(bot.messages);
+  expect(protectObservedThreadPage(pending, bot, 8)?.messages).toMatchObject(bot.messages);
   const cleared = applyCancelledActionEvent(pending, { type: "thread.cleared", seq: 9 });
   expect(protectObservedThreadPage(cleared, older, 7, 9)).toBeNull();
   const missed = mergeThreadHistory(pending, { ...current, cursor: 10, clearGeneration: 2 }, true);

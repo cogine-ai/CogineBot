@@ -36,7 +36,7 @@ function keepConfirmedActions<T extends MessageIdentity>(
   prior?: MessageIdentity["cancelledActions"],
 ): T {
   if (
-    incoming.role !== "user" ||
+    (incoming.role !== undefined && incoming.role !== "user") ||
     !prior?.length ||
     !incoming.cancelledActions?.some((action) => action.state === "unknown")
   )
