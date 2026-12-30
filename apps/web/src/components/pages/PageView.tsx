@@ -38,6 +38,7 @@ export function PageView({
   compact = false,
   notice = null,
   share,
+  comments,
   history,
   preview = false,
 }: {
@@ -61,6 +62,7 @@ export function PageView({
   /** Said in place of the page when it could not be opened. */
   notice?: ReactNode;
   share?: (drawn: boolean) => ReactNode;
+  comments?: ReactNode;
   history?: ReactNode;
   preview?: boolean;
 }) {
@@ -172,22 +174,14 @@ export function PageView({
       >
         {/* On a tablet the page is a sheet over the chat, covering all but the chat's edges. */}
         <div
-          className={`absolute inset-0 overflow-hidden print:static print:overflow-visible print:bg-transparent ${
+          className={`absolute inset-0 grid grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_minmax(max-content,1fr)] content-start items-start gap-x-2 overflow-hidden print:static print:block print:overflow-visible print:bg-transparent print:p-0 ${
             compact
-              ? "min-[900px]:inset-x-[70px] min-[900px]:bottom-[33px] min-[900px]:rounded-[28px] min-[900px]:bg-background"
-              : ""
-          } ${
-            nativeMacChrome
-              ? "grid grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_minmax(max-content,1fr)] content-start items-start gap-x-2 px-[11px] pt-0.5 print:block print:p-0"
-              : ""
+              ? "px-1.5 pt-1.5 min-[900px]:inset-x-[70px] min-[900px]:bottom-[33px] min-[900px]:rounded-[28px] min-[900px]:bg-background"
+              : "px-[11px] pt-0.5"
           }`}
         >
           <div
-            className={`z-10 flex items-center gap-2 print:hidden ${
-              nativeMacChrome
-                ? "col-start-1 row-start-1 mt-1 justify-self-start"
-                : `absolute top-[6px] ${compact ? "left-[6px]" : "left-[11px]"}`
-            }`}
+            className={`z-10 col-start-1 row-start-1 flex items-center justify-self-start gap-2 print:hidden ${compact ? "" : "mt-1"}`}
           >
             {nativeMacChrome ? <WindowChrome /> : null}
             <DialogClose
@@ -201,12 +195,13 @@ export function PageView({
               />
             </DialogClose>
             {history}
+            {comments}
           </div>
           <div
-            className={`pointer-events-none z-10 flex min-w-0 justify-center print:hidden ${
+            className={`pointer-events-none z-10 col-start-2 row-start-1 flex min-w-0 justify-center print:hidden ${
               nativeMacChrome
-                ? "col-start-2 row-start-1 max-[380px]:col-span-3 max-[380px]:col-start-1 max-[380px]:row-start-2 max-[380px]:mt-1"
-                : `absolute inset-x-0 ${preview ? "top-[2px] pl-16 pr-36 sm:px-[144px]" : compact ? "top-[6px] px-[106px]" : "top-[2px] px-[140px]"}`
+                ? "max-[380px]:col-span-3 max-[380px]:col-start-1 max-[380px]:row-start-2 max-[380px]:mt-1"
+                : ""
             }`}
           >
             <div className="flex min-w-0 flex-col items-center gap-1">
@@ -224,11 +219,7 @@ export function PageView({
           </div>
           {/* Touch controls sit 6px in from the sheet's 28px corners: 22px round plus 6 is 28. */}
           <div
-            className={`z-10 flex items-center gap-1.5 print:hidden ${
-              nativeMacChrome
-                ? "col-start-3 row-start-1 mt-[4.5px] justify-self-end"
-                : `absolute ${compact ? "top-[6px] right-[6px]" : "top-[6.5px] right-3"}`
-            }`}
+            className={`z-10 col-start-3 row-start-1 flex items-center justify-self-end gap-1.5 print:hidden ${compact ? "" : "mt-[4.5px]"}`}
           >
             {!preview && drawn && !stalled && notice === null ? (
               <DownloadPdfButton
@@ -314,7 +305,7 @@ function TitlePill({ title, onRename }: { title: string; onRename?: (title: stri
   const [draft, setDraft] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const pill =
-    "pointer-events-auto flex h-11 max-w-full min-w-0 items-center gap-3 rounded-full ring-[0.5px] ring-foreground/[0.06] pr-[15px] pl-[11px] text-[14px] leading-5 font-medium text-foreground";
+    "pointer-events-auto flex h-11 max-w-full min-w-0 items-center gap-3 rounded-full ring-[0.5px] ring-foreground/[0.06] pr-[15px] pl-[11px] text-[14px] leading-5 font-medium text-foreground max-[520px]:px-3 max-[520px]:[&>svg]:hidden";
 
   function commit() {
     const next = draft?.trim() ?? "";

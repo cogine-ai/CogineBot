@@ -13,6 +13,26 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/shell/PageCitations.tsx
+msgid "Save annotation"
+msgstr "टिप्पणी सहेजें"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Annotation limit reached"
+msgstr "टिप्पणियों की सीमा पूरी हुई"
+
+#: src/components/pages/PageComments.tsx
+msgid "Saved annotations"
+msgstr "सहेजी गई टिप्पणियाँ"
+
+#: src/components/pages/PageComments.tsx
+msgid "No saved annotations"
+msgstr "कोई टिप्पणी नहीं सहेजी गई"
+
+#: src/components/pages/PageComments.tsx
+msgid "Resolve"
+msgstr "हल करें"
+
 #: src/pages/Shell.tsx
 msgid "Replies"
 msgstr "जवाब"
