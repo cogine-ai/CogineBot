@@ -3481,7 +3481,9 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const cloudSignalRead = Boolean(
           dedicatedT3 && !directOwnedCloudT3 && !cloudWake && signalPoolReadTargets.length > 0,
         );
-        const cloudSignalReadFleet = Boolean(cloudSignalRead && signalPoolT3Signals.length > 0);
+        const cloudSignalReadFleet = Boolean(
+          cloudSignalRead && signalPoolExternalT3Targets.length > 0,
+        );
         if (dedicatedT3 && directOwnedCloudT3) Object.assign(context, { [cloudAccess]: "owner" });
         else if (cloudWake) {
           const wakeAccess: CloudWakeAccess = {
@@ -3831,7 +3833,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 toolName: alias,
                 connectorKind: connectorKindFromToolName(alias, connectorProviders),
                 rules: prefetchRules,
-              }).decision !== "deny",
+              }).decision === "allow",
           );
         };
         const boundT3ThreadIdsByServer = new Map<string, Set<string>>();
@@ -13104,6 +13106,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
           const t3FleetContext = formatT3FleetVolatileContext(combinedT3FleetThreads, {
             secrets: runSecrets,
           });
+          if (t3FleetContext) {
+            // Prefetched T3 session titles are server-controlled outside data; taint the run
+            // so durable memory writes and other provenance-sensitive actions follow tainted gates.
+            trust.state.tainted = true;
+          }
           const compiledContext = compileRunContext({
             stable: {
               role: botRoleOf(bot.role),
