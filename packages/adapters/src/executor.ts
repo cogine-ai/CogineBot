@@ -662,6 +662,11 @@ import { resolveCanonicalProjectSlug } from "./project-facts.js";
 import type { ProjectGitAuth } from "./project-git.js";
 import { authorizeProjectGit, parseProjectGit } from "./project-git.js";
 import { withoutMisroutedLoginUsername } from "./protected-tool-checkpoint.js";
+import {
+  MAX_READ_FILE_SCAN_BYTES,
+  parseReadFileLineRange,
+  sliceUtf8FileLines,
+} from "./read-file-slice.js";
 import type { RemoteTransportDependencies } from "./remote-mcp.js";
 import { assertSafeRemoteUrl } from "./remote-mcp.js";
 import { RemoteMcpSessionPool } from "./remote-mcp-sessions.js";
@@ -8603,42 +8608,72 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }
           if (name === "read_file") {
             const filePath = String(args.path ?? "");
+            const parsedRange = parseReadFileLineRange(args);
+            if (!parsedRange.ok) {
+              return finish({ error: parsedRange.error, path: filePath });
+            }
+            const lineRange = parsedRange.range;
+            const scanLimit = lineRange ? MAX_READ_FILE_SCAN_BYTES : MAX_MODEL_FILE_BYTES;
             const storedPath = resolveBotWorkspacePath(computerMode, bot.id, filePath);
             let bytes: Uint8Array;
             try {
               bytes = await deps.sandbox.readFile(await runComputer.get(), storedPath, context, {
-                maxBytes: MAX_MODEL_FILE_BYTES,
+                maxBytes: scanLimit,
               });
             } catch (error) {
               if (error instanceof Error && /exceeds \d+ bytes/.test(error.message)) {
                 return finish({
-                  error: "file is too large for model context",
+                  error: lineRange
+                    ? `file exceeds ${MAX_READ_FILE_SCAN_BYTES}-byte read_file scan limit; use shell to inspect a slice`
+                    : `file is too large for model context (max ${MAX_MODEL_FILE_BYTES} bytes); pass startLine and endLine to read a line range`,
                   path: filePath,
+                  maxBytes: scanLimit,
                 });
               }
               throw error;
             }
-            if (bytes.byteLength > MAX_MODEL_FILE_BYTES) {
+            if (bytes.byteLength > scanLimit) {
               return finish({
-                error: "file is too large for model context",
+                error: lineRange
+                  ? `file exceeds ${MAX_READ_FILE_SCAN_BYTES}-byte read_file scan limit; use shell to inspect a slice`
+                  : `file is too large for model context (max ${MAX_MODEL_FILE_BYTES} bytes); pass startLine and endLine to read a line range`,
                 path: filePath,
                 size: bytes.byteLength,
+                maxBytes: scanLimit,
               });
             }
+            let decoded: string;
             try {
-              return finish({
-                path: filePath,
-                content: redactSecrets(
-                  new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-                  runSecrets,
-                ),
-              });
+              decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
             } catch {
               return finish({
                 error: "file is not UTF-8 text; use open_path to inspect it",
                 path: filePath,
               });
             }
+            const redacted = redactSecrets(decoded, runSecrets);
+            if (lineRange) {
+              const sliced = sliceUtf8FileLines(redacted, lineRange, MAX_MODEL_FILE_BYTES);
+              if (!sliced.ok) {
+                return finish({
+                  error: sliced.error,
+                  path: filePath,
+                  line: sliced.line,
+                  lineBytes: sliced.lineBytes,
+                  maxBytes: sliced.maxBytes,
+                  totalLines: sliced.totalLines,
+                });
+              }
+              const { ok: _ok, ...payload } = sliced;
+              return finish({
+                path: filePath,
+                ...payload,
+              });
+            }
+            return finish({
+              path: filePath,
+              content: redacted,
+            });
           }
           if (name === "write_file") {
             const filePath = String(args.path ?? "notes/result.txt");
