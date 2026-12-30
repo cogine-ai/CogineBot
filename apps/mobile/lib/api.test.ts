@@ -5781,6 +5781,23 @@ describe("mobile cleared takeover history barrier", () => {
       expect(delayed.messages[0]?.cancelledActions).toEqual(actions.length ? actions : undefined);
       expect(delayed.messages).toHaveLength(101);
       expect(delayed.cursor).toBe(113);
+      if (outcome !== "unsent") {
+        const olderRead = { ...head, cursor: update.seq, messages: [source] };
+        const refresh = mergeMobileSnapshot(unloaded, olderRead);
+        expect(refresh.messages[0]?.cancelledActions).toEqual(actions);
+        expect(
+          prependMobileMessagePage(unloaded, page, update.seq)?.messages[0]?.cancelledActions,
+        ).toEqual(actions);
+        const other = [{ effectId: "other", state: "unknown" as const }];
+        const replaced = { ...olderRead, messages: [{ ...source, cancelledActions: other }] };
+        expect(mergeMobileSnapshot(unloaded, replaced).messages[0]?.cancelledActions).toEqual(
+          other,
+        );
+        const removed = { ...olderRead, messages: [{ ...source, cancelledActions: undefined }] };
+        expect(
+          mergeMobileSnapshot(unloaded, removed).messages[0]?.cancelledActions,
+        ).toBeUndefined();
+      }
     },
   );
 

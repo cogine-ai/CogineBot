@@ -33,10 +33,13 @@ export interface ThreadHistory<TMessage extends MessageIdentity> {
 // omitted by the server.
 function keepConfirmedActions<T extends MessageIdentity>(
   incoming: T,
-  previous?: MessageIdentity,
+  prior?: MessageIdentity["cancelledActions"],
 ): T {
-  const prior = previous?.cancelledActions;
-  if (!prior || !incoming.cancelledActions?.some((action) => action.state === "unknown"))
+  if (
+    incoming.role !== "user" ||
+    !prior?.length ||
+    !incoming.cancelledActions?.some((action) => action.state === "unknown")
+  )
     return incoming;
   return {
     ...incoming,
@@ -55,7 +58,7 @@ function applyActionUpdate<T extends MessageIdentity>(source: T, update: ActionU
       cancelledActions: update.actions.length ? update.actions : undefined,
       observedEventSeq: update.seq,
     },
-    source,
+    source.cancelledActions,
   );
 }
 
@@ -140,7 +143,13 @@ export function mergeThreadHistory<
       message.cancelledActions?.some((action) => action.state === "unknown"),
     )
   ) {
-    const known = new Map(previous.messages.map((message) => [message.id, message]));
+    const known = new Map(
+      previous.messages.map((message) => [message.id, message.cancelledActions]),
+    );
+    // A refresh can be the first read to load the source of a live receipt.
+    for (const update of previous.unseenActions ?? []) {
+      if (!known.has(update.id)) known.set(update.id, update.actions);
+    }
     recent = {
       ...recent,
       messages: recent.messages.map((message) =>
@@ -180,7 +189,8 @@ export function protectObservedThreadPage<
       const update = pending?.find((item) => item.id === message.id);
       if (message.role === "user" && update && update.seq > requestCursor)
         return applyActionUpdate(message, update);
-      return { ...keepConfirmedActions(message, observed), observedEventSeq: requestCursor };
+      const prior = observed ? observed.cancelledActions : update?.actions;
+      return { ...keepConfirmedActions(message, prior), observedEventSeq: requestCursor };
     }),
   };
 }

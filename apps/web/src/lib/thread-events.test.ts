@@ -511,6 +511,23 @@ describe("thread event reduction", () => {
       expect(delayed.messages[0]?.cancelledActions).toEqual(actions.length ? actions : undefined);
       expect(delayed.messages).toHaveLength(101);
       expect(delayed.cursor).toBe(113);
+      if (outcome !== "unsent") {
+        const olderRead = { ...head, cursor: update.seq, messages: [source] };
+        const refresh = mergeThreadSnapshot(unloaded, olderRead);
+        expect(refresh.messages[0]?.cancelledActions).toEqual(actions);
+        expect(
+          prependThreadMessagePage(unloaded, page, update.seq)?.messages[0]?.cancelledActions,
+        ).toEqual(actions);
+        const other = [{ effectId: "other", state: "unknown" as const }];
+        const replaced = { ...olderRead, messages: [{ ...source, cancelledActions: other }] };
+        expect(mergeThreadSnapshot(unloaded, replaced).messages[0]?.cancelledActions).toEqual(
+          other,
+        );
+        const removed = { ...olderRead, messages: [{ ...source, cancelledActions: undefined }] };
+        expect(
+          mergeThreadSnapshot(unloaded, removed).messages[0]?.cancelledActions,
+        ).toBeUndefined();
+      }
     },
   );
 

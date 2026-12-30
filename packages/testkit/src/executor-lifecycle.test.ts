@@ -900,6 +900,8 @@ describeIntegration("run executor lifecycle", () => {
     ["refusal", "failed", 0],
     ["logged refusal", "failed", 0],
     ["lost response", "unknown", 1],
+    ["contended admission", "unknown", 0],
+    ["stop wins admission", null, 0],
     ["logged error", "unknown", 1],
     ["before dispatch", null, 0],
     ["admitted but unsent", null, 0],
@@ -923,9 +925,61 @@ describeIntegration("run executor lifecycle", () => {
         stopped = await snapshot();
       };
       const execute = handles.connector.execute.bind(handles.connector);
+      let admitted: boolean | undefined;
+      let contentionError: unknown;
       const dispatch = vi
         .spyOn(handles.connector, "execute")
         .mockImplementation(async function* (call, context) {
+          if (scenario === "stop wins admission") {
+            await stop();
+            admitted = await call.beforeDispatch!().then(
+              () => true,
+              () => false,
+            );
+            yield { type: "error", message: "No request sent", preDispatch: true };
+            return;
+          }
+          if (scenario === "contended admission") {
+            // Hold the effect after the marker has started but before it can commit.
+            // Either Stop waits for admission or the first stopped snapshot is torn.
+            let marker: Promise<void> | undefined;
+            let stopping: Promise<void> | undefined;
+            try {
+              await handles.prisma.$transaction(async (tx) => {
+                const [{ pid }] = await tx.$queryRaw<[{ pid: number }]>`
+                  SELECT pg_backend_pid() AS pid FROM external_effects
+                  WHERE "idempotencyKey" = ${call.executionId} AND status = 'executing' FOR UPDATE
+                `;
+                const waiter = async (blocker: number) => {
+                  const [row] = await tx.$queryRaw<Array<{ pid: number }>>`
+                    SELECT pid FROM pg_locks WHERE NOT granted
+                      AND ${blocker}::int = ANY(pg_blocking_pids(pid))
+                  `;
+                  return row?.pid;
+                };
+                marker = call.beforeDispatch!().then(
+                  () => {
+                    admitted = true;
+                  },
+                  () => {
+                    admitted = false;
+                  },
+                );
+                let writer: number | undefined;
+                await expect.poll(async () => (writer = await waiter(pid))).toBeDefined();
+                stopping = stop();
+                await expect
+                  .poll(async () => Boolean(stopped || (await waiter(writer!))))
+                  .toBe(true);
+              });
+            } catch (error) {
+              contentionError = error;
+            } finally {
+              await Promise.all([marker, stopping]);
+            }
+            yield { type: "error", message: "private transport error" };
+            return;
+          }
           if (scenario === "before dispatch" || scenario === "admitted but unsent") {
             if (scenario === "admitted but unsent") await call.beforeDispatch?.();
             await stop();
@@ -989,6 +1043,7 @@ describeIntegration("run executor lifecycle", () => {
           clientNonce: "late-receipt",
         });
         await handles.executor.continueRun(runId, "write-worker");
+        if (contentionError) throw contentionError;
         expect(dispatch).toHaveBeenCalledOnce();
         expect(handles.connector.records).toHaveLength(records + writes);
         const view = await snapshot();
@@ -1030,6 +1085,11 @@ describeIntegration("run executor lifecycle", () => {
         }
         expect(stopped).toBeDefined();
         const expected = state ? [{ effectId: effect.id, state }] : undefined;
+        if (scenario === "contended admission") expect(admitted).toBe(true);
+        if (scenario === "stop wins admission") {
+          expect(admitted).toBe(false);
+          expect(effect.approvalReceipt).toBeNull();
+        }
         if (scenario === "admitted but unsent") expect(effect.approvalReceipt).toBeNull();
         const source = (page: Pick<ThreadSnapshot, "messages">) =>
           page.messages.find((message) => message.id === current.sourceMessageId);

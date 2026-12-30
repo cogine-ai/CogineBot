@@ -12486,21 +12486,33 @@ export function createRunExecutor(deps: ExecutorDeps) {
               // cancelled turn can still show an unconfirmed result after a worker exit.
               if (!tx && privateOwnerChat && consequentialAction && applied && claimedEffect) {
                 if (directAdmissions === 0) {
-                  const marked = await deps.prisma.externalEffect.updateMany({
-                    where: {
-                      id: applied.effect.id,
-                      runId,
-                      spaceId: run.spaceId,
-                      status: "executing",
-                      run: {
-                        status: "running",
-                        leaseOwner: workerId,
-                        leaseFence: fence,
-                        leaseExpiresAt: { gt: new Date() },
-                      },
-                    },
-                    data: { approvalReceipt: directActionReceipt() },
-                  });
+                  const effectId = applied.effect.id;
+                  const marked = await withTransactionRetry(() =>
+                    deps.prisma.$transaction(async (admission) => {
+                      // Serialize with Stop's run update. Check the lease after waiting,
+                      // and release the lock before doing any transport I/O.
+                      await admission.$queryRaw`
+                        SELECT id FROM runs WHERE id = ${runId} AND "spaceId" = ${run.spaceId}
+                        FOR NO KEY UPDATE
+                      `;
+                      context.signal.throwIfAborted();
+                      return admission.externalEffect.updateMany({
+                        where: {
+                          id: effectId,
+                          runId,
+                          spaceId: run.spaceId,
+                          status: "executing",
+                          run: {
+                            status: "running",
+                            leaseOwner: workerId,
+                            leaseFence: fence,
+                            leaseExpiresAt: { gt: new Date() },
+                          },
+                        },
+                        data: { approvalReceipt: directActionReceipt() },
+                      });
+                    }),
+                  );
                   if (!marked.count) throw new Error("The action is no longer active.");
                 }
                 directAdmissions++;
