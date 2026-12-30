@@ -8654,9 +8654,20 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const redacted = redactSecrets(decoded, runSecrets);
             if (lineRange) {
               const sliced = sliceUtf8FileLines(redacted, lineRange, MAX_MODEL_FILE_BYTES);
+              if (!sliced.ok) {
+                return finish({
+                  error: sliced.error,
+                  path: filePath,
+                  line: sliced.line,
+                  lineBytes: sliced.lineBytes,
+                  maxBytes: sliced.maxBytes,
+                  totalLines: sliced.totalLines,
+                });
+              }
+              const { ok: _ok, ...payload } = sliced;
               return finish({
                 path: filePath,
-                ...sliced,
+                ...payload,
               });
             }
             return finish({

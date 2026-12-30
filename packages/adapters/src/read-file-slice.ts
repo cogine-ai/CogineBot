@@ -40,14 +40,24 @@ export function parseReadFileLineRange(args: Record<string, unknown>): ParsedRea
   };
 }
 
-export type SlicedFileLines = {
-  content: string;
-  startLine: number;
-  endLine: number;
-  totalLines: number;
-  truncated: boolean;
-  nextStartLine?: number;
-};
+export type SlicedFileLines =
+  | {
+      ok: true;
+      content: string;
+      startLine: number;
+      endLine: number;
+      totalLines: number;
+      truncated: boolean;
+      nextStartLine?: number;
+    }
+  | {
+      ok: false;
+      error: string;
+      line: number;
+      lineBytes: number;
+      maxBytes: number;
+      totalLines: number;
+    };
 
 const encoder = new TextEncoder();
 
@@ -61,6 +71,7 @@ export function sliceUtf8FileLines(
   const totalLines = lines.length;
   if (totalLines === 0 || range.startLine > totalLines) {
     return {
+      ok: true,
       content: "",
       startLine: range.startLine,
       endLine: Math.min(range.endLine ?? totalLines, totalLines),
@@ -81,10 +92,14 @@ export function sliceUtf8FileLines(
     const lineBytes = encoder.encode(line).byteLength;
     if (usedBytes + sepBytes + lineBytes > maxBytes) {
       if (collected.length === 0) {
-        // Single line exceeds maxBytes: fit as much valid UTF-8 prefix as fits in maxBytes.
-        const slice = truncateUtf8String(line, maxBytes);
-        collected.push(slice);
-        lastLine = lineNo;
+        return {
+          ok: false,
+          error: `line ${lineNo} is ${lineBytes} bytes, exceeding the ${maxBytes}-byte read_file limit; use shell to inspect a byte slice`,
+          line: lineNo,
+          lineBytes,
+          maxBytes,
+          totalLines,
+        };
       }
       truncatedByBytes = true;
       break;
@@ -97,6 +112,7 @@ export function sliceUtf8FileLines(
   const hasMoreInFile = lastLine < totalLines;
   const truncated = truncatedByBytes || hasMoreInFile;
   return {
+    ok: true,
     content: collected.join("\n"),
     startLine: range.startLine,
     endLine: Math.max(lastLine, range.startLine),
@@ -104,17 +120,4 @@ export function sliceUtf8FileLines(
     truncated,
     ...(truncated && lastLine < totalLines ? { nextStartLine: lastLine + 1 } : {}),
   };
-}
-
-function truncateUtf8String(value: string, maxBytes: number): string {
-  if (maxBytes <= 0) return "";
-  let used = 0;
-  let endIndex = 0;
-  for (const ch of value) {
-    const bytes = encoder.encode(ch).byteLength;
-    if (used + bytes > maxBytes) break;
-    used += bytes;
-    endIndex += ch.length;
-  }
-  return value.slice(0, endIndex);
 }

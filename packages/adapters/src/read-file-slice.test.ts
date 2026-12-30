@@ -24,6 +24,7 @@ describe("read-file-slice", () => {
   it("slices requested lines and enforces byte cap with nextStartLine", () => {
     const text = ["line-1", "line-2", "line-3", "line-4", "line-5"].join("\n");
     expect(sliceUtf8FileLines(text, { startLine: 2, endLine: 4 }, 1_000)).toEqual({
+      ok: true,
       content: "line-2\nline-3\nline-4",
       startLine: 2,
       endLine: 4,
@@ -34,6 +35,7 @@ describe("read-file-slice", () => {
 
     // Enforce tight byte limit within the requested window.
     expect(sliceUtf8FileLines(text, { startLine: 1, endLine: 5 }, 14)).toEqual({
+      ok: true,
       content: "line-1\nline-2",
       startLine: 1,
       endLine: 2,
@@ -44,6 +46,7 @@ describe("read-file-slice", () => {
 
     // Reaching end of file sets truncated: false and omits nextStartLine.
     expect(sliceUtf8FileLines(text, { startLine: 4, endLine: 10 }, 1_000)).toEqual({
+      ok: true,
       content: "line-4\nline-5",
       startLine: 4,
       endLine: 5,
@@ -52,11 +55,18 @@ describe("read-file-slice", () => {
     });
   });
 
-  it("handles oversized single lines cleanly without splitting UTF-8 code points", () => {
-    const singleLine = "你好世界-abcdef";
-    const result = sliceUtf8FileLines(singleLine, { startLine: 1, endLine: 1 }, 8);
-    expect(result.content).toBe("你好");
-    expect(result.truncated).toBe(true);
-    expect(result.totalLines).toBe(1);
+  it("returns an explicit oversized-line error instead of silently skipping line remainder", () => {
+    const text = "你好世界-abcdef\nlast";
+    const result = sliceUtf8FileLines(text, { startLine: 1, endLine: 2 }, 8);
+    expect(result).toMatchObject({
+      ok: false,
+      line: 1,
+      lineBytes: 19,
+      maxBytes: 8,
+      totalLines: 2,
+    });
+    if (!result.ok) {
+      expect(result.error).toContain("exceeding the 8-byte read_file limit");
+    }
   });
 });
