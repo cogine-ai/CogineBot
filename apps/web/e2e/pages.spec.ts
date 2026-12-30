@@ -442,16 +442,22 @@ test("a private Page annotation survives reload, resolution and reopening", asyn
   await frame.getByRole("button", { name: "Annotate" }).click();
   await page.getByRole("textbox", { name: "Add a comment" }).fill(note);
   await action("Save annotation").click();
-  await expect(page.getByText(note, { exact: true })).toBeVisible();
+  // The draft can still show the same text while the saved list is loading.
+  const saved = page.getByRole("article").filter({ hasText: note });
+  const resolve = saved.getByRole("button", { name: "Resolve", exact: true });
+  const reopen = saved.getByRole("button", { name: "Reopen", exact: true });
+  await expect(saved.getByText(note, { exact: true })).toBeVisible();
+  await expect(resolve).toBeVisible();
+  await expect(resolve).toBeEnabled();
   await expect(action("Remove annotation")).toHaveCount(0);
   await captureScreenshot(page, testInfo, "page-saved-annotation");
-  await action("Resolve").click();
-  await expect(action("Reopen")).toBeVisible();
+  await resolve.click();
+  await expect(reopen).toBeVisible();
   await page.reload();
   await action("Saved annotations").click();
-  await expect(page.getByText(note, { exact: true })).toBeVisible();
-  await action("Reopen").click();
-  await expect(action("Resolve")).toBeVisible();
+  await expect(saved.getByText(note, { exact: true })).toBeVisible();
+  await reopen.click();
+  await expect(resolve).toBeVisible();
   expect(sends).toEqual([]);
 });
 
