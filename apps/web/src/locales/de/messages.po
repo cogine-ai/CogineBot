@@ -4016,6 +4016,19 @@ msgstr "Terminverschiebungen"
 msgid "Notifications"
 msgstr "Benachrichtigungen"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "Benachrichtigungsdetails in diesem Browser ausblenden"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "Benachrichtigungsdetails in der Desktop-App ausblenden"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "Neue Benachrichtigung"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr ""

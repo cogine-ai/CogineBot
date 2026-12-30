@@ -4016,6 +4016,19 @@ msgstr "Alterações de horário"
 msgid "Notifications"
 msgstr "Notificações"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "Ocultar detalhes das notificações neste navegador"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "Ocultar detalhes das notificações no aplicativo para computador"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "Nova notificação"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr ""

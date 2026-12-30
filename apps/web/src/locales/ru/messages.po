@@ -4016,6 +4016,19 @@ msgstr "Перенос встреч"
 msgid "Notifications"
 msgstr "Уведомления"
 
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "Скрывать содержимое уведомлений в этом браузере"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "Скрывать содержимое уведомлений в настольном приложении"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "Новое уведомление"
+
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
 msgstr ""
