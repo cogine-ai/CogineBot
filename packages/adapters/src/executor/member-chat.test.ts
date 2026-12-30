@@ -1,3 +1,4 @@
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
@@ -10,6 +11,8 @@ import * as lifecycle from "../computer-lifecycle.js";
 import type { ExecutorDeps } from "../executor.js";
 import { FakeSandboxProvider } from "../fake-sandbox.js";
 import * as computers from "../member-computers.js";
+import type { ToolHost } from "../pi-agent-tools.js";
+import { toAgentTools } from "../pi-agent-tools.js";
 import { executeMemberTurn } from "./member-chat.js";
 import * as workspace from "./member-workspace.js";
 
@@ -378,10 +381,26 @@ describe("private member execution", () => {
       await f.execute(async (input) => {
         expect(input.instructions).toContain("only to the current member");
         expect(input.instructions).not.toContain("Use attach_file");
-        const get = (source: string) =>
-          input.executeTool!("read_file", { path: "notes.txt", source }, source);
+        const tool = toAgentTools(input.tools, {
+          request: input,
+          depth: 0,
+          signal: new AbortController().signal,
+          queue: { push: vi.fn() },
+          toolCallBudget: { count: 0, inFlight: 0, limit: 10, exceeded: false },
+        } as unknown as ToolHost).find((candidate) => candidate.name === "read_file")!;
+        const get = async (source: string) => {
+          const args = { path: "notes.txt", source };
+          const validated = validateToolArguments(tool, {
+            type: "toolCall",
+            id: source,
+            name: tool.name,
+            arguments: (tool.prepareArguments?.(args) ?? args) as typeof args,
+          });
+          return (await tool.execute(source, validated)).details;
+        };
         expect(await get("workspace")).toBe("Updated");
         expect(await get("attachment")).toBe("Text");
+        await expect(get("other")).rejects.toThrow();
         expect(read).toHaveBeenCalledOnce();
         expect(f.file).toHaveBeenCalledOnce();
       });
