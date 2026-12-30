@@ -1801,6 +1801,11 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
         }
         return { ok: true as const };
       }),
+      stopQuestion: authed.threads.stopQuestion.handler(async ({ context, input }) => {
+        const target = await resolveChatAction(deps.prisma, context.actor, input);
+        await stopThreadRuns(deps, context.actor, target, input);
+        return { ok: true as const };
+      }),
       stopSubagent: authed.threads.stopSubagent.handler(async ({ context, input }) => {
         const target = await resolveChatAction(
           deps.prisma,

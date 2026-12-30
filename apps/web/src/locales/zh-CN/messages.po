@@ -2879,6 +2879,10 @@ msgid "Enter a valid credential"
 msgstr "请输入有效凭据"
 
 #: src/lib/user-error.ts
+msgid "Enter a valid cron expression."
+msgstr "请输入有效的 Cron 表达式。"
+
+#: src/lib/user-error.ts
 msgid "Enter a valid email"
 msgstr "请输入有效的电子邮件地址"
 
@@ -4063,6 +4067,19 @@ msgstr "日程改期"
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "通知"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "隐藏此浏览器的通知详情"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "隐藏桌面应用的通知详情"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "有新通知"
 
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
@@ -6598,6 +6615,22 @@ msgstr "正在显示已保存的聊天。"
 #: src/lib/run-error.ts
 msgid "The computer is unavailable."
 msgstr "电脑暂时不可用。"
+
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "图片过大。请压缩后再发送。"
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "图片数量超出模型限制。请减少图片或切换模型。"
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "这个模型无法读取图片。请选择支持图片的模型。"
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "这个模型尚未配置图片输入。"
 
 msgid "The model provider returned an error."
 msgstr "模型提供商返回了错误。"
@@ -11400,3 +11433,7 @@ msgstr "OAuth 授权状态暂不可用"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "服务可达"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "停止本次运行？"

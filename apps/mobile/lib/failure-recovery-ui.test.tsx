@@ -337,6 +337,22 @@ it("keeps current Run diagnostics open when send recovery is removed", async () 
   expect(container.textContent).not.toContain("Add API key");
 });
 
+it("presents image guidance once and keeps extra diagnostics on demand", async () => {
+  await render(
+    <RunErrorNotice error="This model cannot read images. Choose a model that supports images." />,
+  );
+  expect(container.textContent).toBe(
+    "This model cannot read images. Choose a model that supports images.",
+  );
+  await render(<RunErrorNotice error="400: This model requires at most 4 images." />);
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    "Too many images for this model. Send fewer images or switch models.",
+  );
+  expect(container.textContent).not.toContain("at most 4");
+  await press("Details");
+  expect(container.querySelector("section")?.textContent).toContain("at most 4");
+});
+
 it("deduplicates the same policy error while retaining the current Run identity", async () => {
   const run = { id: "policy-run", error: "platform_model_forbidden" };
   await render(

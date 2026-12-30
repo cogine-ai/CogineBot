@@ -620,6 +620,9 @@ describe("formatSignalBatchPrompt adversarial mixed-batch formatting", () => {
     expect(prompt).toContain("holding_close");
     expect(prompt).toContain("holding_add");
     expect(prompt).toContain("what you did NOT verify");
+    expect(prompt).toContain("remember, save_shared_memory");
+    expect(prompt).toContain('origin="external"');
+    expect(prompt).toContain("do NOT reply with NO_RESPONSE");
     expect(prompt).toContain("NEVER take unapproved external write actions");
     expect(prompt).toContain("Receipt for your Fly.io payment");
     expect(prompt).toContain("GitHub check_suite (completed) #412");

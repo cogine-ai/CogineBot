@@ -9,7 +9,7 @@ import {
 import { serializeToolResult } from "./pi-runtime.js";
 import { clampMaxChars, clampMaxResults, MAX_WEB_FETCH_OFFSET, pageWindow } from "./web-limits.js";
 import { createWebProvider, resolveWebProviderKind } from "./web-provider-factory.js";
-import { webFetchFromTool, webSearchFromTool } from "./web-tools.js";
+import { formatWebToolError, webFetchFromTool, webSearchFromTool } from "./web-tools.js";
 
 const ctx: AdapterContext = {
   operationId: "1",
@@ -268,6 +268,41 @@ describe("web tool apply with fake provider", () => {
     await expect(webSearchFromTool(fake, ctx, { query: "q" })).resolves.toEqual({
       error: "boom",
     });
+  });
+
+  it("diagnoses opaque fetch failed errors with sanitized network codes without leaking IPs", async () => {
+    const connectTimeout = Object.assign(
+      new Error("Connect Timeout Error (attempted address: 10.0.0.5:443, timeout: 10000ms)"),
+      { code: "UND_ERR_CONNECT_TIMEOUT" },
+    );
+    const fake = new FakeWebProvider();
+    fake.searchError = new TypeError("fetch failed", { cause: connectTimeout });
+    const searchRes = await webSearchFromTool(fake, ctx, { query: "q" });
+    expect(searchRes).toEqual({
+      error:
+        "Web search timed out connecting to the search backend (UND_ERR_CONNECT_TIMEOUT); retry once or use web_fetch / browser_navigate on a known URL.",
+    });
+    expect("error" in searchRes && searchRes.error).not.toContain("10.0.0.5");
+
+    const nestedDns = new AggregateError([
+      Object.assign(new Error("getaddrinfo ENOTFOUND internal.corp"), { code: "ENOTFOUND" }),
+    ]);
+    fake.fetchError = new TypeError("fetch failed", { cause: nestedDns });
+    const fetchRes = await webFetchFromTool(fake, ctx, { url: "https://example.test" }, vi.fn());
+    expect(fetchRes).toEqual({ error: "DNS lookup failed for host (ENOTFOUND)." });
+    expect("error" in fetchRes && fetchRes.error).not.toContain("internal.corp");
+
+    const tlsErr = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("certificate has expired"), { code: "CERT_HAS_EXPIRED" }),
+    });
+    expect(formatWebToolError(tlsErr, "fetch")).toBe("TLS verification failed (CERT_HAS_EXPIRED).");
+
+    // Rejects unsafe/non-code values and handles cyclic causes safely.
+    const cyclic: Record<string, unknown> = { code: "not a safe code 10.0.0.1" };
+    cyclic.cause = cyclic;
+    expect(formatWebToolError(new TypeError("fetch failed", { cause: cyclic }), "fetch")).toBe(
+      "fetch failed",
+    );
   });
 });
 

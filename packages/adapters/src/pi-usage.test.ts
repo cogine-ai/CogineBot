@@ -5,6 +5,7 @@ import { calculateCost, createAssistantMessageEventStream } from "@earendil-work
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { AgentRuntimeEvent, AgentUsage } from "@rakazo/adapter-kit";
 import { describe, expect, it, vi } from "vitest";
+import manifest from "../package.json" with { type: "json" };
 import { lookupOpenRouterUsage } from "./openrouter-usage.js";
 import { createOpenAiCompatibleFetch } from "./pi-openai-compatible-provider.js";
 import { PiAgentRuntime, reliableModelStream } from "./pi-runtime.js";
@@ -1086,7 +1087,7 @@ describe("Pi usage accounting", () => {
     expect(normalized.costUsd).toBeCloseTo(cost, 12);
     expect(normalized).toMatchObject({
       costSource: "pi-catalog-estimate",
-      pricingVersion: "pi-ai-1.3.0",
+      pricingVersion: `pi-ai-${manifest.dependencies["@earendil-works/pi-ai"]}`,
     });
   });
   it("recognizes a priced tier above a zero-priced base", () => {

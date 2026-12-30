@@ -354,4 +354,29 @@ describe.skipIf(!enabled)("bounded recovery billing pulls (PostgreSQL)", () => {
       await f.close();
     }
   });
+
+  it("refuses to publish billing status if membership is revoked while provider refresh is in flight", async () => {
+    const f = await fixture();
+    const pending = deferred<BillingSubscriptionSnapshot>();
+    try {
+      f.provider.getCustomerSubscription.mockReturnValueOnce(pending.promise);
+      const request = f.service().status(f.actor, { refresh: true });
+      await vi.waitFor(() => expect(f.provider.getCustomerSubscription).toHaveBeenCalledOnce());
+
+      // Revoke the caller's membership while the provider refresh call is still in flight.
+      await f.prisma.member.delete({
+        where: {
+          organizationId_userId: { organizationId: f.organizationId, userId: f.actor.userId },
+        },
+      });
+      pending.resolve(active);
+
+      await expect(request).rejects.toMatchObject({
+        code: "FORBIDDEN",
+      });
+    } finally {
+      pending.resolve(active);
+      await f.close();
+    }
+  });
 });

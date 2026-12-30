@@ -253,23 +253,26 @@ function Subscriptions({
     cancelPoll();
     setRevealed(undefined);
     const setup = isSetup(hook);
-    Alert.alert(setup ? t("Discard setup?") : t("Stop subscription?"), removalNote(hook), [
-      {
-        text: t("Cancel"),
-        style: "cancel",
-        onPress: () => {
-          pending.current = false;
+    const release = () => {
+      pending.current = false;
+    };
+    Alert.alert(
+      setup ? t("Discard setup?") : t("Stop subscription?"),
+      removalNote(hook),
+      [
+        { text: t("Cancel"), style: "cancel", onPress: release },
+        {
+          text: setup ? t("Discard") : t("Stop"),
+          style: "destructive",
+          onPress: () => {
+            release();
+            void run({ action: "disableNotionWebhook", hook });
+          },
         },
-      },
-      {
-        text: setup ? t("Discard") : t("Stop"),
-        style: "destructive",
-        onPress: () => {
-          pending.current = false;
-          void run({ action: "disableNotionWebhook", hook });
-        },
-      },
-    ]);
+      ],
+      // Android can replace this dialog with another alert without a button press.
+      { onDismiss: release },
+    );
   }
   // The server lists oldest first. Keep a new setup above the live subscription after a refresh.
   const subscriptions = status?.hooks

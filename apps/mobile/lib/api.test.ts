@@ -4462,9 +4462,19 @@ describe("mobile thread event reduction", () => {
       payload: { phase: "start", kind: "model", attempt: 1, stepId: 1 },
     });
     expect(selectRunStatus(waiting, [run], false)?.kind).toBe("model");
-    const finished = applyMobileThreadEvent(waiting, {
-      type: "run.completed",
+    const drafting = applyMobileThreadEvent(waiting, {
+      type: "run.activity",
       seq: 5,
+      runId: run.id,
+      payload: { phase: "start", kind: "file", object: "draft-18", attempt: 1, stepId: 2 },
+    });
+    expect(selectRunStatus(drafting, [run], false)).toMatchObject({
+      kind: "file",
+      generatedKiB: 18,
+    });
+    const finished = applyMobileThreadEvent(drafting, {
+      type: "run.completed",
+      seq: 6,
       runId: run.id,
     });
     expect(finished?.runActivities).toEqual([]);

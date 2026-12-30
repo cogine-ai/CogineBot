@@ -1,7 +1,12 @@
 import type { AdapterContext, MemorySnapshot, MemoryStore } from "@rakazo/adapter-kit";
 import * as core from "@rakazo/core";
 import { describe, expect, it, vi } from "vitest";
-import { loadAgentMemoryDocuments, renderAgentMemoryContext } from "./memory-context.js";
+import { automated } from "./automated-messages.js";
+import {
+  loadAgentMemoryDocuments,
+  prepareAgentMemoryContext,
+  renderAgentMemoryContext,
+} from "./memory-context.js";
 
 const context: AdapterContext = {
   operationId: "run-1",
@@ -19,6 +24,195 @@ const closing = "\n</durable_memory>";
 const fixedBytes = Buffer.byteLength(`${preamble}${closing}`, "utf8");
 
 describe("agent memory context", () => {
+  it("uses a new tool clue and the owner's topic together to recover only omitted lines", () => {
+    const recent = {
+      ...document("new", "Notes.md", `蓝杉订单已经提交。\n${"Recent notes. ".repeat(3000)}`, 5),
+      scope: "user" as const,
+    };
+    const older = {
+      ...document(
+        "old",
+        "MEMORY.md",
+        "绿野订单需复核。\n区域蓝杉只统计已付款订单。\n蓝杉地址需要更新。",
+        1,
+      ),
+      scope: "bot" as const,
+    };
+    const options = { recallFor: "请核对最新的订单统计。" };
+    const docs = [recent, older];
+    const { text, recallToolMemory } = prepareAgentMemoryContext(
+      docs,
+      [],
+      undefined,
+      undefined,
+      options,
+    );
+    expect(text).toBe(renderAgentMemoryContext(docs, []));
+    expect(Buffer.byteLength(text!)).toBeLessThanOrEqual(32768);
+    expect(text).not.toContain("已付款");
+    expect(recallToolMemory?.("订单统计")).toBeUndefined();
+    expect(recallToolMemory?.("region: 黑松")).toBeUndefined();
+    const note = recallToolMemory?.("region: 蓝杉");
+    expect(note).toContain("区域蓝杉只统计已付款订单。");
+    expect(note).not.toMatch(/绿野|地址|已经提交/);
+    expect(recallToolMemory?.("region: 蓝杉")).toBeUndefined();
+    expect(prepareAgentMemoryContext(docs, []).recallToolMemory).toBeUndefined();
+    expect(
+      prepareAgentMemoryContext(docs, [], undefined, undefined, { ...options, groupChat: true })
+        .recallToolMemory,
+    ).toBeUndefined();
+    expect(
+      prepareAgentMemoryContext([older], [], undefined, undefined, options).recallToolMemory,
+    ).toBeUndefined();
+  });
+  it("keeps complete lines from the cut end only, ignores expired or sensitive facts and escapes content", () => {
+    const facts = [
+      "Aster invoice password=fixture-password",
+      "Birch invoice local-only",
+      "Oak invoice uses <net>",
+      "Elm invoice terms are thirty days.",
+    ];
+    const doc = {
+      ...document(
+        "d",
+        "MEMORY.md",
+        `${facts.join("\n")}\n${"z".repeat(1200)}\nMaple invoice ready`,
+        2,
+      ),
+      scope: "bot" as const,
+    };
+    const expired = {
+      ...document(
+        "p",
+        "projects/demo.md",
+        "- [key:payment] Cedar invoice deadline <!-- verified:2023-01-01T00:00:00Z ttl:1d -->",
+        1,
+      ),
+      scope: "bot" as const,
+    };
+    const secrets: string[] = [];
+    const { text, recallToolMemory } = prepareAgentMemoryContext(
+      [doc, expired],
+      secrets,
+      512,
+      new Date("2026-01-01"),
+      { recallFor: "Prepare invoice" },
+    );
+    secrets.push("local-only");
+    expect(text).toContain("Maple invoice ready");
+    expect(recallToolMemory?.("Birch Aster Cedar Maple")).toBeUndefined();
+    expect(recallToolMemory?.("Oak")).toContain("&lt;net&gt;");
+    expect(recallToolMemory?.("Elm")).toContain("Elm invoice");
+  });
+  it("ignores generic tool fields and rejects multi-line credentials before selecting a line", () => {
+    const doc = {
+      ...document(
+        "d",
+        "Policy.md",
+        [
+          "The invoice file is private.",
+          'password="start',
+          "Hazel invoice access",
+          'end"',
+          "Lime invoice sample",
+          "Green invoice needs a receipt.",
+          "x".repeat(34000),
+        ].join("\n"),
+        5,
+      ),
+      scope: "bot" as const,
+    };
+    const secrets: string[] = [];
+    const { recallToolMemory } = prepareAgentMemoryContext([doc], secrets, undefined, undefined, {
+      recallFor: "Check the invoice",
+    });
+    expect(recallToolMemory?.('{"path":"file.txt","text":"no match"}')).toBeUndefined();
+    secrets.push("prefix\nLime invoice sample\nsuffix");
+    expect(recallToolMemory?.("Hazel Lime")).toBeUndefined();
+    expect(recallToolMemory?.("Green")).toContain("needs a receipt");
+  });
+
+  it("filters a whole user note before reading its omitted tail", () => {
+    const doc = {
+      ...document(
+        "user",
+        "Policy.md",
+        [
+          "x".repeat(33000),
+          'password="fixture',
+          "y".repeat(17000),
+          "Hazel invoice example",
+          'end"',
+          "Maple invoice needs a receipt.",
+        ].join("\n"),
+        2,
+      ),
+      scope: "user" as const,
+    };
+    const options = { recallFor: "Check the invoice" };
+    const { text, recallToolMemory } = prepareAgentMemoryContext(
+      [doc],
+      [],
+      512,
+      undefined,
+      options,
+    );
+    expect(text).not.toContain("Maple");
+    expect(recallToolMemory?.("Hazel")).toBeUndefined();
+    expect(recallToolMemory?.("Maple")).toContain("needs a receipt");
+
+    const oversized = { ...doc, content: "z".repeat(20000) + doc.content };
+    const skipped = prepareAgentMemoryContext([oversized], [], 512, undefined, options);
+    expect(skipped.recallToolMemory?.("Hazel")).toBeUndefined();
+  });
+
+  it("includes the automated message label in the byte budget for each hint", () => {
+    const doc = {
+      ...document(
+        "user",
+        "Policy.md",
+        ["x".repeat(800), `Hazel invoice ${"é".repeat(195)}`, "Elm invoice needs a receipt."].join(
+          "\n",
+        ),
+        2,
+      ),
+      scope: "user" as const,
+    };
+    const { recallToolMemory } = prepareAgentMemoryContext([doc], [], 512, undefined, {
+      recallFor: "Check invoice",
+    });
+    expect(recallToolMemory?.("Hazel")).toBeUndefined();
+    const hint = recallToolMemory?.("Elm");
+    expect(hint).toContain("needs a receipt");
+    expect(Buffer.byteLength(automated(hint!))).toBeLessThanOrEqual(512);
+  });
+
+  it("bounds late hints even when multiple different tools return matches", () => {
+    const doc = {
+      ...document(
+        "d",
+        "Policy.md",
+        "Pine invoice " +
+          "q".repeat(1200) +
+          "\n" +
+          ["Alpha", "Bravo", "Charlie", "Delta"].map((x) => `${x} invoice rule.`).join("\n") +
+          "\n" +
+          "z".repeat(34000),
+        2,
+      ),
+      scope: "bot" as const,
+    };
+    const { recallToolMemory } = prepareAgentMemoryContext([doc], [], undefined, undefined, {
+      recallFor: "Check invoice",
+    });
+    expect(recallToolMemory?.("Pine")).toBeUndefined();
+    for (const word of ["Alpha", "Bravo", "Charlie"]) {
+      const note = recallToolMemory?.(word);
+      expect(note).toContain(word);
+      expect(Buffer.byteLength(note!)).toBeLessThanOrEqual(512);
+    }
+    expect(recallToolMemory?.("Delta")).toBeUndefined();
+  });
   it("loads bot and user memory and renders newest revisions first", async () => {
     const read = vi.fn(async ({ scope }: { scope: "bot" | "user" }) =>
       snapshot(

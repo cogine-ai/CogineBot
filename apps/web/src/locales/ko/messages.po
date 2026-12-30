@@ -2801,6 +2801,10 @@ msgid "Enter a valid credential"
 msgstr ""
 
 #: src/lib/user-error.ts
+msgid "Enter a valid cron expression."
+msgstr "올바른 Cron 표현식을 입력하세요."
+
+#: src/lib/user-error.ts
 msgid "Enter a valid email"
 msgstr "올바른 이메일을 입력하세요"
 
@@ -4015,6 +4019,19 @@ msgstr "일정 변경"
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "알림"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "이 브라우저에서 알림 내용 숨기기"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "데스크톱 앱에서 알림 내용 숨기기"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "새 알림"
 
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
@@ -6553,6 +6570,22 @@ msgstr "10분 안에 채팅 앱에서 연결할 회선으로 <0>{0}</0>를 보�
 
 msgid "Showing saved chats."
 msgstr "저장된 채팅을 표시합니다."
+
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "이미지가 너무 큽니다. 더 작은 이미지를 보내세요."
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "이 모델의 이미지 개수 제한을 초과했습니다. 이미지를 줄이거나 모델을 변경하세요."
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "이 모델은 이미지를 읽을 수 없습니다. 이미지를 지원하는 모델을 선택하세요."
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "이 모델에 이미지 입력이 설정되지 않았습니다."
 
 msgid "The model provider returned an error."
 msgstr "모델 제공업체에서 오류를 반환했습니다."
@@ -11122,3 +11155,7 @@ msgstr "OAuth 상태를 확인할 수 없음"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "접속 가능"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "이 실행을 중지할까요?"

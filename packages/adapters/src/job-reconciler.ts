@@ -127,6 +127,7 @@ export function createJobReconciler(
     reconcileGroupRunTeardowns?: () => Promise<void>;
     reconcileCloudAgents?: () => Promise<void>;
     reconcileT3Watches?: () => Promise<void>;
+    reconcileCloudT3ExternalSessions?: () => Promise<void>;
     reconcileHoldings?: () => Promise<void>;
     reconcileHoldingPullRequests?: () => Promise<void>;
     reconcileSignalPools?: () => Promise<void>;
@@ -149,6 +150,7 @@ export function createJobReconciler(
   let reconciling: Promise<void> | undefined;
   let reconcilingGroupRunTeardowns: Promise<void> | undefined;
   let reconcilingActiveLimits: Promise<void> | undefined;
+  let reconcilingCloudT3ExternalSessions: Promise<void> | undefined;
   let lastCompletedAt = Date.now();
   let nextAuditPruneAt = 0;
   let stuckCursor: Cursor | undefined;
@@ -233,6 +235,14 @@ export function createJobReconciler(
           .catch((error) => getLogger().error("computer active limit reconciliation", error))
           .finally(() => {
             reconcilingActiveLimits = undefined;
+          });
+      }
+      if (!reconcilingCloudT3ExternalSessions && deps.reconcileCloudT3ExternalSessions) {
+        reconcilingCloudT3ExternalSessions = Promise.resolve()
+          .then(deps.reconcileCloudT3ExternalSessions)
+          .catch((error) => getLogger().error("Cloud T3 external session reconciliation", error))
+          .finally(() => {
+            reconcilingCloudT3ExternalSessions = undefined;
           });
       }
       const auxiliary = await Promise.allSettled(
@@ -743,6 +753,7 @@ export function createJobReconciler(
       await reconciling?.catch(() => undefined);
       await reconcilingGroupRunTeardowns;
       await reconcilingActiveLimits;
+      await reconcilingCloudT3ExternalSessions;
       await deps.leadership?.release();
     },
   };

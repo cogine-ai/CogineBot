@@ -2801,6 +2801,10 @@ msgid "Enter a valid credential"
 msgstr ""
 
 #: src/lib/user-error.ts
+msgid "Enter a valid cron expression."
+msgstr "Gib einen gültigen Cron-Ausdruck ein."
+
+#: src/lib/user-error.ts
 msgid "Enter a valid email"
 msgstr "Gib eine gültige E-Mail-Adresse ein"
 
@@ -4015,6 +4019,19 @@ msgstr "Terminverschiebungen"
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "Benachrichtigungen"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "Benachrichtigungsdetails in diesem Browser ausblenden"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "Benachrichtigungsdetails in der Desktop-App ausblenden"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "Neue Benachrichtigung"
 
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
@@ -6553,6 +6570,22 @@ msgstr "Sende <0>{0}</0> innerhalb von 10 Minuten aus deiner Chat-App an die zu 
 
 msgid "Showing saved chats."
 msgstr "Gespeicherte Chats werden angezeigt."
+
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "Das Bild ist zu groß. Sende eine kleinere Version."
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "Zu viele Bilder für dieses Modell. Sende weniger Bilder oder wechsle das Modell."
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "Dieses Modell kann keine Bilder lesen. Wähle ein Modell, das Bilder unterstützt."
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "Für dieses Modell ist keine Bildeingabe konfiguriert."
 
 msgid "The model provider returned an error."
 msgstr "Der Modellanbieter hat einen Fehler zurückgegeben."
@@ -11178,3 +11211,7 @@ msgstr "OAuth-Status nicht verfügbar"
 #: src/components/integrations/McpServerStatus.tsx
 msgid "Reachable"
 msgstr "Erreichbar"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "Diesen Lauf stoppen?"

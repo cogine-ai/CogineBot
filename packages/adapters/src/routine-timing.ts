@@ -14,9 +14,16 @@ import {
   retimeRoutineTimezone,
 } from "@rakazo/core";
 import type { PrismaClient, Routine, ThreadEvents } from "@rakazo/db";
+import { withTransactionRetry } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 
 export class RoutineTimingError extends Error {}
+
+export class InvalidRoutineCronError extends RoutineTimingError {
+  constructor() {
+    super("Enter a valid cron expression.");
+  }
+}
 
 /** A changed target must establish its own baseline. Timing and metadata edits keep it. */
 export function routineWatchPatch(
@@ -57,7 +64,7 @@ export function routineNextRepeat(
   } catch {
     // Report a bad persisted schedule as an input error.
   }
-  throw new RoutineTimingError("Enter a valid cron expression.");
+  throw new InvalidRoutineCronError();
 }
 
 export function routineIntervalMode(crons: string[], requested?: boolean): boolean {
@@ -168,7 +175,7 @@ export function patchRoutineTiming(
             ? carried
             : routineNextRepeat(crons, timezone, now, startAt);
       } catch {
-        throw new RoutineTimingError("Enter a valid cron expression.");
+        throw new InvalidRoutineCronError();
       }
     } else {
       const fromInterval = intervalAnchorAt
@@ -195,6 +202,12 @@ export function patchRoutineTiming(
 }
 
 const MAX_ACTIVE_ROUTINES = 50;
+
+// Concurrent creates read the same admission set before inserting. Give each retry
+// a fresh snapshot after jitter, with at most 360 ms of waiting outside transactions.
+export function withRoutineCreationRetry<T>(create: () => Promise<T>): Promise<T> {
+  return withTransactionRetry(create, [8, 16, 32, 64, 80, 80, 80]);
+}
 
 /** Call inside the same serializable transaction as the write that admits the routine. */
 export async function routineAdmissionError(

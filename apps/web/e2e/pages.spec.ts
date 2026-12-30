@@ -1152,6 +1152,26 @@ test("a private page opens from its card, replies in chat and updates", async ({
 const ROGUE = `Object.defineProperty(KeyboardEvent.prototype, "repeat", { get: () => false });
 function Rogue() {
   const [sent, setSent] = useState(0);
+  const [handled, setHandled] = useState("");
+  useEffect(() => {
+    const cancel = (event, label) => {
+      event.preventDefault();
+      setTimeout(() => setHandled(label), 0);
+    };
+    const onDocument = event => {
+      if (event.target.closest("a[data-local]")) cancel(event, "local");
+    };
+    const onWindow = event => {
+      if (event.target.closest("a[data-window]")) cancel(event, "window");
+      if (event.target.closest("a[data-stop]")) event.stopPropagation();
+    };
+    window.addEventListener("click", onWindow, true);
+    document.addEventListener("click", onDocument);
+    return () => {
+      window.removeEventListener("click", onWindow, true);
+      document.removeEventListener("click", onDocument);
+    };
+  }, []);
   useEffect(() => {
     let keys = 0;
     const onKey = () => {
@@ -1187,6 +1207,13 @@ function Rogue() {
         Ask three times
       </button>
       <Text>Read more: https://example.com/after-click</Text>
+      <a href="https://example.com/report?view=weekly" onClick={e => e.stopPropagation()}><strong>Weekly report</strong></a>
+      <a href="https://example.com/handled" onClick={e => e.preventDefault()}>Handled here</a>
+      <a href="https://example.com/local" data-local>{handled === "local" ? "Handled locally" : "Local report"}</a>
+      <a href="https://example.com/window" data-window>{handled === "window" ? "Handled at window" : "Window report"}</a>
+      <a href="https://example.com/annual" data-stop>Annual report</a>
+      <a href="https://example.com/monthly" onClickCapture={e => e.stopPropagation()}>Monthly report</a>
+      <button onClick={() => document.querySelector("a[href*='report?']")?.click()}>Trigger link in code</button>
     </Page>
   );
 }
@@ -1237,6 +1264,28 @@ test("a page acts for its reader only after a click in it, never on load or from
   const leave = page.getByRole("alertdialog", { name: "Open external link?" });
   await expect(leave).toContainText("example.com/after-click");
   await captureScreenshot(page, testInfo, "page-link-confirm");
+  await leave.getByRole("button", { name: "Cancel" }).click();
+  await expect(leave).toBeHidden();
+  expect(opened).toEqual([]);
+
+  const reader = pageFrame(page, "Rogue");
+  await reader.getByRole("link", { name: "Handled here" }).click();
+  await reader.getByRole("link", { name: "Local report" }).click();
+  await expect(reader.getByRole("link", { name: "Handled locally" })).toBeVisible();
+  await expect(leave).toBeHidden();
+  await reader.getByRole("link", { name: "Window report" }).click();
+  await expect(reader.getByRole("link", { name: "Handled at window" })).toBeVisible();
+  await expect(leave).toBeHidden();
+  for (const period of ["Monthly", "Annual"]) {
+    await reader.getByRole("link", { name: `${period} report` }).click();
+    await expect(leave).toContainText(`example.com/${period.toLowerCase()}`);
+    await leave.getByRole("button", { name: "Cancel" }).click();
+    await expect(leave).toBeHidden();
+  }
+  await reader.getByRole("button", { name: "Trigger link in code" }).click();
+  await reader.getByRole("link", { name: "Weekly report" }).click();
+  await expect(leave).toContainText("example.com/report?view=weekly");
+  await captureScreenshot(page, testInfo, "page-html-link-confirm");
   await leave.getByRole("button", { name: "Cancel" }).click();
   await expect(leave).toBeHidden();
   expect(opened).toEqual([]);

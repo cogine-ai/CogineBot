@@ -5,7 +5,7 @@ import { runSecretKind } from "@rakazo/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cancelRunsInTransaction } from "./cancel-runs.js";
 import type { PrismaClient } from "./client.js";
-import { createDb } from "./client.js";
+import { createDb, Prisma } from "./client.js";
 import {
   answerRunInput,
   appendEventInTransaction,
@@ -30,6 +30,7 @@ import {
   clearRunTurnCheckpoints,
   dropRunTurnCheckpoint,
   loadRunTurnCheckpoint,
+  loadRunTurnCheckpointSecretEffectId,
   saveRunTurnCheckpoint,
 } from "./run-turn-checkpoint.js";
 
@@ -436,6 +437,38 @@ describe.skipIf(!enabled).sequential("run turn checkpoint fencing (PostgreSQL)",
         quotaWait: state,
       });
       await expect(claimRunQuotaResume(prisma, { ...lease, state }, deadline)).resolves.toBe(true);
+    });
+
+    it("enforces the cumulative max wait window from beganAt rather than resetting from the current clock on later parks", async () => {
+      const f = await quotaRun();
+      const firstUntil = new Date(f.beganAt.getTime() + 12 * HOUR);
+      await expect(
+        parkRunQuotaWait(prisma, { ...f.park, until: firstUntil }, f.beganAt),
+      ).resolves.toMatchObject({ revision: 1, until: firstUntil });
+
+      const waiting = await prisma.run.findUniqueOrThrow({ where: { id: f.run.id } });
+      const state = runQuotaWaitStateSchema.parse(waiting.quotaWait);
+      const lease = await installLease(f.run.id, f.park.leaseFence + 1, firstUntil);
+      await expect(claimRunQuotaResume(prisma, { ...lease, state }, firstUntil)).resolves.toBe(
+        true,
+      );
+
+      // 12h after beganAt, proposing beganAt + MAX + 1ms is within clock + MAX,
+      // but exceeds beganAt + MAX so cumulative cap must reject it.
+      const beyondCumulativeDeadline = new Date(f.beganAt.getTime() + RUN_QUOTA_WAIT_MAX_MS + 1);
+      await expect(
+        parkRunQuotaWait(
+          prisma,
+          { ...f.park, ...lease, until: beyondCumulativeDeadline },
+          firstUntil,
+        ),
+      ).resolves.toBeNull();
+
+      // Exactly beganAt + MAX is still permitted as revision 2.
+      const atCumulativeDeadline = new Date(f.beganAt.getTime() + RUN_QUOTA_WAIT_MAX_MS);
+      await expect(
+        parkRunQuotaWait(prisma, { ...f.park, ...lease, until: atCumulativeDeadline }, firstUntil),
+      ).resolves.toMatchObject({ revision: 2, until: atCumulativeDeadline });
     });
 
     it("keeps a cancelled wait terminal for a late resume or park", async () => {
@@ -1880,5 +1913,138 @@ describe.skipIf(!enabled).sequential("run turn checkpoint fencing (PostgreSQL)",
     });
     expect(await loadRunTurnCheckpoint(prisma, f.run)).toBeUndefined();
     expect(await prisma.secret.findUnique({ where: { id: secret.id } })).toBeNull();
+  });
+
+  it("manages secret bindings, validates inputs before locking, and fails closed on malformed persisted rows", async () => {
+    const f = await seed();
+
+    // Absent checkpoint returns undefined on both read paths (legacy fallback only when absent).
+    expect(await loadRunTurnCheckpoint(prisma, f.run)).toBeUndefined();
+    expect(await loadRunTurnCheckpointSecretEffectId(prisma, f.run)).toBeUndefined();
+    // Empty terminal winner set is a safe no-op.
+    await expect(clearRunTurnCheckpoints(prisma, [])).resolves.toBeUndefined();
+
+    // Validation rejects invalid payloads/bindings before taking the Run write lock.
+    let runUpdates = 0;
+    const lockTracked = prisma.$extends({
+      query: {
+        run: {
+          updateMany({ args, query }) {
+            runUpdates += 1;
+            return query(args);
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
+    await expect(saveRunTurnCheckpoint(lockTracked, f.run, "worker", 7, "")).rejects.toThrow(
+      "Unsupported turn checkpoint",
+    );
+    await expect(
+      saveRunTurnCheckpoint(lockTracked, f.run, "worker", 7, undefined, undefined),
+    ).rejects.toThrow("Unsupported turn checkpoint");
+    await expect(
+      saveRunTurnCheckpoint(lockTracked, f.run, "worker", 7, "turn", ""),
+    ).rejects.toThrow("secret binding");
+    await expect(
+      saveRunTurnCheckpoint(lockTracked, f.run, "worker", 7, undefined, ""),
+    ).rejects.toThrow("secret binding");
+    expect(runUpdates).toBe(0);
+
+    // Full secret binding lifecycle: transcript+binding -> refresh -> binding-only -> ordinary pause.
+    await saveRunTurnCheckpoint(prisma, f.run, "worker", 7, "first", "secret-a");
+    expect(await loadRunTurnCheckpoint(prisma, f.run)).toBe("first");
+    expect(await loadRunTurnCheckpointSecretEffectId(prisma, f.run)).toBe("secret-a");
+
+    await saveRunTurnCheckpoint(prisma, f.run, "worker", 7, "second", "secret-b");
+    expect(await loadRunTurnCheckpointSecretEffectId(prisma, f.run)).toBe("secret-b");
+
+    await saveRunTurnCheckpoint(prisma, f.run, "worker", 7, undefined, "secret-only");
+    expect(await loadRunTurnCheckpoint(prisma, f.run)).toBeUndefined();
+    expect(await loadRunTurnCheckpointSecretEffectId(prisma, f.run)).toBe("secret-only");
+
+    // Stale lease cannot overwrite a binding-only checkpoint; wrong space cannot clear it.
+    await expect(
+      saveRunTurnCheckpoint(prisma, f.run, "worker", 6, undefined, "secret-stale"),
+    ).rejects.toThrow("lease expired");
+    await clearRunTurnCheckpoints(prisma, [{ ...f.run, spaceId: otherSpaceId }]);
+    expect(await loadRunTurnCheckpointSecretEffectId(prisma, f.run)).toBe("secret-only");
+
+    // Late save failure rolls back and preserves the previous binding.
+    const lateFail = prisma.$extends({
+      query: {
+        async $executeRaw({ args, query }) {
+          await query(args);
+          throw new Error("fixture late save failure");
+        },
+      },
+    }) as unknown as PrismaClient;
+    await expect(
+      saveRunTurnCheckpoint(lateFail, f.run, "worker", 7, "rolled-back", "secret-new"),
+    ).rejects.toThrow("fixture late save failure");
+    expect(await loadRunTurnCheckpointSecretEffectId(prisma, f.run)).toBe("secret-only");
+
+    // Ordinary transcript clears the secret binding so secret-binding reads fail closed.
+    await saveRunTurnCheckpoint(prisma, f.run, "worker", 7, "ordinary pause");
+    expect(await loadRunTurnCheckpoint(prisma, f.run)).toBe("ordinary pause");
+    await expect(loadRunTurnCheckpointSecretEffectId(prisma, f.run)).rejects.toThrow(
+      "secret binding",
+    );
+
+    // Malformed persisted JSONB records fail closed on BOTH read paths.
+    const key = JSON.stringify(["runtime_checkpoint", f.run.id]);
+    const malformedRows: Array<{
+      kind?: string;
+      status?: string;
+      request: Prisma.InputJsonValue;
+      result: Prisma.InputJsonValue | typeof Prisma.DbNull;
+    }> = [
+      { result: Prisma.DbNull, request: { pendingSecretEffectId: "secret-a" } },
+      { result: "transcript", request: { pendingSecretEffectId: "secret-a", capture: "none" } },
+      { result: "", request: { pendingSecretEffectId: "secret-a", capture: "none" } },
+      { result: Prisma.DbNull, request: { pendingSecretEffectId: "secret-a", capture: "unknown" } },
+      {
+        result: Prisma.DbNull,
+        request: { pendingSecretEffectId: "secret-a", capture: "none", extra: true },
+      },
+      { result: Prisma.DbNull, request: { pendingSecretEffectId: "", capture: "none" } },
+      { result: Prisma.DbNull, request: { pendingSecretEffectId: 1, capture: "none" } },
+      { result: "transcript", request: { pendingSecretEffectId: "secret-a", extra: true } },
+      { result: "", request: { pendingSecretEffectId: "secret-a" } },
+      { result: 0, request: { pendingSecretEffectId: "secret-a" } },
+      { result: "transcript", request: [] },
+      { kind: "approval", status: "runtime_checkpoint", result: "transcript", request: {} },
+      { kind: "runtime_checkpoint", status: "completed", result: "transcript", request: {} },
+    ];
+    for (const patch of malformedRows) {
+      await prisma.externalEffect.update({
+        where: { idempotencyKey: key },
+        data: {
+          kind: patch.kind ?? "runtime_checkpoint",
+          status: patch.status ?? "runtime_checkpoint",
+          request: patch.request,
+          result: patch.result,
+        },
+      });
+      await expect(loadRunTurnCheckpoint(prisma, f.run)).rejects.toThrow(
+        "Unsupported turn checkpoint",
+      );
+      await expect(loadRunTurnCheckpointSecretEffectId(prisma, f.run)).rejects.toThrow(
+        "secret binding",
+      );
+    }
+
+    // Database read failures propagate rather than looking like an absent checkpoint.
+    const readFailure = new Error("fixture storage unavailable");
+    const brokenRead = prisma.$extends({
+      query: {
+        externalEffect: {
+          async findUnique() {
+            throw readFailure;
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
+    await expect(loadRunTurnCheckpoint(brokenRead, f.run)).rejects.toBe(readFailure);
+    await expect(loadRunTurnCheckpointSecretEffectId(brokenRead, f.run)).rejects.toBe(readFailure);
   });
 });

@@ -116,6 +116,7 @@ import {
   teardownReleasedScreen,
   terminalCommand,
   toSandboxInput,
+  UnsupportedComputerActionError,
   withKeyedLock,
   withKeyedLockWithTimeout,
   workspaceTarget,
@@ -1165,6 +1166,9 @@ app.post("/computers/:id/observe", async (c) => {
       return c.json(observation);
     });
   } catch (error) {
+    if (error instanceof UnsupportedComputerActionError) {
+      return c.json({ error: error.message }, 400);
+    }
     const message = error instanceof Error ? error.message : String(error);
     const resourceRes = await tryRespondResourceFailure(c, message);
     if (resourceRes) return resourceRes;
@@ -1213,6 +1217,9 @@ app.post("/computers/:id/actions", async (c) => {
       });
     });
   } catch (error) {
+    if (error instanceof UnsupportedComputerActionError) {
+      return c.json({ error: error.message }, 400);
+    }
     const message = error instanceof Error ? error.message : String(error);
     const resourceRes = await tryRespondResourceFailure(c, message);
     if (resourceRes) return resourceRes;

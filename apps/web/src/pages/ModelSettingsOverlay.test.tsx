@@ -93,6 +93,17 @@ vi.mock("@lingui/react/macro", () => {
       value === 1 ? one : other,
   };
 });
+vi.mock("@lingui/core/macro", () => ({
+  t: (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
+    "message" in parts
+      ? parts.message
+      : parts.reduce(
+          (text, part, index) => `${text}${index > 0 ? String(values[index - 1]) : ""}${part}`,
+          "",
+        ),
+  plural: (value: number, forms: { one?: string; other: string }) =>
+    (value === 1 && forms.one ? forms.one : forms.other).replace("#", String(value)),
+}));
 vi.mock("@rakazo/ui-web", async () => {
   const { ModelSettingsFields, Spinner, Popover, PopoverTrigger, PopoverContent } =
     await vi.importActual<typeof UiWeb>("@rakazo/ui-web");
@@ -2512,6 +2523,227 @@ it("keeps the backups page open when an earlier default selection finishes savin
     expect(backupsVisible()).toBe(true);
     await act(async () => saving.resolve());
     expect(backupsVisible()).toBe(true);
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("drops old-key discovered catalog models when typing a replacement API key on a saved connection", async () => {
+  const savedCred: ModelCredential = {
+    id: "cred-ds",
+    provider: "deepseek",
+    label: "DeepSeek",
+    modelId: "deepseek-chat",
+    authKind: "api_key",
+    hasKey: true,
+    isDefault: true,
+    connectionRevision: 1,
+    providerListedModelIds: ["deepseek-chat", "deepseek-r2-old-key"],
+  };
+  models.list.mockResolvedValue([{ ...deepseekEntry, catalogProbe: true }]);
+  models.credentials.mockResolvedValue([savedCred]);
+  models.defaults.mockResolvedValue({
+    account: { value: null, revision: 0 },
+    space: { value: true, revision: 1 },
+    effective: {
+      choice: { provider: "deepseek", modelId: "deepseek-chat" },
+      source: "space",
+      unavailable: null,
+    },
+    choices: [{ provider: "deepseek", modelId: "deepseek-chat" }],
+    followingSpaces: [],
+  });
+  vi.mocked(rpc.me).mockResolvedValue(account("deepseek", "deepseek-chat"));
+
+  const view = await renderSettings(false, "main");
+  try {
+    await act(async () => buttons(view.container, "DeepSeek")[0]!.click());
+    // Before typing a replacement key, the old key's listed model makes "Model to test" multi-option.
+    expect(view.container.querySelector('[aria-label="Model to test"]')).not.toBeNull();
+    // Open replacement key input and type a new draft key; the old key's unconfirmed model must disappear.
+    await act(async () => buttons(view.container, "Replace")[0]!.click());
+    await typeInto(keyField(view.container), "sk-replacement-key");
+    expect(view.container.querySelector('[aria-label="Model to test"]')).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("clears the replacement key and shows the saved timeout notice even if post-save refresh fails", async () => {
+  const savedCred: ModelCredential = {
+    id: "cred-ds",
+    provider: "deepseek",
+    label: "DeepSeek",
+    modelId: "deepseek-chat",
+    authKind: "api_key",
+    hasKey: true,
+    isDefault: true,
+    connectionRevision: 1,
+  };
+  models.list.mockResolvedValue([{ ...deepseekEntry, catalogProbe: true }]);
+  models.credentials
+    .mockResolvedValueOnce([savedCred])
+    .mockRejectedValueOnce(new Error("Service Unavailable (503)"));
+  models.defaults.mockResolvedValue({
+    account: { value: null, revision: 0 },
+    space: { value: true, revision: 1 },
+    effective: {
+      choice: { provider: "deepseek", modelId: "deepseek-chat" },
+      source: "space",
+      unavailable: null,
+    },
+    choices: [{ provider: "deepseek", modelId: "deepseek-chat" }],
+    followingSpaces: [],
+  });
+  vi.mocked(rpc.me).mockResolvedValue(account("deepseek", "deepseek-chat"));
+  models.connect.mockResolvedValue({
+    ...savedCred,
+    connectionRevision: 2,
+    inferenceStatus: "timeout",
+  });
+
+  const view = await renderSettings(false, "main");
+  try {
+    await act(async () => buttons(view.container, "DeepSeek")[0]!.click());
+    await act(async () => buttons(view.container, "Replace")[0]!.click());
+    await typeInto(keyField(view.container), "sk-new-timeout-key");
+    await act(async () => buttons(view.container, "Replace API key")[0]!.click());
+    await act(async () => {});
+    // Even though post-commit refresh threw 503, the replacement key must be cleared and "Saved." shown.
+    expect(view.container.querySelector("#model-api-key")).toBeNull();
+    expect(view.container.textContent).toContain("Saved.");
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("surfaces a load failure alert when Check models updates the catalog but follow-up refresh fails", async () => {
+  const savedCred: ModelCredential = {
+    id: "cred-ds",
+    provider: "deepseek",
+    label: "DeepSeek",
+    modelId: "deepseek-chat",
+    authKind: "api_key",
+    hasKey: true,
+    isDefault: true,
+    connectionRevision: 1,
+    providerListedModelIds: ["deepseek-chat"],
+  };
+  models.list.mockResolvedValue([
+    { ...deepseekEntry, catalogProbe: true, savedCatalogProbe: true, inferenceProbe: true },
+  ]);
+  models.credentials
+    .mockResolvedValueOnce([savedCred])
+    .mockRejectedValueOnce(new Error("Service Unavailable (503)"));
+  models.defaults.mockResolvedValue({
+    account: { value: null, revision: 0 },
+    space: { value: true, revision: 1 },
+    effective: {
+      choice: { provider: "deepseek", modelId: "deepseek-chat" },
+      source: "space",
+      unavailable: null,
+    },
+    choices: [{ provider: "deepseek", modelId: "deepseek-chat" }],
+    followingSpaces: [],
+  });
+  vi.mocked(rpc.me).mockResolvedValue(account("deepseek", "deepseek-chat"));
+  models.probeCatalog.mockResolvedValueOnce({
+    models: ["deepseek-chat"],
+    catalogUpdated: true,
+  });
+
+  const view = await renderSettings(false, "main");
+  try {
+    await act(async () => buttons(view.container, "DeepSeek")[0]!.click());
+    await act(async () => buttons(view.container, "Check models")[0]!.click());
+    await act(async () => {});
+    expect(view.container.textContent).toContain("Could not load model settings");
+    expect(view.container.textContent).not.toContain("Chat was not tested.");
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("reports model inference test conflict and billing refusal without claiming success", async () => {
+  const savedCred: ModelCredential = {
+    id: "cred-ds",
+    provider: "deepseek",
+    label: "DeepSeek",
+    modelId: "deepseek-chat",
+    authKind: "api_key",
+    hasKey: true,
+    isDefault: true,
+    connectionRevision: 1,
+  };
+  models.list.mockResolvedValue([
+    { ...deepseekEntry, catalogProbe: true, savedCatalogProbe: true, inferenceProbe: true },
+  ]);
+  models.credentials.mockResolvedValue([savedCred]);
+  models.defaults.mockResolvedValue({
+    account: { value: null, revision: 0 },
+    space: { value: true, revision: 1 },
+    effective: {
+      choice: { provider: "deepseek", modelId: "deepseek-chat" },
+      source: "space",
+      unavailable: null,
+    },
+    choices: [{ provider: "deepseek", modelId: "deepseek-chat" }],
+    followingSpaces: [],
+  });
+  vi.mocked(rpc.me).mockResolvedValue(account("deepseek", "deepseek-chat"));
+  models.probeInference
+    .mockRejectedValueOnce(Object.assign(new Error("conflict"), { code: "CONFLICT" }))
+    .mockResolvedValueOnce({ status: "credit" });
+
+  const view = await renderSettings(false, "main");
+  try {
+    await act(async () => buttons(view.container, "DeepSeek")[0]!.click());
+    await act(async () => buttons(view.container, "Test model")[0]!.click());
+    await act(async () => {});
+    expect(view.container.textContent).toContain("Model connection changed. Reload and try again.");
+
+    await act(async () => buttons(view.container, "Test model")[0]!.click());
+    await act(async () => {});
+    expect(view.container.textContent).not.toContain("Model connection changed");
+    expect(view.container.textContent).toMatch(/billing|credit|balance|payment/i);
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("clears draft-probed directory models when the user edits the unsaved API key", async () => {
+  models.list.mockResolvedValue([
+    { ...deepseekEntry, catalogProbe: true, savedCatalogProbe: true, inferenceProbe: true },
+  ]);
+  models.credentials.mockResolvedValue([]);
+  models.defaults.mockResolvedValue({
+    account: { value: null, revision: 0 },
+    space: { value: null, revision: 0 },
+    effective: { choice: null, source: "none", unavailable: null },
+    choices: [],
+    followingSpaces: [],
+  });
+  vi.mocked(rpc.me).mockResolvedValue({
+    ...account("deepseek", "deepseek-chat"),
+    defaultProvider: null,
+    defaultModel: null,
+  });
+  models.probeCatalog.mockResolvedValueOnce({
+    models: ["deepseek-chat", "deepseek-draft-v2"],
+    draftModelIds: ["deepseek-chat", "deepseek-draft-v2"],
+  });
+
+  const view = await renderSettings();
+  try {
+    await typeInto(keyField(view.container), "sk-draft-key-one");
+    await act(async () => buttons(view.container, "Test API key")[0]!.click());
+    await act(async () => {});
+    // Probing key A discovered a second draft model so "Model to test" appears.
+    expect(view.container.querySelector('[aria-label="Model to test"]')).not.toBeNull();
+
+    // Editing to key B must drop key A's unconfirmed draft directory immediately.
+    await typeInto(keyField(view.container), "sk-draft-key-two");
+    expect(view.container.querySelector('[aria-label="Model to test"]')).toBeNull();
   } finally {
     await view.unmount();
   }

@@ -57,6 +57,40 @@ function status(snapshot: ThreadSnapshot, recovering = false) {
 }
 
 describe("conversation run status", () => {
+  it("shows only a validated generation count until the file step ends", () => {
+    const snapshot = apply(
+      initial,
+      frame(1, "run.activity", {
+        attempt: 1,
+        stepId: 1,
+        phase: "start",
+        kind: "file",
+        object: "draft-18",
+      }),
+    );
+    expect(status(snapshot)).toMatchObject({ kind: "file", generatedKiB: 18 });
+    expect(status(snapshot, true)).not.toHaveProperty("generatedKiB");
+    expect(
+      status(apply(snapshot, frame(2, "run.activity", { attempt: 1, stepId: 1, phase: "end" }))),
+    ).not.toHaveProperty("generatedKiB");
+    for (const object of ["draft-0", "draft-44x", "draft-private", "draft-9999999999999999999"]) {
+      expect(
+        status(
+          apply(
+            initial,
+            frame(1, "run.activity", {
+              attempt: 1,
+              stepId: 1,
+              phase: "start",
+              kind: "file",
+              object,
+            }),
+          ),
+        ),
+      ).not.toHaveProperty("generatedKiB");
+    }
+  });
+
   it.each([
     ["memorySearch", "memorySearch"],
     ["routineDraft", "routineDraft"],

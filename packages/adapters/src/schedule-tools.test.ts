@@ -225,7 +225,7 @@ describe("isOneShotRoutineCron", () => {
 });
 
 describe("schedule tool persistence", () => {
-  it.each(["published", "lost enqueue receipt", "lost change signal"])(
+  it.each(["published", "lost enqueue receipt", "lost change signal", "burst of write conflicts"])(
     "returns the durable schedule after a %s",
     async (failure) => {
       const append = vi.fn(async () => {
@@ -239,8 +239,14 @@ describe("schedule tool persistence", () => {
         ...args.data,
       }));
       const db = { routine: { create, findMany: vi.fn(async () => []) } };
+      const transaction = vi.fn(async (work: (tx: typeof db) => unknown) => work(db));
+      if (failure === "burst of write conflicts") {
+        // Five other schedules can commit before the sixth writer gets a fresh snapshot.
+        const conflict = Object.assign(new Error("write conflict"), { code: "P2034" });
+        for (let i = 0; i < 5; i++) transaction.mockRejectedValueOnce(conflict);
+      }
       const deps = {
-        prisma: { ...db, $transaction: (work: (tx: typeof db) => unknown) => work(db) },
+        prisma: { ...db, $transaction: transaction },
         events: { append },
         jobs: { enqueue, cancel: vi.fn(async () => undefined) },
       } as unknown as Parameters<typeof createScheduleFromTool>[0];
@@ -263,7 +269,7 @@ describe("schedule tool persistence", () => {
           active: true,
         }),
       });
-      expect(append).toHaveBeenCalledWith(
+      expect(append).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ type: "routine.created", payload: { name: "Morning joke" } }),
       );
       expect(enqueue).toHaveBeenCalledOnce();
