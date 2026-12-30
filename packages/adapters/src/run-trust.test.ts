@@ -11,6 +11,7 @@ import {
   connectorBatchActions,
   connectorTrustKeys,
   createRunTrust,
+  formatWebsiteAccessInstruction,
   loadCallEndOwnerWords,
   loadWaitingAnswer,
 } from "./run-trust.js";
@@ -170,6 +171,34 @@ describe("website trust across Bot assignments", () => {
     expect(await cycle.trust.loadOwnerWebsiteSites()).toEqual(new Set());
     expect(await cycle.trust.mayUseSpaceWebsiteAccess()).toBe(false);
     expect(cycle.findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports honestly when Space website access does not apply to the current run", () => {
+    const trusted = formatWebsiteAccessInstruction({
+      allowAllWebsites: true,
+      mayUseSpaceWebsiteAccess: true,
+      ownerWebsiteSites: ["example.com"],
+    });
+    expect(trusted).toContain("Space setting “Allow access to all websites” is on.");
+    expect(trusted).not.toContain("does not apply");
+
+    const peerOrSignal = formatWebsiteAccessInstruction({
+      allowAllWebsites: true,
+      mayUseSpaceWebsiteAccess: false,
+      ownerWebsiteSites: [],
+    });
+    expect(peerOrSignal).toContain(
+      "does not apply to this delegated, peer, webhook, or signal run",
+    );
+    expect(peerOrSignal).toContain("pause for owner review or be denied");
+    expect(peerOrSignal).not.toContain("scheduled routine");
+
+    const disabled = formatWebsiteAccessInstruction({
+      allowAllWebsites: false,
+      mayUseSpaceWebsiteAccess: false,
+      ownerWebsiteSites: [],
+    });
+    expect(disabled).toContain("Space setting “Allow access to all websites” is off.");
   });
 });
 
