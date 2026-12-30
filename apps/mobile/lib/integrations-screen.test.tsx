@@ -734,6 +734,42 @@ it("refreshes only Slack on foreground return while keeping the connected search
   ]);
 });
 
+it("waits for Slack before reporting no connected apps after a return", async () => {
+  const pending = importDeferred<void>();
+  let status = "active";
+  state.rpc.mockImplementation(async (proc: string) => {
+    if (proc === "connections/catalog") return [{ ...item, connected: false }];
+    if (proc !== "messaging/installations/list") return [];
+    if (status === "offline") {
+      await pending.promise;
+      throw new Error("Offline");
+    }
+    return { available: true, workspaces: [{ ...slackWorkspace, status }] };
+  });
+  await render();
+  await press("Connected");
+  expect(container.textContent).toContain("Slack workspaces");
+
+  await appState("background");
+  status = "offline";
+  await appState("active");
+  expect(container.textContent).not.toContain("Slack workspaces");
+  expect.soft(container.textContent).not.toContain("No connected apps.");
+  await act(async () => pending.resolve());
+  expect(container.textContent).toContain("Couldn't load messaging settings");
+  expect.soft(container.textContent).not.toContain("No connected apps.");
+
+  status = "active";
+  await press("Retry");
+  expect(container.textContent).toContain("Slack workspaces");
+  expect(container.textContent).not.toContain("Couldn't load messaging settings");
+  await appState("background");
+  status = "paused";
+  await appState("active");
+  expect(container.textContent).not.toContain("Slack workspaces");
+  expect(container.textContent).toContain("No connected apps.");
+});
+
 it("ignores a late Slack read across background and does not refresh a blurred page", async () => {
   const pending = importDeferred<unknown>();
   let loading = true;

@@ -1651,7 +1651,8 @@ export default function Integrations() {
             !catalogApps.length &&
             !(matchesExecutor && executorAccess !== null) &&
             !hasSlackResults &&
-            !(searchTerm && (showMcp || showMessaging || (slack && !slackList))) ? (
+            (!slack || slackList) &&
+            !(searchTerm && (showMcp || showMessaging)) ? (
               <Text style={styles.secondary}>
                 {query.trim() ? t("No apps match your search.") : t("No connected apps.")}
               </Text>
