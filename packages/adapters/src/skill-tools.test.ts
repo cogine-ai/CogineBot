@@ -134,6 +134,24 @@ describe("skill tools", () => {
     );
   });
 
+  it("reserves names outside a bot's selected skills when renaming", async () => {
+    const created = await skillCreateFromTool(prisma as never, owner, {
+      name: "Briefing",
+      description: "Daily news",
+      body: "Check headlines",
+    });
+    const skillId = String(created.id);
+    const scoped = { ...owner, skillIds: [skillId] };
+    expect(
+      await skillUpdateFromTool(prisma as never, scoped, { skillId, newName: "Interrogate" }),
+    ).toMatchObject({
+      error: expect.stringContaining("already exists"),
+    });
+    expect(await skillReadFromTool(prisma as never, scoped, { name: "Briefing" })).toHaveProperty(
+      "content",
+    );
+  });
+
   it("creates, reads, updates, and deletes user skills", async () => {
     const created = await skillCreateFromTool(prisma as never, owner, {
       name: "Daily standup",

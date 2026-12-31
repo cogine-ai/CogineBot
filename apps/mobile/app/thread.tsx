@@ -4099,7 +4099,11 @@ function Thread({
           onDraftChange={saveDraftText}
           key={threadKey}
           ref={composerRef}
-          agentSkills={memberChat ? [] : selectBotSkills(agentSkills, currentBot?.skillIds)}
+          agentSkills={
+            memberChat || (botId && !currentBot)
+              ? []
+              : selectBotSkills(agentSkills, currentBot?.skillIds)
+          }
           allowUsageCheck={Boolean(
             botId &&
               !groupId &&

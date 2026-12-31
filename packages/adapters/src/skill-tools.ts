@@ -296,7 +296,12 @@ export async function skillUpdateFromTool(
   if (oversized) return { error: oversized };
 
   if (nextName.toLowerCase() !== existing.name.toLowerCase()) {
-    const clash = await findOwnedSkill(prisma, owner, { name: nextName });
+    // A rename must respect the entire shared namespace, including hidden built-ins.
+    const clash = await findOwnedSkill(
+      prisma,
+      { spaceId: owner.spaceId, userId: owner.userId },
+      { name: nextName },
+    );
     if (clash && clash.id !== existing.id) {
       return { error: `A skill named "${clash.name}" already exists.` };
     }
