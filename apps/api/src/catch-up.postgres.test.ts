@@ -264,6 +264,40 @@ postgres("private catch-up snapshots", () => {
     expect(drains).toBe(1);
   });
 
+  it("orders the current external decision by observation even when a prior run reports late", async () => {
+    const { botId, userId } = await fixture(actor);
+    const at = Date.now() - 10000;
+    const send = (status: string, runId: string, second: number) =>
+      enqueueExternalT3Signal(
+        {
+          prisma: db.prisma,
+          jobs: { async enqueue() {} },
+        },
+        {
+          targetBot: { id: botId, spaceId, userId },
+          serverId: "server",
+          threadId: "thread",
+          now: new Date(at + second * 1000),
+          observation: {
+            source: "read",
+            status,
+            latestRunId: runId,
+            activeRunId: status === "completed" ? null : runId,
+            pending: null,
+            latestMessage: null,
+            ...(status === "completed" ? { completedResult: { threadId: "thread", runId } } : {}),
+          },
+        },
+      );
+    await send("waiting", "new", 3);
+    await send("completed", "prior", 2);
+    const brief = await get(actor);
+    expect(brief.delivered.filter((x) => x.botId === botId)).toHaveLength(1);
+    expect(brief.needsYou.filter((x) => x.botId === botId)).toHaveLength(1);
+    await send("running", "new", 4);
+    expect((await get(actor)).inProgress.filter((x) => x.botId === botId)).toHaveLength(1);
+  });
+
   it("accepts verified completion after a blocked terminal signal resumes, including long keys", async () => {
     const { botId, userId } = await fixture(actor);
     let drains = 0;

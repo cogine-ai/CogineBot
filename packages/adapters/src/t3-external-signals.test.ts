@@ -358,10 +358,11 @@ function makeHarness(init: {
       findUniqueOrThrow: vi.fn(async () => ({ id: runs[0]?.id ?? "wake-1" })),
     },
     $queryRaw: vi.fn(async () =>
-      signals
+      [...signals]
+        .reverse()
         .filter((item) => item.status === "pending")
         .slice(0, 20)
-        .map((item) => ({ id: item.id })),
+        .map((item) => ({ id: item.id, metadata: item.metadata, createdAt: item.createdAt })),
     ),
     $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
   } as unknown as PrismaClient;
@@ -729,6 +730,7 @@ describe("external T3 sessions -> signal-pool", () => {
 
     let pendingCount: number | undefined = 1;
     let update = 30;
+    let terminal = false;
     let threadReadCalls = 0;
     const connector = {
       execute: vi.fn(async function* (call: {
@@ -738,6 +740,31 @@ describe("external T3 sessions -> signal-pool", () => {
         expect(call.route?.resourceId).toBe(runningIdentity);
         if (call.route?.toolName === "t3_thread_read") {
           threadReadCalls += 1;
+          if (call.args?.threadId === "demo-resume") {
+            yield {
+              type: "result" as const,
+              data: {
+                thread: {
+                  threadId: "demo-resume",
+                  status: "completed",
+                  latestRunId: "run",
+                  activeRunId: null,
+                  pendingRequestCount: 0,
+                },
+                items: [
+                  {
+                    position: 1,
+                    type: "assistant_message",
+                    status: "completed",
+                    createdBy: "assistant",
+                    runId: "run",
+                    text: "Done",
+                  },
+                ],
+              },
+            };
+            return;
+          }
           expect(call.args).toEqual({
             threadId: "demo-real-cloud-shape",
             view: "messages",
@@ -808,8 +835,8 @@ describe("external T3 sessions -> signal-pool", () => {
               },
               {
                 id: "demo-resume",
-                status: "running",
-                activeRunId: "run",
+                status: terminal ? "completed" : "running",
+                activeRunId: terminal ? null : "run",
                 latestRunId: "run",
                 pendingRequestCount: pendingCount,
                 updatedAt: `2026-12-30T10:09:${update}.000Z`,
@@ -886,8 +913,32 @@ describe("external T3 sessions -> signal-pool", () => {
     pendingCount = 0;
     await rescan();
     expect(h.signals[2]?.metadata).toMatchObject({ resumed: false });
+    const observe = async (second: number, count: number, done = false) => {
+      update = second;
+      pendingCount = count;
+      terminal = done;
+      await rescan();
+    };
+    await observe(36, 1);
+    await observe(35, 0);
+    expect(h.signals[2]?.metadata).toMatchObject({ resumed: false });
+    await observe(37, 0);
+    await observe(39, 0);
+    await observe(38, 1);
+    expect(h.signals[2]?.metadata).toMatchObject({ resumed: true });
     expect(h.signals).toHaveLength(3);
     expect(threadReadCalls).toBe(1);
+    await observe(40, 1, true);
+    await observe(41, 0);
+    await observe(42, 0, true);
+    await observe(42, 0, true);
+    expect(h.signals).toHaveLength(4);
+    expect(h.signals[3]?.metadata).toMatchObject({
+      resumed: false,
+      blocking: false,
+      result: { threadId: "demo-resume", runId: "run" },
+    });
+    expect(threadReadCalls).toBe(2);
   });
 
   it("fails closed on origin-wide push events when multiple tenants share the trusted T3 origin", async () => {
