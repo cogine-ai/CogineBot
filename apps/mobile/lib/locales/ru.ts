@@ -57,6 +57,10 @@ export const RU_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "За 24 часа ожидание первого ответа заняло не менее 30 секунд в {slow} случаях из {total}. Проверьте время в очереди.",
   "Token usage": "Расход токенов",
+  "{count} total": "Всего {count}",
+  "{count} failed": "Ошибок {count}",
+  "Avg. {time}": "В среднем {time}",
+  "{rate} successful": "Успешно {rate}",
   "Last 24 hours": "За 24 часа",
   "Avg. per active day": "В среднем за активный день",
   "This prompt is no longer awaiting an answer": "Ответ на этот вопрос больше не требуется",

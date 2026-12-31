@@ -1,6 +1,6 @@
-import type { Bot, McpServer, McpServerToolCatalog } from "@rakazo/contracts";
+import type { Bot, McpServer, McpServerTelemetry, McpServerToolCatalog } from "@rakazo/contracts";
 import { McpServerToolCatalogSchema } from "@rakazo/contracts";
-import { mcpServerStatus } from "@rakazo/core";
+import { accessRecoveryState, mcpServerStatus } from "@rakazo/core";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Alert, RefreshControl, ScrollView, Text } from "react-native";
@@ -72,6 +72,38 @@ function transportLabel(server: McpServer) {
   return server.transport === "streamable_http" ? "HTTP" : server.transport.toUpperCase();
 }
 
+function CallStats({ usage }: { usage: McpServerTelemetry }) {
+  const { t, locale } = useI18n();
+  const { calls24h, succeeded24h, failed24h, avgLatencyMs } = usage;
+  const language = dateLocaleForUi(locale);
+  const success = succeeded24h / calls24h;
+  const formatRate = (rate: number) => rate.toLocaleString(language, { style: "percent" });
+  // Keep rare failures and successes visible when rounding to whole percentages.
+  const percent =
+    success > 0 && success < 0.005
+      ? `<${formatRate(0.01)}`
+      : success < 1 && success >= 0.995
+        ? `>${formatRate(0.99)}`
+        : formatRate(success);
+  const detail = [t("{count} total", { count: calls24h.toLocaleString(language) })];
+  if (failed24h > 0)
+    detail.push(t("{count} failed", { count: failed24h.toLocaleString(language) }));
+  if (avgLatencyMs !== null) {
+    const time =
+      avgLatencyMs < 1000
+        ? `${avgLatencyMs.toLocaleString(language)} ms`
+        : `${(avgLatencyMs / 1000).toLocaleString(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+    detail.push(t("Avg. {time}", { time }));
+  }
+  return (
+    <SettingsRow
+      title={[t("Tool calls"), t("Last 24 hours")].join(" · ")}
+      value={t("{rate} successful", { rate: percent })}
+      detail={detail.join(" · ")}
+    />
+  );
+}
+
 function statusText(server: McpServer, checkTime: Intl.DateTimeFormat) {
   const status = mcpServerStatus(server);
   if (!status) return t("Disabled");
@@ -131,31 +163,54 @@ function McpPage({
   const [notice, setNotice] = useState<string>();
   const [catalog, setCatalog] = useState<McpServerToolCatalog>();
   const [stale, setStale] = useState(false);
+  // Invalidate usage separately so the tool editor keeps unsaved selections.
+  const [usage, setUsage] = useState<McpServerTelemetry>();
+  const usageRevision = useRef(0);
+  const discardStats = useCallback(() => {
+    usageRevision.current++;
+    setUsage(undefined);
+  }, []);
+  const discardDeniedStats = useCallback(
+    (error: unknown) => {
+      const reason = accessRecoveryState(error);
+      if (reason === "session_expired" || reason === "space_forbidden") discardStats();
+    },
+    [discardStats],
+  );
   const server = rows?.find((row) => row.id === id);
   const available = server && (server.transport !== "stdio" || server.stdioOAuthConfigured);
   const loadBots = useCallback(
-    (signal: AbortSignal) => rpc<Bot[]>("bots/list", {}, { signal }),
-    [rpc],
+    (signal: AbortSignal) =>
+      rpc<Bot[]>("bots/list", {}, { signal }).catch((error: unknown) => {
+        if (isCurrent() && !signal.aborted) discardDeniedStats(error);
+        throw error;
+      }),
+    [rpc, isCurrent, discardDeniedStats],
   );
   const load = useCallback(
     async (signal?: AbortSignal) => {
+      const revision = usageRevision.current;
       const list = await rpc<unknown[]>("mcp/servers/list", {}, { signal });
-      if (!isCurrent() || signal?.aborted) return;
-      setRows(list.map(readMcpServer).filter((row) => row.spaceId === spaceId));
+      if (!isCurrent() || signal?.aborted || revision !== usageRevision.current) return;
+      const next = list.map(readMcpServer).filter((row) => row.spaceId === spaceId);
+      setRows(next);
+      setUsage(next.find((row) => row.id === id)?.telemetry);
       setStale(false);
       setCatalog(undefined);
     },
-    [rpc, isCurrent, spaceId],
+    [rpc, isCurrent, spaceId, id],
   );
 
   useEffect(() => {
     if (adding) return;
     const controller = new AbortController();
-    void load(controller.signal).catch(() => {
-      if (isCurrent() && !controller.signal.aborted) setNotice(t("Could not load MCP servers"));
+    void load(controller.signal).catch((error: unknown) => {
+      if (!isCurrent() || controller.signal.aborted) return;
+      discardDeniedStats(error);
+      setNotice(t("Could not load MCP servers"));
     });
     return () => controller.abort();
-  }, [adding, load, isCurrent, t]);
+  }, [adding, load, isCurrent, t, discardDeniedStats]);
 
   // Let the old editor release its dismissal guard after a verified save or removal.
   useEffect(() => {
@@ -180,6 +235,7 @@ function McpPage({
       await action();
     } catch (error) {
       if (!isCurrent()) return;
+      discardDeniedStats(error);
       if (error instanceof Error && "status" in error && error.status === 409)
         markStale(alertOnFailure);
       else if (
@@ -217,7 +273,11 @@ function McpPage({
         if (outcome === "already_connected")
           setNotice(t("Disconnect OAuth before authorizing again."));
         if (outcome === "cancelled") setNotice(t("Authorization cancelled."));
-        if (outcome === "failed") setNotice(t("Authorization failed. Try again."));
+        if (outcome === "failed") {
+          // OAuth can mask access denial. Only a fresh list may restore usage.
+          discardStats();
+          setNotice(t("Authorization failed. Try again."));
+        }
         if (outcome === "expired") setNotice(t("Authorization timed out. Please try again."));
       }
       await load();
@@ -414,6 +474,7 @@ function McpPage({
                 value={transportLabel(server)}
                 detail={statusText(server, checkTime)}
               />
+              {!stale && usage && usage.calls24h > 0 ? <CallStats usage={usage} /> : null}
               {available && server.enabled && server.oauthStatus !== "unknown"
                 ? button(
                     server.oauthStatus === "none" ? t("Connect OAuth") : t("Reconnect OAuth"),

@@ -142,6 +142,10 @@ export const ZH_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "过去 24 小时，我的 {total} 次首次回复中，有 {slow} 次耗时至少 30 秒。建议先查看排队时间。",
   "Token usage": "Token 用量",
+  "{count} total": "共 {count} 次",
+  "{count} failed": "失败 {count} 次",
+  "Avg. {time}": "平均 {time}",
+  "{rate} successful": "成功率 {rate}",
   "Last 24 hours": "近 24 小时",
   "Avg. per active day": "此前活跃日均",
   "This prompt is no longer awaiting an answer": "这个问题已无需回答",

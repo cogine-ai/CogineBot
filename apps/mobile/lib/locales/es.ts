@@ -65,6 +65,10 @@ export const ES_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "En las últimas 24 horas, {slow} de {total} primeras respuestas tardaron al menos 30 segundos. Revisa la espera en cola.",
   "Token usage": "Uso de tokens",
+  "{count} total": "{count} en total",
+  "{count} failed": "{count} con error",
+  "Avg. {time}": "Media de {time}",
+  "{rate} successful": "{rate} de éxito",
   "Last 24 hours": "Últimas 24 horas",
   "Avg. per active day": "Media por día activo",
   "This prompt is no longer awaiting an answer": "Esta solicitud ya no espera una respuesta",

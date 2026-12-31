@@ -62,6 +62,10 @@ export const KO_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "지난 24시간 동안 첫 응답 {total}회 중 {slow}회에 30초 이상 걸렸어요. 대기 시간을 확인하세요.",
   "Token usage": "토큰 사용량",
+  "{count} total": "총 {count}회",
+  "{count} failed": "실패 {count}회",
+  "Avg. {time}": "평균 {time}",
+  "{rate} successful": "성공률 {rate}",
   "Last 24 hours": "최근 24시간",
   "Avg. per active day": "이전 활동일 평균",
   "This prompt is no longer awaiting an answer": "더 이상 답변을 기다리지 않는 요청입니다",
