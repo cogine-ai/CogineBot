@@ -70,6 +70,10 @@ export function useGroupReplyTimes(
       // Direct thread events invalidate receipts. Only the group-scoped endpoint
       // decides which replies belong to a send, including ambiguous duplicates.
       const times: Times = new Map();
+      const clearSender = (ids: string[]) => {
+        for (const id of ids) times.delete(id);
+        if (current()) setLoaded({ target, times: new Map(times) });
+      };
       const refresh = async (botId: string, ids: string[]) => {
         let complete = true;
         for (let i = 0; i < ids.length && current(); i += GROUP_PEER_REPLY_BATCH_SIZE) {
@@ -110,17 +114,17 @@ export function useGroupReplyTimes(
         for (const [botId, ids] of selected) {
           if (!current()) return;
           try {
-            try {
-              const head = await rpc<{ cursor: number }>(
-                "threads/head",
-                { botId, peerReceiptChangesOnly: true },
-                options,
-              );
-              if (current()) sources.push({ botId, cursor: head.cursor });
-            } catch (error) {
+            const head = await rpc<{ cursor: number }>(
+              "threads/head",
+              { botId, peerReceiptChangesOnly: true },
+              options,
+            ).catch((error: unknown) => {
               if (scopeDenied(error)) throw error;
-              /* Older servers may only support the snapshot. */
-            }
+              if (memberAccessDenied(error)) clearSender(ids);
+              // Older servers may still authorize a fresh snapshot without a stream.
+              return null;
+            });
+            if (head && current()) sources.push({ botId, cursor: head.cursor });
             if (!(await refresh(botId, ids))) incomplete = true;
           } catch (error) {
             if (scopeDenied(error)) {
@@ -128,8 +132,7 @@ export function useGroupReplyTimes(
               return;
             }
             incomplete = true;
-            for (const id of ids) times.delete(id);
-            if (current()) setLoaded({ target, times: new Map(times) });
+            clearSender(ids);
           }
         }
         if (!current()) return;
@@ -157,8 +160,7 @@ export function useGroupReplyTimes(
                 const sender = selected.find(([botId]) => botId === event.botId);
                 if (!sender) return;
                 if (event.type === "thread.cleared") {
-                  for (const id of sender[1]) times.delete(id);
-                  setLoaded({ target, times: new Map(times) });
+                  clearSender(sender[1]);
                 } else {
                   const id = event.payload?.replyToMessageId;
                   if (typeof id !== "string" || !sender[1].includes(id)) return;

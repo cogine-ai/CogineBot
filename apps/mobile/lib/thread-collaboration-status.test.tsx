@@ -1577,7 +1577,7 @@ describe("group peer receipt lifetime", () => {
   const reply = { messageId: "one", peerBotId: "peer", repliedAt: timestamp };
   function Fixture({ group, messages }: { group: string; messages: Api.MobileMessage[] }) {
     const times = useGroupReplyTimes(scope, group, "thread", messages);
-    return <div>{times?.get("one")?.get("peer")}</div>;
+    return <div data-other={times?.get("two")?.get("peer")}>{times?.get("one")?.get("peer")}</div>;
   }
   const render = async (group = "a", messages = [send("one")]) =>
     act(async () => root.render(<Fixture group={group} messages={messages} />));
@@ -1673,6 +1673,34 @@ describe("group peer receipt lifetime", () => {
     expect(state.watch).not.toHaveBeenCalled();
     expect(state.rpc.mock.calls.at(-1)?.[0]).toBe(method);
   });
+
+  it.each([403, 404])(
+    "drops only the denied sender when its snapshot also fails (%s)",
+    async (status) => {
+      vi.useFakeTimers();
+      await render("a", [send("one"), send("two", "sender-b")]);
+      expect(container.textContent).toBe(timestamp);
+      state.rpc.mockImplementation(async (name, input) => {
+        if (input.botId === "sender") {
+          throw Object.assign(new Error("Read failed"), {
+            status: name === "threads/head" ? status : 503,
+          });
+        }
+        return name === "threads/head" ? { cursor: 10 } : [{ ...reply, messageId: "two" }];
+      });
+      await act(async () =>
+        state.watch.mock.calls[0]?.[3]({
+          type: "thread.message.created",
+          botId: "sender",
+          payload: { replyToMessageId: "one" },
+        }),
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(200));
+      expect(container.textContent).toBe("");
+      expect(container.firstElementChild?.getAttribute("data-other")).toBe(timestamp);
+      expect(state.watch.mock.calls[1]?.[1].sources).toEqual([{ botId: "sender-b", cursor: 10 }]);
+    },
+  );
 
   it("clears verified replies when the stream denies access", async () => {
     state.watch.mockResolvedValueOnce("denied");
