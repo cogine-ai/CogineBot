@@ -82,6 +82,7 @@ type MessageRowProps = {
   actions: MessageRowActions;
   botId?: string;
   memberGrant?: string;
+  sharedChat?: boolean;
   bubbleBotId: string;
   groupId?: string;
   botName?: string;
@@ -118,6 +119,7 @@ export const MessageRow = memo(function MessageRow({
   actions,
   botId,
   memberGrant,
+  sharedChat,
   bubbleBotId,
   groupId,
   botName,
@@ -588,7 +590,8 @@ export const MessageRow = memo(function MessageRow({
                         : undefined
                     }
                     botId={bubbleBotId}
-                    memberChat={Boolean(memberGrant)}
+                    memberGrant={memberGrant}
+                    sharedChat={sharedChat}
                     groupId={groupId}
                     message={message}
                     repliedBlocks={repliedBlocks}
