@@ -506,4 +506,84 @@ describe("T3 push stream", () => {
     expect(externalSeen[1]?.isSnapshot).toBe(false);
     expect(externalSeen[1]?.updatedAt?.toISOString()).toBe("2026-12-30T10:15:00.000Z");
   });
+
+  it("retries an identical external push event after a transient retryable read failure and dedupes once settled", async () => {
+    let attempts = 0;
+    let settledSignals = 0;
+    let pushFrame: ((values: unknown[]) => void) | undefined;
+    const sameEvent = {
+      kind: "thread.updated",
+      sequence: 30,
+      location: "active",
+      thread: thread("t-ext-transient", {
+        status: "completed",
+        activeRunId: null,
+        latestRunId: "r-transient",
+        updatedAt: "2026-12-30T10:30:01.000Z",
+      }),
+    };
+    await setup(
+      (send) => {
+        pushFrame = send;
+        send([{ kind: "synchronized" }, sameEvent]);
+      },
+      {
+        onExternalThread: async () => {
+          attempts += 1;
+          if (attempts === 1) return "retryable";
+          settledSignals += 1;
+          return "settled";
+        },
+      },
+    );
+
+    await vi.waitFor(() => expect(attempts).toBe(1));
+    expect(settledSignals).toBe(0);
+
+    // Network recovers and T3 redelivers the EXACT SAME event (same updatedAt, status, runId).
+    pushFrame!([sameEvent]);
+    await vi.waitFor(() => expect(attempts).toBe(2));
+    expect(settledSignals).toBe(1);
+
+    // A third identical delivery after settlement is deduplicated cleanly.
+    pushFrame!([sameEvent]);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(attempts).toBe(2);
+    expect(settledSignals).toBe(1);
+  });
+
+  it("bounds repeated retryable external push failures so a broken server cannot loop forever", async () => {
+    let attempts = 0;
+    let pushFrame: ((values: unknown[]) => void) | undefined;
+    const sameEvent = {
+      kind: "thread.updated",
+      sequence: 40,
+      location: "active",
+      thread: thread("t-ext-cap", {
+        status: "completed",
+        activeRunId: null,
+        latestRunId: "r-cap",
+        updatedAt: "2026-12-30T10:40:00.000Z",
+      }),
+    };
+    await setup(
+      (send) => {
+        pushFrame = send;
+        send([{ kind: "synchronized" }, sameEvent]);
+      },
+      {
+        onExternalThread: async () => {
+          attempts += 1;
+          return "retryable";
+        },
+      },
+    );
+
+    for (let expected = 1; expected <= 5; expected += 1) {
+      await vi.waitFor(() => expect(attempts).toBe(expected));
+      pushFrame!([sameEvent]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(attempts).toBe(5);
+  });
 });

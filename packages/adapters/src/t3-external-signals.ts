@@ -41,6 +41,49 @@ const T3_EXTERNAL_SCAN_MAX_PAGES = 100;
 const T3_EXTERNAL_SCAN_MAX_PASS_MS = 25_000;
 
 const WAITING_EXTERNAL_STATUSES = new Set(["waiting_input", "waiting", "blocked"]);
+const NON_RETRYABLE_EXTERNAL_READ_REASON_RE =
+  /\b(?:unauthorized|forbidden|permission|access denied|not found|not registered|disabled|unavailable|changed)\b|\b(?:401|403|404)\b/i;
+
+/**
+ * Verify that a follow-up `t3_thread_read` enrichment belongs to the exact same run and status
+ * as the `t3_thread_list` candidate so a newer run's reply/failure is never spliced onto an
+ * earlier run's completion status.
+ */
+export function canEnrichExternalObservation(
+  candidate: Pick<T3Observation, "status" | "latestRunId" | "activeRunId" | "pending">,
+  enriched: Pick<
+    T3Observation,
+    "status" | "latestRunId" | "activeRunId" | "pending" | "latestMessage"
+  >,
+): boolean {
+  if (
+    !enriched.latestMessage ||
+    enriched.latestMessage.role === "user" ||
+    !enriched.latestMessage.text.trim()
+  ) {
+    return false;
+  }
+  if (enriched.activeRunId !== null) return false;
+  const candidateStatus = candidate.status.trim().toLowerCase();
+  const enrichedStatus = enriched.status.trim().toLowerCase();
+  if (!candidateStatus || candidateStatus !== enrichedStatus) return false;
+  if (Boolean(enriched.pending?.blocking) !== Boolean(candidate.pending?.blocking)) return false;
+  if (enriched.latestRunId !== candidate.latestRunId) return false;
+  return candidate.latestRunId !== null || isT3TerminalStatus(enrichedStatus);
+}
+
+function isRetryableExternalReadFailure(verified: {
+  ok: false;
+  reason?: string;
+  blockedByRule?: true;
+  paused?: true;
+  computerOffline?: true;
+}): boolean {
+  if (verified.blockedByRule || verified.paused || verified.computerOffline) return false;
+  const reason = verified.reason ?? "";
+  if (!reason.trim()) return true;
+  return !NON_RETRYABLE_EXTERNAL_READ_REASON_RE.test(reason);
+}
 
 const externalThreadRowSchema = z
   .object({
@@ -318,7 +361,7 @@ export async function handleExternalT3PushObservation(
     debounceMs?: number;
     now?: Date;
   },
-): Promise<{ enqueued: number; skippedBound: number }> {
+): Promise<{ enqueued: number; skippedBound: number; retryableReadFailure?: boolean }> {
   if (!isT3ReportableExternalStatus(observation)) {
     return { enqueued: 0, skippedBound: 0 };
   }
@@ -429,11 +472,18 @@ export async function handleExternalT3PushObservation(
       environmentId: options.environmentId ?? null,
     })
     .catch(() => ({ ok: false as const, reason: "readThread failed" }));
+  if (!verified.ok) {
+    return {
+      enqueued: 0,
+      skippedBound: 0,
+      ...(isRetryableExternalReadFailure(verified) ? { retryableReadFailure: true } : {}),
+    };
+  }
   const pushPendingId = observation.pending?.id
     ? sanitizeExternalField(observation.pending.id, 128)
     : "";
   const readPendingId = (() => {
-    if (!verified.ok || !verified.data || typeof verified.data !== "object") return "";
+    if (!verified.data || typeof verified.data !== "object") return "";
     const record = verified.data as Record<string, unknown>;
     const threadObj =
       record.thread && typeof record.thread === "object"
@@ -458,13 +508,11 @@ export async function handleExternalT3PushObservation(
     : pushPendingId
       ? [pushPendingId]
       : undefined;
-  const verifiedObservation = verified.ok
-    ? readT3ThreadObservation({
-        source: "read",
-        read: verified.data,
-        ...(pendingRequestIds ? { pendingRequestIds } : {}),
-      })
-    : undefined;
+  const verifiedObservation = readT3ThreadObservation({
+    source: "read",
+    read: verified.data,
+    ...(pendingRequestIds ? { pendingRequestIds } : {}),
+  });
   if (!verifiedObservation || !isT3ReportableExternalStatus(verifiedObservation)) {
     return { enqueued: 0, skippedBound: 0 };
   }
@@ -818,7 +866,7 @@ export async function scanCloudT3ExternalSessions(deps: {
               candidate.threadId,
               Math.min(T3_EXTERNAL_READ_TIMEOUT_MS, remainingForRead),
             ).catch(() => undefined);
-            if (enriched?.latestMessage && enriched.latestMessage.role !== "user") {
+            if (enriched && canEnrichExternalObservation(observation, enriched)) {
               observation = {
                 ...observation,
                 latestMessage: enriched.latestMessage,
