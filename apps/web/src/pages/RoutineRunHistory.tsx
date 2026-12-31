@@ -265,7 +265,12 @@ function RunHistory({ routineId, onAddKey, memberGrant }: HistoryProps & { membe
                   ) : null}
                 </div>
                 {run.usage?.length ? (
-                  <details className="group mt-2">
+                  <details
+                    className="group mt-2 scroll-mb-4"
+                    onToggle={({ currentTarget }) => {
+                      if (currentTarget.open) currentTarget.scrollIntoView({ block: "nearest" });
+                    }}
+                  >
                     <summary className="flex w-fit cursor-pointer list-none items-center gap-1 hover:text-foreground">
                       <ChevronDown
                         aria-hidden

@@ -131,9 +131,11 @@ it("expands usage by model without treating missing counters as zero", async () 
   const view = await mounted();
   try {
     const usage = view.container.querySelector("details")!;
+    usage.scrollIntoView = vi.fn();
     expect(usage.open).toBe(false);
     usage.querySelector("summary")!.click();
     expect(usage.open).toBe(true);
+    await vi.waitFor(() => expect(usage.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" }));
     expect(usage.textContent).toContain("fixture / small");
     expect(usage.textContent).toContain("fixture / large");
     expect(Array.from(usage.querySelectorAll("dd"), (item) => item.textContent)).toEqual([
