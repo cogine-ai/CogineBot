@@ -22,6 +22,7 @@ import {
   trackToolNameStreak,
   withLiveStreamingProgress,
   withToolStepOutcomes,
+  workToolLabel,
 } from "./events.js";
 
 describe("tool step outcomes", () => {
@@ -1057,5 +1058,20 @@ describe("sanitizeUtf16ForJson", () => {
         "meta\uFFFD#2": "also",
       },
     });
+  });
+});
+
+describe("workToolLabel", () => {
+  it("humanizes both local t3 and dynamic cloud-t3 MCP slugs in raw and humanized forms", () => {
+    expect(workToolLabel("mcp__t3__t3_thread_read")).toBe("Read work session");
+    expect(workToolLabel("Mcp  t3  t3 thread send")).toBe("Send message to work session");
+    expect(workToolLabel("mcp__cloud-t3-ecfcc171f6__t3_thread_read")).toBe("Read work session");
+    expect(workToolLabel("Mcp  cloud-t3-ecfcc171f6  t3 thread read")).toBe("Read work session");
+    expect(workToolLabel("mcp__cloud-t3-ecfcc171f6__t3_thread_send")).toBe(
+      "Send message to work session",
+    );
+    expect(workToolLabel("Mcp  cloud-t3-ecfcc171f6  t3 thread launch")).toBe("Start work session");
+    expect(workToolLabel("mcp__cloud-t3-ecfcc171f6__t3_project_list")).toBe("Use a work tool");
+    expect(workToolLabel("mcp__github__list_issues")).toBeUndefined();
   });
 });

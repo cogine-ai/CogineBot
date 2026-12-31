@@ -452,4 +452,34 @@ describe("buildApprovalAskBlock", () => {
       expect(JSON.stringify(block)).not.toContain("fixture-secret");
     },
   );
+
+  it("humanizes Cloud T3 MCP tool names in approval cards while keeping external target disambiguation", () => {
+    const externalBlock = buildApprovalAskBlock(
+      "effect-ext-t3",
+      "mcp__cloud-t3-ecfcc171f6__t3_thread_send",
+      { threadId: "mcp:1234", message: "Continue" },
+      [],
+      {
+        externalT3Target: {
+          threadId: "mcp:1234",
+          title: "Fix checkout race",
+        },
+      },
+    );
+    expect(externalBlock.text).toBe(
+      "Review before send message to work session “Fix checkout race” (mcp:1234)",
+    );
+    expect(externalBlock.text).not.toContain("mcp__cloud-t3");
+    expect(externalBlock.detail).toContain("threadId: mcp:1234");
+    expect(externalBlock.detail).toContain("title: Fix checkout race");
+
+    const launchBlock = buildApprovalAskBlock(
+      "effect-launch-t3",
+      "mcp__cloud-t3-ecfcc171f6__t3_thread_launch",
+      { title: "Add unit tests" },
+      [],
+    );
+    expect(launchBlock.text).toBe("Review before start work session → Add unit tests");
+    expect(launchBlock.text).not.toContain("mcp__cloud-t3");
+  });
 });
