@@ -342,7 +342,9 @@ describe("screen retention through supervisor routes", () => {
     await f.grant("first");
     f.fail((cmd) => cmd.endsWith('[ "$(xdotool getdisplaygeometry)" = "1280 800" ] || exit 1'));
     expect((await f.teach("first")).ok).toBe(false);
+    const start = f.commands.length;
     expect((await f.resize("first")).ok).toBe(true);
+    expect(f.commands.slice(start).some((cmd) => cmd.includes("mode=rakazo-"))).toBe(true);
   });
 
   it("retains the browser on ordinary release and rotates the view capability on reuse", async () => {
