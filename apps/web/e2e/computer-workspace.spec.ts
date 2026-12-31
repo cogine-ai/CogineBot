@@ -96,6 +96,13 @@ test("the computer workspace browses, uploads, and downloads files over the scre
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   const terminalWindow = page.getByRole("region", { name: "Terminal" });
   await expect(page.getByTestId("computer-terminal")).toBeVisible();
+  await terminalWindow.getByRole("button", { name: "Restore", exact: true }).click();
+  await expect(terminalWindow.getByRole("button", { name: "Maximize" })).toBeVisible();
+  const fullSize = page.viewportSize()!;
+  await page.setViewportSize({ width: 480, height: 680 });
+  const close = terminalWindow.getByRole("button", { name: "Close Terminal" });
+  await expect(close).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize(fullSize);
   // Holding control adds an interactive shell beside the bot's activity. The fake computer
   // answers through the same capability, web proxy, websocket, and frame protocol.
   await terminalWindow.getByRole("tab", { name: "Shell" }).click();

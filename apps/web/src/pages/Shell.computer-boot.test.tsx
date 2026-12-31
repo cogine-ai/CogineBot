@@ -1419,9 +1419,12 @@ it("exits full screen before closing the controlled computer on Escape", async (
   await click(container.querySelector<HTMLElement>('[data-testid="computer-preview-open"]')!);
   const chrome = document.querySelector('[data-testid="computer-chrome"]')!;
   await click(button("Take control", chrome));
+  await click(button("Show chat", chrome));
+  expect(container.querySelector("main[data-beside-computer]")).not.toBeNull();
   await click(button("More computer actions", chrome));
   await click(button("Full screen"));
   expect(button("Show controls")).toBeTruthy();
+  expect(container.querySelector("main[data-beside-computer]")).toBeNull();
   const pressEscape = () =>
     act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
@@ -1429,6 +1432,7 @@ it("exits full screen before closing the controlled computer on Escape", async (
   await pressEscape();
   expect(document.querySelector('[aria-label="Show controls"]')).toBeNull();
   expect(button("More computer actions", chrome)).toBeTruthy();
+  expect(container.querySelector("main[data-beside-computer]")).not.toBeNull();
   await pressEscape();
   expect(document.querySelector('[data-testid="computer-chrome"]')).toBeNull();
 });

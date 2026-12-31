@@ -1479,10 +1479,10 @@ app.post("/computers/:id/screen-mode", async (c) => {
         .regex(/^[A-Za-z0-9_-]{1,128}$/)
         .optional(),
       revokeControl: z.boolean().optional(),
-      fixedGeometry: z.boolean().optional(),
+      geometryPin: z.string().min(1).max(64).optional(),
       controlGeneration: z.number().int().nonnegative().optional(),
     })
-    .refine((value) => !value.fixedGeometry || value.interactive)
+    .refine((value) => !value.geometryPin || value.interactive)
     .refine((value) => !value.interactive || value.controlToken, {
       message: "interactive screen requires a control token",
     })
@@ -1526,7 +1526,8 @@ app.post("/computers/:id/screen-mode", async (c) => {
           // the recording was published must not change the screen after this point.
           const fixedGeometry =
             body.interactive &&
-            (body.fixedGeometry || (slot.fixedGeometry && slot.controlToken === body.controlToken));
+            (body.geometryPin ||
+              (slot.geometryPins?.size && slot.controlToken === body.controlToken));
           if (fixedGeometry) {
             const { width, height } = DEFAULT_COMPUTER_SCREEN;
             const result = await runContainerCommand(
@@ -1547,13 +1548,16 @@ app.post("/computers/:id/screen-mode", async (c) => {
           }
           // A refresh borrows the existing transport. Only the installer can roll it back.
           if (body.interactive && slot.controlToken === body.controlToken) {
-            if (fixedGeometry) slot.fixedGeometry = true;
+            if (body.geometryPin) {
+              slot.geometryPins ??= new Set();
+              slot.geometryPins.add(body.geometryPin);
+            }
             return screen;
           }
           const changesCurrentControl =
             body.interactive || !body.controlToken || body.controlToken === slot.controlToken;
           if (changesCurrentControl) {
-            delete slot.fixedGeometry;
+            delete slot.geometryPins;
             delete slot.controlled;
             delete slot.controlToken;
           }
@@ -1575,7 +1579,7 @@ app.post("/computers/:id/screen-mode", async (c) => {
               }).catch(() => undefined);
             }
             if (body.interactive) {
-              if (fixedGeometry) slot.fixedGeometry = true;
+              if (body.geometryPin) slot.geometryPins = new Set([body.geometryPin]);
               slot.controlled = true;
               slot.controlToken = body.controlToken;
               slot.controlVersion = (slot.controlVersion ?? 0) + 1;
@@ -1617,7 +1621,7 @@ app.post("/computers/:id/screen-mode", async (c) => {
       );
     }
     return c.json({
-      ...(body.fixedGeometry ? { fixedGeometry: true } : {}),
+      geometryPin: body.geometryPin,
       screenUrl: screenUrlWithToken(screenUrl, body.interactive ? body.controlToken! : viewToken),
     });
   } catch (error) {
@@ -1646,6 +1650,29 @@ app.post("/computers/:id/screen-mode", async (c) => {
     const message = error instanceof Error ? error.message : String(error);
     return c.json({ error: message }, 400);
   }
+});
+
+app.delete("/computers/:id/teaching-geometry", async (c) => {
+  const { controlToken, geometryPin } = z
+    .strictObject({
+      controlToken: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+      geometryPin: z.string().min(1).max(64),
+    })
+    .parse(await c.req.json());
+  const id = c.req.param("id");
+  const screenId = c.req.header("x-rakazo-screen-id");
+  const botId = c.req.header("x-rakazo-bot-id");
+  const spaceId = c.req.header("x-rakazo-space-id");
+  if (!screenId || !botId || !spaceId) return c.json({ error: "Missing screen identity" }, 403);
+  await withComputerScreenLifecycle(c, () =>
+    withComputerScreenLock(id, async () => {
+      const slot = computerScreens.get(id)?.get(screenId);
+      if (slot?.controlToken !== controlToken || !slot.geometryPins?.has(geometryPin)) return;
+      await managedContainer(id, botId, spaceId);
+      slot.geometryPins.delete(geometryPin);
+    }),
+  );
+  return c.body(null, 204);
 });
 
 app.post("/computers/:id/windows", async (c) => {
@@ -1686,7 +1713,7 @@ app.post("/computers/:id/windows", async (c) => {
       });
       c.req.raw.signal.throwIfAborted();
       const state = await desktopWindows(
-        slot.fixedGeometry && body.action.kind === "resize" ? { kind: "list" } : body.action,
+        slot.geometryPins?.size && body.action.kind === "resize" ? { kind: "list" } : body.action,
         t3,
         async (argv) => {
           const result = await runContainerCommand(container, argv, {

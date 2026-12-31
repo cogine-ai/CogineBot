@@ -1451,7 +1451,7 @@ export function ShellPage() {
     viewportWidth >= 1024 &&
     !!active &&
     computerBot?.id === active.id;
-  const besideComputer = canShowComputerChat && showComputerChat;
+  const besideComputer = canShowComputerChat && showComputerChat && !immersive;
   const chatCovered = mobileSidebarOpen || peerFullPage || (computerOpen && !besideComputer);
   const computerChatLabel = besideComputer ? t`Hide chat` : t`Show chat`;
   useEffect(() => {
@@ -9753,7 +9753,10 @@ export function ShellPage() {
                     aria-label={computerChatLabel}
                     aria-pressed={besideComputer}
                     className="text-fg2 aria-pressed:bg-accent aria-pressed:text-foreground"
-                    onClick={() => setShowComputerChat((shown) => !shown)}
+                    onClick={() => {
+                      setImmersive(false);
+                      setShowComputerChat(!besideComputer);
+                    }}
                   >
                     <MessageSquare className="size-4" />
                   </Button>

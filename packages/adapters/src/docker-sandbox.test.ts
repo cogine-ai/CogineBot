@@ -773,19 +773,19 @@ describe("Docker sandbox stopped containers", () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(Response.json({ screenUrl: "/screen" }))
-      .mockResolvedValueOnce(Response.json({ screenUrl: "/screen", fixedGeometry: true }));
+      .mockResolvedValueOnce(Response.json({ screenUrl: "/screen", geometryPin: "attempt" }));
     vi.stubGlobal("fetch", fetchMock);
     const request = {
       view: "stream" as const,
       interactive: true,
       controlToken: "lease-1",
-      fixedGeometry: true,
+      geometryPin: "attempt",
     };
     await expect(provider.connectScreen(computer, request, context)).rejects.toThrow(
       /not confirmed/,
     );
     expect(JSON.parse(fetchMock.mock.calls[0]?.[1].body)).toMatchObject({
-      fixedGeometry: true,
+      geometryPin: "attempt",
       controlToken: "lease-1",
       interactive: true,
     });

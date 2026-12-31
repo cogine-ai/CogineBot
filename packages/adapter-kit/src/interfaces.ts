@@ -206,6 +206,12 @@ export interface SandboxProvider {
     request: ScreenRequest,
     context: AdapterContext,
   ): Promise<ScreenSession>;
+  /** Undo a failed recording start without releasing an existing control session. */
+  unpinTeachingGeometry?(
+    computer: ComputerRef,
+    request: { controlToken: string; geometryPin: string },
+    context: AdapterContext,
+  ): Promise<void>;
   desktopWindows?(
     computer: ComputerRef,
     request: { controlToken: string; action: DesktopWindowAction },

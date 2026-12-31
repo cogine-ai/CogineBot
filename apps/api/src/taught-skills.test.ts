@@ -25,6 +25,7 @@ function fixture() {
   const connectScreen = vi.fn();
   const updateMany = vi.fn().mockResolvedValue({ count: 1 });
   const setScreenControl = vi.fn();
+  const unpinTeachingGeometry = vi.fn().mockResolvedValue(undefined);
   const findRecording = vi.fn().mockResolvedValue(null);
   const db = {
     bot: {
@@ -41,12 +42,13 @@ function fixture() {
   };
   const service = createTaughtSkillsService({
     prisma: db,
-    sandbox: { connectScreen, setScreenControl },
+    sandbox: { connectScreen, setScreenControl, unpinTeachingGeometry },
     events: {},
     jobs: { enqueue: vi.fn(), cancel: vi.fn() },
   } as unknown as TaughtSkillsDeps);
   return {
     create,
+    unpinTeachingGeometry,
     connectScreen,
     updateMany,
     setScreenControl,
@@ -72,7 +74,11 @@ it("verifies the current control screen before recording any coordinates", async
   await vi.waitFor(() =>
     expect(f.connectScreen).toHaveBeenCalledWith(
       expect.objectContaining({ id: "container" }),
-      expect.objectContaining({ controlToken: "lease", interactive: true, fixedGeometry: true }),
+      expect.objectContaining({
+        controlToken: "lease",
+        interactive: true,
+        geometryPin: expect.any(String),
+      }),
       expect.objectContaining({ botId: "bot", spaceId: "space" }),
     ),
   );
@@ -82,6 +88,11 @@ it("verifies the current control screen before recording any coordinates", async
   await expect(start).rejects.toThrow("recording insert");
   expect(f.cancelRuns).toHaveBeenCalledOnce();
   expect(f.create).toHaveBeenCalledOnce();
+  expect(f.unpinTeachingGeometry).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "container" }),
+    { controlToken: "lease", geometryPin: f.connectScreen.mock.calls[0]?.[1].geometryPin },
+    expect.anything(),
+  );
 });
 
 it("does not start teaching when geometry verification fails", async () => {
@@ -92,6 +103,7 @@ it("does not start teaching when geometry verification fails", async () => {
   expect(f.cancelRuns).not.toHaveBeenCalled();
   expect(f.expireLeases).not.toHaveBeenCalled();
   expect(f.clearProgress).not.toHaveBeenCalled();
+  expect(f.unpinTeachingGeometry).toHaveBeenCalledOnce();
   // The lease predates teaching. A failed start must not revoke that session.
   expect(f.setScreenControl).not.toHaveBeenCalled();
 });

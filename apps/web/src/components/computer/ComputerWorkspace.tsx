@@ -191,33 +191,46 @@ function WorkspaceWindow({
   function startDrag(event: PointerEvent<HTMLDivElement>) {
     if (maximized || (event.target as HTMLElement).closest("button")) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { dx: event.clientX - position.x, dy: event.clientY - position.y };
+    const frame = event.currentTarget.parentElement!;
+    drag.current = { dx: event.clientX - frame.offsetLeft, dy: event.clientY - frame.offsetTop };
   }
 
   function dragTo(event: PointerEvent<HTMLDivElement>) {
     if (!drag.current) return;
-    const area = bounds.current?.getBoundingClientRect();
+    const area = bounds.current;
+    const frame = event.currentTarget.parentElement!;
     const x = event.clientX - drag.current.dx;
     const y = event.clientY - drag.current.dy;
-    // Keep the title bar reachable inside the desktop.
+
     onMove({
-      x: area ? Math.min(Math.max(x, -200), area.width - 120) : x,
-      y: area ? Math.min(Math.max(y, 0), area.height - 40) : y,
+      x: area ? Math.max(0, Math.min(x, area.clientWidth - frame.offsetWidth)) : x,
+      y: area ? Math.max(0, Math.min(y, area.clientHeight - frame.offsetHeight)) : y,
     });
   }
 
+  // Clamp in CSS so split view and Dock changes also constrain an idle window.
+  const width = `min(${WINDOW_WIDTH}px, 100% - 32px)`;
+  const height = "min(420px, 70%)";
   return (
     <section
       aria-label={title}
       hidden={hidden}
       className={cn(
         "absolute flex-col overflow-hidden bg-card",
-        maximized
-          ? "inset-0"
-          : "h-[min(420px,70%)] w-[min(560px,calc(100%-32px))] rounded-xl border border-border shadow-2xl",
+        maximized ? "inset-0" : "rounded-xl border border-border shadow-2xl",
         hidden ? "hidden" : "flex",
       )}
-      style={maximized ? { zIndex } : { left: position.x, top: position.y, zIndex }}
+      style={
+        maximized
+          ? { zIndex }
+          : {
+              width,
+              height,
+              zIndex,
+              left: `clamp(0px, ${position.x}px, 100% - ${width})`,
+              top: `clamp(0px, ${position.y}px, 100% - ${height})`,
+            }
+      }
       onPointerDownCapture={onFocus}
     >
       <div

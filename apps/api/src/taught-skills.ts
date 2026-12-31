@@ -369,6 +369,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
         computer.userId !== actor.userId
       )
         throw new IsolationError();
+      let rollbackGeometry: (() => Promise<void>) | undefined;
       // A fresh takeover starts at the default size. Only an existing interactive
       // lease can have adaptive geometry or a resize in flight from another tab.
       if (computer.kind === "docker" && computer.controlLeaseId) {
@@ -378,29 +379,34 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
         )
           throw new ORPCError("CONFLICT");
         const ref = toControlRef(computer);
-        const session = await requireComputerProvider(deps.sandbox, ref)
-          .connectScreen(
-            ref,
-            {
-              view: "stream",
-              interactive: true,
-              controlToken: computer.controlLeaseId,
-              fixedGeometry: true,
-            },
-            {
-              ...computerContext(actor, botId, "skills.start"),
-              signal: AbortSignal.timeout(60000),
-            },
-          )
-          .catch((error: unknown) => {
-            getLogger().warn("Teaching screen setup failed", {
-              reason: error instanceof Error ? error.name : "unknown",
+        const provider = requireComputerProvider(deps.sandbox, ref);
+        const context = computerContext(actor, botId, "skills.start");
+        const pin = { controlToken: computer.controlLeaseId, geometryPin: randomUUID() };
+        rollbackGeometry = async () => {
+          try {
+            await provider.unpinTeachingGeometry?.(ref, pin, {
+              ...context,
+              signal: AbortSignal.timeout(5000),
             });
-            return null;
+          } catch {
+            getLogger().warn("Could not release teaching geometry before handback");
+          }
+        };
+        try {
+          const session = await provider.connectScreen(
+            ref,
+            { view: "stream", interactive: true, ...pin },
+            { ...context, signal: AbortSignal.timeout(60000) },
+          );
+          await session.close();
+          if (!session.url) throw new Error("Missing teaching screen");
+        } catch (error) {
+          await rollbackGeometry();
+          getLogger().warn("Teaching screen setup failed", {
+            reason: error instanceof Error ? error.name : "unknown",
           });
-        await session?.close();
-        if (!session?.url)
           throw new ORPCError("CONFLICT", { message: "Could not prepare the teaching screen" });
+        }
       }
       const threadId = bot.thread?.id;
       const { row, control, started } = await deps.prisma
@@ -459,7 +465,8 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           });
           return { row, control, started };
         })
-        .catch((error: unknown) => {
+        .catch(async (error: unknown) => {
+          await rollbackGeometry?.();
           if (error instanceof ORPCError) throw error;
           if (
             error instanceof Error &&

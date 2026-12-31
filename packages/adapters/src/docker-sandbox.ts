@@ -563,7 +563,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         controlToken: request.controlToken,
         controlGeneration: computer.controlGeneration,
         revokeControl: false,
-        fixedGeometry: request.fixedGeometry,
+        geometryPin: request.geometryPin,
       }),
       signal: context.signal,
     });
@@ -579,17 +579,33 @@ export class DockerSandboxProvider implements SandboxProvider {
       }
       return { url: null, mimeType: "text/html", close: async () => undefined };
     }
-    const body = await readSandboxJson<{ screenUrl?: string; fixedGeometry?: boolean }>(
+    const body = await readSandboxJson<{ screenUrl?: string; geometryPin?: string }>(
       res,
       context.signal,
     );
-    if (request.fixedGeometry && body.fixedGeometry !== true)
+    if (request.geometryPin && body.geometryPin !== request.geometryPin)
       throw new Error("Teaching screen size was not confirmed");
     return {
       url: body.screenUrl ?? this.url(`/computers/${computer.id}/screen`),
       mimeType: "text/html",
       close: async () => undefined,
     };
+  }
+
+  async unpinTeachingGeometry(
+    computer: ComputerRef,
+    request: { controlToken: string; geometryPin: string },
+    context: AdapterContext,
+  ) {
+    const res = await fetch(this.url(`/computers/${computer.id}/teaching-geometry`), {
+      method: "DELETE",
+      headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
+      body: JSON.stringify(request),
+      redirect: "error",
+      signal: context.signal,
+    });
+    await res.body?.cancel();
+    if (!res.ok) throw new Error(`Teaching screen cleanup failed (${res.status})`);
   }
 
   async desktopWindows(
