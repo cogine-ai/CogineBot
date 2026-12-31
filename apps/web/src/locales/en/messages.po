@@ -11700,3 +11700,15 @@ msgstr "Switching window…"
 #: src/components/computer/DesktopDock.tsx
 msgid "Window unavailable. Try again."
 msgstr "Window unavailable. Try again."
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "Input tokens"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "Cache reads"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "Output tokens"

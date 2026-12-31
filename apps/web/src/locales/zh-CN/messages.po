@@ -11523,3 +11523,15 @@ msgstr "正在切换窗口…"
 #: src/components/computer/DesktopDock.tsx
 msgid "Window unavailable. Try again."
 msgstr "暂时无法访问窗口，请重试。"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "输入"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "缓存读取"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "输出"

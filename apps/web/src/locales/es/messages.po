@@ -11245,3 +11245,15 @@ msgstr ""
 #: src/components/computer/DesktopDock.tsx
 msgid "Window unavailable. Try again."
 msgstr ""
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "Entrada"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "Lectura de caché"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "Salida"

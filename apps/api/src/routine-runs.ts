@@ -77,6 +77,27 @@ export async function listRoutineRuns(
         ORDER BY m."runId", m."createdAt" DESC, m.id DESC
       `)
     : [];
+  // Attribute child calls once to their parent. A partial count must not look complete.
+  type ModelUsage = NonNullable<RoutineRun["usage"]>[number];
+  const usageByRun = new Map<string, ModelUsage[]>();
+  if (runs.length) {
+    const usage = await prisma.$queryRaw<Array<ModelUsage & { ownerRun: string }>>(Prisma.sql`
+      SELECT COALESCE("parentRunId", "runId") AS "ownerRun", provider, model,
+        CASE WHEN COUNT("inputTokens") = COUNT(*) THEN SUM("inputTokens")::float8 END AS "inputTokens",
+        CASE WHEN COUNT("cacheReadTokens") = COUNT(*) THEN SUM("cacheReadTokens")::float8 END AS "cacheReadTokens",
+        CASE WHEN COUNT("outputTokens") = COUNT(*) THEN SUM("outputTokens")::float8 END AS "outputTokens"
+      FROM usage_records
+      WHERE "spaceId" = ${actor.spaceId} AND "userId" = ${actor.userId}
+        AND COALESCE("parentRunId", "runId") IN (${Prisma.join(runs.map((run) => run.id))})
+      GROUP BY 1, provider, model
+      ORDER BY provider, model
+    `);
+    for (const { ownerRun, ...counts } of usage) {
+      const group = usageByRun.get(ownerRun) ?? [];
+      group.push(counts);
+      usageByRun.set(ownerRun, group);
+    }
+  }
   if (memberGrant) {
     const current = await prisma.routine.findFirst({
       where,
@@ -101,6 +122,7 @@ export async function listRoutineRuns(
         createdAt: run.createdAt.toISOString(),
         startedAt: run.startedAt?.toISOString() ?? null,
         completedAt: run.completedAt?.toISOString() ?? null,
+        usage: usageByRun.get(run.id) ?? [],
         messageId: replyByRun.get(run.id) ?? null,
       };
     }),

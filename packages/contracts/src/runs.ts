@@ -36,7 +36,20 @@ export const RUN_TRIGGERS = [
 export const RunTriggerSchema = z.enum(RUN_TRIGGERS);
 export type RunTrigger = z.infer<typeof RunTriggerSchema>;
 
+const tokenCount = z.number().int().nonnegative().nullable();
+
 export const RoutineRunSchema = z.object({
+  usage: z
+    .array(
+      z.object({
+        provider: z.string(),
+        model: z.string(),
+        inputTokens: tokenCount,
+        cacheReadTokens: tokenCount,
+        outputTokens: tokenCount,
+      }),
+    )
+    .optional(),
   id: Id,
   botId: Id,
   groupId: Id.nullable(),
