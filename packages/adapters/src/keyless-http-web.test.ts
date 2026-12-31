@@ -82,6 +82,10 @@ describe("keyless HTTP web provider", () => {
       "<rss><channel><title>News</title><item><title><![CDATA[Release]]></title><description><![CDATA[<b>Added</b> feeds<script>hidden()</script>]]></description><link>https://example.test/post</link></item></channel></rss>",
     ],
     [
+      "application/xml",
+      "<rss><channel><title>News</title><item><title>Release</title><description>Added feeds</description><link>https://example.test/post</link></item></channel></rss>",
+    ],
+    [
       "application/atom+xml",
       '<feed xmlns="http://www.w3.org/2005/Atom"><title>News</title><entry><title>Release</title><summary type="html">&lt;b&gt;Added&lt;/b&gt; feeds</summary><link href="https://example.test/post"/></entry></feed>',
     ],
@@ -134,34 +138,65 @@ describe("keyless HTTP web provider", () => {
     ]);
   });
 
-  it.each(["text/plain", "text/markdown"])(
-    "reads %s literally and continues without gaps",
-    async (mediaType) => {
-      const content = `${"a".repeat(99)}😀\n## Heading\n\n  <em>literal</em>\n`;
-      const fetch = vi.fn(
-        async () =>
-          new Response(content, { headers: { "Content-Type": `${mediaType}; charset=UTF-8` } }),
-      );
-      const provider = new KeylessHttpWebProvider({ fetch, resolveHostname: publicResolver });
-      const url = "https://example.test/doc";
-      const first = await provider.fetch({ url, maxChars: 100, offset: -3 }, ctx);
-      expect(first).toMatchObject({
-        text: content.slice(0, 99),
-        offset: 0,
-        nextOffset: 99,
-        truncated: true,
-      });
-      const next = await provider.fetch({ url, maxChars: 100, offset: first.nextOffset }, ctx);
-      expect(next.truncated).toBe(false);
-      expect(next.nextOffset).toBeUndefined();
-      expect(first.text + next.text).toBe(content);
-      await expect(provider.fetch({ url, offset: 100 }, ctx)).rejects.toThrow("character boundary");
-      await expect(provider.fetch({ url, offset: content.length }, ctx)).resolves.toMatchObject({
-        text: "",
-        truncated: false,
-      });
-    },
-  );
+  it("keeps YAML out of webpage watches", async () => {
+    const provider = new KeylessHttpWebProvider({
+      fetch: async () => new Response("key: value", { headers: { "content-type": "text/yaml" } }),
+      resolveHostname: publicResolver,
+    });
+    await expect(
+      provider.fetch({ url: "https://example.test/file", watchPage: true }, ctx),
+    ).rejects.toThrow("Expected an HTML or text page");
+  });
+
+  it.each([
+    ["application/yaml", 'project:\n  label: "<demo>"\n'],
+    ["text/csv", 'key,value\n1,"<demo>"\n'],
+    ["text/x-python", 'if ok:\n    print("<demo>")\n'],
+    ["application/javascript", 'const tag = "<demo>";\n'],
+    ["application/ld+json", '{"label": "<demo>"}\n'],
+    ["application/xml", '<root>\n  <item id="1"/>\n</root>'],
+  ])("preserves literal %s documents", async (mediaType, body) => {
+    const provider = new KeylessHttpWebProvider({
+      fetch: async () => new Response(body, { headers: { "content-type": mediaType } }),
+      resolveHostname: publicResolver,
+    });
+    await expect(provider.fetch({ url: "https://example.test/file" }, ctx)).resolves.toMatchObject({
+      text: body,
+    });
+  });
+
+  it.each([
+    "text/plain",
+    "text/markdown",
+    "text/tab-separated-values",
+    "application/x-yaml",
+    "text/xml",
+    "application/json",
+  ])("reads %s literally and continues without gaps", async (mediaType) => {
+    const content = `${"a".repeat(99)}😀\n## Heading\n\n  <em>literal</em>\n`;
+    const fetch = vi.fn(
+      async () =>
+        new Response(content, { headers: { "Content-Type": `${mediaType}; charset=UTF-8` } }),
+    );
+    const provider = new KeylessHttpWebProvider({ fetch, resolveHostname: publicResolver });
+    const url = "https://example.test/doc";
+    const first = await provider.fetch({ url, maxChars: 100, offset: -3 }, ctx);
+    expect(first).toMatchObject({
+      text: content.slice(0, 99),
+      offset: 0,
+      nextOffset: 99,
+      truncated: true,
+    });
+    const next = await provider.fetch({ url, maxChars: 100, offset: first.nextOffset }, ctx);
+    expect(next.truncated).toBe(false);
+    expect(next.nextOffset).toBeUndefined();
+    expect(first.text + next.text).toBe(content);
+    await expect(provider.fetch({ url, offset: 100 }, ctx)).rejects.toThrow("character boundary");
+    await expect(provider.fetch({ url, offset: content.length }, ctx)).resolves.toMatchObject({
+      text: "",
+      truncated: false,
+    });
+  });
 
   it("resumes at the prefix actually returned to the model for a large page request", async () => {
     const url = "https://example.test/doc";
