@@ -15,7 +15,6 @@
       "apps/api/src/onboarding.test.ts": 1,
       "apps/api/src/page-runtime.test.ts": 1,
       "apps/api/src/slack-workspace-messaging.test.ts": 1,
-      "apps/api/src/thread-target.test.ts": 2,
       "apps/mobile/lib/account-settings-timezone.test.tsx": 21,
       "apps/mobile/lib/account-timezone.test.tsx": 6,
       "apps/mobile/lib/activity-filters.test.tsx": 7,
