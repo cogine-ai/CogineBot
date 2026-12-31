@@ -3141,6 +3141,27 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
         select: { id: true, catchUpState: true },
         orderBy: { id: "asc" },
       });
+    const pending = await owner.prisma.botSignal.create({
+      data: {
+        spaceId: spaceA,
+        userId: userA,
+        botId: id("bot-a"),
+        source: "t3",
+        title: "Private",
+        summary: "Private",
+        dedupeKey: id("older-external"),
+        createdAt: new Date(Date.now() - 26 * 3600000),
+        metadata: {
+          origin: "external",
+          serverId: "server",
+          t3ThreadId: "private",
+          status: "waiting",
+        },
+      },
+    });
+    onTestFinished(async () => {
+      await owner.prisma.botSignal.delete({ where: { id: pending.id } });
+    });
     const before = await states();
     onTestFinished(async () => {
       await owner.prisma.spaceMember.updateMany({
@@ -3152,10 +3173,12 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     const brief = await inA(() => first.get({ scope }));
     expect(brief.window.spaces.map((s) => s.spaceId).sort()).toEqual([spaceA, spaceC].sort());
     expect(brief.inProgress.map((item) => item.runId)).toContain(id("run-a"));
+    expect(brief.needsYou.map((item) => item.resourceId)).toContain(pending.id);
     expect(brief.partialErrors).toEqual([]);
     expect(brief.snapshotToken).toBeTruthy();
     const receipt = { scope, snapshotToken: brief.snapshotToken! };
     const peer = await asSecond(() => second.get({ scope: { mode: "space", spaceId: spaceA } }));
+    expect(peer.needsYou.map((item) => item.resourceId)).not.toContain(pending.id);
     expect(peer.inProgress.map((item) => item.runId)).not.toContain(id("run-a"));
     await expect(asSecond(() => second.markSeen(receipt))).rejects.toMatchObject({
       code: "CONFLICT",

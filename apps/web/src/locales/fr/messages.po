@@ -11192,3 +11192,135 @@ msgstr "Mise en pause automatiquement après des échecs répétés. Vérifiez l
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Afficher le message complet"
+
+#: src/pages/catch-up-labels.ts
+msgid "While you were away"
+msgstr "Pendant votre absence"
+
+#: src/pages/catch-up-labels.ts
+msgid "Work updates"
+msgstr "Suivi du travail"
+
+#: src/pages/catch-up-labels.ts
+msgid "Current space"
+msgstr "Espace actuel"
+
+#: src/pages/catch-up-labels.ts
+msgid "All spaces"
+msgstr "Tous les espaces"
+
+#: src/pages/catch-up-labels.ts
+msgid "Since last viewed"
+msgstr "Depuis la dernière consultation"
+
+#: src/pages/catch-up-labels.ts
+msgid "Delivered"
+msgstr "Livré"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed"
+msgstr "Examiné"
+
+#: src/pages/catch-up-labels.ts
+msgid "Checks with no changes"
+msgstr "Vérifications sans changement"
+
+#: src/pages/catch-up-labels.ts
+msgid "No new updates"
+msgstr "Rien de nouveau"
+
+#: src/pages/catch-up-labels.ts
+msgid "Mark as seen"
+msgstr "Marquer comme vu"
+
+#: src/pages/catch-up-labels.ts
+msgid "Seen"
+msgstr "Vu"
+
+#: src/pages/catch-up-labels.ts
+msgid "Acknowledge"
+msgstr "Prendre note"
+
+#: src/pages/catch-up-labels.ts
+msgid "Ask Chief"
+msgstr "Demander à Chief"
+
+#: src/pages/catch-up-labels.ts
+msgid "Select items in this space"
+msgstr "Sélectionner des éléments de cet espace"
+
+#: src/pages/catch-up-labels.ts
+msgid "Preview handoff"
+msgstr "Aperçu du transfert"
+
+#: src/pages/catch-up-labels.ts
+msgid "Open draft"
+msgstr "Ouvrir le brouillon"
+
+#: src/pages/catch-up-labels.ts
+msgid "Could not load updates"
+msgstr "Impossible de charger les nouveautés"
+
+#: src/pages/catch-up-labels.ts
+msgid "Updates changed. Check again."
+msgstr "Le contenu a changé. Vérifiez à nouveau."
+
+#: src/pages/catch-up-labels.ts
+msgid "No private assistant available in this space"
+msgstr "Aucun assistant privé dans cet espace"
+
+#: src/pages/catch-up-labels.ts
+msgid "Finish your existing draft first"
+msgstr "Terminez d’abord le brouillon en cours"
+
+#: src/pages/catch-up-labels.ts
+msgid "Some records are unavailable"
+msgstr "Certains éléments sont indisponibles"
+
+#: src/pages/catch-up-labels.ts
+msgid "Waiting for your reply"
+msgstr "En attente de votre réponse"
+
+#: src/pages/catch-up-labels.ts
+msgid "Check the original destination before retrying"
+msgstr "Vérifiez la destination d’origine avant de réessayer"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result"
+msgstr "Résultat externe"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session needs input"
+msgstr "La session externe attend votre réponse"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session failed"
+msgstr "Échec de la session externe"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session in progress"
+msgstr "Session externe en cours"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session stopped"
+msgstr "Session externe arrêtée"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result unverified"
+msgstr "Résultat externe non vérifié"
+
+#: src/pages/catch-up-labels.ts
+msgid "Run ended"
+msgstr "Exécution terminée"
+
+#: src/pages/catch-up-labels.ts
+msgid "Review these references in this space and suggest next steps. Check any uncertain results first. Do not take external actions."
+msgstr "Examinez ces références dans cet espace et proposez les prochaines étapes. Vérifiez d’abord les résultats incertains. N’effectuez aucune action externe."
+
+#: src/pages/catch-up-labels.ts
+msgid "Paused schedules"
+msgstr "Planifications en pause"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed, still unresolved"
+msgstr "Examiné, toujours en suspens"

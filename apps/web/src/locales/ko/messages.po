@@ -11192,3 +11192,135 @@ msgstr "반복된 오류로 자동 일시 중지되었습니다. 실행 기록 �
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "전체 메시지 보기"
+
+#: src/pages/catch-up-labels.ts
+msgid "While you were away"
+msgstr "자리를 비운 동안"
+
+#: src/pages/catch-up-labels.ts
+msgid "Work updates"
+msgstr "작업 소식"
+
+#: src/pages/catch-up-labels.ts
+msgid "Current space"
+msgstr "현재 공간"
+
+#: src/pages/catch-up-labels.ts
+msgid "All spaces"
+msgstr "모든 공간"
+
+#: src/pages/catch-up-labels.ts
+msgid "Since last viewed"
+msgstr "마지막으로 본 이후"
+
+#: src/pages/catch-up-labels.ts
+msgid "Delivered"
+msgstr "전달 완료"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed"
+msgstr "검토함"
+
+#: src/pages/catch-up-labels.ts
+msgid "Checks with no changes"
+msgstr "변경 사항이 없는 점검"
+
+#: src/pages/catch-up-labels.ts
+msgid "No new updates"
+msgstr "새 소식 없음"
+
+#: src/pages/catch-up-labels.ts
+msgid "Mark as seen"
+msgstr "읽음으로 표시"
+
+#: src/pages/catch-up-labels.ts
+msgid "Seen"
+msgstr "읽음"
+
+#: src/pages/catch-up-labels.ts
+msgid "Acknowledge"
+msgstr "확인했어요"
+
+#: src/pages/catch-up-labels.ts
+msgid "Ask Chief"
+msgstr "Chief에게 물어보기"
+
+#: src/pages/catch-up-labels.ts
+msgid "Select items in this space"
+msgstr "이 공간의 항목 선택"
+
+#: src/pages/catch-up-labels.ts
+msgid "Preview handoff"
+msgstr "인계 미리보기"
+
+#: src/pages/catch-up-labels.ts
+msgid "Open draft"
+msgstr "초안 열기"
+
+#: src/pages/catch-up-labels.ts
+msgid "Could not load updates"
+msgstr "새 소식을 불러오지 못했습니다"
+
+#: src/pages/catch-up-labels.ts
+msgid "Updates changed. Check again."
+msgstr "내용이 바뀌었습니다. 다시 확인하세요."
+
+#: src/pages/catch-up-labels.ts
+msgid "No private assistant available in this space"
+msgstr "이 공간에 개인 비서가 없습니다"
+
+#: src/pages/catch-up-labels.ts
+msgid "Finish your existing draft first"
+msgstr "먼저 기존 초안을 마무리하세요"
+
+#: src/pages/catch-up-labels.ts
+msgid "Some records are unavailable"
+msgstr "일부 기록을 볼 수 없습니다"
+
+#: src/pages/catch-up-labels.ts
+msgid "Waiting for your reply"
+msgstr "답변을 기다리는 중"
+
+#: src/pages/catch-up-labels.ts
+msgid "Check the original destination before retrying"
+msgstr "다시 시도하기 전에 원래 목적지를 확인하세요"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result"
+msgstr "외부 결과"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session needs input"
+msgstr "외부 세션에 입력 필요"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session failed"
+msgstr "외부 세션 실패"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session in progress"
+msgstr "외부 세션 진행 중"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session stopped"
+msgstr "외부 세션 중지됨"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result unverified"
+msgstr "외부 결과 미확인"
+
+#: src/pages/catch-up-labels.ts
+msgid "Run ended"
+msgstr "실행 종료"
+
+#: src/pages/catch-up-labels.ts
+msgid "Review these references in this space and suggest next steps. Check any uncertain results first. Do not take external actions."
+msgstr "이 공간의 참조 항목을 검토하고 다음 단계를 제안하세요. 불확실한 결과를 먼저 확인하세요. 외부 작업은 실행하지 마세요."
+
+#: src/pages/catch-up-labels.ts
+msgid "Paused schedules"
+msgstr "일시 중지된 일정"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed, still unresolved"
+msgstr "검토했으나 아직 미해결"

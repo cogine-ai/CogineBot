@@ -3840,7 +3840,7 @@ msgstr "需要接管"
 #: src/lib/roster-status.ts
 #: src/pages/Shell.tsx
 msgid "Needs you"
-msgstr "需要你"
+msgstr ""
 
 #: src/pages/shell/bot-panel.tsx
 msgid "New bot"
@@ -11568,28 +11568,28 @@ msgid "File"
 msgstr "文件"
 
 #: src/pages/catch-up-labels.ts
-msgid "T3 result"
-msgstr "T3 成果"
+msgid "External result"
+msgstr "外部成果"
 
 #: src/pages/catch-up-labels.ts
-msgid "T3 needs input"
-msgstr "T3 等待确认"
+msgid "External session needs input"
+msgstr "外部会话等待确认"
 
 #: src/pages/catch-up-labels.ts
-msgid "T3 failed"
-msgstr "T3 执行失败"
+msgid "External session failed"
+msgstr "外部会话执行失败"
 
 #: src/pages/catch-up-labels.ts
-msgid "T3 in progress"
-msgstr "T3 正在执行"
+msgid "External session in progress"
+msgstr "外部会话正在执行"
 
 #: src/pages/catch-up-labels.ts
-msgid "T3 stopped"
-msgstr "T3 已停止"
+msgid "External session stopped"
+msgstr "外部会话已停止"
 
 #: src/pages/catch-up-labels.ts
-msgid "T3 result unverified"
-msgstr "T3 结果待核实"
+msgid "External result unverified"
+msgstr "外部结果待核实"
 
 #: src/pages/catch-up-labels.ts
 msgid "Run ended"

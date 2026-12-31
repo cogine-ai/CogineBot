@@ -112,9 +112,12 @@ export function useCatchUp(client: Client, spaceId: string) {
       if (version === generation.current) setBusy(false);
     }
   }, [client, query, reset]);
+  const currentLoad = useRef<typeof load | null>(null);
   useEffect(() => {
+    currentLoad.current = load;
     void load();
     return () => {
+      currentLoad.current = null;
       generation.current++;
     };
   }, [load]);
@@ -169,7 +172,9 @@ export function useCatchUp(client: Client, spaceId: string) {
       if (operation === "review" && value)
         await client.markItemReviewed({ ...input, itemKey: value });
       else if (operation === "seen") await client.markSeen(input);
-      if (version === generation.current) await load();
+      // Closing the sheet cancels draft delivery, but a committed receipt still
+      // changes the sidebar. Refresh only the currently mounted reader and scope.
+      await currentLoad.current?.();
     } catch (err) {
       if (version !== generation.current) return;
       if (

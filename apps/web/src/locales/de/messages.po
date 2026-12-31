@@ -11248,3 +11248,135 @@ msgstr "Nach wiederholten Fehlern automatisch pausiert. Prüfe den Ausführungsv
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Vollständige Nachricht anzeigen"
+
+#: src/pages/catch-up-labels.ts
+msgid "While you were away"
+msgstr "Während deiner Abwesenheit"
+
+#: src/pages/catch-up-labels.ts
+msgid "Work updates"
+msgstr "Arbeitsstand"
+
+#: src/pages/catch-up-labels.ts
+msgid "Current space"
+msgstr "Aktueller Bereich"
+
+#: src/pages/catch-up-labels.ts
+msgid "All spaces"
+msgstr "Alle Bereiche"
+
+#: src/pages/catch-up-labels.ts
+msgid "Since last viewed"
+msgstr "Seit dem letzten Aufruf"
+
+#: src/pages/catch-up-labels.ts
+msgid "Delivered"
+msgstr "Geliefert"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed"
+msgstr "Geprüft"
+
+#: src/pages/catch-up-labels.ts
+msgid "Checks with no changes"
+msgstr "Prüfungen ohne Änderungen"
+
+#: src/pages/catch-up-labels.ts
+msgid "No new updates"
+msgstr "Keine Neuigkeiten"
+
+#: src/pages/catch-up-labels.ts
+msgid "Mark as seen"
+msgstr "Als gesehen markieren"
+
+#: src/pages/catch-up-labels.ts
+msgid "Seen"
+msgstr "Gesehen"
+
+#: src/pages/catch-up-labels.ts
+msgid "Acknowledge"
+msgstr "Zur Kenntnis nehmen"
+
+#: src/pages/catch-up-labels.ts
+msgid "Ask Chief"
+msgstr "Chief fragen"
+
+#: src/pages/catch-up-labels.ts
+msgid "Select items in this space"
+msgstr "Einträge in diesem Bereich auswählen"
+
+#: src/pages/catch-up-labels.ts
+msgid "Preview handoff"
+msgstr "Übergabevorschau"
+
+#: src/pages/catch-up-labels.ts
+msgid "Open draft"
+msgstr "Entwurf öffnen"
+
+#: src/pages/catch-up-labels.ts
+msgid "Could not load updates"
+msgstr "Aktualisierungen konnten nicht geladen werden"
+
+#: src/pages/catch-up-labels.ts
+msgid "Updates changed. Check again."
+msgstr "Der Stand hat sich geändert. Bitte erneut prüfen."
+
+#: src/pages/catch-up-labels.ts
+msgid "No private assistant available in this space"
+msgstr "In diesem Bereich ist kein privater Assistent verfügbar"
+
+#: src/pages/catch-up-labels.ts
+msgid "Finish your existing draft first"
+msgstr "Schließe zuerst deinen aktuellen Entwurf ab"
+
+#: src/pages/catch-up-labels.ts
+msgid "Some records are unavailable"
+msgstr "Einige Einträge sind nicht verfügbar"
+
+#: src/pages/catch-up-labels.ts
+msgid "Waiting for your reply"
+msgstr "Warten auf deine Antwort"
+
+#: src/pages/catch-up-labels.ts
+msgid "Check the original destination before retrying"
+msgstr "Prüfe vor einem erneuten Versuch das ursprüngliche Ziel"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result"
+msgstr "Externes Ergebnis"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session needs input"
+msgstr "Externe Sitzung benötigt eine Eingabe"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session failed"
+msgstr "Externe Sitzung fehlgeschlagen"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session in progress"
+msgstr "Externe Sitzung läuft"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session stopped"
+msgstr "Externe Sitzung gestoppt"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result unverified"
+msgstr "Externes Ergebnis nicht bestätigt"
+
+#: src/pages/catch-up-labels.ts
+msgid "Run ended"
+msgstr "Ausführung beendet"
+
+#: src/pages/catch-up-labels.ts
+msgid "Review these references in this space and suggest next steps. Check any uncertain results first. Do not take external actions."
+msgstr "Prüfe diese Verweise in diesem Bereich und schlage nächste Schritte vor. Prüfe zuerst unklare Ergebnisse. Führe keine externen Aktionen aus."
+
+#: src/pages/catch-up-labels.ts
+msgid "Paused schedules"
+msgstr "Pausierte Zeitpläne"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed, still unresolved"
+msgstr "Geprüft, noch offen"

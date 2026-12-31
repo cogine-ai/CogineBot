@@ -909,3 +909,67 @@ export async function scanCloudT3ExternalSessions(deps: {
 
   return { scannedComputers, enqueued, deduplicated };
 }
+
+const briefObservation = z.object({
+  origin: z.literal("external"),
+  serverId: z.string().min(1),
+  t3ThreadId: z.string().min(1),
+  latestRunId: z.string().nullish(),
+  status: z.string(),
+  activeRunId: z.string().nullish(),
+  blocking: z.boolean().optional(),
+  result: z.object({ serverId: z.string(), threadId: z.string(), runId: z.string() }).nullish(),
+});
+
+// Rank before applying the history window. Dedupe prevents an unchanged
+// pending observation from acquiring a fresh timestamp on every poll.
+export async function readExternalBriefSignals(
+  prisma: Pick<PrismaClient, "$queryRaw">,
+  owner: { spaceId: string; userId: string },
+  from: Date,
+  take: number,
+) {
+  const rows = await prisma.$queryRaw<
+    {
+      id: string;
+      botId: string;
+      botName: string;
+      createdAt: Date;
+      current: boolean;
+      metadata: unknown;
+    }[]
+  >`
+    WITH signals AS (
+      SELECT s.id, s."botId", b.name AS "botName", s."createdAt", s.metadata,
+        (row_number() OVER (
+          PARTITION BY s."botId", s.metadata->>'serverId', s.metadata->>'t3ThreadId'
+          ORDER BY s."createdAt" DESC, s.id DESC
+        ) = 1) AS "current"
+      FROM bot_signals s JOIN bots b
+        ON b.id = s."botId" AND b."spaceId" = s."spaceId" AND b."userId" = s."userId"
+      WHERE s."spaceId" = ${owner.spaceId} AND s."userId" = ${owner.userId}
+        AND b."archivedAt" IS NULL AND NOT b."deletionPending"
+        AND s.source = 't3' AND s.metadata->>'origin' = 'external'
+    )
+    SELECT * FROM signals WHERE "current" OR "createdAt" >= ${from}
+    ORDER BY "createdAt" DESC, id DESC LIMIT ${take}
+  `;
+  return rows.map(({ metadata, ...row }) => {
+    const parsed = briefObservation.safeParse(metadata);
+    if (!parsed.success) return { ...row, observation: null };
+    const { serverId, t3ThreadId, status, latestRunId, activeRunId, blocking, result } =
+      parsed.data;
+    return {
+      ...row,
+      observation: {
+        serverId,
+        threadId: t3ThreadId,
+        status,
+        latestRunId: latestRunId ?? null,
+        activeRunId,
+        blocking,
+        result: result ?? null,
+      },
+    };
+  });
+}

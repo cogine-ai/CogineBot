@@ -69,7 +69,6 @@ import {
   rpc,
   selectedSpaceId,
   selectInitialSpace,
-  selectSpace,
 } from "../lib/api";
 import { mobileTokens, resolveMobileAppearance } from "../lib/appearance";
 import { replaceWithSignIn } from "../lib/auth-routing";
@@ -108,6 +107,7 @@ import {
   isMobileScopeCurrent,
   isMobileSessionCurrent,
   mobileScopeKey,
+  openSpaceTarget,
   subscribeMobileScope,
 } from "../lib/mobile-scope";
 import { native, useThemedStyles } from "../lib/native";
@@ -144,11 +144,9 @@ type SectionPrompt = {
 );
 
 async function openMobileSpace(spaceId: string | undefined, open: () => void) {
-  if (spaceId && !(await selectSpace(spaceId))) {
-    Alert.alert(t("Could not switch spaces"), t("Try again."));
-    return;
-  }
-  open();
+  return openSpaceTarget(spaceId, open, () =>
+    Alert.alert(t("Could not switch spaces"), t("Try again.")),
+  );
 }
 
 export default function HomeSession() {

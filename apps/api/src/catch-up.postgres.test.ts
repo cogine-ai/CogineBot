@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { type Actor, CatchUpBriefSchema } from "@rakazo/contracts";
-import { createDb, runAsTenant } from "@rakazo/db";
+import { createDb, createThreadEvents, runAsTenant } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { routineTimerNonce } from "../../../packages/adapters/src/routine-coalescing.js";
+import {
+  pauseRoutineAfterRepeatedFailures,
+  ROUTINE_BILLING_FAILURE,
+} from "../../../packages/adapters/src/routine-failure-pause.js";
 import { acknowledgeCatchUp, getCatchUp, prepareCatchUp } from "./catch-up.js";
 
 const url = process.env.DATABASE_URL;
@@ -253,7 +258,7 @@ postgres("private catch-up snapshots", () => {
           metadata: {
             origin: "external",
             serverId: "fixture",
-            t3ThreadId: "thread",
+            t3ThreadId: `thread-${i % 5}`,
             latestRunId: String(i % 5),
             status,
           },
@@ -284,6 +289,47 @@ postgres("private catch-up snapshots", () => {
       result.needsYou.filter((x) => x.botId === botId && x.kind === "failure_cluster"),
     ).toHaveLength(2);
     expect(JSON.stringify(result)).not.toContain("never expose");
+  });
+
+  it("keeps old pending external sessions and supersedes them without losing recent deliveries", async () => {
+    const { botId, userId } = await fixture(actor);
+    const observe = (threadId: string, runId: string, status: string, hours: number) =>
+      db.prisma.botSignal.create({
+        data: {
+          spaceId,
+          userId,
+          botId,
+          source: "t3",
+          dedupeKey: randomUUID(),
+          title: "ignored",
+          summary: "ignored",
+          createdAt: new Date(Date.now() - hours * 3600000),
+          metadata: {
+            origin: "external",
+            serverId: "server",
+            t3ThreadId: threadId,
+            status,
+            latestRunId: runId,
+            activeRunId: null,
+            blocking: status === "waiting",
+            result: status === "completed" ? { serverId: "server", threadId, runId } : null,
+          },
+        },
+      });
+    const pending = await observe("pending", "a", "waiting", 26);
+    const resolved = await observe("old", "a", "waiting", 28);
+    const old = await observe("old", "b", "completed", 27);
+    const first = await observe("active", "a", "completed", 4);
+    const waiting = await observe("active", "b", "waiting", 3);
+    const last = await observe("active", "c", "completed", 2);
+    const brief = await get(actor);
+    const needs = brief.needsYou.filter((x) => x.botId === botId).map((x) => x.resourceId);
+    expect(needs).not.toContain(waiting.id);
+    expect(needs).not.toContain(resolved.id);
+    expect(needs).toEqual([pending.id]);
+    const delivered = brief.delivered.filter((x) => x.botId === botId).map((x) => x.resourceId);
+    expect(delivered).not.toContain(old.id);
+    expect(delivered).toEqual([last.id, first.id]);
   });
 
   it("only delivers an unblocked T3 result with matching server, thread and run", async () => {
@@ -321,7 +367,7 @@ postgres("private catch-up snapshots", () => {
       const brief = await get(actor);
       const expected = !Object.keys(delta).length;
       expect(
-        brief.delivered.some((x) => x.resourceId === signal.id && x.kind === "delivered_t3"),
+        brief.delivered.some((x) => x.resourceId === signal.id && x.kind === "delivered_external"),
       ).toBe(expected);
       if (!expected)
         expect(
@@ -340,29 +386,55 @@ postgres("private catch-up snapshots", () => {
         botId: target.botId,
         threadId: target.threadId,
         name: "Scheduled check",
+        active: true,
         prompt: "check",
         crons: ["0 * * * *"],
       },
     });
-    const failed = await db.prisma.run.create({
-      data: { ...target, routineId: routine.id, status: "failed", completedAt: new Date() },
-    });
     const where = { id: routine.id };
-    await db.prisma.routine.update({
-      where,
+    const prisma = db.prisma;
+    const record = async (ago: number) => {
+      const createdAt = new Date(Date.now() - ago);
+      return prisma.run.create({
+        data: {
+          ...target,
+          routineId: routine.id,
+          status: "failed",
+          createdAt,
+          completedAt: createdAt,
+          clientNonce: routineTimerNonce(routine.id, createdAt.toISOString()),
+          error: "Insufficient balance",
+          routineFailureCause: ROUTINE_BILLING_FAILURE,
+        },
+      });
+    };
+    await record(120000);
+    const newest = await record(60000);
+    await pauseRoutineAfterRepeatedFailures(
+      { prisma, events: createThreadEvents(prisma) },
+      { ...target, id: newest.id, routineId: routine.id, retryOfRunId: null },
+    );
+    expect(await prisma.routine.findUniqueOrThrow({ where })).toMatchObject({
+      failurePaused: true,
+      latestRunId: null,
+    });
+    await prisma.run.create({
       data: {
-        active: false,
-        failurePaused: true,
-        failurePausedAt: new Date(),
-        latestRunId: failed.id,
+        ...target,
+        routineId: routine.id,
+        status: "failed",
+        trigger: "user",
+        completedAt: new Date(),
       },
     });
-    const card = async () => (await get(actor)).needsYou.find((item) => item.runId === failed.id);
-    expect(await card()).toMatchObject({ pausedRoutineCount: 1 });
-    await db.prisma.routine.update({ where, data: { active: true, failurePaused: false } });
-    expect(await card()).toMatchObject({ pausedRoutineCount: 0 });
+    const paused = async () =>
+      (await get(actor)).needsYou.filter(
+        (item) => item.botId === target.botId && item.pausedRoutineCount,
+      );
+    expect(await paused()).toMatchObject([{ runId: newest.id, pausedRoutineCount: 1 }]);
+    await prisma.routine.update({ where, data: { active: true, failurePaused: false } });
+    expect(await paused()).toEqual([]);
   });
-
   it("groups only a linked retry on the verified attempt connection and reviews exactly its members", async () => {
     const scope = await fixture(actor);
     const routine = await db.prisma.routine.create({

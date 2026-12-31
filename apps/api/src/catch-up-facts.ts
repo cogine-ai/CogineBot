@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readExternalBriefSignals, routineTimerScheduledFor } from "@rakazo/adapters";
 import type { CatchUpBrief, CatchUpItem } from "@rakazo/contracts";
 import { MessageBlock, runAttemptModelSchema } from "@rakazo/contracts";
 import {
@@ -10,7 +11,6 @@ import {
   userVisibleMessages,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
-import * as z from "zod";
 import { readableFiles } from "./readable-files.js";
 
 export function fingerprint(value: unknown) {
@@ -21,16 +21,6 @@ const LIMIT = 500;
 const MAX_PAGES = 10;
 type Section = "needsYou" | "delivered" | "records" | "inProgress" | "handled";
 type Source = CatchUpBrief["partialErrors"][number]["source"];
-const observation = z.object({
-  origin: z.literal("external"),
-  serverId: z.string().min(1),
-  t3ThreadId: z.string().min(1),
-  latestRunId: z.string().nullish(),
-  status: z.string(),
-  activeRunId: z.string().nullish(),
-  blocking: z.boolean().optional(),
-  result: z.object({ serverId: z.string(), threadId: z.string(), runId: z.string() }).nullish(),
-});
 const blocks = MessageBlock.array();
 
 // Bound each source separately. An incomplete read is never eligible for acknowledgement.
@@ -60,15 +50,16 @@ export async function readCatchUpFacts(
   async function read<T extends { id: string }>(
     source: Source,
     load: (page: { take: number; cursor?: { id: string }; skip?: number }) => Promise<T[]>,
+    pageSize = LIMIT,
   ): Promise<T[]> {
     try {
       const rows = new Map<string, T>();
       let cursor: { id: string } | undefined;
-      for (let i = 0; i < MAX_PAGES; i++) {
-        const batch = await load({ take: LIMIT + 1, ...(cursor ? { cursor, skip: 1 } : {}) });
-        for (const row of batch.slice(0, LIMIT)) rows.set(row.id, row);
-        if (batch.length <= LIMIT) return [...rows.values()];
-        cursor = { id: batch[LIMIT - 1]!.id };
+      for (let i = 0; i * pageSize < MAX_PAGES * LIMIT; i++) {
+        const batch = await load({ take: pageSize + 1, ...(cursor ? { cursor, skip: 1 } : {}) });
+        for (const row of batch.slice(0, pageSize)) rows.set(row.id, row);
+        if (batch.length <= pageSize) return [...rows.values()];
+        cursor = { id: batch[pageSize - 1]!.id };
       }
       errors.add("limit");
       return [...rows.values()];
@@ -123,6 +114,8 @@ export async function readCatchUpFacts(
           threadId: true,
           thread: { select: { groupId: true } },
           trigger: true,
+          createdAt: true,
+          clientNonce: true,
           status: true,
           completedAt: true,
           updatedAt: true,
@@ -134,7 +127,7 @@ export async function readCatchUpFacts(
           attemptModel: true,
           leaseFence: true,
           routine: {
-            select: { spaceId: true, userId: true, failurePaused: true, latestRunId: true },
+            select: { spaceId: true, userId: true, failurePaused: true, botId: true },
           },
           effects: {
             where: uncertain,
@@ -205,19 +198,10 @@ export async function readCatchUpFacts(
       ...page,
     }),
   );
-  const sessions = await read("sessions", (page) =>
-    prisma.botSignal.findMany({
-      where: { spaceId, userId, bot, source: "t3", createdAt: { gte: from } },
-      select: {
-        id: true,
-        metadata: true,
-        botId: true,
-        bot: { select: { name: true } },
-        createdAt: true,
-      },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      ...page,
-    }),
+  const sessions = await read(
+    "sessions",
+    ({ take }) => readExternalBriefSignals(prisma, owner, from, take),
+    LIMIT * MAX_PAGES,
   );
   const completed = new Map(runs.filter((r) => r.status === "completed").map((r) => [r.id, r]));
   const messages = completed.size
@@ -360,6 +344,26 @@ export async function readCatchUpFacts(
       ]),
     };
   }
+  // Automatic pauses clear latestRunId. Attribute each paused schedule once,
+  // to its latest failed timer occurrence, never to an unrelated manual run.
+  const pausedRoots = new Map<string, string>();
+  for (const run of [...failed].sort(
+    (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id),
+  )) {
+    const { routine, routineId } = run;
+    if (
+      routineId &&
+      !pausedRoots.has(routineId) &&
+      routine?.failurePaused &&
+      routine.spaceId === spaceId &&
+      routine.userId === userId &&
+      routine.botId === run.botId &&
+      run.trigger === "routine" &&
+      !run.retryOfRunId &&
+      routineTimerScheduledFor(routineId, run.clientNonce)
+    )
+      pausedRoots.set(routineId, run.id);
+  }
   const groups = briefFailures(
     failed.map((r) => ({
       userId,
@@ -373,11 +377,7 @@ export async function readCatchUpFacts(
       ...failureIdentity(r),
       title: r.bot.name,
       groupId: r.thread.groupId ?? undefined,
-      paused:
-        r.routine?.failurePaused === true &&
-        r.routine.spaceId === spaceId &&
-        r.routine.userId === userId &&
-        r.routine.latestRunId === r.id,
+      paused: !!r.routineId && pausedRoots.get(r.routineId) === r.id,
     })),
     retries.map((r) => ({
       ...r,
@@ -405,27 +405,16 @@ export async function readCatchUpFacts(
   }
   const processed = new Set<string>();
   for (const session of sessions) {
-    const meta = observation.safeParse(session.metadata);
-    if (!meta.success) continue;
-    const { serverId, t3ThreadId, latestRunId, status } = meta.data;
-    const identity = JSON.stringify([
-      session.botId,
-      serverId,
-      t3ThreadId,
-      latestRunId || session.id,
-    ]);
+    if (!session.observation) continue;
+    const { serverId, threadId, latestRunId } = session.observation;
+    const identity = JSON.stringify([session.botId, serverId, threadId, latestRunId || session.id]);
     if (processed.has(identity)) continue;
     processed.add(identity);
-    // Older signals lack independent result attribution and must remain unverified.
-    const state = externalBriefStatus({
-      serverId,
-      threadId: t3ThreadId,
-      status,
-      latestRunId: latestRunId ?? null,
-      result: meta.data.result ?? null,
-      activeRunId: meta.data.activeRunId,
-      blocking: meta.data.blocking,
-    });
+    const state = externalBriefStatus(session.observation);
+    // Only the latest observation can require action. Earlier deliveries
+    // belong to their own runs, within the requested history window.
+    if (!session.current && state !== "delivered") continue;
+    if (session.createdAt < from && (state === "delivered" || state === "stopped")) continue;
     add(
       state === "delivered"
         ? "delivered"
@@ -435,11 +424,11 @@ export async function readCatchUpFacts(
             ? "records"
             : "needsYou",
       {
-        kind: state === "delivered" ? "delivered_t3" : "external_session",
+        kind: state === "delivered" ? "delivered_external" : "external_session",
         resourceId: session.id,
         botId: session.botId,
         status: state,
-        title: session.bot.name,
+        title: session.botName,
         occurredAt: session.createdAt.toISOString(),
       },
     );

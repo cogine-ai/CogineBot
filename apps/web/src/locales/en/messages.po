@@ -11745,28 +11745,28 @@ msgid "File"
 msgstr "File"
 
 #: src/pages/catch-up-labels.ts
-msgid "T3 result"
-msgstr "T3 result"
+msgid "External result"
+msgstr "External result"
 
 #: src/pages/catch-up-labels.ts
-msgid "T3 needs input"
-msgstr "T3 needs input"
+msgid "External session needs input"
+msgstr "External session needs input"
 
 #: src/pages/catch-up-labels.ts
-msgid "T3 failed"
-msgstr "T3 failed"
+msgid "External session failed"
+msgstr "External session failed"
 
 #: src/pages/catch-up-labels.ts
-msgid "T3 in progress"
-msgstr "T3 in progress"
+msgid "External session in progress"
+msgstr "External session in progress"
 
 #: src/pages/catch-up-labels.ts
-msgid "T3 stopped"
-msgstr "T3 stopped"
+msgid "External session stopped"
+msgstr "External session stopped"
 
 #: src/pages/catch-up-labels.ts
-msgid "T3 result unverified"
-msgstr "T3 result unverified"
+msgid "External result unverified"
+msgstr "External result unverified"
 
 #: src/pages/catch-up-labels.ts
 msgid "Run ended"

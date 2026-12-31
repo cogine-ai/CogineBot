@@ -202,6 +202,7 @@ export * from "./project-facts.js";
 export * from "./realtime.js";
 export * from "./release-watch.js";
 export * from "./remote-mcp.js";
+export { routineTimerScheduledFor } from "./routine-coalescing.js";
 export * from "./routine-timing.js";
 export * from "./run-execution.js";
 export * from "./run-secret.js";

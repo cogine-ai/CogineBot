@@ -11192,3 +11192,135 @@ msgstr "Tekrarlanan hataların ardından otomatik olarak duraklatıldı. Çalı�
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Tüm mesajı göster"
+
+#: src/pages/catch-up-labels.ts
+msgid "While you were away"
+msgstr "Siz yokken"
+
+#: src/pages/catch-up-labels.ts
+msgid "Work updates"
+msgstr "İş güncellemeleri"
+
+#: src/pages/catch-up-labels.ts
+msgid "Current space"
+msgstr "Geçerli alan"
+
+#: src/pages/catch-up-labels.ts
+msgid "All spaces"
+msgstr "Tüm alanlar"
+
+#: src/pages/catch-up-labels.ts
+msgid "Since last viewed"
+msgstr "Son görüntülemeden beri"
+
+#: src/pages/catch-up-labels.ts
+msgid "Delivered"
+msgstr "Teslim edildi"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed"
+msgstr "İncelendi"
+
+#: src/pages/catch-up-labels.ts
+msgid "Checks with no changes"
+msgstr "Değişiklik bulunmayan kontroller"
+
+#: src/pages/catch-up-labels.ts
+msgid "No new updates"
+msgstr "Yeni güncelleme yok"
+
+#: src/pages/catch-up-labels.ts
+msgid "Mark as seen"
+msgstr "Görüldü olarak işaretle"
+
+#: src/pages/catch-up-labels.ts
+msgid "Seen"
+msgstr "Görüldü"
+
+#: src/pages/catch-up-labels.ts
+msgid "Acknowledge"
+msgstr "Not aldım"
+
+#: src/pages/catch-up-labels.ts
+msgid "Ask Chief"
+msgstr "Chief’e sor"
+
+#: src/pages/catch-up-labels.ts
+msgid "Select items in this space"
+msgstr "Bu alandaki öğeleri seç"
+
+#: src/pages/catch-up-labels.ts
+msgid "Preview handoff"
+msgstr "Devir önizlemesi"
+
+#: src/pages/catch-up-labels.ts
+msgid "Open draft"
+msgstr "Taslağı aç"
+
+#: src/pages/catch-up-labels.ts
+msgid "Could not load updates"
+msgstr "Güncellemeler yüklenemedi"
+
+#: src/pages/catch-up-labels.ts
+msgid "Updates changed. Check again."
+msgstr "Güncellemeler değişti. Tekrar kontrol edin."
+
+#: src/pages/catch-up-labels.ts
+msgid "No private assistant available in this space"
+msgstr "Bu alanda özel asistan yok"
+
+#: src/pages/catch-up-labels.ts
+msgid "Finish your existing draft first"
+msgstr "Önce mevcut taslağı tamamlayın"
+
+#: src/pages/catch-up-labels.ts
+msgid "Some records are unavailable"
+msgstr "Bazı kayıtlar kullanılamıyor"
+
+#: src/pages/catch-up-labels.ts
+msgid "Waiting for your reply"
+msgstr "Yanıtınız bekleniyor"
+
+#: src/pages/catch-up-labels.ts
+msgid "Check the original destination before retrying"
+msgstr "Tekrar denemeden önce ilk hedefi kontrol edin"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result"
+msgstr "Harici sonuç"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session needs input"
+msgstr "Harici oturum yanıtınızı bekliyor"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session failed"
+msgstr "Harici oturum başarısız oldu"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session in progress"
+msgstr "Harici oturum sürüyor"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session stopped"
+msgstr "Harici oturum durduruldu"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result unverified"
+msgstr "Harici sonuç doğrulanmadı"
+
+#: src/pages/catch-up-labels.ts
+msgid "Run ended"
+msgstr "Çalıştırma sona erdi"
+
+#: src/pages/catch-up-labels.ts
+msgid "Review these references in this space and suggest next steps. Check any uncertain results first. Do not take external actions."
+msgstr "Bu alandaki bu kaynakları incele ve sonraki adımları öner. Önce belirsiz sonuçları kontrol et. Harici işlem yapma."
+
+#: src/pages/catch-up-labels.ts
+msgid "Paused schedules"
+msgstr "Duraklatılan zamanlamalar"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed, still unresolved"
+msgstr "İncelendi, henüz çözülmedi"

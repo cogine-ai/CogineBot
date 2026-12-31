@@ -48,7 +48,7 @@ async function mount() {
 afterEach(async () => {
   await act(async () => root.unmount());
   vi.unstubAllGlobals();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
 });
 async function pick() {
   await act(async () => model.start());
@@ -127,3 +127,26 @@ it("refreshes on a stale acknowledgement without implicitly retrying it", async 
   expect(model.brief?.snapshotToken).toBe("c".repeat(64));
   expect(model.error).toBe("changed");
 });
+
+it.each(["seen", "review"] as const)(
+  "refreshes after %s even if the panel closed during the write",
+  async (op) => {
+    await mount();
+    let finish!: (value: object) => void;
+    const write = op === "seen" ? client.markSeen : client.markItemReviewed;
+    write.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    client.get.mockResolvedValueOnce({ ...brief, isSeen: true });
+    await act(async () => {
+      const pending = model.perform(op, item.itemKey);
+      model.dismiss();
+      finish({});
+      await pending;
+    });
+    expect(model.brief?.isSeen).toBe(true);
+    expect(write).toHaveBeenCalledTimes(1);
+  },
+);

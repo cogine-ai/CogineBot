@@ -11248,3 +11248,135 @@ msgstr "Автоматически приостановлена после по�
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Показать сообщение полностью"
+
+#: src/pages/catch-up-labels.ts
+msgid "While you were away"
+msgstr "Пока вас не было"
+
+#: src/pages/catch-up-labels.ts
+msgid "Work updates"
+msgstr "Ход работы"
+
+#: src/pages/catch-up-labels.ts
+msgid "Current space"
+msgstr "Текущее пространство"
+
+#: src/pages/catch-up-labels.ts
+msgid "All spaces"
+msgstr "Все пространства"
+
+#: src/pages/catch-up-labels.ts
+msgid "Since last viewed"
+msgstr "С последнего просмотра"
+
+#: src/pages/catch-up-labels.ts
+msgid "Delivered"
+msgstr "Доставлено"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed"
+msgstr "Проверено"
+
+#: src/pages/catch-up-labels.ts
+msgid "Checks with no changes"
+msgstr "Проверки без изменений"
+
+#: src/pages/catch-up-labels.ts
+msgid "No new updates"
+msgstr "Обновлений нет"
+
+#: src/pages/catch-up-labels.ts
+msgid "Mark as seen"
+msgstr "Отметить как просмотренное"
+
+#: src/pages/catch-up-labels.ts
+msgid "Seen"
+msgstr "Просмотрено"
+
+#: src/pages/catch-up-labels.ts
+msgid "Acknowledge"
+msgstr "Принять к сведению"
+
+#: src/pages/catch-up-labels.ts
+msgid "Ask Chief"
+msgstr "Спросить Chief"
+
+#: src/pages/catch-up-labels.ts
+msgid "Select items in this space"
+msgstr "Выбрать элементы этого пространства"
+
+#: src/pages/catch-up-labels.ts
+msgid "Preview handoff"
+msgstr "Предпросмотр передачи"
+
+#: src/pages/catch-up-labels.ts
+msgid "Open draft"
+msgstr "Открыть черновик"
+
+#: src/pages/catch-up-labels.ts
+msgid "Could not load updates"
+msgstr "Не удалось загрузить обновления"
+
+#: src/pages/catch-up-labels.ts
+msgid "Updates changed. Check again."
+msgstr "Данные изменились. Проверьте ещё раз."
+
+#: src/pages/catch-up-labels.ts
+msgid "No private assistant available in this space"
+msgstr "В этом пространстве нет личного помощника"
+
+#: src/pages/catch-up-labels.ts
+msgid "Finish your existing draft first"
+msgstr "Сначала завершите текущий черновик"
+
+#: src/pages/catch-up-labels.ts
+msgid "Some records are unavailable"
+msgstr "Часть записей недоступна"
+
+#: src/pages/catch-up-labels.ts
+msgid "Waiting for your reply"
+msgstr "Ожидается ваш ответ"
+
+#: src/pages/catch-up-labels.ts
+msgid "Check the original destination before retrying"
+msgstr "Перед повторной попыткой проверьте исходное место назначения"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result"
+msgstr "Внешний результат"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session needs input"
+msgstr "Во внешнем сеансе нужен ваш ответ"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session failed"
+msgstr "Ошибка внешнего сеанса"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session in progress"
+msgstr "Внешний сеанс выполняется"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session stopped"
+msgstr "Внешний сеанс остановлен"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result unverified"
+msgstr "Внешний результат не подтверждён"
+
+#: src/pages/catch-up-labels.ts
+msgid "Run ended"
+msgstr "Запуск завершён"
+
+#: src/pages/catch-up-labels.ts
+msgid "Review these references in this space and suggest next steps. Check any uncertain results first. Do not take external actions."
+msgstr "Изучи эти материалы в текущем пространстве и предложи дальнейшие шаги. Сначала проверь сомнительные результаты. Не выполняй внешних действий."
+
+#: src/pages/catch-up-labels.ts
+msgid "Paused schedules"
+msgstr "Приостановленные расписания"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed, still unresolved"
+msgstr "Проверено, но не решено"

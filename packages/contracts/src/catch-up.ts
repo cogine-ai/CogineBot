@@ -24,7 +24,7 @@ const item = z.object({
     "delivered_artifact",
     "delivered_page",
     "external_session",
-    "delivered_t3",
+    "delivered_external",
   ]),
   itemKey: key,
   spaceId: Id,
