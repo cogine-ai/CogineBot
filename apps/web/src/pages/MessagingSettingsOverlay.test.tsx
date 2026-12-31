@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { ORPCError } from "@orpc/client";
 import type { MessagingStatus } from "@rakazo/contracts";
 import type { ComponentProps, ReactNode } from "react";
 import { act } from "react";
@@ -474,4 +475,35 @@ it("shows Agent connections when a messaging identity is linked even with zero c
   view = await mount();
   expect(view.container.querySelector("summary")!.textContent).toContain("Agent connections");
   expect(section("Agent connections").textContent).toContain("No agent connections yet.");
+});
+
+it("refreshes connections when approving a stale version fails with NOT_FOUND", async () => {
+  const pendingConn = {
+    ...connection,
+    status: "pending" as const,
+    requestVersion: 1,
+    peerOwnerLabel: "Original peer",
+  };
+  const reopenedConn = {
+    ...connection,
+    status: "pending" as const,
+    requestVersion: 2,
+    peerOwnerLabel: "Reopened peer",
+  };
+  api.status.mockResolvedValue(linked);
+  api.connections.mockResolvedValueOnce([pendingConn]).mockResolvedValue([reopenedConn]);
+  api.connectionRespond.mockRejectedValueOnce(
+    new ORPCError("NOT_FOUND", { message: "Stale version" }),
+  );
+
+  view = await mount();
+  expect(view.container.textContent).toContain("Original peer");
+  const approveBtn = [...view.container.querySelectorAll("button")].find(
+    (b) => b.textContent?.trim() === "Approve",
+  );
+  expect(approveBtn).toBeDefined();
+  await act(async () => approveBtn!.click());
+  expect(api.connectionRespond).toHaveBeenCalledTimes(1);
+  expect(api.connections).toHaveBeenCalledTimes(2);
+  expect(view.container.textContent).toContain("Reopened peer");
 });

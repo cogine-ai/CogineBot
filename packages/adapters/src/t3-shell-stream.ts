@@ -37,6 +37,8 @@ export type T3ExternalThreadMeta = {
   environmentId?: string | null;
 };
 
+export type T3ExternalThreadOutcome = "settled" | "retryable";
+
 export type T3ShellStreamDeps = {
   /** Path of a 0600 file holding an `orchestration:read` session token. Unset disables push. */
   tokenFile: string | undefined;
@@ -51,7 +53,7 @@ export type T3ShellStreamDeps = {
     threadId: string,
     observation: T3Observation,
     meta: T3ExternalThreadMeta,
-  ): Promise<void>;
+  ): Promise<void> | Promise<T3ExternalThreadOutcome>;
   allowPrivateEndpoint?: boolean;
   refreshMs?: number;
   catalogOrigin?: string;
@@ -99,6 +101,7 @@ function signature(observation: T3Observation): string {
 }
 
 const MAX_EXTERNAL_SIGNATURES = 2_000;
+const MAX_EXTERNAL_RETRYABLE_ATTEMPTS = 5;
 
 /** One long-lived subscription to a T3 server's thread list, re-established when it drops. */
 class ShellConnection {
@@ -106,6 +109,7 @@ class ShellConnection {
   private watched = new Set<string>();
   private lastSignature = new Map<string, string>();
   private lastExternalSignature = new Map<string, string>();
+  private externalRetryCounts = new Map<string, { key: string; count: number }>();
   private lastSequence: number | undefined;
   private queue: Promise<void> = Promise.resolve();
   private externalQueue: Promise<void> = Promise.resolve();
@@ -131,8 +135,12 @@ class ShellConnection {
       if (!this.watched.has(id)) this.lastSignature.delete(id);
     if (prevKey !== nextKey) {
       this.lastExternalSignature.clear();
+      this.externalRetryCounts.clear();
     } else {
-      for (const id of this.watched) this.lastExternalSignature.delete(id);
+      for (const id of this.watched) {
+        this.lastExternalSignature.delete(id);
+        this.externalRetryCounts.delete(id);
+      }
     }
   }
 
@@ -387,13 +395,36 @@ class ShellConnection {
       environmentId: metaParsed.data.environmentId ?? null,
     };
     this.externalQueue = this.externalQueue
-      .then(() => onExternalThread(target, threadId, observation, meta))
+      .then(async () => {
+        const outcome = await onExternalThread(target, threadId, observation, meta);
+        if (outcome === "retryable") {
+          this.releaseRetryableExternalSignature(threadId, externalKey);
+          return;
+        }
+        this.externalRetryCounts.delete(threadId);
+      })
       .catch((error) => {
-        this.lastExternalSignature.delete(threadId);
+        this.releaseRetryableExternalSignature(threadId, externalKey);
         getLogger().warn("T3 external push update was not applied", {
           reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
         });
       });
+  }
+
+  private releaseRetryableExternalSignature(threadId: string, externalKey: string) {
+    const prior = this.externalRetryCounts.get(threadId);
+    const count = prior && prior.key === externalKey ? prior.count + 1 : 1;
+    if (this.externalRetryCounts.size >= MAX_EXTERNAL_SIGNATURES && !prior) {
+      const oldest = this.externalRetryCounts.keys().next().value;
+      if (oldest !== undefined) this.externalRetryCounts.delete(oldest);
+    }
+    this.externalRetryCounts.set(threadId, { key: externalKey, count });
+    if (
+      count < MAX_EXTERNAL_RETRYABLE_ATTEMPTS &&
+      this.lastExternalSignature.get(threadId) === externalKey
+    ) {
+      this.lastExternalSignature.delete(threadId);
+    }
   }
 }
 
@@ -586,11 +617,12 @@ export function startT3PushWatcher(
       });
     },
     onExternalThread: async (target, threadId, observation, meta) => {
-      await handleExternalT3PushObservation(deps, target, threadId, observation, {
+      const result = await handleExternalT3PushObservation(deps, target, threadId, observation, {
         trustedOrigin,
         processReadyCutoff,
         ...meta,
       });
+      return result.retryableReadFailure ? "retryable" : "settled";
     },
   });
   return stream;

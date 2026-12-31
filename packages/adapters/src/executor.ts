@@ -84,7 +84,6 @@ import {
   ThinkingLevelSchema,
   TimeZoneSchema,
   UNAVAILABLE_PERSONAL_MODEL,
-  WORK_POOL_ASSIGNMENT_TRIGGER,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import type {
@@ -102,6 +101,7 @@ import {
   assertTransition,
   BOT_NOTIFICATION_PREVIEW_MAX_CHARS,
   botMessageContext,
+  botSkillIds,
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_UNAVAILABLE_ERROR,
   CROSS_CHAT_RUN_WEB_READ_TOOLS,
@@ -147,6 +147,7 @@ import {
   resolveBatchActionApproval,
   sandboxCommandTimeoutMs,
   sanitizeJsonValue,
+  selectBotSkills,
   toolRequiresApproval,
   toolRequiresExplicitApproval,
   toolResultTaintsRun,
@@ -651,7 +652,11 @@ import {
   isWaitSetBarrierSafeToSkip,
   loadPeerWaitSet,
 } from "./peer-waitset.js";
-import { backgroundMaxToolCallsPerTurn, partitionRuntimeTools } from "./pi-agent-tools.js";
+import {
+  formatT3InspectLoopNotice,
+  partitionRuntimeTools,
+  resolveBackgroundToolCallBudget,
+} from "./pi-agent-tools.js";
 import type { CodexLiveCatalog } from "./pi-codex-catalog.js";
 import { codexLiveModel, liveThinkingLevels } from "./pi-codex-catalog.js";
 import { toOAuthCredential } from "./pi-credentials.js";
@@ -1710,6 +1715,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
       const skillRecords = quiet
         ? []
         : await listAgentSkillRecords(deps.prisma, {
+            skillIds: botSkillIds(bot),
             spaceId: routine.spaceId,
             userId: routine.userId,
           });
@@ -2975,7 +2981,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           settings,
           resolvedMemory,
           savedSkills,
-          agentSkills,
+          ownerSkills,
           agentSecretRows,
           initialBotCommandEnvironment,
         ] = await Promise.all([
@@ -3039,6 +3045,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }),
           loadBotCommandEnvironment(deps.prisma, deps.secretStore, run),
         ]);
+        const skillIds = botSkillIds(bot);
+        const agentSkills = selectBotSkills(ownerSkills, skillIds);
         const sourceMessagePeerContexts = Array.isArray(sourceMessage?.blocks)
           ? (sourceMessage.blocks as MessageBlock[]).filter(
               (block): block is Extract<MessageBlock, { kind: "bot_message_received" }> =>
@@ -5601,6 +5609,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         const credentialGenerationNeedsApproval = async (tx?: Prisma.TransactionClient) =>
           !runPromotesMidTurnNarration(run.trigger) || (await trust.isTainted(tx));
         const searchResultUrls = new Set<string>();
+        let t3ProjectInspectCalls = 0;
         const verbatimMcpServers =
           !scripted &&
           (lazyDiscovery ||
@@ -9164,6 +9173,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               args,
               redact: (value) => redactSecrets(value, runSecrets),
             });
+            if (!("error" in inspectResult)) {
+              t3ProjectInspectCalls += 1;
+              const notice = formatT3InspectLoopNotice(t3ProjectInspectCalls);
+              if (notice) return finish({ ...inspectResult, notice });
+            }
             return finish(inspectResult);
           }
           if (name === "list_files") {
@@ -10476,6 +10490,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 userId: run.userId,
                 ...(thread.groupId ? { threadId: thread.id } : {}),
                 tools,
+                skillIds,
                 skillsQuery: args.skillsQuery,
                 skillsOffset: args.skillsOffset,
                 skillsLimit: args.skillsLimit,
@@ -10908,6 +10923,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               await skillReadFromTool(
                 deps.prisma,
                 {
+                  skillIds,
                   spaceId: run.spaceId,
                   userId: run.userId,
                 },
@@ -10941,6 +10957,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               await skillUpdateFromTool(
                 deps.prisma,
                 {
+                  skillIds,
                   spaceId: run.spaceId,
                   userId: run.userId,
                 },
@@ -10961,6 +10978,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               await skillDeleteFromTool(
                 deps.prisma,
                 {
+                  skillIds,
                   spaceId: run.spaceId,
                   userId: run.userId,
                 },
@@ -13830,14 +13848,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 : {}),
               allowSilentEmpty: allowSilentEmptyRun,
               stopLocale,
-              ...(allowSilentEmptyRun && backgroundMaxToolCallsPerTurn() > 0
-                ? {
-                    toolCallBudget: {
-                      limit: backgroundMaxToolCallsPerTurn(),
-                      warnAt: Math.floor(backgroundMaxToolCallsPerTurn() * 0.7),
-                    },
-                  }
-                : {}),
+              ...(() => {
+                const backgroundBudget = resolveBackgroundToolCallBudget(
+                  messagingChannelRun || runAllowsSilentEmpty(run.trigger),
+                );
+                return backgroundBudget ? { toolCallBudget: backgroundBudget } : {};
+              })(),
               reportActivity: true,
               reportFileProgress:
                 !thread.groupId &&

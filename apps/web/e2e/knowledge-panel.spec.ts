@@ -162,6 +162,20 @@ test("memory and skills are readable and editable in the app", async ({ page }, 
   await expect(skillRow).toBeVisible();
   await expect(knowledge.getByText("Say hello before anything else.")).toBeVisible();
   await expect(builtinSkill.getByText("Built-in", { exact: true })).toBeVisible();
+  const allSkills = knowledge.getByRole("switch", { name: "Use all shared skills" });
+  await expect(allSkills).toBeChecked();
+  await allSkills.click();
+  const allowGreeting = knowledge.getByRole("switch", { name: "greet-politely" });
+  await allowGreeting.click();
+  await expect(allowGreeting).toBeChecked();
+  await expect(allowGreeting).toBeEnabled();
+  await expect
+    .poll(
+      async () =>
+        (await rpc<{ skillIds: string[] }>(page, "bots/get", { botId: activeBotId(page) }))
+          .skillIds,
+    )
+    .toHaveLength(1);
   const listedShot = testInfo.outputPath("82-knowledge-skill-listed.png");
   await knowledge.screenshot({ animations: "disabled", caret: "hide", path: listedShot });
   await testInfo.attach("82-knowledge-skill-listed", {
@@ -173,7 +187,12 @@ test("memory and skills are readable and editable in the app", async ({ page }, 
   await expect(
     page.getByRole("button", { name: "Skill greet-politely", exact: true }),
   ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Skill Interrogate", exact: true })).toHaveCount(0);
   await composer.fill("");
+
+  await allSkills.click();
+  await expect(allSkills).toBeChecked();
+  await expect(allSkills).toBeEnabled();
 
   // A provider-owned skill uses the same viewer without mutation controls.
   await page.route(

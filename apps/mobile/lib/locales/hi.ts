@@ -2093,6 +2093,7 @@ export const HI_MESSAGES: Record<string, string> = {
   "Resume import": "आयात जारी रखें",
   "Retry package settings": "पैकेज सेटिंग फिर आज़माएँ",
   "Review import": "आयात की समीक्षा करें",
+  "Use all shared skills": "सभी साझा कौशल इस्तेमाल करें",
   "Shared skills": "साझा स्किल्स",
   "My skills": "मेरे कौशल",
   "New skill": "नई स्किल",

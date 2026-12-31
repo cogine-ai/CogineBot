@@ -11175,3 +11175,7 @@ msgstr "Ordinateurs privés à supprimer · {0}. Les fichiers enregistrés uniqu
 #: src/components/TeamAudience.tsx
 msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
 msgstr "Ordinateurs privés à supprimer · {0}. Les fichiers enregistrés uniquement sur ces ordinateurs seront perdus. Les pièces jointes de la discussion seront conservées."
+
+#: src/pages/KnowledgeSection.tsx
+msgid "Use all shared skills"
+msgstr "Utiliser toutes les compétences partagées"

@@ -2208,6 +2208,7 @@ export const RU_MESSAGES: Record<string, string> = {
   "Resume import": "Продолжить импорт",
   "Retry package settings": "Повторить загрузку настроек пакета",
   "Review import": "Проверить импорт",
+  "Use all shared skills": "Использовать все общие навыки",
   "Shared skills": "Общие навыки",
   "My skills": "Мои навыки",
   "New skill": "Новый навык",

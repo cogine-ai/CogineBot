@@ -11175,3 +11175,7 @@ msgstr "비공개 컴퓨터 {0}대가 삭제됩니다. 해당 컴퓨터에만 �
 #: src/components/TeamAudience.tsx
 msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
 msgstr "비공개 컴퓨터 {0}대가 삭제됩니다. 해당 컴퓨터에만 저장된 파일은 사라집니다. 채팅 첨부 파일은 유지됩니다."
+
+#: src/pages/KnowledgeSection.tsx
+msgid "Use all shared skills"
+msgstr "공유된 모든 스킬 사용"

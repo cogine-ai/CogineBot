@@ -46,9 +46,11 @@ import {
   usableModelId,
 } from "@rakazo/contracts";
 import {
+  botSkillIds,
   callIdFromClientNonce,
   expandSkillReferencesInPrompt,
   resolveGroupTargetBotIds,
+  selectBotSkills,
 } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import {
@@ -596,6 +598,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     const current = await tx.routine.findUnique({
       where: { id: routineId },
       select: {
+        bot: { select: { useAllSkills: true, selectedSkillIds: true } },
         prompt: true,
         authorizedInstructions: true,
         authorizedSites: true,
@@ -622,7 +625,10 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
         botId,
         threadId,
         userId: actor.userId,
-        prompt: expandSkillReferencesInPrompt(current.prompt, skillRecords),
+        prompt: expandSkillReferencesInPrompt(
+          current.prompt,
+          selectBotSkills(skillRecords, botSkillIds(current.bot)),
+        ),
         routineInstructions: current.authorizedInstructions ?? null,
         routineSites: current.authorizedSites,
         status: "queued",

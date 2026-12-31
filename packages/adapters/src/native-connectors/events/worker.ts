@@ -6,7 +6,7 @@ import { NativeSourceJobPayloadSchema } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { Prisma } from "@rakazo/db";
 import { NativeActionError } from "../action.js";
-import type { NativeRoutineTriggerRow } from "./store.js";
+import type { NativeRoutinePrompt, NativeRoutineTriggerRow } from "./store.js";
 import {
   checkpointNativeEventSource,
   claimNativeRoutineEvent,
@@ -91,7 +91,7 @@ export async function handleNativeSourceJob(
   readers: NativeEventReaders,
   raw: unknown,
   signal: AbortSignal,
-  preparePrompt: (prompt: string) => string = (prompt) => prompt,
+  preparePrompt: NativeRoutinePrompt = (prompt) => prompt,
   afterCommit?: (row: NativeRoutineTriggerRow, result: NativeSourceReadResult) => Promise<void>,
   onCreated?: (runId: string) => Promise<void>,
 ): Promise<"ignored" | "processed"> {

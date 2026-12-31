@@ -2224,6 +2224,7 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Resume import": "继续导入",
   "Retry package settings": "重试包设置",
   "Review import": "查看导入",
+  "Use all shared skills": "使用全部共享技能",
   "Shared skills": "共享技能",
   "My skills": "我的技能",
   "New skill": "新建技能",
