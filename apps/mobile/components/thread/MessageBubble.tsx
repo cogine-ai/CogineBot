@@ -52,7 +52,6 @@ import { HistorySourcesCard } from "../history-sources-card";
 import type { ImageArtifactPreviewTarget } from "../image-artifact-viewer";
 import { InlineImageAttachment } from "../inline-image-attachment";
 import { McpApprovalCard } from "../McpApprovalCard";
-import { MessageCaption } from "../message-caption";
 import { NativeSymbol } from "../native-symbol";
 import { PageCard } from "../pages/page-card";
 import { PeerPrivacyLabel } from "../peer-privacy-label";
@@ -60,7 +59,7 @@ import { Chevron } from "../row-accessories";
 import { AskBatchCard, AskBlock, ChoiceAskCard } from "./AskBlock";
 import { ChartCard } from "./ChartCard";
 import type { MessageActionProps } from "./MessageRow";
-import { MessageTextCard } from "./MessageTextCard";
+import { CollapsibleBotCaption, MessageTextCard } from "./MessageTextCard";
 import { memberName } from "./message-speaker";
 import { RoutineOfferCard } from "./RoutineOfferCard";
 import { ToolActivity } from "./ToolActivity";
@@ -865,7 +864,7 @@ function MessagePart({
       >
         {collaborationReceipt}
         {caption ? (
-          <MessageCaption
+          <CollapsibleBotCaption
             role={message.role}
             text={caption}
             pageContext={
@@ -873,9 +872,9 @@ function MessagePart({
                 block.kind === "text" && block.pageContext ? [block.pageContext] : [],
               )[0]
             }
-            tokens={tokens}
-            colorScheme={colorScheme}
-            streaming={message.id.startsWith("progress:")}
+            isStreaming={message.id.startsWith("progress:")}
+            isLatestBotMessage={isLatestBotMessage}
+            revealExpanded={revealExpanded}
           />
         ) : null}
         {pageBlocks.map((block) => (

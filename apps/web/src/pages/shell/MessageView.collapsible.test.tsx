@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@lingui/react/macro", () => {
@@ -53,30 +54,32 @@ function renderMessage(
 ) {
   act(() => {
     root.render(
-      <MessageView
-        artifactDescriptions={new Map()}
-        artifactTarget={{ botId: "bot-1" }}
-        canAnswer={false}
-        message={message}
-        readOnly={false}
-        onAnswer={async () => undefined}
-        onOpenBot={() => undefined}
-        onOpenPeerMessages={() => undefined}
-        peerBot={() => undefined}
-        mentionTargets={[]}
-        onRefresh={async () => undefined}
-        onBotChanged={async () => undefined}
-        onConnectionsChanged={() => undefined}
-        onReviewMcp={() => undefined}
-        onAddRoutine={async () => undefined}
-        voiceReady={false}
-        speaking={false}
-        onSpeak={() => undefined}
-        onOpenComputer={() => undefined}
-        showToolActivity={false}
-        isLatestBotMessage={extra?.isLatestBotMessage}
-        revealExpanded={extra?.revealExpanded}
-      />,
+      <MemoryRouter>
+        <MessageView
+          artifactDescriptions={new Map()}
+          artifactTarget={{ botId: "bot-1" }}
+          canAnswer={false}
+          message={message}
+          readOnly={false}
+          onAnswer={async () => undefined}
+          onOpenBot={() => undefined}
+          onOpenPeerMessages={() => undefined}
+          peerBot={() => undefined}
+          mentionTargets={[]}
+          onRefresh={async () => undefined}
+          onBotChanged={async () => undefined}
+          onConnectionsChanged={() => undefined}
+          onReviewMcp={() => undefined}
+          onAddRoutine={async () => undefined}
+          voiceReady={false}
+          speaking={false}
+          onSpeak={() => undefined}
+          onOpenComputer={() => undefined}
+          showToolActivity={false}
+          isLatestBotMessage={extra?.isLatestBotMessage}
+          revealExpanded={extra?.revealExpanded}
+        />
+      </MemoryRouter>,
     );
   });
 }
@@ -159,5 +162,49 @@ describe("MessageView long historical bot message collapsing", () => {
       container.querySelector<HTMLElement>('[data-testid="collapsible-bot-text"]')?.dataset
         .collapsed,
     ).toBe("false");
+  });
+
+  it("evaluates combined text length across multiple text blocks in narration and attachment replies", () => {
+    const half = "A".repeat(1000);
+    renderMessage(
+      root,
+      makeMessage({
+        id: "msg-multi-narration",
+        blocks: [
+          { kind: "text", text: half },
+          { kind: "text", text: half },
+        ],
+      }),
+      { isLatestBotMessage: false },
+    );
+    expect(container.querySelectorAll('[data-testid="toggle-long-bot-message"]')).toHaveLength(1);
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="collapsible-bot-text"]')?.dataset
+        .collapsed,
+    ).toBe("true");
+
+    renderMessage(
+      root,
+      makeMessage({
+        id: "msg-multi-attachment",
+        blocks: [
+          { kind: "text", text: half },
+          { kind: "text", text: half },
+          {
+            kind: "file",
+            artifactId: "art-1",
+            name: "summary.pdf",
+            mimeType: "application/pdf",
+            size: 1200,
+          },
+        ],
+      }),
+      { isLatestBotMessage: false },
+    );
+    expect(container.querySelectorAll('[data-testid="toggle-long-bot-message"]')).toHaveLength(1);
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="collapsible-bot-text"]')?.dataset
+        .collapsed,
+    ).toBe("true");
   });
 });

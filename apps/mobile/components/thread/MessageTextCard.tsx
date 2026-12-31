@@ -1,3 +1,4 @@
+import type { PageTextContext } from "@rakazo/contracts";
 import { isCollapsibleLongBotMessage } from "@rakazo/core";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -8,6 +9,87 @@ import { useI18n } from "../../lib/i18n";
 import { useResolvedAppearance } from "../../lib/native";
 import { MessageCaption } from "../message-caption";
 import type { MessageActionProps } from "./MessageRow";
+
+export function CollapsibleBotCaption({
+  role,
+  text,
+  pageContext,
+  isStreaming,
+  isLatestBotMessage,
+  revealExpanded,
+}: {
+  role: MobileMessage["role"];
+  text: string;
+  pageContext?: PageTextContext;
+  isStreaming: boolean;
+  isLatestBotMessage?: boolean;
+  revealExpanded?: boolean;
+}) {
+  const colorScheme = useResolvedAppearance();
+  const tokens = mobileTokens();
+  const { t } = useI18n();
+  const collapsible =
+    role === "bot" &&
+    isCollapsibleLongBotMessage(text, {
+      isLatest: isLatestBotMessage,
+      isStreaming,
+    });
+  const [expanded, setExpanded] = useState(Boolean(revealExpanded));
+  useEffect(() => {
+    if (revealExpanded) setExpanded(true);
+  }, [revealExpanded]);
+  const collapsed = collapsible && !expanded;
+  const caption = (
+    <MessageCaption
+      role={role}
+      text={text}
+      pageContext={pageContext}
+      tokens={tokens}
+      colorScheme={colorScheme}
+      streaming={isStreaming}
+    />
+  );
+  if (!collapsible) return caption;
+  return (
+    <View>
+      <View
+        testID="collapsible-bot-text"
+        style={collapsed ? { maxHeight: 280, overflow: "hidden" } : undefined}
+      >
+        {caption}
+      </View>
+      <Pressable
+        testID="toggle-long-bot-message"
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        onPress={(event) => {
+          event.stopPropagation?.();
+          setExpanded((value) => !value);
+        }}
+        style={{
+          marginTop: 8,
+          alignSelf: "flex-start",
+          borderRadius: 999,
+          borderWidth: 1,
+          borderColor: tokens.border,
+          backgroundColor: tokens.card,
+          paddingHorizontal: 10,
+          paddingVertical: 4,
+        }}
+      >
+        <Text
+          style={{
+            color: collapsed ? tokens.foreground : tokens.mutedForeground,
+            fontSize: 12.5,
+            fontWeight: "600",
+          }}
+        >
+          {collapsed ? t("Show full message") : t("Show less")}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
 
 export function MessageTextCard({
   message,
@@ -20,22 +102,9 @@ export function MessageTextCard({
   isLatestBotMessage?: boolean;
   revealExpanded?: boolean;
 }) {
-  const colorScheme = useResolvedAppearance();
   const tokens = mobileTokens();
   const contentText = blockText(message);
   const { t } = useI18n();
-  const isStreaming = message.id.startsWith("progress:");
-  const collapsible =
-    message.role === "bot" &&
-    isCollapsibleLongBotMessage(contentText, {
-      isLatest: isLatestBotMessage,
-      isStreaming,
-    });
-  const [expanded, setExpanded] = useState(Boolean(revealExpanded));
-  useEffect(() => {
-    if (revealExpanded) setExpanded(true);
-  }, [revealExpanded]);
-  const collapsed = collapsible && !expanded;
   const notice =
     message.role === "bot"
       ? message.blocks.find((block) => block.kind === "text" && block.ownerNotice)
@@ -56,20 +125,6 @@ export function MessageTextCard({
         ? tokens.warning
         : tokens.mutedForeground;
   if (!contentText) return null;
-  const caption = (
-    <MessageCaption
-      role={message.role}
-      text={contentText}
-      pageContext={
-        message.blocks.flatMap((block) =>
-          block.kind === "text" && block.pageContext ? [block.pageContext] : [],
-        )[0]
-      }
-      tokens={tokens}
-      colorScheme={colorScheme}
-      streaming={isStreaming}
-    />
-  );
   return (
     <Pressable
       {...actionProps}
@@ -87,47 +142,18 @@ export function MessageTextCard({
           {label}
         </Text>
       ) : null}
-      {collapsible ? (
-        <View
-          testID="collapsible-bot-text"
-          style={collapsed ? { maxHeight: 280, overflow: "hidden" } : undefined}
-        >
-          {caption}
-        </View>
-      ) : (
-        caption
-      )}
-      {collapsible ? (
-        <Pressable
-          testID="toggle-long-bot-message"
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          onPress={(event) => {
-            event.stopPropagation?.();
-            setExpanded((value) => !value);
-          }}
-          style={{
-            marginTop: 8,
-            alignSelf: "flex-start",
-            borderRadius: 999,
-            borderWidth: 1,
-            borderColor: tokens.border,
-            backgroundColor: tokens.card,
-            paddingHorizontal: 10,
-            paddingVertical: 4,
-          }}
-        >
-          <Text
-            style={{
-              color: collapsed ? tokens.foreground : tokens.mutedForeground,
-              fontSize: 12.5,
-              fontWeight: "600",
-            }}
-          >
-            {collapsed ? t("Show full message") : t("Show less")}
-          </Text>
-        </Pressable>
-      ) : null}
+      <CollapsibleBotCaption
+        role={message.role}
+        text={contentText}
+        pageContext={
+          message.blocks.flatMap((block) =>
+            block.kind === "text" && block.pageContext ? [block.pageContext] : [],
+          )[0]
+        }
+        isStreaming={message.id.startsWith("progress:")}
+        isLatestBotMessage={isLatestBotMessage}
+        revealExpanded={revealExpanded}
+      />
     </Pressable>
   );
 }

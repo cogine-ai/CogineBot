@@ -775,6 +775,11 @@ export const MessageView = memo(function MessageView({
         </div>,
       );
     }
+    const combinedNarrationText = visibleNarrationBlocks
+      .flatMap((block) => (block.kind === "text" ? [block.text] : []))
+      .join("\n");
+    const narrationStreaming =
+      isLive || visibleNarrationBlocks.some((block) => block.kind === "progress");
     return withContext(
       <div className="relative w-fit max-w-full has-[.rk-table-card]:w-full [@media(hover:none)]:w-full">
         <div
@@ -782,49 +787,50 @@ export const MessageView = memo(function MessageView({
           className={cn(botTextClass, "space-y-2.5")}
           dir="auto"
         >
-          {visibleNarrationBlocks.map((block, i) => {
-            if (block.kind === "steps") {
-              return (
-                <ToolActivityDisclosure
-                  key={i}
-                  live={isLive}
-                  stepCount={toolStepCount(block.steps)}
-                  durationMs={block.durationMs}
-                >
-                  <ToolSteps
-                    steps={block.steps}
-                    currentIndex={isLive ? block.steps.length - 1 : undefined}
-                    limit={isLive ? LIVE_TOOL_STEP_WINDOW : undefined}
-                  />
-                </ToolActivityDisclosure>
-              );
-            }
-            if (block.kind === "text") {
-              return (
-                <CollapsibleBotText
-                  key={i}
-                  text={block.text}
-                  isLatest={isLatestBotMessage}
-                  isStreaming={isLive}
-                  revealExpanded={revealExpanded}
-                >
-                  <div data-quote-message-id={quoteMessageId}>
-                    <ChatMarkdown onOpenPage={openPage}>{block.text}</ChatMarkdown>
-                  </div>
-                </CollapsibleBotText>
-              );
-            }
-            if (block.kind === "progress") {
-              return (
-                <div key={i}>
-                  <ChatMarkdown onOpenPage={openPage} streaming>
-                    {block.text}
-                  </ChatMarkdown>
-                </div>
-              );
-            }
-            return null;
-          })}
+          <CollapsibleBotText
+            text={combinedNarrationText}
+            isLatest={isLatestBotMessage}
+            isStreaming={narrationStreaming}
+            revealExpanded={revealExpanded}
+          >
+            <div className="space-y-2.5">
+              {visibleNarrationBlocks.map((block, i) => {
+                if (block.kind === "steps") {
+                  return (
+                    <ToolActivityDisclosure
+                      key={i}
+                      live={isLive}
+                      stepCount={toolStepCount(block.steps)}
+                      durationMs={block.durationMs}
+                    >
+                      <ToolSteps
+                        steps={block.steps}
+                        currentIndex={isLive ? block.steps.length - 1 : undefined}
+                        limit={isLive ? LIVE_TOOL_STEP_WINDOW : undefined}
+                      />
+                    </ToolActivityDisclosure>
+                  );
+                }
+                if (block.kind === "text") {
+                  return (
+                    <div key={i} data-quote-message-id={quoteMessageId}>
+                      <ChatMarkdown onOpenPage={openPage}>{block.text}</ChatMarkdown>
+                    </div>
+                  );
+                }
+                if (block.kind === "progress") {
+                  return (
+                    <div key={i}>
+                      <ChatMarkdown onOpenPage={openPage} streaming>
+                        {block.text}
+                      </ChatMarkdown>
+                    </div>
+                  );
+                }
+                return null;
+              })}
+            </div>
+          </CollapsibleBotText>
           {!isLive && voiceReady && message.blocks.some((block) => block.kind === "text") ? (
             <button
               type="button"
@@ -855,6 +861,25 @@ export const MessageView = memo(function MessageView({
         />
       );
     }
+    const firstRun = blocks.find((candidate) => candidate.kind === "first_run_action");
+    const hasConnectModel = blocks.some(
+      (candidate) => candidate.kind === "first_run_action" && candidate.action === "connect_model",
+    );
+    const firstTextBlock = blocks.find((candidate) => candidate.kind === "text");
+    const isCollapsibleOrdinaryBotText = (block: MessageBlock): boolean => {
+      if (message.role !== "bot" || block.kind !== "text") return false;
+      if (block.text === modelConnectionPrompt && hasConnectModel) return false;
+      if (
+        firstRun?.action === "connect_t3" &&
+        block.text ===
+          "I need T3 Code to work on your code. Connect it here and I’ll pick this up." &&
+        "botId" in artifactTarget &&
+        artifactTarget.botId
+      )
+        return false;
+      if (firstRun?.action === "chief_welcome" && firstTextBlock === block) return false;
+      return true;
+    };
     return (
       <div
         className={cn(
@@ -1165,14 +1190,8 @@ export const MessageView = memo(function MessageView({
             );
           }
           if (block.kind === "text") {
-            const modelPrompt =
-              block.text === modelConnectionPrompt &&
-              blocks.some(
-                (candidate) =>
-                  candidate.kind === "first_run_action" && candidate.action === "connect_model",
-              );
+            const modelPrompt = block.text === modelConnectionPrompt && hasConnectModel;
             if (modelPrompt && modelConnected) return null;
-            const firstRun = blocks.find((candidate) => candidate.kind === "first_run_action");
             if (
               firstRun?.action === "connect_t3" &&
               block.text ===
@@ -1182,9 +1201,54 @@ export const MessageView = memo(function MessageView({
               artifactTarget.botId
             )
               return null;
-            const chiefWelcome =
-              firstRun?.action === "chief_welcome" &&
-              blocks.find((candidate) => candidate.kind === "text") === block;
+            const chiefWelcome = firstRun?.action === "chief_welcome" && firstTextBlock === block;
+            if (isCollapsibleOrdinaryBotText(block)) {
+              const previous = i > 0 ? blocks[i - 1] : undefined;
+              if (previous && isCollapsibleOrdinaryBotText(previous)) return null;
+              const runBlocks: Extract<MessageBlock, { kind: "text" }>[] = [block];
+              for (let j = i + 1; j < blocks.length; j++) {
+                const nextBlock = blocks[j];
+                if (nextBlock?.kind === "text" && isCollapsibleOrdinaryBotText(nextBlock)) {
+                  runBlocks.push(nextBlock);
+                } else {
+                  break;
+                }
+              }
+              const combinedText = runBlocks.map((entry) => entry.text).join("\n");
+              return (
+                <div
+                  key={i}
+                  className="flex w-fit max-w-full justify-start has-[.rk-table-card]:w-full [@media(hover:none)]:w-full"
+                >
+                  <div data-testid="message-bot-bubble" className={botTextClass} dir="auto">
+                    <CollapsibleBotText
+                      text={combinedText}
+                      isLatest={isLatestBotMessage}
+                      isStreaming={isLive}
+                      revealExpanded={revealExpanded}
+                    >
+                      <div className="space-y-2.5">
+                        {runBlocks.map((entry, entryIndex) => (
+                          <div key={entryIndex} data-quote-message-id={quoteMessageId}>
+                            <ChatMarkdown onOpenPage={openPage}>{entry.text}</ChatMarkdown>
+                          </div>
+                        ))}
+                      </div>
+                    </CollapsibleBotText>
+                    {voiceReady ? (
+                      <button
+                        type="button"
+                        aria-label={speaking ? t`Stop speaking` : t`Speak this reply`}
+                        onClick={onSpeak}
+                        className="mt-2 text-[12px] text-muted-foreground hover:text-foreground"
+                      >
+                        {speaking ? <Trans>Stop</Trans> : <Trans>Speak</Trans>}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            }
             const text = modelPrompt
               ? t`I need a model to help with your requests. Connect one here to get started.`
               : chiefWelcome
@@ -1206,16 +1270,9 @@ Tell me what you’re building and I’ll set them up.`
                   className={botTextClass}
                   dir="auto"
                 >
-                  <CollapsibleBotText
-                    text={text}
-                    isLatest={isLatestBotMessage || chiefWelcome || modelPrompt}
-                    isStreaming={isLive}
-                    revealExpanded={revealExpanded}
-                  >
-                    <div data-quote-message-id={quoteMessageId}>
-                      <ChatMarkdown onOpenPage={openPage}>{text}</ChatMarkdown>
-                    </div>
-                  </CollapsibleBotText>
+                  <div data-quote-message-id={quoteMessageId}>
+                    <ChatMarkdown onOpenPage={openPage}>{text}</ChatMarkdown>
+                  </div>
                   {voiceReady ? (
                     <button
                       type="button"

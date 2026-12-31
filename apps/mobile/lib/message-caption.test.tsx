@@ -7,7 +7,7 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageCaption } from "../components/message-caption";
-import { MessageTextCard } from "../components/thread/MessageTextCard";
+import { CollapsibleBotCaption, MessageTextCard } from "../components/thread/MessageTextCard";
 import type { MobileMessage } from "./api";
 import { activateUiLocale } from "./i18n";
 
@@ -237,5 +237,20 @@ describe("message captions", () => {
       root.render(<MessageTextCard message={message} actionProps={{}} isLatestBotMessage={true} />);
     });
     expect(container.querySelector('[data-testid="toggle-long-bot-message"]')).toBeNull();
+
+    const botRole = "bot" as const;
+    act(() => {
+      root.render(
+        <CollapsibleBotCaption
+          role={botRole}
+          text={longText}
+          isStreaming={false}
+          isLatestBotMessage={false}
+        />,
+      );
+    });
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="toggle-long-bot-message"]')?.textContent,
+    ).toBe("Show full message");
   });
 });
