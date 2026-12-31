@@ -9,11 +9,12 @@ import {
   modelSettingsFields,
   modelSettingsRequest,
 } from "@rakazo/core";
-import { Button, ModelSettingsFields, NativeSelect, NativeSelectOption } from "@rakazo/ui-web";
-import { useEffect, useId, useState } from "react";
+import { Button, ModelSettingsFields } from "@rakazo/ui-web";
+import { useEffect, useState } from "react";
 import type { ModelCatalogEntry } from "../lib/model-auth";
 import { useSpaceRpcCurrent } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
+import { ModelPicker } from "./model-picker";
 import { modelSettingsCard, modelSettingsGroupLabel } from "./model-settings-layout";
 
 type Limit = "contextWindow" | "maxTokens" | "maxImagesPerPrompt";
@@ -42,7 +43,6 @@ export function ModelSettingsPanel({
   onSave: (settings: ModelSettings) => Promise<boolean>;
 }) {
   const { t } = useLingui();
-  const modelSelectId = useId();
   const current = useSpaceRpcCurrent();
   const { provider } = credential;
   const overrides = credentialModelSettings(credential, modelId);
@@ -89,7 +89,12 @@ export function ModelSettingsPanel({
       });
       return;
     }
-    void persist(request.settings, field === "images" || field === "reasoning" ? "section" : field);
+    void persist(
+      request.settings,
+      field === "images" || field === "reasoning" || field === "imageGeneration"
+        ? "section"
+        : field,
+    );
   }
 
   const labels = {
@@ -98,6 +103,12 @@ export function ModelSettingsPanel({
     images: t`Supports images`,
     maxImagesPerPrompt: t`Maximum images per request`,
     reasoning: t`Supports thinking`,
+    imageGeneration: t`Image generation`,
+  };
+  const imageGenerationOptions = {
+    off: t`Off`,
+    imagesApi: t`Images API (/v1/images)`,
+    chatCompletions: t`Chat multimodal (/v1/chat/completions)`,
   };
 
   return (
@@ -110,29 +121,23 @@ export function ModelSettingsPanel({
       </h2>
       <div className={`${modelSettingsCard} [&>*]:px-4`}>
         {models.length > 0 ? (
-          <label
-            htmlFor={modelSelectId}
-            className="flex min-h-[54px] items-center justify-between gap-3.5 py-1.5 text-[15px]"
-          >
-            <Trans>Model</Trans>
-            <NativeSelect
-              id={modelSelectId}
-              aria-label={t`Model for limits`}
+          <div className="flex min-h-[54px] items-center justify-between gap-3.5 py-1.5 text-[15px]">
+            <span className="shrink-0">
+              <Trans>Model</Trans>
+            </span>
+            <ModelPicker
+              label={t`Model for limits`}
+              models={models}
               value={modelId}
               disabled={pending}
-              onChange={(event) => onModelChange(event.target.value)}
-            >
-              {models.map(({ id, label }) => (
-                <NativeSelectOption key={id} value={id}>
-                  {label}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
+              onChange={onModelChange}
+            />
+          </div>
         ) : null}
         <ModelSettingsFields
           fields={fields}
           labels={labels}
+          imageGenerationOptions={imageGenerationOptions}
           defaults={defaults}
           capabilities={capabilities}
           disabled={pending}
@@ -145,6 +150,9 @@ export function ModelSettingsPanel({
           }}
           onCommit={(field, value) => commit({ ...fields, [field]: value }, field)}
           onCapabilityChange={(field, value) => commit({ ...fields, [field]: value }, field)}
+          onImageGenerationChange={(value) =>
+            commit({ ...fields, imageGeneration: value }, "imageGeneration")
+          }
         />
         {Object.keys(overrides).length ? (
           <div className="flex min-h-[54px] items-center justify-between gap-3.5 py-1.5 text-[15px]">

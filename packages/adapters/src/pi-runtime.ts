@@ -40,14 +40,17 @@ import {
 } from "./model-output-recovery.js";
 import type { EventQueue, ToolCallBudget, ToolHost } from "./pi-agent-tools.js";
 import {
+  BACKGROUND_TOOL_CALL_WARN_RATIO,
   describeToolActivity,
   legacyDirectDeferredMap,
   maxToolCallsPerTurn,
+  missingToolGuard,
   partitionRuntimeTools,
   serializeToolResult,
   toAgentTools,
-  toolCallBudgetExceededMessage,
+  toolStopMessage,
 } from "./pi-agent-tools.js";
+import { fileGenerationReporter } from "./pi-file-generation.js";
 import { createPiImageTokenEstimator } from "./pi-image-context.js";
 import type { ActiveReplyJoin, CutReplyReason, FallbackStreamState } from "./pi-model-stream.js";
 import {
@@ -80,7 +83,10 @@ import { createProtectedToolTranscriptSanitizer } from "./protected-tool-checkpo
 import type { RuntimeContextDecision } from "./runtime-context.js";
 import { createRuntimeContextPolicy } from "./runtime-context.js";
 import { deliverFinishedShells } from "./shell-command-stream.js";
+import { withoutThinkingFrom } from "./thinking-signatures.js";
+import { createToolMemoryView } from "./tool-memory-view.js";
 import {
+  completedToolBatch,
   restoreTurnCheckpoint,
   serializeTurnCheckpoint,
   unresolvedTurnCheckpointCalls,
@@ -89,7 +95,10 @@ import { midTaskMessagePrompt } from "./user-progress.js";
 import { isVerbatimMcpResult, markMcpToolResultRoute } from "./verbatim-mcp-result.js";
 
 export {
+  backgroundMaxToolCallsPerTurn,
+  consumeToolCallBudgetNotice,
   describeToolActivity,
+  formatT3InspectLoopNotice,
   jsonField,
   jsonSchemaParameters,
   maxToolCallsPerTurn,
@@ -99,6 +108,7 @@ export {
   parametersFor,
   partitionRuntimeTools,
   prepareRequestSecretArguments,
+  resolveBackgroundToolCallBudget,
   serializeToolResult,
 } from "./pi-agent-tools.js";
 export type { StreamIdleWatchdog } from "./pi-model-stream.js";
@@ -195,6 +205,7 @@ export class PiAgentRuntime implements AgentRuntime {
         tools: true,
         scripted: false,
         unifiedToolCatalog: true,
+        deferredConnectorDiscovery: true,
       },
     };
   }
@@ -265,7 +276,7 @@ export class PiAgentRuntime implements AgentRuntime {
           });
         const nestedAgents = new Set<Agent>();
         const completionModel = modelForCompletion(model, request.model.maxTokens);
-        trackedBudget = toolCallBudgetFor(request.runId);
+        trackedBudget = toolCallBudgetFor(request.runId, request.toolCallBudget);
         const initialModelTarget: RuntimeModelTarget = {
           config: request.model,
           models,
@@ -328,10 +339,11 @@ export class PiAgentRuntime implements AgentRuntime {
         const { deferred: deferredTools } = partitionRuntimeTools(
           toolDefs,
           request.deferComputerTools,
+          Boolean(request.deferredConnectors),
         );
         const deferredNames = deferredTools.map(({ name }) => name);
         const legacyDirectDeferred = legacyDirectDeferredMap(deferredTools);
-        const hasToolBridge = deferredNames.length > 0;
+        const hasToolBridge = deferredNames.length > 0 || Boolean(request.deferredConnectors);
         const bridgeToolNames = hasToolBridge
           ? new Set(
               [...tools.map(({ name }) => name), ...deferredNames].filter(
@@ -339,6 +351,7 @@ export class PiAgentRuntime implements AgentRuntime {
               ),
             )
           : undefined;
+        host.bridgeToolNames = bridgeToolNames;
         const canMessageUser = toolDefs.some((tool) => tool.name === "message_user");
         const pageToolSecrets = request.pageToolSecrets ?? (() => []);
         const seenSteeringIds: string[] = [];
@@ -358,11 +371,14 @@ export class PiAgentRuntime implements AgentRuntime {
             : undefined;
         if (
           restored &&
+          restored.pendingToolCallId !== null &&
           !unresolvedTurnCheckpointCalls(restored.messages).some(
             (call) => call.id === restored.pendingToolCallId,
           )
         )
           throw new Error("Unsupported turn checkpoint");
+        if (restored?.toolCallCount !== undefined)
+          trackedBudget.count = Math.max(trackedBudget.count, restored.toolCallCount);
         for (const saved of restored?.mcpResultRoutes ?? []) {
           const result = restored!.messages[saved.messageIndex];
           if (result?.role !== "toolResult") throw new Error("Unsupported turn checkpoint");
@@ -445,7 +461,13 @@ export class PiAgentRuntime implements AgentRuntime {
         }
 
         const contextRequest = restored ? { ...request, contextRestored: true } : request;
+        const toolMemory =
+          request.recallToolMemory && !restored
+            ? createToolMemoryView(request.recallToolMemory)
+            : undefined;
+        host.recordMemorySource = toolMemory?.record;
         let contextPolicy = createRuntimeContextPolicy(contextRequest, context, {
+          toolMemory,
           credentialScope: apiKey,
           imageTokens: createPiImageTokenEstimator(initialModelTarget.model),
         });
@@ -460,7 +482,10 @@ export class PiAgentRuntime implements AgentRuntime {
             contextWindow: target.providerContextWindow,
             preserveInput: correction?.kind === "output",
           });
-          sentContext = { context: prepared, sourceLength: ctx.messages.length };
+          sentContext = {
+            context: toolMemory ? contextPolicy.checkpointContext(prepared) : prepared,
+            sourceLength: ctx.messages.length,
+          };
           return prepared;
         };
         const usageHooks = {
@@ -492,6 +517,19 @@ export class PiAgentRuntime implements AgentRuntime {
         let agent: Agent;
         let activeStreamTarget = host.activeModel;
         const fallbackState: FallbackStreamState = {
+          fileGeneration:
+            request.reportActivity && request.reportFileProgress
+              ? fileGenerationReporter(
+                  toolDefs,
+                  {
+                    direct: tools.some((tool) => tool.name === "write_file"),
+                    hasBridge: hasToolBridge,
+                    availableToolNames: request.availableToolNames,
+                    signal,
+                  },
+                  queue,
+                )
+              : undefined,
           request: contextRequest,
           requiresImageInput: () => requiresImageInput,
           getActive: () => activeStreamTarget,
@@ -581,6 +619,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 credentialScope: target.credentials?.accessToken ?? target.apiKey,
                 imageTokens: createPiImageTokenEstimator(target.model),
                 reserveFallbackMargin: true,
+                toolMemory,
               },
             );
             host.activeModel = target;
@@ -603,7 +642,9 @@ export class PiAgentRuntime implements AgentRuntime {
           else modelActivities.delete(kind);
           queue.push({ type: "model_activity", kind, phase: active ? "start" : "end" });
         };
+        const missing = missingToolGuard(host, tools, restored?.missingToolRounds);
         agent = new Agent({
+          missingToolError: missing.missingToolError,
           sessionId: conversationSessionId(request.threadId, request.botId),
           steeringMode: "all",
           streamFn: (_m, ctx, options) => {
@@ -678,14 +719,56 @@ export class PiAgentRuntime implements AgentRuntime {
         // Pi publishes parallel results into state only after the entire batch.
         // Retain completed siblings separately so a pause can include them now.
         const finishedCalls = new Map<string, Message>();
+        const checkpointMessages = () => {
+          const messages = (
+            sentContext
+              ? [
+                  ...sentContext.context.messages,
+                  ...agent.state.messages.slice(sentContext.sourceLength),
+                ]
+              : [...agent.state.messages]
+          ) as Message[];
+          // Omitting a model-only hint changes the prefix of later signed replies.
+          const firstHint = toolMemory ? messages.findIndex(toolMemory.hasHint) : -1;
+          return firstHint < 0 ? messages : withoutThinkingFrom(messages, firstHint);
+        };
+        const saveCompletedStep = async () => {
+          if (
+            !request.onCompletedStep ||
+            signal.aborted ||
+            host.pausePending ||
+            host.pendingShells.length ||
+            host.toolCallBudget.exceeded ||
+            "error" in host.controlFailure
+          )
+            return;
+          // Drain narration and tool receipts before the executor snapshots the visible reply.
+          await queue.waitForConsumer(signal);
+          if (signal.aborted) return;
+          const messages = checkpointMessages();
+          if (!completedToolBatch(messages)) return;
+          try {
+            await request.onCompletedStep(
+              serializeTurnCheckpoint({
+                version: 1,
+                provider: activeStreamTarget.model.provider,
+                model: activeStreamTarget.model.id,
+                systemPrompt,
+                pendingToolCallId: null,
+                toolCallCount: host.toolCallBudget.count,
+                ...(missing.failedRounds ? { missingToolRounds: missing.failedRounds } : {}),
+                messages,
+                historyMessageIds: [...representedHistoryIds],
+              }),
+            );
+          } catch {
+            // An optional save must not turn a healthy live run into a retry.
+            getLogger().warn("Could not save a completed tool batch", { runId: request.runId });
+          }
+        };
         host.captureCheckpoint = async (toolCallId, executionId) => {
           if (!request.onCheckpoint) return;
-          const messages = sentContext
-            ? [
-                ...sentContext.context.messages,
-                ...agent.state.messages.slice(sentContext.sourceLength),
-              ]
-            : [...agent.state.messages];
+          const messages = checkpointMessages();
           const assistant = messages.findLast((message) => message.role === "assistant");
           const sequential =
             restoringCalls ||
@@ -706,6 +789,9 @@ export class PiAgentRuntime implements AgentRuntime {
             historyMessageIds: [...representedHistoryIds],
           };
           await request.onCheckpoint(() => {
+            // Sequential results are already in the snapshot. PI later emits abort
+            // results for unstarted calls, which must remain pending on resume.
+            if (sequential) return serializeTurnCheckpoint(checkpoint);
             const unresolved = new Set(unresolvedTurnCheckpointCalls(messages as Message[]));
             const siblings = messages.flatMap((message) =>
               message.role === "assistant"
@@ -737,6 +823,10 @@ export class PiAgentRuntime implements AgentRuntime {
 
         let currentMessageStreamed = "";
         let toolActivityShowing = false;
+        host.onToolStart = (name, args) => {
+          toolActivityShowing = true;
+          queue.push({ type: "progress", text: describeToolActivity(name, args), activity: true });
+        };
         let silentToolContinuations = 0;
         let truncatedToolBatch = false;
         let joinedMessage = false;
@@ -795,17 +885,9 @@ export class PiAgentRuntime implements AgentRuntime {
             finishedCalls.delete(event.toolCallId);
             if (host.toolCallBudget.exceeded) return;
             toolCalls += 1;
-            tools
-              .find(({ name }) => name === event.toolName)
-              ?.reportInvalidInput?.(event.toolCallId, event.args);
-            // Live activity feedback: without this the thread shows a bare
-            // "working…" for the whole tool call with nothing actionable.
-            toolActivityShowing = true;
-            queue.push({
-              type: "progress",
-              text: describeToolActivity(event.toolName, event.args),
-              activity: true,
-            });
+            const tool = tools.find(({ name }) => name === event.toolName);
+            if (!tool) return;
+            tool.reportInvalidInput?.(event.toolCallId, event.args);
           }
           if (event.type === "message_start" && event.message.role === "assistant") {
             host.modelResponses = (host.modelResponses ?? 0) + 1;
@@ -830,6 +912,7 @@ export class PiAgentRuntime implements AgentRuntime {
             }
           }
           if (event.type === "turn_end") {
+            missing.finishRound(event.toolResults.length);
             const messageText =
               event.message.role === "assistant" ? assistantText(event.message) : "";
             const hasToolCalls = messageHasToolCall(event.message);
@@ -848,6 +931,7 @@ export class PiAgentRuntime implements AgentRuntime {
               toolWorkPendingFinal = true;
               silentToolContinuations = 0;
               streamedBeforePendingFinal = streamed.length;
+              if (request.onCompletedStep) await saveCompletedStep();
             } else if (toolWorkPendingFinal && !hasToolCalls && !hasToolResults) {
               const streamedFinal = streamed.slice(streamedBeforePendingFinal).trim();
               if (messageText.trim() || streamedFinal) {
@@ -1090,6 +1174,7 @@ export class PiAgentRuntime implements AgentRuntime {
             }
             restoringCalls = false;
             if (!host.pausePending) {
+              if (restored.pendingToolCallId !== null) await saveCompletedStep();
               const addedHistory = withoutSteeringMessages(request.history, initialSteering).filter(
                 (message) => message.id && !representedHistoryIds.has(message.id),
               );
@@ -1142,7 +1227,17 @@ export class PiAgentRuntime implements AgentRuntime {
               ? MODEL_PARTIAL_FAILURE_ERROR
               : MODEL_OUTPUT_CUT_ERROR
             : undefined);
-        if (error && !budgetExceeded && (!host.pausePending || signal.aborted)) {
+        // PI can append an aborted terminal while skipping the remaining tools after a takeover stop.
+        const stoppedTakeover =
+          signal.aborted &&
+          host.controlFailure.nonResumableStop &&
+          error === "Model request was aborted";
+        if (
+          error &&
+          !budgetExceeded &&
+          !stoppedTakeover &&
+          (!host.pausePending || signal.aborted)
+        ) {
           const message = sanitizeProviderError(activeStreamTarget.model.provider, error);
           const ownCredential = activeStreamTarget.config.modelCredentialId != null;
           if (!signal.aborted && (lastRecoveryKind || fallbackState.outputRecoveryFailed))
@@ -1186,7 +1281,7 @@ export class PiAgentRuntime implements AgentRuntime {
           }
         }
         if (budgetExceeded) {
-          const budgetMessage = toolCallBudgetExceededMessage(host.toolCallBudget.limit);
+          const budgetMessage = toolStopMessage(host);
           if (streamed.trim()) {
             const suffix = `\n\n${budgetMessage}`;
             queue.push({ type: "text", text: suffix });
@@ -1196,12 +1291,10 @@ export class PiAgentRuntime implements AgentRuntime {
             streamed = budgetMessage;
           }
         } else if (!host.pausePending && toolWorkPendingFinal) {
-          if (request.allowSilentEmpty) {
-            // Scheduled/FYI runs may finish after tools with no user-visible text.
-            streamed = "";
-          } else {
-            throw new Error(MISSING_TOOL_FINAL_RESPONSE_ERROR);
-          }
+          if (!request.allowSilentEmpty) throw new Error(MISSING_TOOL_FINAL_RESPONSE_ERROR);
+          // An explicit empty final supersedes any narration streamed before the tools.
+          queue.push({ type: "done", text: "" });
+          return;
         } else if (!streamed.trim() && !host.pausePending) {
           streamed = "";
           const lastMessage = agent.state.messages.at(-1);
@@ -1326,18 +1419,52 @@ function withoutSteeringMessages(
   return result;
 }
 
-function toolCallBudgetFor(runId: string): ToolCallBudget {
+export function resolveEffectiveToolCallBudget(
+  requestBudget?: { limit: number; warnAt?: number },
+  env: NodeJS.ProcessEnv = process.env,
+): {
+  limit: number;
+  warnAt: number;
+} {
+  const envLimit = maxToolCallsPerTurn(env);
+  const reqLimit =
+    requestBudget && Number.isFinite(requestBudget.limit) && requestBudget.limit > 0
+      ? Math.floor(requestBudget.limit)
+      : 0;
+  const limit =
+    envLimit > 0 && reqLimit > 0
+      ? Math.min(envLimit, reqLimit)
+      : envLimit > 0
+        ? envLimit
+        : reqLimit;
+  if (limit <= 0) return { limit: 0, warnAt: 0 };
+  const defaultWarnAt = limit >= 10 ? Math.floor(limit * BACKGROUND_TOOL_CALL_WARN_RATIO) : 0;
+  const requestedWarn =
+    requestBudget?.warnAt && Number.isFinite(requestBudget.warnAt) && requestBudget.warnAt > 0
+      ? Math.floor(requestBudget.warnAt)
+      : 0;
+  const warnAt = requestedWarn > 0 && requestedWarn < limit ? requestedWarn : defaultWarnAt;
+  return { limit, warnAt };
+}
+
+function toolCallBudgetFor(
+  runId: string,
+  requestBudget?: { limit: number; warnAt?: number },
+): ToolCallBudget {
+  const resolved = resolveEffectiveToolCallBudget(requestBudget);
   const existing = toolCallBudgetsByRun.get(runId);
   if (existing) {
     existing.inFlight = 0;
-    existing.limit = maxToolCallsPerTurn();
+    existing.limit = resolved.limit;
+    existing.warnAt = resolved.warnAt;
     return existing;
   }
   const budget: ToolCallBudget = {
     count: 0,
     exceeded: false,
-    limit: maxToolCallsPerTurn(),
+    limit: resolved.limit,
     inFlight: 0,
+    warnAt: resolved.warnAt,
   };
   if (budget.limit > 0) toolCallBudgetsByRun.set(runId, budget);
   return budget;

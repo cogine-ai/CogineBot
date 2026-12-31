@@ -1,5 +1,7 @@
 export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 export const ATTACHMENT_MAX_COUNT = 4;
+export const SCREEN_SELECTION_MAX_SIDE = 1920;
+export const SCREEN_QUESTION_MAX_LENGTH = 4000;
 export const ARTIFACT_NAME_MAX_LENGTH = 255;
 export const ARTIFACT_DESCRIPTION_MAX_LENGTH = 280;
 /** Base64 expands payload by 4/3; cap before decode to reject oversize uploads cheaply. */
@@ -17,11 +19,32 @@ export const ATTACHMENT_FILE_MIME_TYPES = [
   "text/plain",
   "text/markdown",
   "text/csv",
+  "text/tab-separated-values",
   "text/html",
   "application/json",
   "application/zip",
   "application/vnd.ms-excel",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+] as const;
+
+/** Plain-text script, code, and config extensions uploaded safely as `text/plain`. */
+export const ATTACHMENT_PLAIN_TEXT_EXTENSIONS = [
+  ".py",
+  ".sh",
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".sql",
+  ".css",
+  ".ini",
+  ".cfg",
+  ".conf",
 ] as const;
 
 export const ATTACHMENT_ALLOWED_MIME_TYPES = [

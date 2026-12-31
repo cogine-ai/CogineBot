@@ -1,6 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ComputerStatus } from "@rakazo/contracts";
-import { computerStateRequiresRecovery } from "@rakazo/contracts";
+import { canResetMemberComputer } from "@rakazo/contracts";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,12 +28,14 @@ type Action = "recover" | "reset" | "update";
 
 export function ComputerMaintenanceActions({
   botId,
+  memberGrant,
   computer,
   children,
   onChanging,
   onChanged,
 }: {
   botId: string;
+  memberGrant?: string;
   computer: ComputerStatus | null;
   children?: ReactNode;
   onChanging?: () => void;
@@ -50,26 +52,28 @@ export function ComputerMaintenanceActions({
     Boolean(computer?.busyBotName) ||
     computer?.state === "booting" ||
     computer?.state === "stopping";
-  const showRecover =
-    computerStateRequiresRecovery(computer?.state) ||
-    computer?.state === "error" ||
+  const failed = !!computer && canResetMemberComputer(computer);
+  const canReplace =
+    failed ||
     computer?.state === "running" ||
     computer?.state === "suspended" ||
     computer?.state === "stopped";
-  const showReset = showRecover;
-  const showUpdate = computer?.canUpdate;
+  const showRecover = !memberGrant && canReplace;
+  const showReset = memberGrant ? failed : canReplace;
+  const showUpdate = !memberGrant && computer?.canUpdate;
   const hasMaintenance = showRecover || showReset || showUpdate;
   const hasExtras = Children.toArray(children).length > 0;
   if (!hasMaintenance && !hasExtras) return null;
 
   async function run(action: Action) {
-    if (blocked) return;
+    if (blocked || (memberGrant && action !== "reset")) return;
     onChanging?.();
     setPending(action);
     setError(null);
     try {
       if (action === "recover") await computerUpdates.start(botId, "recover");
-      else if (action === "reset") await rpc.computer.reset({ botId });
+      else if (action === "reset")
+        await rpc.computer.reset({ botId, ...(memberGrant && { memberGrant }) });
       else await computerUpdates.start(botId);
       setConfirmAction(null);
       setMenuOpen(false);

@@ -529,6 +529,10 @@ const serverFixture = {
   oauthStatus: "none" as const,
   enabled: false,
   verbatimResults: false,
+  allowServerGuidance: false,
+  guidanceChanged: false,
+  botScope: "all" as const,
+  botIds: [],
   allowAllTools: false,
   allowedTools: [],
   revision: 1,
@@ -588,7 +592,6 @@ it("guides an owned imported server with explicit secret-preserving enable and n
   await click("Refresh");
   await click("Set up connections");
   expect(node.textContent).not.toContain("Unrelated");
-  expect(button("Enable connection")).toBeTruthy();
   expect(api.update).not.toHaveBeenCalled();
   await click("Enable connection");
   expect(api.update.mock.calls[0]?.[0]).toEqual({

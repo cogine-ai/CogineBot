@@ -14,6 +14,7 @@ import {
   BROWSER_APPLICATIONS,
   browserLauncherPath,
   browserProfilePathForScreen,
+  confirmDesktopControlCommand,
   type DesktopEnvironment,
   desktopControlCommand,
   desktopTerminalCommand,
@@ -24,6 +25,7 @@ import {
   screenPorts,
   shellQuote,
   stopAllDesktopBrowsersCommand,
+  TERMINAL_APPLICATIONS,
 } from "@rakazo/core/node/desktop-runtime";
 import {
   BrowserStoppedReleaseError,
@@ -38,7 +40,6 @@ import {
 } from "./computer-support.js";
 import {
   extraDisplayActionCommand,
-  extraDisplayInputCommand,
   observeExtraDisplayCommand,
   parseExtraDisplayObservation,
 } from "./extra-displays.js";
@@ -141,14 +142,20 @@ export class LinuxDesktop {
     computer: ComputerRef,
     context: AdapterContext,
     host = this.host,
+    control?: { generation?: number; expectedToken?: string },
   ): Promise<EnsuredDesktop> {
     const env = await host.environment(computer);
     for (const pending of this.pendingCleanups(computer, context))
       await this.retryCleanup(computer, context, env, pending, host);
     const key = screenSessionKey(context);
+    const releasedThrough = context.releasedControlGeneration;
+    const access =
+      releasedThrough !== undefined && (!control || control.expectedToken === "")
+        ? { releasedThrough }
+        : control;
     const output = await this.run(
       computer,
-      managedDesktopCommand(key, context.screenLeaseId, env, randomUUID()),
+      managedDesktopCommand(key, context.screenLeaseId, env, randomUUID(), access),
       context,
       host,
     );
@@ -164,12 +171,14 @@ export class LinuxDesktop {
     return { env, key, index, layout, token: match[2]! };
   }
 
-  private runOnScreen(
+  private async runOnScreen(
     computer: ComputerRef,
     screen: EnsuredDesktop,
     command: string,
     context: AdapterContext,
+    expectedControl?: string,
   ) {
+    if (expectedControl !== undefined) await context.assertScreenInput?.();
     return this.run(
       computer,
       desktopWorkCommand(
@@ -179,6 +188,8 @@ export class LinuxDesktop {
         screen.index,
         screen.token,
         command,
+        expectedControl,
+        computer.controlGeneration,
       ),
       context,
     );
@@ -190,13 +201,19 @@ export class LinuxDesktop {
     context: AdapterContext,
     host = this.host,
   ): Promise<ScreenSession> {
-    const screen = await this.ensure(computer, context, host);
+    const screen = await this.ensure(
+      computer,
+      context,
+      host,
+      request.interactive ? { generation: computer.controlGeneration } : undefined,
+    );
     let token = screen.token;
+    let reused = false;
     const grantVersion = request.interactive ? randomUUID() : undefined;
     if (request.interactive) {
       if (!request.controlToken) throw new Error("interactive screen requires a control token");
       token = request.controlToken;
-      await this.run(
+      const result = await this.run(
         computer,
         desktopControlCommand(
           screen.key,
@@ -205,10 +222,12 @@ export class LinuxDesktop {
           true,
           token,
           grantVersion,
+          { generation: computer.controlGeneration, viewToken: screen.token },
         ),
         context,
         host,
       );
+      reused = result.includes("RAKAZO_CONTROL_REUSED");
     }
     try {
       const url = await host.screenUrl(
@@ -216,9 +235,18 @@ export class LinuxDesktop {
         request.interactive ? screen.layout.controlPort : screen.layout.viewPort,
         context,
       );
-      return { url: desktopUrl(url, token), mimeType: "text/html", close: async () => undefined };
+      const published = desktopUrl(url, token);
+      if (reused) {
+        await this.run(
+          computer,
+          confirmDesktopControlCommand(screen.key, screen.token, token, grantVersion!),
+          context,
+          host,
+        );
+      }
+      return { url: published, mimeType: "text/html", close: async () => undefined };
     } catch (error) {
-      if (request.interactive) {
+      if (request.interactive && !reused) {
         const key = this.cleanupKey(computer, context);
         let pending = this.pendingControlCleanups.get(key);
         if (!pending) {
@@ -271,7 +299,7 @@ export class LinuxDesktop {
       return;
     }
     const env = interactive
-      ? (await this.ensure(computer, context, host)).env
+      ? (await this.ensure(computer, context, host, { generation: computer.controlGeneration })).env
       : await host.environment(computer);
     const pending = interactive
       ? []
@@ -284,6 +312,8 @@ export class LinuxDesktop {
         env,
         interactive,
         token,
+        undefined,
+        { generation: computer.controlGeneration },
       ),
       context,
       host,
@@ -316,18 +346,27 @@ export class LinuxDesktop {
     });
   }
 
-  async sendInput(computer: ComputerRef, input: ComputerInput, context: AdapterContext) {
-    const screen = await this.ensure(computer, context);
+  async sendInput(
+    computer: ComputerRef,
+    input: ComputerInput,
+    context: AdapterContext,
+    token = "",
+  ) {
+    const screen = await this.ensure(computer, context, this.host, {
+      expectedToken: token,
+      generation: computer.controlGeneration,
+    });
     await this.runOnScreen(
       computer,
       screen,
-      extraDisplayInputCommand(screen.layout, input),
+      extraDisplayActionCommand(screen.layout, input),
       context,
+      token,
     );
   }
 
   async act(computer: ComputerRef, request: ComputerActionRequest, context: AdapterContext) {
-    const screen = await this.ensure(computer, context);
+    const screen = await this.ensure(computer, context, this.host, { expectedToken: "" });
     const { layout, env, key } = screen;
     let completed = 0;
     for (const action of boundedComputerActions(request.actions)) {
@@ -336,6 +375,7 @@ export class LinuxDesktop {
         screen,
         `export CHROME_USER_DATA_DIR=${shellQuote(browserProfilePathForScreen(key, env))} BROWSER=${browserLauncherPath(layout.displayNumber)}\n${browserActionCommand(action, layout, env)}`,
         context,
+        "",
       );
       completed += 1;
     }
@@ -402,10 +442,13 @@ function browserActionCommand(
   env: DesktopEnvironment,
 ) {
   if (action.kind === "focus") {
-    const command = focusOrLaunchActionCommand(action, layout);
+    const normalizedAction = isTerminalApplication(action.application)
+      ? { ...action, application: "xterm" }
+      : action;
+    const command = focusOrLaunchActionCommand(normalizedAction, layout);
     // The browser launcher is absolute. Other apps and URIs are workspace-relative,
     // same as the launch path below.
-    if (isChromiumBrowser(action.application)) return command;
+    if (isChromiumBrowser(normalizedAction.application)) return command;
     return `cd ${shellQuote(env.workspaceDir)}\n${command}`;
   }
   const browser =
@@ -413,14 +456,18 @@ function browserActionCommand(
       ? /^https?:\/\//i.test(action.path)
         ? action.path
         : pathToFileURL(workspacePath(env.workspaceDir, action.path), { windows: false }).href
-      : action.kind === "launch" && BROWSER_APPLICATIONS.has(action.application.toLowerCase())
+      : action.kind === "launch" && isChromiumBrowser(action.application)
         ? (action.uri ?? "about:blank")
         : undefined;
   if (browser !== undefined) {
     return `nohup ${browserLauncherPath(layout.displayNumber)} ${shellQuote(browser)} </dev/null >/tmp/rakazo/browser-open-${layout.displayNumber}.log 2>&1 &`;
   }
+  const normalizedAction =
+    action.kind === "launch" && isTerminalApplication(action.application)
+      ? { ...action, application: "xterm" }
+      : action;
   const workspace = env.workspaceDir;
-  return `cd ${shellQuote(workspace)}\n${extraDisplayActionCommand(layout, action)}`;
+  return `cd ${shellQuote(workspace)}\n${extraDisplayActionCommand(layout, normalizedAction)}`;
 }
 
 // Chrome-family WM_CLASS components. Matched whole, so "xterm" does not raise "uxterm".
@@ -429,7 +476,11 @@ const CHROME_WM_CLASSES = "chromium|chromium-browser|google-chrome|google-chrome
 // Launch maps every BROWSER_APPLICATIONS name, including firefox, onto the
 // Chromium launcher. Focus must use that same set or it cannot raise the window launch opened.
 function isChromiumBrowser(application: string) {
-  return BROWSER_APPLICATIONS.has(application.toLowerCase());
+  return BROWSER_APPLICATIONS.has(application.trim().toLowerCase());
+}
+
+function isTerminalApplication(application: string) {
+  return TERMINAL_APPLICATIONS.has(application.trim().toLowerCase());
 }
 
 // Same 0.2s quick-failure window as rakazo-focus-or-launch. A GUI that stays

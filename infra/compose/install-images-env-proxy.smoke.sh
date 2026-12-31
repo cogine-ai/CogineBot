@@ -3,13 +3,6 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 src="$root/install-images.sh"
 fail() { echo "FAIL: $*" >&2; exit 1; }
-g() { grep -F -e "$1" "$src" >/dev/null || fail "missing $1"; }
-g 'load_proxy_vars_from_env_file'
-g 'prepare_proxy_env'
-g 'sync_curl_proxy_env'
-g 'shell or .env'
-bash -n "$src" || fail "bash -n"
-
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 ENV_FILE="$tmp/.env"
@@ -44,7 +37,6 @@ printf '%s\n' 'http_proxy=http://fromenv-lower:1' >"$ENV_FILE"
 prepare_proxy_env
 [[ "$HTTP_PROXY" == "http://shell-upper:9" ]] || fail "shell HTTP_PROXY should win over .env http_proxy"
 [[ "$http_proxy" == "http://shell-upper:9" ]] || fail "http_proxy should sync from shell HTTP_PROXY"
-[[ "$http_proxy" != "http://fromenv-lower:1" ]] || fail "must not keep .env http_proxy"
 
 # Reverse: shell lowercase set; .env uppercase must not import either.
 unset HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy || true

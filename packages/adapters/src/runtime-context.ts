@@ -34,6 +34,7 @@ import {
   resolveCompletionMaxTokens,
 } from "./pi-runtime-limits.js";
 import { withoutThinkingFrom } from "./thinking-signatures.js";
+import type { createToolMemoryView } from "./tool-memory-view.js";
 import {
   isVerbatimMcpResult,
   mcpToolResultRoute,
@@ -46,6 +47,12 @@ export const MEMORY_RECALL_UNAVAILABLE_NOTICE = "Memory recall was unavailable."
 
 /** Minimum whole-result window, unless the full model budget requires clipping. */
 const RECENT_TOOL_RESULTS_TO_KEEP = 3;
+/**
+ * Upper bound on the recent whole-result window during rebuilds. Scaling linearly with a
+ * 256k-1M model window (75% = 180k-720k) kept every consumed tool output whole, starving
+ * `rebuildPaysOff()` so long runs grew monotonically to the hard window limit.
+ */
+export const MAX_WHOLE_RESULT_ALLOWANCE_TOKENS = 24_000;
 const RETRIEVAL_HISTORY_MESSAGES = 30;
 
 const accountSalt = randomBytes(32);
@@ -168,6 +175,7 @@ export function createRuntimeContextPolicy(
     imageTokens?: ContextBudget["imageTokens"];
     credentialScope?: string;
     reserveFallbackMargin?: boolean;
+    toolMemory?: ReturnType<typeof createToolMemoryView>;
   } = {},
 ) {
   const cache = options.cacheTracker ?? sharedCacheTracker;
@@ -240,7 +248,7 @@ export function createRuntimeContextPolicy(
   // Views remain local to this policy; projection hashes always use their raw messages.
   const rawContexts = new WeakMap<Context, Context>();
   function modelView(ctx: Context): Context {
-    const messages = automatedToolMessages(ctx.messages);
+    const messages = automatedToolMessages(ctx.messages, options.toolMemory?.get);
     for (const [index, message] of messages.entries()) {
       const raw = ctx.messages[index];
       if (message !== raw && message.role === "toolResult" && raw?.role === "toolResult")
@@ -568,11 +576,16 @@ export function createRuntimeContextPolicy(
         message.role === "assistant" && message.content.some((part) => part.type === "toolCall"),
     );
     // Expand the minimum window within three quarters of the input budget,
-    // leaving room for conversation as well as the separately reserved output.
-    const wholeResultAllowance = Math.max(
+    // capped for normal strategies so large-context models (200k-1M) still
+    // trigger cache-optimal rebuilds instead of re-sending 100+ stale outputs.
+    const proportionalAllowance = Math.max(
       0,
       (contextWindow - reserve - fixed) * (1 - REBUILD_HEADROOM),
     );
+    const wholeResultAllowance =
+      strategy === "current"
+        ? proportionalAllowance
+        : Math.min(MAX_WHOLE_RESULT_ALLOWANCE_TOKENS, proportionalAllowance);
     const recentToolResults = new Set<number>();
     let wholeResultTokens = 0;
     const resultIndexes = messages.flatMap((message, index) =>
@@ -886,6 +899,7 @@ export function createRuntimeContextPolicy(
     return length;
   }
   return {
+    checkpointContext: (view: Context) => rawContexts.get(view) ?? view,
     /**
      * Each model call in a run gets the transcript the previous call was sent, byte for byte,
      * followed by whatever the run appended since. Rewriting an earlier message breaks the

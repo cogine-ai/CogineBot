@@ -10,6 +10,7 @@ import {
 } from "./cloudflare-ai-gateway.js";
 import { ThreadMessageSchema } from "./events.js";
 import { Id, IsoDate, MemoryScope, RunStatus, SandboxKind } from "./ids.js";
+import { ImageGenerationProtocolSchema } from "./image-generation.js";
 import {
   McpHeadersSchema,
   McpRemoteEndpointSchema,
@@ -19,9 +20,11 @@ import {
 } from "./mcp.js";
 import { ModelHeadersSchema } from "./model-headers.js";
 import { NativeRoutineTriggerSchema, NativeRoutineTriggersInputSchema } from "./native-events.js";
+import { RoutineWebpageUrl } from "./routine-webpage.js";
 import { RunActivitySchema } from "./run-activity.js";
 import { RunTriggerSchema } from "./runs.js";
 import { BotT3SessionSchema } from "./t3-session.js";
+import { WebhookFilterSchema } from "./webhook-filter.js";
 
 export const ComputerModeSchema = z.enum(["team", "dedicated"]);
 export type ComputerMode = z.infer<typeof ComputerModeSchema>;
@@ -130,6 +133,7 @@ export const BotSchema = z.object({
   thinkingLevel: ThinkingLevelSchema.nullable(),
   teamChatAmbientEnabled: z.boolean(),
   teamChatRules: z.string(),
+  skillIds: z.array(z.string()).nullable().optional(),
   disabledBuiltinTools: z.array(z.string()).default([]),
   webhookConfigured: z.boolean(),
   /** Present when created with an idempotency key (e.g. onboarding:first). */
@@ -557,6 +561,7 @@ export const UpdateBotInput = z
     thinkingLevel: ThinkingLevelSchema.nullable().optional(),
     teamChatAmbientEnabled: z.boolean().optional(),
     teamChatRules: z.string().max(TEAM_CHAT_RULES_MAX_LENGTH).optional(),
+    skillIds: z.array(z.string().min(1).max(256)).max(2000).nullable().optional(),
     disabledBuiltinTools: DisabledBuiltinToolsSchema.optional(),
   })
   .superRefine((input, context) => {
@@ -574,6 +579,9 @@ export const UpdateBotInput = z
   });
 
 export const RoutineSchema = z.object({
+  watchUrl: z.string().nullable().optional(),
+  watchCheckedAt: IsoDate.nullable().optional(),
+  watchFailed: z.boolean().optional(),
   nativeTriggers: z.array(NativeRoutineTriggerSchema).optional(),
   id: Id,
   botId: Id,
@@ -583,7 +591,9 @@ export const RoutineSchema = z.object({
   timezone: z.string(),
   active: z.boolean(),
   notify: z.boolean(),
+  deliverToMessaging: z.boolean().optional(),
   webhookEnabled: z.boolean(),
+  webhookFilter: WebhookFilterSchema.nullish(),
   githubEnabled: z.boolean(),
   messageProvider: z
     .string()
@@ -598,6 +608,8 @@ export const RoutineSchema = z.object({
   thinkingLevel: ThinkingLevelSchema.nullable(),
   lastRunAt: z.string().nullable(),
   nextRunAt: z.string().nullable(),
+  failurePausedAt: IsoDate.nullable().optional(),
+  failurePaused: z.boolean().optional(),
   startAt: IsoDate.nullable().optional(),
   intervalBased: z.boolean().optional(),
   groupScoped: z.boolean().optional(),
@@ -607,6 +619,8 @@ export type Routine = z.infer<typeof RoutineSchema>;
 
 export const CreateRoutineInput = z
   .object({
+    memberGrant: Id.optional(),
+    watchUrl: RoutineWebpageUrl.optional(),
     botId: Id,
     nativeTriggers: NativeRoutineTriggersInputSchema.default([]),
     name: z.string().min(1).max(80),
@@ -616,6 +630,7 @@ export const CreateRoutineInput = z
     startAt: z.string().trim().min(1).max(64).optional(),
     intervalBased: z.boolean().optional(),
     notify: z.boolean().default(true),
+    deliverToMessaging: z.boolean().optional(),
     active: z.boolean().default(false),
     modelProvider: z.string().trim().min(1).max(80).nullable().optional(),
     modelId: z.string().trim().min(1).max(512).nullable().optional(),
@@ -623,6 +638,7 @@ export const CreateRoutineInput = z
     thinkingLevel: ThinkingLevelSchema.nullable().optional(),
     expectedRevision: z.number().int().positive().optional(),
     webhookEnabled: z.boolean().default(false),
+    webhookFilter: WebhookFilterSchema.nullish(),
     githubEnabled: z.boolean().default(false),
     messageProvider: z
       .string()
@@ -634,6 +650,13 @@ export const CreateRoutineInput = z
   })
   .superRefine((value, ctx) => {
     validateModelPinInput(value, ctx);
+    if (value.webhookFilter && !value.webhookEnabled) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Webhook conditions require a webhook trigger",
+        path: ["webhookFilter"],
+      });
+    }
     if (
       value.crons.length === 0 &&
       !value.webhookEnabled &&
@@ -648,6 +671,8 @@ export const CreateRoutineInput = z
       });
     }
   });
+
+export type CreateRoutineInput = z.infer<typeof CreateRoutineInput>;
 
 export const ScratchpadItemStatusSchema = z.enum(["open", "parked", "done"]);
 export type ScratchpadItemStatus = z.infer<typeof ScratchpadItemStatusSchema>;
@@ -833,6 +858,7 @@ export const CreateAgentSkillInput = z
 export const UpdateAgentSkillInput = z
   .object({
     skillId: Id,
+    expectedUpdatedAt: z.iso.datetime().optional(),
     content: z.string().min(1).max(100_000).optional(),
     name: z.string().min(1).max(80).optional(),
     description: z.string().min(1).max(2000).optional(),
@@ -898,6 +924,7 @@ export const ActionApprovalRuleSchema = z.object({
 export type ActionApprovalRule = z.infer<typeof ActionApprovalRuleSchema>;
 
 export const ActionAutoReviewSettingsSchema = z.object({
+  confirmBackgroundActions: z.boolean().optional(),
   enabled: z.boolean(),
   checkerAvailable: z.boolean(),
 });
@@ -1000,6 +1027,48 @@ export const McpServerHealthSchema = z.object({
 });
 export type McpServerHealth = z.infer<typeof McpServerHealthSchema>;
 
+export const McpServerTelemetrySchema = z.object({
+  calls24h: z.number().int().nonnegative(),
+  succeeded24h: z.number().int().nonnegative(),
+  failed24h: z.number().int().nonnegative(),
+  avgLatencyMs: z.number().int().nonnegative().nullable(),
+  lastCalledAt: z.string().nullable(),
+});
+export type McpServerTelemetry = z.infer<typeof McpServerTelemetrySchema>;
+
+export const McpDiscoveredToolSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  readOnly: z.boolean().optional(),
+  destructive: z.boolean().optional(),
+  requiresApproval: z.boolean(),
+});
+export type McpDiscoveredTool = z.infer<typeof McpDiscoveredToolSchema>;
+
+export const McpServerCapabilitiesSchema = z.object({
+  hasInstructions: z.boolean(),
+  promptCount: z.number().int().nonnegative(),
+  resourceCount: z.number().int().nonnegative(),
+  guidanceHash: z.string().min(1).max(128),
+  guidanceChanged: z.boolean().optional(),
+  instructionsPreview: z.string().max(400).optional(),
+  promptNames: z.array(z.string().max(128)).max(20).optional(),
+  resourceUris: z.array(z.string().max(256)).max(20).optional(),
+});
+export type McpServerCapabilities = z.infer<typeof McpServerCapabilitiesSchema>;
+
+export const McpServerToolCatalogSchema = z.object({
+  revision: z.number().int().positive(),
+  health: McpServerHealthSchema,
+  tools: z.array(McpDiscoveredToolSchema),
+  capabilities: McpServerCapabilitiesSchema.optional(),
+});
+export type McpServerToolCatalog = z.infer<typeof McpServerToolCatalogSchema>;
+
+export const MCP_BOT_SELECTION_LIMIT = 200;
+export const McpBotScopeSchema = z.enum(["all", "selected"]);
+export type McpBotScope = z.infer<typeof McpBotScopeSchema>;
+
 export const McpServerSchema = z.object({
   id: Id,
   spaceId: Id,
@@ -1016,8 +1085,13 @@ export const McpServerSchema = z.object({
   oauthStatus: z.enum(["none", "connected", "reconnect", "unknown"]),
   stdioOAuthConfigured: z.boolean().optional(),
   health: McpServerHealthSchema.optional(),
+  telemetry: McpServerTelemetrySchema.optional(),
   enabled: z.boolean(),
   verbatimResults: z.boolean().default(false),
+  allowServerGuidance: z.boolean().default(false),
+  guidanceChanged: z.boolean().default(false),
+  botScope: McpBotScopeSchema.default("all"),
+  botIds: z.array(Id).default([]),
   allowAllTools: z.boolean(),
   allowedTools: z.array(z.string().min(1).max(200)),
   revision: z.number().int().positive(),
@@ -1203,6 +1277,7 @@ export const ComputerStatusSchema = z.object({
   mode: ComputerModeSchema,
   kind: SandboxKind.or(z.literal("none")),
   providerDisabled: z.literal(true).optional(),
+  privateUnavailable: z.enum(["limit", "unavailable"]).optional(),
   state: z.enum([
     "stopped",
     "booting",
@@ -1215,6 +1290,7 @@ export const ComputerStatusSchema = z.object({
   ]),
   powerState: z.enum(["stopping", "needs_recovery", "quarantined"]).optional(),
   recoveryBlocked: z.boolean().optional(),
+  canReset: z.boolean().optional(),
   workspaceSaveProgress: WorkspaceSaveProgressSchema.nullable().optional(),
   requiresExplicitWake: z.literal(true).optional(),
   activeLimitAt: z.iso.datetime().optional(),
@@ -1240,8 +1316,16 @@ export function currentComputerStatus(status: ComputerStatus): ComputerStatus {
     : status;
 }
 
-export function computerStateRequiresRecovery(state: ComputerStatus["state"] | undefined): boolean {
+export function computerStateRequiresRecovery(state: string | undefined): boolean {
   return state === "needs_recovery" || state === "quarantined";
+}
+
+// A failed boot can also be retried normally. Reset is an explicit alternative.
+export function canResetMemberComputer(computer: { state: string; canReset?: boolean }): boolean {
+  return (
+    computer.canReset !== false &&
+    (computer.state === "error" || computerStateRequiresRecovery(computer.state))
+  );
 }
 
 export const ComputerReleaseReasonSchema = z.enum(["done", "skipped"]);
@@ -1249,6 +1333,8 @@ export type ComputerReleaseReason = z.infer<typeof ComputerReleaseReasonSchema>;
 
 export const MessagingLinkedIdentitySchema = z.object({
   id: Id,
+  /** Keeps existing chats manageable even when their Bot is archived. */
+  spaceId: Id.optional(),
   provider: z.string(),
   address: z.string(),
   botId: Id,
@@ -1267,6 +1353,35 @@ export const MessagingStatusSchema = z.object({
 });
 export type MessagingStatus = z.infer<typeof MessagingStatusSchema>;
 
+export const LarkMessagingDomainSchema = z.enum(["feishu", "lark"]);
+export type LarkMessagingDomain = z.infer<typeof LarkMessagingDomainSchema>;
+
+export const LarkMessagingModeSchema = z.enum(["websocket", "webhook"]);
+export type LarkMessagingMode = z.infer<typeof LarkMessagingModeSchema>;
+
+export const LarkMessagingConfigInputSchema = z.object({
+  appId: z.string().trim().min(1).max(128),
+  appSecret: z.string().trim().max(256).optional(),
+  domain: LarkMessagingDomainSchema.default("feishu"),
+  mode: LarkMessagingModeSchema.default("websocket"),
+  verificationToken: z.string().trim().max(256).optional(),
+  encryptKey: z.string().trim().max(256).optional(),
+});
+export type LarkMessagingConfigInput = z.infer<typeof LarkMessagingConfigInputSchema>;
+
+export const LarkMessagingConfigSummarySchema = z.object({
+  configured: z.boolean(),
+  source: z.enum(["db", "env", "none"]),
+  appId: z.string().nullable(),
+  botName: z.string().nullable(),
+  domain: LarkMessagingDomainSchema,
+  mode: LarkMessagingModeSchema,
+  hasVerificationToken: z.boolean(),
+  hasEncryptKey: z.boolean(),
+  canManage: z.boolean(),
+});
+export type LarkMessagingConfigSummary = z.infer<typeof LarkMessagingConfigSummarySchema>;
+
 export const MessagingChannelMembershipSchema = z.object({
   /** One row per linked identity: the same group can hold two of the caller's. */
   id: Id,
@@ -1284,6 +1399,10 @@ export const AgentConnectionRequestVersionSchema = z.number().int().positive().m
 
 export const MessagingAgentConnectionSchema = z.object({
   id: Id,
+  /** The caller's Bot. Clients can omit unscoped rows from older servers. */
+  botId: Id.optional(),
+  /** Only present when the caller also owns the requesting Bot. */
+  ownedRequesterBotId: Id.optional(),
   requestVersion: AgentConnectionRequestVersionSchema,
   peerBotName: z.string(),
   peerOwnerLabel: z.string(),
@@ -1435,6 +1554,7 @@ export const ModelSettingsSchema = z
     images: z.boolean().optional(),
     maxImagesPerPrompt: z.number().int().min(1).max(1000).optional(),
     reasoning: z.boolean().optional(),
+    imageGeneration: ImageGenerationProtocolSchema.optional(),
   })
   .refine((value) => modelOutputLeavesInputRoom(value.maxTokens, value.contextWindow), {
     message: "Maximum output tokens must leave room for input",
@@ -1508,7 +1628,7 @@ export const ModelCredentialSchema = z.object({
 export type ModelCredential = z.infer<typeof ModelCredentialSchema>;
 
 export const ModelCredentialReferenceSchema = z.object({
-  kind: z.enum(["bot", "routine", "backup", "space-default", "run", "steering"]),
+  kind: z.enum(["bot", "routine", "backup", "space-default", "image-default", "run", "steering"]),
   id: z.string(),
   name: z.string(),
   spaceId: Id,
@@ -1840,6 +1960,8 @@ export const ModelConnectResultSchema = ModelCredentialSchema.extend({
 export type ModelConnectResult = z.infer<typeof ModelConnectResultSchema>;
 
 export const ModelCatalogEntrySchema = z.object({
+  /** Model release day from the lab catalog, provider listing or bundled metadata, when known. */
+  releaseDate: z.iso.date().optional(),
   provider: z.string(),
   providerName: z.string().optional(),
   id: z.string(),

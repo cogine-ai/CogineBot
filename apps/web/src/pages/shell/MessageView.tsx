@@ -9,18 +9,27 @@ import type {
   ThreadMessage,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
-import { canReactToThreadMessage, isOwnThreadMessage, MESSAGE_REACTIONS } from "@rakazo/contracts";
+import {
+  canReactToThreadMessage,
+  isOwnThreadMessage,
+  MESSAGE_REACTIONS,
+  supportsImageEdits,
+} from "@rakazo/contracts";
 import type { ComposerMention, PeerReceiptTarget } from "@rakazo/core";
 import {
   askUserBatchQuestions,
+  isCollapsibleLongBotMessage,
   isPeerReceiptBlocks,
   isToolActivityBlock,
   messageBlocksForQuestionCards,
   modelConnectionPrompt,
   peerReceiptId,
-  peerSentDeliveryStatus,
+  peerReceiptStatus,
+  pendingRoutineOffer,
   plainTextFromMarkdown,
   replyAttachment,
+  replyableSubagent,
+  replyPageBlocks,
   TAKEOVER_COMPUTER_PENDING_STATE,
   TAKEOVER_REMINDER_TEXT,
   withoutLegacyPageCardFallbacks,
@@ -38,9 +47,19 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@rakazo/ui-web";
-import { Check, Copy, MoreHorizontal, Reply, Smile } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Copy,
+  MoreHorizontal,
+  Reply,
+  Share,
+  Smile,
+} from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { ArtifactFileCard } from "../../components/ArtifactFileCard";
 import { AskBatchCard, AskCard } from "../../components/AskCard";
 import { CollaborationMarker } from "../../components/ai/CollaborationMarker";
@@ -48,6 +67,7 @@ import { ConversationCard } from "../../components/ai/ConversationCard";
 import { CloudAgentCard } from "../../components/CloudAgentCard";
 import { MessageHoverMetadata } from "../../components/MessageHoverMetadata";
 import { PageBlockCard } from "../../components/pages/PageBlockCard";
+import { ReplyPageDialog } from "../../components/pages/ReplyPageDialog";
 import {
   LIVE_TOOL_STEP_WINDOW,
   StandaloneToolActivity,
@@ -56,6 +76,7 @@ import {
   ToolSteps,
 } from "../../components/ToolActivityDisclosure";
 import { SkillDraftCard } from "../../components/teach/SkillDraftCard";
+import { UsageCheckCard } from "../../components/UsageCheckCard";
 import type { ArtifactTarget } from "../../lib/artifact-open";
 import { writeClipboard } from "../../lib/copy-text";
 import { copyableMessageText } from "../../lib/message-text";
@@ -79,12 +100,18 @@ import {
   HistorySourcesCard,
   McpApprovalCard,
 } from "./message-cards";
+import type { AddRoutine } from "./RoutineOfferCard";
+import { RoutineOfferCard } from "./RoutineOfferCard";
+import type { SubagentDetails } from "./SubagentCard";
+import { SubagentCard } from "./SubagentCard";
 import { singleBotCardClass } from "./single-bot-message-layout";
 
 /** Identity colour for bots the roster no longer knows about. */
 export const FALLBACK_BOT_COLOR = "#85858A";
 
 export function previewMessageText(message: ThreadMessage): string {
+  const helper = replyableSubagent(message);
+  if (helper) return helper.task || helper.name;
   const blocks = withoutLegacyPageCardFallbacks(message.blocks);
   const text = blocks
     .map((block) => {
@@ -107,6 +134,8 @@ export function previewMessageText(message: ThreadMessage): string {
 }
 
 export function MessageHoverActions({
+  target,
+  memberGrant,
   message,
   side,
   onReply,
@@ -114,6 +143,8 @@ export function MessageHoverActions({
   compact,
 }: {
   compact?: boolean;
+  target: ArtifactTarget;
+  memberGrant?: string;
   message: ThreadMessage;
   side: "start" | "end";
   onReply: (message: ThreadMessage) => void;
@@ -123,10 +154,12 @@ export function MessageHoverActions({
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [shareReply, setShareReply] = useState(false);
+  const pageBlocks = moreOpen || shareReply ? replyPageBlocks(message) : [];
   const [reactionsOpen, setReactionsOpen] = useState(false);
 
   // Streaming progress bubbles keep hover free for selection / stop clicks.
-  if (message.id.startsWith("progress:")) return null;
+  if (message.id.startsWith("progress:") || message.id.startsWith("subagent:")) return null;
 
   function copyMessage(event: MouseEvent<HTMLElement>) {
     const item = event.currentTarget;
@@ -222,8 +255,27 @@ export function MessageHoverActions({
               <Copy size={14} strokeWidth={1.7} />
               <Trans>Copy</Trans>
             </DropdownMenuItem>
+            {pageBlocks.length > 0 && (
+              <DropdownMenuItem
+                onClick={() => {
+                  setMoreOpen(false);
+                  setShareReply(true);
+                }}
+              >
+                <Share size={14} strokeWidth={1.7} />
+                <Trans>Share as page</Trans>
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
+        {shareReply && pageBlocks.length > 0 && (
+          <ReplyPageDialog
+            target={{ ...target, memberGrant }}
+            messageId={message.id}
+            includeCharts={pageBlocks.some((block) => block.kind === "chart")}
+            onClose={() => setShareReply(false)}
+          />
+        )}
         <span
           role="status"
           className={copyFailed ? "whitespace-nowrap text-xs text-destructive" : "sr-only"}
@@ -297,6 +349,105 @@ function renderMessageBlocks(
   });
 }
 
+export function isStandaloneHandoff(blocks: readonly MessageBlock[]) {
+  return blocks.length === 1 && blocks[0]?.kind === "handoff";
+}
+
+function HandoffSummary({ label, status, text }: { label: string; status?: string; text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="flex min-w-0 max-w-full flex-col items-center">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+        className="flex min-h-8 max-w-full items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        <span className="min-w-0 py-1 text-balance wrap-anywhere" dir="auto">
+          {label}
+        </span>
+        {status && <span className="shrink-0">· {status}</span>}
+        <ChevronRight
+          size={14}
+          aria-hidden
+          className={cn("shrink-0", expanded ? "rotate-90" : "rtl:rotate-180")}
+        />
+      </button>
+      {expanded && (
+        <div
+          dir="auto"
+          className="mt-1 min-w-0 max-w-full rounded-2xl bg-muted px-4 py-3 text-sm leading-relaxed"
+        >
+          <ChatMarkdown>{text}</ChatMarkdown>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CollapsibleBotText({
+  text,
+  isLatest,
+  isStreaming,
+  revealExpanded,
+  children,
+}: {
+  text: string;
+  isLatest?: boolean;
+  isStreaming?: boolean;
+  revealExpanded?: boolean;
+  children: ReactNode;
+}) {
+  const collapsible = isCollapsibleLongBotMessage(text, { isLatest, isStreaming });
+  const [expanded, setExpanded] = useState(Boolean(revealExpanded));
+  useEffect(() => {
+    if (revealExpanded) setExpanded(true);
+  }, [revealExpanded]);
+  if (!collapsible) return children;
+  const collapsed = !expanded;
+  return (
+    <div className="min-w-0 max-w-full">
+      <div className="relative">
+        <div
+          data-testid="collapsible-bot-text"
+          data-collapsed={collapsed ? "true" : "false"}
+          className={collapsed ? "max-h-[320px] overflow-hidden" : undefined}
+        >
+          {children}
+        </div>
+        {collapsed ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-background via-background/85 to-transparent"
+          />
+        ) : null}
+      </div>
+      <button
+        type="button"
+        data-testid="toggle-long-bot-message"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+        className={cn(
+          "mt-1.5 inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-[12.5px] font-medium transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+          collapsed ? "text-foreground/85" : "text-muted-foreground",
+        )}
+      >
+        {collapsed ? (
+          <>
+            <ChevronDown aria-hidden="true" className="size-3.5" />
+            <Trans>Show full message</Trans>
+          </>
+        ) : (
+          <>
+            <ChevronUp aria-hidden="true" className="size-3.5" />
+            <Trans>Show less</Trans>
+          </>
+        )}
+      </button>
+    </div>
+  );
+}
+
 export const MessageView = memo(function MessageView({
   artifactDescriptions,
   artifactTarget,
@@ -308,8 +459,10 @@ export const MessageView = memo(function MessageView({
   hasBotThreadAccent,
   userContinues,
   onAnswer,
+  onReply,
   onOpenBot,
   onOpenPeerMessages,
+  subagentDetails,
   selectedPeerReceiptId,
   peerReplyTimes,
   receiptPlacement,
@@ -323,18 +476,23 @@ export const MessageView = memo(function MessageView({
   mentionTargets,
   replyParent,
   onJumpToMessage,
+  onOpenReplyChain,
   onRefresh,
+  onImageEditSent,
   onBotChanged,
   onConnectionsChanged,
   modelConnected,
   onConnectModel,
   onReviewMcp,
+  onManageWebsiteAccess,
   onAddRoutine,
   voiceReady,
   speaking,
   onSpeak,
   onOpenComputer,
   showToolActivity,
+  isLatestBotMessage,
+  revealExpanded,
   hoverActions,
   pageUpdated,
 }: {
@@ -344,7 +502,7 @@ export const MessageView = memo(function MessageView({
   message: ThreadMessage;
   onOpenLink?: (href: string) => boolean;
   readOnly: boolean;
-  singleBot?: Pick<Bot, "id" | "color">;
+  singleBot?: Pick<Bot, "id" | "color" | "chatAccess">;
   hasBotThreadAccent?: boolean;
   userContinues?: boolean;
   onAnswer: (
@@ -354,7 +512,9 @@ export const MessageView = memo(function MessageView({
     login?: WebsiteLoginAnswer,
   ) => Promise<void>;
   onOpenBot: (botId: string) => void;
+  onReply?: (message: ThreadMessage) => void;
   onOpenPeerMessages: (peer: PeerReceiptTarget, trigger: HTMLButtonElement) => void;
+  subagentDetails?: SubagentDetails;
   selectedPeerReceiptId?: string;
   peerReplyTimes?: ReadonlyMap<string, string>;
   receiptPlacement?: "body" | "footer";
@@ -368,18 +528,23 @@ export const MessageView = memo(function MessageView({
   mentionTargets: readonly ComposerMention[];
   replyParent?: ThreadMessage;
   onJumpToMessage?: (messageId: string) => void;
+  onOpenReplyChain?: (messageId: string) => void;
   onRefresh: () => Promise<void>;
+  onImageEditSent?: (seq: number) => void;
   onBotChanged: () => Promise<void>;
   onConnectionsChanged: () => void;
   modelConnected?: boolean;
   onConnectModel?: () => void;
   onReviewMcp: (serverId?: string) => void;
-  onAddRoutine: (name: string, prompt: string) => void;
+  onManageWebsiteAccess?: () => void;
+  onAddRoutine: AddRoutine;
   voiceReady: boolean;
   speaking: boolean;
   onSpeak: () => void;
   onOpenComputer: (botId?: string) => void;
   showToolActivity: boolean;
+  isLatestBotMessage?: boolean;
+  revealExpanded?: boolean;
   hoverActions?: ReactNode;
   pageUpdated?: (block: PageBlock) => boolean;
 }) {
@@ -398,8 +563,11 @@ export const MessageView = memo(function MessageView({
   const singleChat = Boolean(singleBot);
   const ownMessage = isOwnThreadMessage(message);
   const coloredUserBubble = singleChat && hasBotThreadAccent && ownMessage;
+  const handoffOnly = isStandaloneHandoff(message.blocks);
   const alignedBot =
-    message.role === "bot" && (receiptPlacement === "body" || !isPeerReceiptBlocks(message.blocks));
+    !handoffOnly &&
+    message.role === "bot" &&
+    (receiptPlacement === "body" || !isPeerReceiptBlocks(message.blocks));
   const cardClass = singleChat ? singleBotCardClass : undefined;
   const botTextClass =
     "min-w-0 max-w-full text-[15px] leading-[1.65] text-foreground has-[.rk-table-card]:w-full";
@@ -480,9 +648,14 @@ export const MessageView = memo(function MessageView({
             t`Bot`)
       }
       onJump={readOnly ? undefined : onJumpToMessage}
+      onOpenReplyChain={readOnly ? undefined : onOpenReplyChain}
       className={alignedBot ? "" : undefined}
     />
   );
+  const offer =
+    !readOnly && currentBot && singleBot?.chatAccess?.kind !== "member" && alignedBot
+      ? pendingRoutineOffer(message.blocks)
+      : undefined;
   function withContext(content: ReactNode) {
     return (
       <ChatLinkOpenerProvider value={message.role === "bot" ? onOpenLink : undefined}>
@@ -492,6 +665,16 @@ export const MessageView = memo(function MessageView({
             {!header && notice}
             {reply}
             {content}
+            {offer && speakerId && (
+              <RoutineOfferCard
+                key={message.id}
+                botId={speakerId}
+                messageId={message.id}
+                offer={offer}
+                onAddRoutine={onAddRoutine}
+                onRefresh={onRefresh}
+              />
+            )}
           </div>
         ) : (
           <>
@@ -518,11 +701,13 @@ export const MessageView = memo(function MessageView({
         : peerReplyTimes?.get(receiptId)
       : undefined;
     let status: string | undefined;
-    if (sent) {
-      const delivery = peerSentDeliveryStatus(block);
-      if (block.deliveryStatus === "policy_disabled") {
-        status = t`Automatic collaboration stopped`;
-      } else if (repliedAt) {
+    const delivery = peerReceiptStatus(block);
+    if (delivery === "policy_disabled") {
+      status = t`Automatic collaboration stopped`;
+    } else if (delivery === "outcome_unknown") {
+      status = t`Result unknown`;
+    } else if (sent) {
+      if (repliedAt) {
         const time = new Intl.DateTimeFormat(i18n.locale || "en", {
           hour: inGroup ? "numeric" : "2-digit",
           minute: "2-digit",
@@ -534,7 +719,7 @@ export const MessageView = memo(function MessageView({
             : t`Replied ${time}`;
       } else if (delivery === "waiting_peer") {
         status = t`Waiting for reply`;
-      } else if (delivery === "completed" || block.deliveryStatus === "waiting_peer") {
+      } else if (delivery === "completed") {
         status = t`Done`;
       }
     }
@@ -543,6 +728,8 @@ export const MessageView = memo(function MessageView({
         key={index}
         ariaLabel={sent ? t`Messaged ${peer}` : t`Message from ${peer}`}
         status={status}
+        confidential={block.confidential}
+        confidentialLabel={t({ message: "Private", context: "peer confidential" })}
         selected={selectedPeerReceiptId === receiptId}
         color={peerBot(peerBotId)?.color ?? FALLBACK_BOT_COLOR}
         identity={peerBotId}
@@ -569,6 +756,15 @@ export const MessageView = memo(function MessageView({
     );
   }
 
+  const [report] = message.blocks;
+  if (isNarration && message.blocks.length === 1 && report?.kind === "text" && report.usageCheck) {
+    return withContext(
+      <div className="relative w-fit max-w-full">
+        <UsageCheckCard check={report.usageCheck} />
+        {hoverActions}
+      </div>,
+    );
+  }
   if (isNarration) {
     if (visibleNarrationBlocks.length === 0) return null;
     if (isToolOnlyNarration(message.blocks, showToolActivity)) {
@@ -579,6 +775,11 @@ export const MessageView = memo(function MessageView({
         </div>,
       );
     }
+    const combinedNarrationText = visibleNarrationBlocks
+      .flatMap((block) => (block.kind === "text" ? [block.text] : []))
+      .join("\n");
+    const narrationStreaming =
+      isLive || visibleNarrationBlocks.some((block) => block.kind === "progress");
     return withContext(
       <div className="relative w-fit max-w-full has-[.rk-table-card]:w-full [@media(hover:none)]:w-full">
         <div
@@ -586,37 +787,50 @@ export const MessageView = memo(function MessageView({
           className={cn(botTextClass, "space-y-2.5")}
           dir="auto"
         >
-          {visibleNarrationBlocks.map((block, i) => {
-            if (block.kind === "steps") {
-              return (
-                <ToolActivityDisclosure
-                  key={i}
-                  live={isLive}
-                  stepCount={toolStepCount(block.steps)}
-                  durationMs={block.durationMs}
-                >
-                  <ToolSteps
-                    steps={block.steps}
-                    currentIndex={isLive ? block.steps.length - 1 : undefined}
-                    limit={isLive ? LIVE_TOOL_STEP_WINDOW : undefined}
-                  />
-                </ToolActivityDisclosure>
-              );
-            }
-            if (block.kind === "text" || block.kind === "progress") {
-              return (
-                <div
-                  key={i}
-                  data-quote-message-id={block.kind === "text" ? quoteMessageId : undefined}
-                >
-                  <ChatMarkdown onOpenPage={openPage} streaming={block.kind === "progress"}>
-                    {block.text}
-                  </ChatMarkdown>
-                </div>
-              );
-            }
-            return null;
-          })}
+          <CollapsibleBotText
+            text={combinedNarrationText}
+            isLatest={isLatestBotMessage}
+            isStreaming={narrationStreaming}
+            revealExpanded={revealExpanded}
+          >
+            <div className="space-y-2.5">
+              {visibleNarrationBlocks.map((block, i) => {
+                if (block.kind === "steps") {
+                  return (
+                    <ToolActivityDisclosure
+                      key={i}
+                      live={isLive}
+                      stepCount={toolStepCount(block.steps)}
+                      durationMs={block.durationMs}
+                    >
+                      <ToolSteps
+                        steps={block.steps}
+                        currentIndex={isLive ? block.steps.length - 1 : undefined}
+                        limit={isLive ? LIVE_TOOL_STEP_WINDOW : undefined}
+                      />
+                    </ToolActivityDisclosure>
+                  );
+                }
+                if (block.kind === "text") {
+                  return (
+                    <div key={i} data-quote-message-id={quoteMessageId}>
+                      <ChatMarkdown onOpenPage={openPage}>{block.text}</ChatMarkdown>
+                    </div>
+                  );
+                }
+                if (block.kind === "progress") {
+                  return (
+                    <div key={i}>
+                      <ChatMarkdown onOpenPage={openPage} streaming>
+                        {block.text}
+                      </ChatMarkdown>
+                    </div>
+                  );
+                }
+                return null;
+              })}
+            </div>
+          </CollapsibleBotText>
           {!isLive && voiceReady && message.blocks.some((block) => block.kind === "text") ? (
             <button
               type="button"
@@ -647,13 +861,33 @@ export const MessageView = memo(function MessageView({
         />
       );
     }
+    const firstRun = blocks.find((candidate) => candidate.kind === "first_run_action");
+    const hasConnectModel = blocks.some(
+      (candidate) => candidate.kind === "first_run_action" && candidate.action === "connect_model",
+    );
+    const firstTextBlock = blocks.find((candidate) => candidate.kind === "text");
+    const isCollapsibleOrdinaryBotText = (block: MessageBlock): boolean => {
+      if (message.role !== "bot" || block.kind !== "text") return false;
+      if (block.text === modelConnectionPrompt && hasConnectModel) return false;
+      if (
+        firstRun?.action === "connect_t3" &&
+        block.text ===
+          "I need T3 Code to work on your code. Connect it here and I’ll pick this up." &&
+        "botId" in artifactTarget &&
+        artifactTarget.botId
+      )
+        return false;
+      if (firstRun?.action === "chief_welcome" && firstTextBlock === block) return false;
+      return true;
+    };
     return (
       <div
         className={cn(
-          "relative",
+          "relative w-fit max-w-full has-[.rk-table-card]:w-full has-[[data-testid=message-chart-card]]:w-full has-[[data-testid=page-card]]:w-full [@media(hover:none)]:w-full",
           "flex flex-col gap-2.5",
           singleChat && ownMessage && "items-end",
           alignedBot && "items-start",
+          handoffOnly && "mx-auto items-center",
         )}
       >
         {message.teammate && (
@@ -690,16 +924,12 @@ export const MessageView = memo(function MessageView({
             const from = memberName?.(block.fromBotId) ?? t`bot`;
             const to = memberName?.(block.toBotId) ?? t`bot`;
             return (
-              <div
+              <HandoffSummary
                 key={i}
-                className="flex items-center justify-center gap-2 py-1 text-[13.5px] text-muted-foreground"
-              >
-                <span>
-                  ↪ {to} ← {from}
-                </span>
-                <span>{block.text}</span>
-                {deliveryStatus ? <span>{deliveryStatus}</span> : null}
-              </div>
+                label={t`${from} messaged ${to}`}
+                status={deliveryStatus}
+                text={block.text}
+              />
             );
           }
           if (block.kind === "bot_message_sent" || block.kind === "bot_message_received") {
@@ -754,45 +984,16 @@ export const MessageView = memo(function MessageView({
             );
           }
           if (block.kind === "subagent") {
-            const running = block.status === "running";
-            const failed = block.status === "failed";
             return (
-              <div
+              <SubagentCard
                 key={i}
-                className={cn(
-                  "w-[min(420px,100%)] rounded-[18px] border border-border bg-muted px-[18px] py-4",
-                  !singleChat && "w-[min(420px,90%)]",
-                  cardClass,
-                )}
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-[15px] font-medium text-foreground" dir="auto">
-                    {block.name}
-                  </span>
-                  <span
-                    className={`rounded-full px-[11px] py-1 text-[13px] ${
-                      failed
-                        ? "bg-destructive/15 text-destructive"
-                        : running
-                          ? "bg-warning/15 text-warning"
-                          : "bg-success/15 text-success"
-                    }`}
-                    style={{
-                      animation: running ? "rkPulse 1.2s ease-in-out infinite" : undefined,
-                    }}
-                  >
-                    {running ? <Trans>subagent</Trans> : block.status}
-                  </span>
-                </div>
-                <div className="mt-2 text-[13.5px] text-muted-foreground">{block.task}</div>
-                {block.progress || block.result ? (
-                  <div className="mt-2.5 text-[14.5px] leading-[1.5] text-foreground/75">
-                    <ChatMarkdown onOpenPage={openPage} streaming={running}>
-                      {block.result || block.progress || ""}
-                    </ChatMarkdown>
-                  </div>
-                ) : null}
-              </div>
+                message={message}
+                block={block}
+                className={cn(!singleChat && "max-w-[90%]", cardClass)}
+                details={subagentDetails}
+                readOnly={readOnly}
+                onReply={!readOnly && replyableSubagent(message) === block ? onReply : undefined}
+              />
             );
           }
           if (block.kind === "child_bot") {
@@ -901,7 +1102,7 @@ export const MessageView = memo(function MessageView({
             return (
               <div
                 key={i}
-                className={`flex w-full max-w-full flex-col ${ownMessage ? "items-end" : "items-start"}`}
+                className={`flex w-fit max-w-full flex-col ${ownMessage ? "items-end self-end" : "items-start"}`}
               >
                 {artifactDescriptions.has(block.artifactId) ? (
                   <span className="max-w-full wrap-anywhere text-xs text-muted-foreground">
@@ -912,6 +1113,15 @@ export const MessageView = memo(function MessageView({
                   target={artifactTarget}
                   artifactId={block.artifactId}
                   name={block.name}
+                  edits={block.imageEdits}
+                  messageId={
+                    !readOnly &&
+                    singleBot?.chatAccess?.kind !== "member" &&
+                    supportsImageEdits(block.mimeType)
+                      ? quoteMessageId
+                      : undefined
+                  }
+                  onImageEditSent={onImageEditSent}
                 />
               </div>
             );
@@ -980,14 +1190,8 @@ export const MessageView = memo(function MessageView({
             );
           }
           if (block.kind === "text") {
-            const modelPrompt =
-              block.text === modelConnectionPrompt &&
-              blocks.some(
-                (candidate) =>
-                  candidate.kind === "first_run_action" && candidate.action === "connect_model",
-              );
+            const modelPrompt = block.text === modelConnectionPrompt && hasConnectModel;
             if (modelPrompt && modelConnected) return null;
-            const firstRun = blocks.find((candidate) => candidate.kind === "first_run_action");
             if (
               firstRun?.action === "connect_t3" &&
               block.text ===
@@ -997,9 +1201,54 @@ export const MessageView = memo(function MessageView({
               artifactTarget.botId
             )
               return null;
-            const chiefWelcome =
-              firstRun?.action === "chief_welcome" &&
-              blocks.find((candidate) => candidate.kind === "text") === block;
+            const chiefWelcome = firstRun?.action === "chief_welcome" && firstTextBlock === block;
+            if (isCollapsibleOrdinaryBotText(block)) {
+              const previous = i > 0 ? blocks[i - 1] : undefined;
+              if (previous && isCollapsibleOrdinaryBotText(previous)) return null;
+              const runBlocks: Extract<MessageBlock, { kind: "text" }>[] = [block];
+              for (let j = i + 1; j < blocks.length; j++) {
+                const nextBlock = blocks[j];
+                if (nextBlock?.kind === "text" && isCollapsibleOrdinaryBotText(nextBlock)) {
+                  runBlocks.push(nextBlock);
+                } else {
+                  break;
+                }
+              }
+              const combinedText = runBlocks.map((entry) => entry.text).join("\n");
+              return (
+                <div
+                  key={i}
+                  className="flex w-fit max-w-full justify-start has-[.rk-table-card]:w-full [@media(hover:none)]:w-full"
+                >
+                  <div data-testid="message-bot-bubble" className={botTextClass} dir="auto">
+                    <CollapsibleBotText
+                      text={combinedText}
+                      isLatest={isLatestBotMessage}
+                      isStreaming={isLive}
+                      revealExpanded={revealExpanded}
+                    >
+                      <div className="space-y-2.5">
+                        {runBlocks.map((entry, entryIndex) => (
+                          <div key={entryIndex} data-quote-message-id={quoteMessageId}>
+                            <ChatMarkdown onOpenPage={openPage}>{entry.text}</ChatMarkdown>
+                          </div>
+                        ))}
+                      </div>
+                    </CollapsibleBotText>
+                    {voiceReady ? (
+                      <button
+                        type="button"
+                        aria-label={speaking ? t`Stop speaking` : t`Speak this reply`}
+                        onClick={onSpeak}
+                        className="mt-2 text-[12px] text-muted-foreground hover:text-foreground"
+                      >
+                        {speaking ? <Trans>Stop</Trans> : <Trans>Speak</Trans>}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            }
             const text = modelPrompt
               ? t`I need a model to help with your requests. Connect one here to get started.`
               : chiefWelcome
@@ -1067,6 +1316,7 @@ Tell me what you’re building and I’ll set them up.`
                 block={block}
                 canAnswer={canAnswer}
                 onAnswer={(text, username, login) => onAnswer(message, text, username, login)}
+                onManageWebsiteAccess={onManageWebsiteAccess}
               />
             );
           }

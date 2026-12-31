@@ -235,6 +235,12 @@ describe("loadThreadAttention", () => {
 });
 
 describe("previewFromBlocks", () => {
+  it("keeps the report's numbers out of the chat list preview", () => {
+    expect(
+      previewFromBlocks([{ kind: "text", text: "50000 tokens", usageCheck: { tokens: 50000 } }]),
+    ).toBe("/usage");
+  });
+
   it("preserves literal URL paths in autolinks", () => {
     expect(previewFromBlocks([{ kind: "text", text: "Open <https://example.test/_draft_>" }])).toBe(
       "Open https://example.test/_draft_",
@@ -280,17 +286,8 @@ describe("previewFromBlocks", () => {
 describe("shared sidebar previews", () => {
   it("keeps the latest peer dialogue while skipping background ticket narration", async () => {
     const prisma = {
-      run: {
-        findMany: vi.fn(async () => [
-          { id: "ticket-run", trigger: "tickets" },
-          { id: "peer-run", trigger: "bot_message" },
-        ]),
-      },
-    } as unknown as PrismaClient;
-    const previews = await loadThreadPreviews(prisma, [
-      {
-        id: "thread-1",
-        messages: [
+      $queryRaw: async () =>
+        [
           {
             seq: 3,
             runId: "ticket-run",
@@ -302,9 +299,15 @@ describe("shared sidebar previews", () => {
             blocks: [{ kind: "text", text: "I'll meet you by the lake." }],
           },
           { seq: 1, runId: "user-run", blocks: [{ kind: "text", text: "Earlier dialogue" }] },
-        ],
+        ].map((message) => ({ threadId: "thread-1", ...message })),
+      run: {
+        findMany: vi.fn(async () => [
+          { id: "ticket-run", trigger: "tickets" },
+          { id: "peer-run", trigger: "bot_message" },
+        ]),
       },
-    ]);
+    } as unknown as PrismaClient;
+    const previews = await loadThreadPreviews(prisma, ["thread-1"]);
     expect(previews.get("thread-1")).toBe("I'll meet you by the lake.");
   });
 });

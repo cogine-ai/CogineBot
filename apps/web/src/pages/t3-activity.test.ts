@@ -39,3 +39,9 @@ it("displays the inner command and preserves multiline output", () => {
     output: "",
   });
 });
+
+it("preserves failures and active events even without output", () => {
+  const failed = { ...activity(0, "event", "[]"), failed: true };
+  const active = { ...activity(1, "event", ""), active: true };
+  expect(groupT3Activity([failed, active])).toMatchObject([{ entry: failed }, { entry: active }]);
+});

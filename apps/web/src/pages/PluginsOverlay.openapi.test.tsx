@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
+  catalog: vi.fn(),
   accounts: vi.fn(),
   preview: vi.fn(),
   confirm: vi.fn(),
@@ -18,7 +19,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("../lib/rpc", () => {
   const rpc = {
-    connections: { catalog: async () => [], list: api.accounts },
+    connections: { catalog: api.catalog, list: api.accounts, tools: async () => [] },
     capabilities: {
       list: api.list,
       catalogSearch: async () => ({ enabled: false, results: [] }),
@@ -122,6 +123,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   api.selection = "space-a";
   api.generation = 1;
+  api.catalog.mockReset().mockResolvedValue([]);
   api.accounts.mockReset().mockResolvedValue([]);
   api.preview.mockReset().mockResolvedValue(preview);
   api.confirm.mockReset().mockResolvedValue({ status: "installed", install, replayed: false });
@@ -590,4 +592,45 @@ it("does not restore a stale pending account after a newer refresh", async () =>
   await act(async () => stale.resolve([account]));
   await focus();
   expect(api.accounts).toHaveBeenCalledTimes(3);
+});
+
+it("shows the Application credentials link on native app details only for deployment owners", async () => {
+  api.catalog.mockResolvedValue([
+    {
+      connectorId: "native",
+      slug: "github",
+      name: "GitHub",
+      description: "GitHub repositories",
+      connected: false,
+      toolCount: 0,
+    },
+  ]);
+
+  await act(async () =>
+    root.render(
+      <PluginsOverlay
+        ownerKey="actor-session-a"
+        spaceId="space-a"
+        initialNativeApp="github"
+        isDeploymentOwner={false}
+        onClose={() => {}}
+      />,
+    ),
+  );
+  expect(container.querySelector('a[href="/integrations/setup"]')).toBeNull();
+
+  await act(async () =>
+    root.render(
+      <PluginsOverlay
+        ownerKey="actor-session-a"
+        spaceId="space-a"
+        initialNativeApp="github"
+        isDeploymentOwner={true}
+        onClose={() => {}}
+      />,
+    ),
+  );
+  const link = container.querySelector<HTMLAnchorElement>('a[href="/integrations/setup"]');
+  expect(link).not.toBeNull();
+  expect(link?.textContent).toBe("Application credentials");
 });

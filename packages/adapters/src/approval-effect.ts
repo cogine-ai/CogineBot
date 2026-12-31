@@ -1,6 +1,8 @@
 import type { AgentToolExecutionResult } from "@rakazo/adapter-kit";
 import type { ApprovalReceipt } from "@rakazo/contracts";
-import type { ApprovalBatchResolutionContext, Prisma } from "@rakazo/db";
+import { sanitizeJsonValue } from "@rakazo/core";
+import type { ApprovalBatchResolutionContext } from "@rakazo/db";
+import { Prisma } from "@rakazo/db";
 import { COMPOSIO_MULTI_EXECUTE_TOOL, connectorBatchActionNames } from "./composio-batch.js";
 import { catalogIdForRoute } from "./lazy-tool-catalog.js";
 
@@ -514,7 +516,7 @@ export async function settleUncertainEffect(
     where: { id: effectId, status: "executing" },
     data: {
       status: "uncertain",
-      result: JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
+      result: sanitizeJsonValue(JSON.parse(JSON.stringify(result))) as Prisma.InputJsonValue,
     },
   });
   if (settled.count === 1) return result;
@@ -547,26 +549,32 @@ export async function claimIntendedEffect(
   return claimed.count === 1;
 }
 
+export type EffectReceipt = ApprovalReceipt | typeof Prisma.DbNull;
+
 export async function completeExternalEffect(
   store: {
     externalEffect: {
       updateMany: (args: {
         where: { id: string; status: string };
-        data: { status: string; result: never; approvalReceipt?: ApprovalReceipt };
+        data: { status: string; result: never; approvalReceipt?: EffectReceipt };
       }) => Promise<{ count: number }>;
     };
   },
   effectId: string,
   expectedStatus: "intended" | "approved" | "executing" | "uncertain",
   result: unknown,
-  approvalReceipt?: ApprovalReceipt,
+  approvalReceipt?: EffectReceipt,
 ): Promise<boolean> {
+  const safeResult = sanitizeJsonValue(result);
+  // DbNull is a Prisma instruction, not a JSON payload. Sanitizing it would persist {}.
+  const safeReceipt =
+    approvalReceipt === Prisma.DbNull ? Prisma.DbNull : sanitizeJsonValue(approvalReceipt);
   const completed = await store.externalEffect.updateMany({
     where: { id: effectId, status: expectedStatus },
     data: {
       status: "completed",
-      result: result as never,
-      ...(approvalReceipt ? { approvalReceipt } : {}),
+      result: safeResult as never,
+      ...(safeReceipt ? { approvalReceipt: safeReceipt } : {}),
     },
   });
   return completed.count === 1;
@@ -653,6 +661,16 @@ export function approvedActionReceipt(
   return links.size === 1 ? { state: "succeeded", url: [...links][0] } : { state: "succeeded" };
 }
 
+// A transport error may follow a successful write. Only a provider result
+// can confirm success or report failure. Never retain a link for this view.
+export function directActionReceipt(result?: unknown, outcome?: "result" | "error") {
+  const state =
+    outcome === "result" && result != null
+      ? approvedActionReceipt(result, outcome).state
+      : "unknown";
+  return { direct: true, state } as const;
+}
+
 export async function replaceCompletedExternalEffectResult(
   store: {
     externalEffect: {
@@ -667,7 +685,7 @@ export async function replaceCompletedExternalEffectResult(
 ): Promise<boolean> {
   const replaced = await store.externalEffect.updateMany({
     where: { id: effectId, status: "completed" },
-    data: { result: result as never },
+    data: { result: sanitizeJsonValue(result) as never },
   });
   return replaced.count === 1;
 }

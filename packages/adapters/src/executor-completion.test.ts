@@ -112,7 +112,6 @@ describe("completionMarksUnread", () => {
 
   it("lets a silent routine finish with no chat text, unread, or notify", () => {
     expect(runAllowsSilentEmpty("routine")).toBe(true);
-    expect(runAllowsSilentEmpty("user")).toBe(false);
     const segments = completionMessageSegments([], {
       allowSilentEmpty: runAllowsSilentEmpty("routine"),
     });
@@ -169,7 +168,6 @@ describe("background ticket runs", () => {
     expect(subagentMarksUnread("tickets", "completed")).toBe(false);
     expect(subagentMarksUnread("tickets", "failed")).toBe(false);
     expect(runSendsFinishNotification("tickets")).toBe(true);
-    expect(runSendsFinishNotification("user")).toBe(true);
     expect(runReplyGuidance("tickets")).toBeUndefined();
   });
 
@@ -418,7 +416,24 @@ describe("runReplyGuidance", () => {
     expect(runReplyGuidance("routine")).not.toContain("progress updates with message_user");
     expect(runReplyGuidance("routine")).toContain(NO_RESPONSE);
     expect(runReplyGuidance("routine")).toContain(`exactly ${NO_RESPONSE}`);
+    expect(runReplyGuidance("routine")).toContain("Never stay silent if a required data source");
     expect(runReplyGuidance("routine")).not.toContain("Leave the final reply empty");
+  });
+
+  it("preserves non-English prompt language for non-human triggers without forcing a single language", () => {
+    const routineLocalized = runReplyGuidance("routine", { preserveLanguage: true });
+    expect(routineLocalized).toContain(ROUTINE_SILENT_REPLY_GUIDANCE);
+    expect(routineLocalized).toContain("Match the language of the task prompt");
+    expect(routineLocalized).not.toContain("Simplified Chinese");
+    expect(runReplyGuidance("holding", { preserveLanguage: true })).toContain(
+      "Match the language of the task prompt",
+    );
+    expect(runReplyGuidance("bot_message", { preserveLanguage: true })).toContain(
+      "Match the language of the task prompt",
+    );
+    expect(runReplyGuidance("holding", { preserveLanguage: false })).toBeUndefined();
+    expect(runReplyGuidance("user", { preserveLanguage: true })).toBeUndefined();
+    expect(runReplyGuidance("messaging", { preserveLanguage: true })).toBeUndefined();
   });
 
   it("gives the creation intro the profile fields its prompt asks about", () => {

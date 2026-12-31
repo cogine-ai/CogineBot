@@ -31,6 +31,39 @@ describe("Docker sandbox", () => {
     vi.unstubAllEnvs();
   });
 
+  it("forwards the control generation for input, screen grants and releases", async () => {
+    const modes: unknown[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      modes.push(JSON.parse(String(init.body)));
+      return Response.json({ screenUrl: "https://screen.example.test" });
+    });
+    const provider = new DockerSandboxProvider("http://supervisor.test", "fixture");
+    const ref = {
+      id: "id",
+      botId: "bot",
+      kind: "docker" as const,
+      providerRef: "id",
+      controlGeneration: 7,
+    };
+    await provider.sendInput(
+      ref,
+      { kind: "scroll", direction: "down" },
+      { leaseId: "lease", holder: "user", fence: 0 },
+      context,
+    );
+    await provider.connectScreen(
+      ref,
+      { view: "stream", interactive: true, controlToken: "lease" },
+      context,
+    );
+    await provider.setScreenControl(ref, false, context, "lease");
+    expect(modes).toMatchObject([
+      { input: { kind: "scroll" }, leaseId: "lease", controlGeneration: 7 },
+      { interactive: true, controlToken: "lease", controlGeneration: 7 },
+      { interactive: false, controlToken: "lease", controlGeneration: 7 },
+    ]);
+  });
+
   it("fails closed before sending Git credentials to a plaintext network supervisor", async () => {
     vi.stubEnv("SANDBOX_GIT_SOCKET", undefined);
     const send = vi.fn();
@@ -131,6 +164,42 @@ describe("Docker sandbox", () => {
       "http://supervisor.test/computers/computer/project-files?path=src&mode=list",
       "http://supervisor.test/computers/computer/project-files?path=src%2Fmain.py&mode=read",
     ]);
+  });
+
+  it("maps /workspace paths to isolated project files just like project:// URIs", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([{ path: "lab/diff.mjs", kind: "file", size: 5 }]))
+      .mockResolvedValueOnce(Response.json({ content: "aGVsbG8=" }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new DockerSandboxProvider("http://supervisor.test", "test-token");
+    const computer = {
+      id: "computer",
+      providerRef: "computer",
+      botId: "home",
+      kind: "docker",
+    } as const;
+    const entries = await provider.listFiles(computer, "/workspace", context);
+    expect(entries[0]?.path).toBe("project://lab/diff.mjs");
+    expect(
+      new TextDecoder().decode(
+        await provider.readFile(computer, "//workspace/lab/diff.mjs", context),
+      ),
+    ).toBe("hello");
+    await provider.writeFile(
+      computer,
+      { path: "/workspace/soak-anomalies.md", content: new TextEncoder().encode("log") },
+      context,
+    );
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "http://supervisor.test/computers/computer/project-files?path=&mode=list",
+      "http://supervisor.test/computers/computer/project-files?path=lab%2Fdiff.mjs&mode=read",
+      "http://supervisor.test/computers/computer/project-files",
+    ]);
+    await expect(provider.readFile(computer, "/workspace/../etc/passwd", context)).rejects.toThrow(
+      "Path escapes the computer workspace",
+    );
   });
 
   it("rejects project file path traversal before reaching the supervisor", async () => {
@@ -270,6 +339,34 @@ describe("Docker sandbox", () => {
         { type: "stdout", data: "started" },
         { type: "exit", code: terminal ? 0 : 1 },
       ]);
+    },
+  );
+
+  it.each([undefined, "previous-container"])(
+    "records the private container name before dispatch (previous ID %s)",
+    async (providerRef) => {
+      const provider = new DockerSandboxProvider("http://supervisor.test", "fixture");
+      const beforeWorkspaceReplacement = vi.fn(async () => undefined);
+      const send = vi.fn(async () => Response.json({ id: "allocated" }));
+      vi.stubGlobal("fetch", send);
+      const ref = await provider.provision(
+        {
+          botId: "member-home",
+          homePath: "/tmp/home",
+          providerRef,
+          isolatedOnly: true,
+          beforeWorkspaceReplacement,
+        },
+        context,
+      );
+      expect(beforeWorkspaceReplacement).toHaveBeenCalledWith(
+        expect.objectContaining({
+          botId: "member-home",
+          providerRef: "rakazo-bot-member-home",
+        }),
+      );
+      expect(beforeWorkspaceReplacement).toHaveBeenCalledBefore(send);
+      expect(ref.providerRef).toBe("allocated");
     },
   );
 

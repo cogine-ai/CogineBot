@@ -270,9 +270,14 @@ describePostgres("safe workspace publication", () => {
     return { id, record, ref, homeRevision };
   }
 
-  it.each([false, true])(
-    "settles a parked takeover at the limit only while it stays parked (resumed=%s)",
-    async (resumed) => {
+  it.each([
+    { member: false, resumed: false },
+    { member: false, resumed: true },
+    { member: true, resumed: false },
+    { member: true, resumed: true },
+  ])(
+    "settles a parked takeover at the limit only while parked (member=$member, resumed=$resumed)",
+    async ({ member, resumed }) => {
       const { id, homeRevision } = await seed();
       const prisma = database.prisma;
       const runningSince = new Date(Date.now() - 3 * 60 * 60_000);
@@ -282,18 +287,29 @@ describePostgres("safe workspace publication", () => {
       const bot = await prisma.bot.create({
         data: {
           ...owner,
-          computerId: id,
+          computerId: member ? null : id,
           name: "Parked Bot",
           color: "slate",
           thread: { create: owner },
         },
         include: { thread: true },
       });
+      const thread = member
+        ? await prisma.thread.create({
+            data: { ...owner, memberBotId: bot.id, memberGrant: randomUUID() },
+          })
+        : bot.thread!;
+      if (member) {
+        await prisma.computer.update({
+          where: { id },
+          data: { scope: "member", memberThreadId: thread.id },
+        });
+      }
       const task = await prisma.task.create({
         data: {
           ...owner,
           botId: bot.id,
-          threadId: bot.thread!.id,
+          threadId: thread.id,
           prompt: "Synthetic work",
           status: "running",
         },
@@ -302,7 +318,8 @@ describePostgres("safe workspace publication", () => {
         data: {
           ...owner,
           botId: bot.id,
-          threadId: bot.thread!.id,
+          threadId: thread.id,
+          memberGrant: thread.memberGrant,
           taskId: task.id,
           status: "waiting_takeover",
           trigger: "chat",
@@ -322,7 +339,8 @@ describePostgres("safe workspace publication", () => {
           data: {
             ...owner,
             botId: bot.id,
-            threadId: bot.thread!.id,
+            threadId: thread.id,
+            memberGrant: thread.memberGrant,
             taskId: task.id,
             status: "waiting_input",
             trigger: "chat",

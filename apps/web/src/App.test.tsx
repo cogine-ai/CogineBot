@@ -80,7 +80,9 @@ vi.mock("./pages/Auth", () => ({
 }));
 vi.mock("./pages/IntegrationSetup", () => ({ IntegrationSetupPage: () => null }));
 vi.mock("./pages/LocalSettings", () => ({ LocalSettingsPage: () => null }));
-vi.mock("./pages/McpOAuthCallback", () => ({ McpOAuthCallbackPage: () => null }));
+vi.mock("./pages/McpOAuthCallback", () => ({
+  McpOAuthCallbackPage: () => <div>OAuth return</div>,
+}));
 
 import { App } from "./App";
 
@@ -127,6 +129,22 @@ async function renderAt(pathname = "/app/board") {
     );
   });
 }
+
+it("hands a mobile MCP callback back to its native session without starting browser sign-in", async () => {
+  capability.userId = null;
+  capability.pending = true;
+  await renderAt(
+    "/mcp/oauth/callback?state=mobile-a8e4121d-52e9-4e73-8565-19c165aba24a&error=access_denied",
+  );
+  expect(container.textContent).toContain("OAuth return");
+  expect(capability.ownerSync).not.toHaveBeenCalled();
+});
+it.each(["mobile-invalid", "web-session"])("keeps the browser login gate for %s", async (state) => {
+  capability.userId = null;
+  await renderAt(`/mcp/oauth/callback?state=${state}`);
+  expect(container.textContent).not.toContain("OAuth return");
+  expect(capability.pathname).toBe("/sign-in");
+});
 
 function publishCapability(enabled: boolean) {
   capability.enabled = enabled;

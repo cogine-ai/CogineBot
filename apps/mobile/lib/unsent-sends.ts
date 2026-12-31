@@ -35,18 +35,20 @@ async function prepareUnsentScope(): Promise<void> {
   const apiBase = currentApiBase();
   const spaceId = selectedSpaceId();
   if (!scope() || activeScope?.spaceId !== spaceId) {
+    const current = () =>
+      generation === currentSessionGeneration() &&
+      apiBase === currentApiBase() &&
+      spaceId === selectedSpaceId();
     const saved = await loadVerifiedIntegrationsScope();
+    const token = await loadSessionToken();
+    // Session observers also run after sign-out, when there is no owner to restore.
+    if (!token || !current()) throw new Error(t("Failed to send message"));
     const verified =
       saved?.apiBase === apiBase && (spaceId || saved.selectionId === null)
         ? saved
         : await integrationsCacheScope();
-    const cacheSession = await artifactCacheSession(await loadSessionToken());
-    if (
-      generation !== currentSessionGeneration() ||
-      apiBase !== currentApiBase() ||
-      spaceId !== selectedSpaceId()
-    )
-      throw new Error(t("Failed to send message"));
+    const cacheSession = await artifactCacheSession(token);
+    if (!current()) throw new Error(t("Failed to send message"));
     activeScope = {
       apiBase,
       spaceId: spaceId ?? verified.spaceId,
@@ -79,7 +81,12 @@ configureUnsentSends({
   serverReachable: isServerReachable,
   scope,
   disk: outboxDisk,
-  errorText: (error) => errorText(error, t("Failed to send message")),
+  errorText: (error) => {
+    const reason = (error as { data?: { reason?: unknown } } | null)?.data?.reason;
+    if (reason === "subagent_unavailable") return t("This subtask is no longer accepting replies.");
+    if (reason === "subagent_text_only") return t("Reply to a subtask with plain text only.");
+    return errorText(error, t("Failed to send message"));
+  },
   notDelivered: (attempt) => {
     // The scoped thread keeps the refused payload and offers Models without replaying it.
     if (attempt.error === "platform_model_forbidden") return;

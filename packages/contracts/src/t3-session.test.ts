@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { parseT3SessionLink, T3SessionInputSchema, t3SessionLink } from "./t3-session.js";
+import {
+  offlineT3Computer,
+  parseT3SessionLink,
+  T3SessionInputSchema,
+  t3SessionLink,
+} from "./t3-session.js";
 
 const environmentId = "00000000-0000-4000-8000-000000000001";
 const base = `https://app.t3.codes/threads/${environmentId}`;
@@ -35,4 +40,18 @@ describe("T3 session links", () => {
   ])("rejects an invalid thread segment %s", (segment) => {
     expect(parseT3SessionLink(`${base}/${segment}`)).toBeUndefined();
   });
+});
+
+it("recognizes only a typed offline-computer response, including native non-enumerable errors", () => {
+  const data = { reason: "t3_computer_offline", botId: "bot", botName: "Developer" };
+  const error = Object.defineProperties(new Error(), {
+    code: { value: "CONFLICT" },
+    data: { value: data },
+  });
+  expect(offlineT3Computer(error)).toEqual({ botId: "bot", botName: "Developer" });
+  expect(offlineT3Computer({ code: "FORBIDDEN", data })).toBeUndefined();
+  expect(
+    offlineT3Computer({ code: "CONFLICT", data: { ...data, reason: "other" } }),
+  ).toBeUndefined();
+  expect(offlineT3Computer({ code: "CONFLICT", data: { ...data, botId: "" } })).toBeUndefined();
 });

@@ -1,7 +1,7 @@
 import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { McpServer, McpTransport } from "@rakazo/contracts";
-import { deriveMcpSlug } from "@rakazo/core";
+import { BUILTIN_FEISHU_MCP_COMMAND, mcpServerConfig } from "@rakazo/core";
 import {
   Badge,
   Button,
@@ -27,17 +27,14 @@ import {
 } from "@rakazo/ui-web";
 import { X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { McpServerStatus } from "../components/integrations/McpServerStatus";
+import { McpTelemetryBar } from "../components/integrations/McpTelemetryBar";
 import { McpToolAccess } from "../components/integrations/McpToolAccess";
+import type { McpServerPreset } from "../components/integrations/mcp-presets";
+import { MCP_SERVER_PRESETS } from "../components/integrations/mcp-presets";
 import { connectMcpOauth, MCP_OAUTH_CHANNEL } from "../lib/mcp-connect";
 import { useSpaceRpc } from "../lib/space-rpc";
 import { errorText } from "../lib/user-error";
-
-function oauthStatusText(server: McpServer): string | null {
-  if (server.oauthStatus === "unknown") return t`Connection status unavailable.`;
-  if (server.oauthStatus === "connected") return t`OAuth connected`;
-  if (server.oauthStatus === "reconnect") return t`OAuth expired`;
-  return server.hasSecret ? t`credential saved` : null;
-}
 
 function oauthActionLabel(server: McpServer, pending: boolean): string {
   if (server.oauthStatus === "unknown") return t`Check status`;
@@ -76,7 +73,16 @@ export function McpServersOverlay({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [oauthPending, setOauthPending] = useState<string | null>(null);
+  const [checkingIds, setCheckingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [selectedPreset, setSelectedPreset] = useState<McpServerPreset | null>(null);
   const mounted = useRef(false);
+  const isLocalHost =
+    typeof window !== "undefined" &&
+    (window.location.hostname === "localhost" ||
+      window.location.hostname === "127.0.0.1" ||
+      window.location.hostname === "[::1]" ||
+      window.location.hostname === "::1");
+  const availablePresets = MCP_SERVER_PRESETS.filter((preset) => !preset.localOnly || isLocalHost);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -123,34 +129,19 @@ export function McpServersOverlay({
     }
     setSaving(true);
     try {
-      const slug = deriveMcpSlug(name);
-      const headers =
-        (!view || authentication === "header") && headerValue.trim()
-          ? { [headerName.trim() || "Authorization"]: headerValue.trim() }
-          : {};
-      const accessToken = (!view || authentication === "bearer") && secret ? secret : undefined;
-      await (transport === "stdio"
-        ? rpc.mcp.servers.create({
-            slug,
-            name: name.trim(),
-            transport,
-            command: command.trim(),
-            args: args.split(/\s+/).filter(Boolean),
-            env: {},
-            secret: accessToken,
-            enabled: true,
-            verbatimResults,
-          })
-        : rpc.mcp.servers.create({
-            slug,
-            name: name.trim(),
-            transport,
-            endpoint: endpoint.trim(),
-            headers,
-            secret: accessToken,
-            enabled: true,
-            verbatimResults,
-          }));
+      await rpc.mcp.servers.create(
+        mcpServerConfig({
+          name,
+          transport,
+          endpoint,
+          command,
+          args,
+          verbatimResults,
+          secret: !view || authentication === "bearer" ? secret : undefined,
+          headerName,
+          headerValue: !view || authentication === "header" ? headerValue : undefined,
+        }),
+      );
       if (!mounted.current) return;
       if (onAdded) {
         onAdded();
@@ -164,6 +155,7 @@ export function McpServersOverlay({
       setCommand("");
       setArgs("");
       setVerbatimResults(false);
+      setSelectedPreset(null);
       await refresh().catch((err: unknown) =>
         setError(errorText(err, t`Could not load MCP servers`)),
       );
@@ -230,6 +222,39 @@ export function McpServersOverlay({
     }
   }
 
+  function applyPreset(preset: McpServerPreset) {
+    setError(null);
+    setSelectedPreset(preset);
+    setName(preset.id === "feishu" ? t`Feishu MCP` : preset.name);
+    setTransport(preset.transport);
+    setEndpoint(preset.endpoint);
+    setAuthentication(preset.authentication);
+    setSecret("");
+    setHeaderValue("");
+    setCommand("");
+    setArgs("");
+  }
+
+  async function checkServer(server: McpServer) {
+    if (checkingIds.has(server.id) || typeof rpc.mcp.servers.check !== "function") return;
+    setError(null);
+    setCheckingIds((current) => new Set(current).add(server.id));
+    try {
+      await rpc.mcp.servers.check({ id: server.id });
+      if (mounted.current) await refresh();
+    } catch (err) {
+      if (mounted.current) setError(errorText(err, t`Could not check MCP server`));
+    } finally {
+      if (mounted.current) {
+        setCheckingIds((current) => {
+          const next = new Set(current);
+          next.delete(server.id);
+          return next;
+        });
+      }
+    }
+  }
+
   const secretField = (
     <Field>
       <FieldLabel htmlFor="mcp-secret">
@@ -292,6 +317,53 @@ export function McpServersOverlay({
             </CardHeader>
           ) : null}
           <CardContent className={view ? "px-0" : undefined}>
+            <div className="mb-4 flex flex-col gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                <Trans>Quick fill</Trans>
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {availablePresets.map((preset) => (
+                  <Button
+                    key={preset.id}
+                    type="button"
+                    variant={selectedPreset?.id === preset.id ? "secondary" : "outline"}
+                    size="sm"
+                    className="h-7 px-2.5 text-xs"
+                    disabled={saving}
+                    onClick={() => applyPreset(preset)}
+                  >
+                    {preset.label}
+                  </Button>
+                ))}
+              </div>
+              {selectedPreset ? (
+                <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                  {selectedPreset.hintKind === "oauth" ? (
+                    <p>
+                      <Trans>Add this server first, then click Connect OAuth on its card.</Trans>
+                    </p>
+                  ) : selectedPreset.hintKind === "feishu_local" ? (
+                    <div className="space-y-1">
+                      <p>
+                        <Trans>
+                          Run the official Feishu MCP bridge on the API host (for Docker Compose,
+                          use a container-reachable address instead of 127.0.0.1):
+                        </Trans>
+                      </p>
+                      {selectedPreset.commandHint ? (
+                        <code className="block overflow-x-auto rounded bg-background px-2 py-1 font-mono text-[11px] text-foreground">
+                          {selectedPreset.commandHint}
+                        </code>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <p>
+                      <Trans>Public MCP endpoint — no credentials required.</Trans>
+                    </p>
+                  )}
+                </div>
+              ) : null}
+            </div>
             <FieldGroup className="gap-4">
               <Field>
                 <FieldLabel htmlFor="mcp-name">
@@ -308,6 +380,7 @@ export function McpServersOverlay({
                 value={transport}
                 onValueChange={(value) => {
                   setTransport(value as McpTransport);
+                  setSelectedPreset(null);
                   if (value === "stdio" && authentication === "header") setAuthentication("none");
                 }}
               >
@@ -350,7 +423,10 @@ export function McpServersOverlay({
                   <Input
                     id="mcp-endpoint"
                     value={endpoint}
-                    onChange={(e) => setEndpoint(e.target.value)}
+                    onChange={(e) => {
+                      setEndpoint(e.target.value);
+                      setSelectedPreset(null);
+                    }}
                     placeholder="https://api.mobbin.com/mcp"
                   />
                 </Field>
@@ -447,8 +523,8 @@ export function McpServersOverlay({
               </p>
             ) : (
               displayedServers.map((server) => {
-                const statusText = oauthStatusText(server);
                 const oauthAvailable = server.transport !== "stdio" || server.stdioOAuthConfigured;
+                const isBuiltinFeishu = server.command === BUILTIN_FEISHU_MCP_COMMAND;
                 return (
                   <Card
                     key={server.id}
@@ -456,24 +532,63 @@ export function McpServersOverlay({
                     className={view ? "rounded-none bg-transparent shadow-none ring-0" : undefined}
                   >
                     <CardContent className={view ? "px-0" : undefined}>
-                      <div className="flex items-center justify-between">
-                        <span className="font-medium text-foreground">{server.name}</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground">{server.name}</span>
+                          <McpServerStatus server={server} />
+                          {server.guidanceChanged ? (
+                            <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10.5px] font-medium text-warning">
+                              <Trans>Guidance changed · Review</Trans>
+                            </span>
+                          ) : null}
+                          {server.botScope === "selected" ? (
+                            <span className="rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                              {(server.botIds?.length ?? 0) === 1 ? (
+                                <Trans>1 Bot only</Trans>
+                              ) : (
+                                <Trans>{server.botIds?.length ?? 0} Bots only</Trans>
+                              )}
+                            </span>
+                          ) : null}
+                        </div>
                         <Badge variant="secondary" className="uppercase">
-                          {server.transport.replace("_", " ")}
+                          {isBuiltinFeishu ? (
+                            <Trans context="mcp">Built-in</Trans>
+                          ) : (
+                            server.transport.replace("_", " ")
+                          )}
                         </Badge>
                       </div>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        {server.endpoint ?? server.command ?? server.slug}
+                        {isBuiltinFeishu ? (
+                          <Trans>Managed by server · Built-in Feishu MCP</Trans>
+                        ) : (
+                          (server.endpoint ?? server.command ?? server.slug)
+                        )}
                       </p>
-                      {statusText ? (
-                        <p
-                          className={`mt-2 text-[11px] ${server.oauthStatus === "reconnect" ? "text-warning" : "text-muted-foreground"}`}
-                        >
-                          {statusText}
-                        </p>
+                      {server.enabled &&
+                      server.health?.status === "error" &&
+                      server.health.message ? (
+                        <p className="mt-1 text-xs text-destructive">{server.health.message}</p>
                       ) : null}
+                      <McpTelemetryBar telemetry={server.telemetry} className="mt-1.5" />
                       <McpToolAccess server={server} onSaved={refresh} />
                       <div className="mt-3 flex flex-wrap gap-2">
+                        {typeof rpc.mcp.servers.check === "function" && server.enabled ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={checkingIds.has(server.id)}
+                            onClick={() => void checkServer(server)}
+                          >
+                            {checkingIds.has(server.id) ? (
+                              <Trans>Checking…</Trans>
+                            ) : (
+                              <Trans>Check</Trans>
+                            )}
+                          </Button>
+                        ) : null}
                         {oauthAvailable && (server.enabled || server.transport !== "stdio") ? (
                           <Button
                             type="button"

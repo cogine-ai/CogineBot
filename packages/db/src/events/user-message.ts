@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { RealtimeFanout } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import {
@@ -8,6 +9,7 @@ import {
   messageBypassesQuotaWait,
   messageBypassesTakeoverWait,
   messagingChannelId,
+  resolveMessagingAskReply,
   STEERING_CONTINUATION_PROMPT,
   THREAD_HIDDEN_RUN_TRIGGERS,
 } from "@rakazo/core";
@@ -23,6 +25,7 @@ import { lockBotCreationIntro } from "../repos.js";
 import { reserveRunProgressResetInTransaction } from "../run-progress.js";
 import { IsolationError } from "../scope.js";
 import { withTransactionRetry } from "../transaction-retry.js";
+import { answerWaitingRunWithTextInTransaction } from "./run-input.js";
 import { appendEventInTransaction, notifyRealtime } from "./stream.js";
 
 export interface ClaimSteeringInput {
@@ -105,7 +108,7 @@ export interface SendUserMessageInput {
   routineSources?: {
     trigger: "webhook" | "github" | "messaging";
     messageProvider?: string;
-    routines: Array<{ id: string; prompt: string; name?: string }>;
+    routines: Array<{ id: string; prompt: string; name?: string; webhookFilter?: unknown }>;
   };
   /** Model every routine in an inbound delivery agreed on. */
   modelPin?: {
@@ -141,6 +144,7 @@ async function lockInboundRoutines(tx: Prisma.TransactionClient, input: SendUser
       name: string;
       active: boolean;
       webhookEnabled: boolean;
+      webhookFilter: Prisma.JsonValue;
       githubEnabled: boolean;
       messageProvider: string | null;
       groupScoped: boolean;
@@ -152,7 +156,7 @@ async function lockInboundRoutines(tx: Prisma.TransactionClient, input: SendUser
       thinkingLevel: string | null;
     }>
   >(Prisma.sql`
-    SELECT id, prompt, name, active, "webhookEnabled", "githubEnabled", "messageProvider", "groupScoped",
+    SELECT id, prompt, name, active, "webhookEnabled", "webhookFilter", "githubEnabled", "messageProvider", "groupScoped",
       "authorizedInstructions", "authorizedSites",
       "modelProvider", "modelId", "modelCredentialId", "thinkingLevel"
     FROM routines
@@ -188,6 +192,7 @@ async function lockInboundRoutines(tx: Prisma.TransactionClient, input: SendUser
   if (!source || sourceRoutines.length === 0) return undefined;
   const instructions: string[] = [];
   const sites = new Set<string>();
+  const inboundRoutineIds = new Set<string>();
   for (const captured of sourceRoutines) {
     const routine = byId.get(captured.id);
     const enabled =
@@ -201,15 +206,31 @@ async function lockInboundRoutines(tx: Prisma.TransactionClient, input: SendUser
       !routine?.active ||
       !enabled ||
       captured.prompt !== routine.prompt ||
+      (source.trigger === "webhook" &&
+        !isDeepStrictEqual(captured.webhookFilter ?? null, routine.webhookFilter ?? null)) ||
       (captured.name !== undefined && captured.name !== routine.name)
     ) {
-      if (input.teamChatClaim?.route === "routine") throw new MessageRoutineSelectionChanged();
+      // Edited filters can change whether the delivery should exist at all.
+      if (
+        input.teamChatClaim?.route === "routine" ||
+        (source.trigger === "webhook" &&
+          (captured.webhookFilter != null || routine?.webhookFilter != null))
+      )
+        throw new MessageRoutineSelectionChanged();
       continue;
     }
+    inboundRoutineIds.add(routine.id);
     if (routine.authorizedInstructions) instructions.push(routine.authorizedInstructions);
     for (const site of routine.authorizedSites) sites.add(site);
   }
-  return { routineInstructions: instructions.join("\n\n") || null, routineSites: [...sites] };
+  return {
+    inboundRoutineIds: [...inboundRoutineIds],
+    task: { routineInstructions: instructions.join("\n\n") || null, routineSites: [...sites] },
+  };
+}
+
+function steeredRoutineIds(rows: readonly { inboundRoutineIds: string[] }[]) {
+  return [...new Set(rows.flatMap((row) => row.inboundRoutineIds ?? []))];
 }
 
 async function lockTeamChatClaim(
@@ -301,10 +322,23 @@ export async function sendUserMessage(
     const run =
       created ??
       (message.runId ? await prisma.run.findUnique({ where: { id: message.runId } }) : null);
+    let answeredTaskId: string | null = null;
+    if (!created && run && typeof prisma.event?.findFirst === "function") {
+      const answered = await prisma.event.findFirst({
+        where: {
+          threadId: input.threadId,
+          runId: run.id,
+          type: "thread.message.updated",
+          payload: { path: ["answerSourceMessageId"], equals: message.id },
+        },
+        select: { id: true },
+      });
+      if (answered) answeredTaskId = run.taskId;
+    }
     return {
       messageId: message.id,
       seq: message.seq,
-      taskId: created?.taskId ?? null,
+      taskId: created?.taskId ?? answeredTaskId,
       runId: run?.id ?? null,
     };
   };
@@ -347,12 +381,14 @@ export async function sendUserMessage(
         )
           throw new IsolationError("Messaging owner is unavailable.");
         // Preserve receipt → Thread order, then take Bot after Thread as settings do.
+        // Lock threads FOR UPDATE upfront so an in-transaction waiting_input answer never
+        // needs to upgrade FOR NO KEY UPDATE after taking FOR SHARE on identity/bot/member rows.
         const [thread] = await tx.$queryRaw<{ id: string }[]>`
           SELECT id FROM threads WHERE id = ${input.threadId}
             AND "spaceId" = ${input.spaceId} AND "botId" = ${input.botId}
             AND "userId" = ${input.userId} AND "groupId" IS NULL
             AND "externalConversationId" IS NULL
-          FOR NO KEY UPDATE
+          FOR UPDATE
         `;
         if (!thread) throw new MessagingRouteAlreadyChosen();
         const [identity] = await tx.$queryRaw<{ id: string }[]>`
@@ -410,6 +446,7 @@ export async function sendUserMessage(
         null;
       let task = null;
       let run = null;
+      let answeredTaskId: string | null = null;
       if (createRun && !busy) {
         task = await tx.task.create({
           data: {
@@ -418,7 +455,7 @@ export async function sendUserMessage(
             threadId: input.threadId,
             userId: input.userId,
             prompt: input.prompt,
-            ...routineProvenance,
+            ...routineProvenance?.task,
             status: "queued",
           },
         });
@@ -431,6 +468,7 @@ export async function sendUserMessage(
             userId: input.userId,
             status: "queued",
             trigger: input.trigger,
+            inboundRoutineIds: routineProvenance?.inboundRoutineIds,
             clientNonce: input.clientNonce ? `send:${message.id}` : undefined,
             sourceMessageId: message.id,
             ...(input.modelPin
@@ -456,32 +494,102 @@ export async function sendUserMessage(
           await tx.message.update({ where: { id: message.id }, data: { runId: run.id } });
         }
       } else if (createRun && busy) {
-        const held = busy.status === "waiting_limit" || !isConversationalRun(busy.trigger);
-        await tx.steeringMessage.create({
-          data: {
-            messageId: message.id,
-            botId: input.botId,
-            userId: input.userId,
-            // Keep messaging on the hold so the later run is mirrored back to that app.
-            runId: held ? null : busy.id,
-            ...(held && input.trigger === "messaging" ? { originTrigger: "messaging" } : {}),
-            ...(input.modelPin
-              ? {
-                  modelProvider: input.modelPin.modelProvider,
-                  modelId: input.modelPin.modelId,
-                  modelCredentialId: input.modelPin.modelCredentialId ?? null,
-                  thinkingLevel: input.modelPin.thinkingLevel,
-                }
-              : {}),
-          },
-        });
-        if (busy.status === "waiting_takeover" || (busy.status === "queued" && !held)) {
-          await tx.run.updateMany({
-            where: { id: busy.id, status: busy.status },
-            data: { wakeAt: new Date() },
+        let answeredWaitingRun = false;
+        if (
+          input.messagingOwnerIdentityId &&
+          input.trigger === "messaging" &&
+          busy.status === "waiting_input" &&
+          busy.trigger === "messaging"
+        ) {
+          const busyOrigin = await tx.run.findUnique({
+            where: { id: busy.id },
+            select: { sourceMessage: { select: { blocks: true } } },
           });
+          const busyIsGroupChannelRun =
+            Array.isArray(busyOrigin?.sourceMessage?.blocks) &&
+            (busyOrigin.sourceMessage.blocks as MessageBlock[]).some(
+              (block) => block.kind === "channel_message",
+            );
+          const rawText = input.blocks
+            .filter(
+              (block): block is Extract<MessageBlock, { kind: "text" }> => block.kind === "text",
+            )
+            .map((block) => block.text)
+            .join("\n")
+            .trim();
+          const fallbackAnswer = rawText || blocksToAgentHistoryText(input.blocks).trim();
+          if (!busyIsGroupChannelRun && fallbackAnswer) {
+            const answered = await answerWaitingRunWithTextInTransaction(
+              tx,
+              {
+                spaceId: input.spaceId,
+                threadId: input.threadId,
+                runId: busy.id,
+                answeredByUserId: input.userId,
+                answer: fallbackAnswer,
+                taskPrompt: input.prompt,
+                answerSourceMessageId: message.id,
+                beforeMessageSeq: message.seq,
+                singlePendingAsk: true,
+              },
+              (pendingAsk) => {
+                const resolved = rawText
+                  ? resolveMessagingAskReply(rawText, pendingAsk.actions)
+                  : { answer: fallbackAnswer };
+                return {
+                  answer: resolved.answer,
+                  choiceAnswer: resolved.choiceAnswer,
+                  taskPrompt: input.prompt,
+                };
+              },
+            );
+            if (answered) {
+              answeredWaitingRun = true;
+              answeredTaskId = busy.taskId;
+              // Mirror attached images/files via steering so the resumed turn inspects them.
+              if (input.blocks.some((block) => block.kind !== "text")) {
+                await tx.steeringMessage.create({
+                  data: {
+                    messageId: message.id,
+                    botId: input.botId,
+                    userId: input.userId,
+                    runId: busy.id,
+                  },
+                });
+              }
+              await tx.message.update({ where: { id: message.id }, data: { runId: busy.id } });
+            }
+          }
         }
-        await tx.message.update({ where: { id: message.id }, data: { runId: busy.id } });
+        if (!answeredWaitingRun) {
+          const held = busy.status === "waiting_limit" || !isConversationalRun(busy.trigger);
+          await tx.steeringMessage.create({
+            data: {
+              messageId: message.id,
+              botId: input.botId,
+              userId: input.userId,
+              // Keep messaging on the hold so the later run is mirrored back to that app.
+              runId: held ? null : busy.id,
+              inboundRoutineIds: routineProvenance?.inboundRoutineIds,
+              ...(held && input.trigger === "messaging" ? { originTrigger: "messaging" } : {}),
+              ...(input.modelPin
+                ? {
+                    modelProvider: input.modelPin.modelProvider,
+                    modelId: input.modelPin.modelId,
+                    modelCredentialId: input.modelPin.modelCredentialId ?? null,
+                    thinkingLevel: input.modelPin.thinkingLevel,
+                  }
+                : {}),
+            },
+          });
+          if (busy.status === "waiting_takeover" || (busy.status === "queued" && !held)) {
+            await tx.run.updateMany({
+              where: { id: busy.id, status: busy.status },
+              data: { wakeAt: new Date() },
+            });
+          }
+          await tx.message.update({ where: { id: message.id }, data: { runId: busy.id } });
+        }
       }
       const event = await appendEventInTransaction(tx, {
         spaceId: input.spaceId,
@@ -499,7 +607,7 @@ export async function sendUserMessage(
           callId: callIdFromClientNonce(message.clientNonce),
         },
       });
-      return { message, task, run, busy, event };
+      return { message, task, run, busy, answeredTaskId, event };
     });
   const committed = await commit().catch(async (error) => {
     const winner = await replay();
@@ -514,7 +622,7 @@ export async function sendUserMessage(
   return {
     messageId: committed.message.id,
     seq: committed.message.seq,
-    taskId: committed.task?.id ?? null,
+    taskId: committed.task?.id ?? committed.answeredTaskId ?? null,
     runId: committed.run?.id ?? committed.busy?.id ?? null,
   };
 }
@@ -645,8 +753,10 @@ export async function claimSteering(
         : -1;
       const resetCandidate = claimed[resetIndex];
       // Fence the claim before task writes, in the same order as cancellation.
-      const [locked] = await tx.$queryRaw<Array<{ id: string; ownerMessageIds: string[] }>>`
-        SELECT id, "ownerMessageIds" FROM public.runs
+      const [locked] = await tx.$queryRaw<
+        Array<{ id: string; ownerMessageIds: string[]; inboundRoutineIds: string[] }>
+      >`
+        SELECT id, "ownerMessageIds", "inboundRoutineIds" FROM public.runs
         WHERE id = ${input.runId} AND status = 'running'
           AND "leaseOwner" = ${input.leaseOwner} AND "leaseFence" = ${input.leaseFence}
         FOR UPDATE
@@ -672,7 +782,11 @@ export async function claimSteering(
         run.receivedOutsideMessage === false &&
         (run.trigger === "user" || run.trigger === "follow_up") &&
         claimed.some((item) => !item.ownerInput);
-      if (ownerMessages.length || outsideInput) {
+      // A busy run can release unclaimed steering to another run. Attribute it only on claim.
+      const inboundRoutineIds = steeredRoutineIds(steering).filter(
+        (id) => !locked.inboundRoutineIds.includes(id),
+      );
+      if (ownerMessages.length || outsideInput || inboundRoutineIds.length) {
         await tx.run.updateMany({
           where: {
             id: run.id,
@@ -683,6 +797,7 @@ export async function claimSteering(
           data: {
             ...(outsideInput && { receivedOutsideMessage: true }),
             ...(ownerMessages.length && { ownerMessageIds: { push: ownerMessages } }),
+            ...(inboundRoutineIds.length && { inboundRoutineIds: { push: inboundRoutineIds } }),
           },
         });
       }
@@ -730,6 +845,7 @@ export async function createPendingSteeringRun(
   const origin = steeringOrigin(pending[0]!);
   const batch = pending.filter((item) => steeringOrigin(item) === origin);
   const source = batch.at(-1)!;
+  const inboundRoutineIds = steeredRoutineIds(batch);
   // A later text message does not replace the model selected for an admitted image.
   const newestAdmittedImage =
     origin === "app"
@@ -775,6 +891,7 @@ export async function createPendingSteeringRun(
       userId: batch[0]!.userId,
       status: "queued",
       trigger: origin === "app" ? "follow_up" : "messaging",
+      ...(inboundRoutineIds.length && { inboundRoutineIds }),
       sourceMessageId: source.message.id,
       ...(modelPin ?? {}),
     },

@@ -2,6 +2,8 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { AccountSecurity } from "@rakazo/contracts";
 import {
   Button,
+  buttonVariants,
+  cn,
   Field,
   FieldLabel,
   Input,
@@ -23,8 +25,14 @@ import type { SettingsSubpage } from "../components/SettingsGroup";
 import { SettingsGroup, SettingsRow } from "../components/SettingsGroup";
 import { SoftwareUpdateSection } from "../components/SoftwareUpdateSection";
 import { authClient } from "../lib/auth";
+import { desktopBridge } from "../lib/desktop";
 import { getActiveUiLocale, setUiLocale } from "../lib/i18n";
 import { localTimezone, timezoneOptions } from "../lib/local-timezone";
+import {
+  hideNotificationDetails,
+  NOTIFICATION_PRIVACY_KEY,
+  saveNotificationPrivacy,
+} from "../lib/notification-privacy";
 import {
   getRemoteImagesPreference,
   setRemoteImagesPreference,
@@ -110,6 +118,17 @@ export function GeneralSettingsPanels({
     () => getRemoteImagesPreference() === "on",
   );
   const loadRemoteImagesId = useId();
+  const privacyId = useId();
+  const [hidden, setHidden] = useState(hideNotificationDetails);
+  const [privacyError, setPrivacyError] = useState(false);
+  useEffect(() => {
+    const refresh = (event: StorageEvent) => {
+      if (event.key === NOTIFICATION_PRIVACY_KEY || event.key === null)
+        setHidden(hideNotificationDetails());
+    };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  }, []);
   function chooseLocale(next: UiLocale) {
     if (next === locale) return;
     const requestId = ++localeRequestRef.current;
@@ -278,17 +297,44 @@ export function GeneralSettingsPanels({
               <Trans>Load web images automatically</Trans>
             </Label>
           </div>
+          <div className="flex min-h-[50px] flex-row-reverse items-center justify-between gap-3 py-2">
+            <Switch
+              id={privacyId}
+              data-testid="notification-privacy-toggle"
+              checked={hidden}
+              onCheckedChange={(checked) => {
+                setPrivacyError(!saveNotificationPrivacy(checked));
+                setHidden(hideNotificationDetails());
+              }}
+            />
+            <div>
+              <Label htmlFor={privacyId} className="text-[14px] font-normal text-foreground/75">
+                {desktopBridge() ? (
+                  <Trans>Hide notification details in the desktop app</Trans>
+                ) : (
+                  <Trans>Hide notification details in this browser</Trans>
+                )}
+              </Label>
+              {privacyError && (
+                <p role="alert" className="text-sm text-destructive">
+                  <Trans>Could not save</Trans>
+                </p>
+              )}
+            </div>
+          </div>
         </div>
       </details>
       {isDeploymentOwner ? (
-        <Button
-          variant="ghost"
-          className="h-[50px] w-full justify-between px-0"
-          render={<Link to="/integrations/setup" />}
+        <Link
+          to="/integrations/setup"
+          className={cn(
+            buttonVariants({ variant: "ghost" }),
+            "h-[50px] w-full justify-between px-0",
+          )}
         >
           <Trans>Server integrations</Trans>
           <ExternalLink />
-        </Button>
+        </Link>
       ) : null}
     </div>
   );

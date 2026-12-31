@@ -1,6 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { TERMINAL_SERVER_PROGRAM } from "./terminal-server.js";
+
+export function sanitizeIdentifier(botId: string) {
+  const safe = botId.replace(/[^a-zA-Z0-9_.-]/g, "").slice(0, 40);
+  return safe || "box";
+}
+
+export function containerNameFor(botId: string) {
+  return `rakazo-bot-${sanitizeIdentifier(botId)}`;
+}
+
 // Each live Chrome needs a private debugger port. This is the TCP address-space
 // boundary, not a product limit on bots or saved browser profiles.
 export const MAX_DESKTOP_DISPLAY = 65535 - 9221;
@@ -13,6 +23,18 @@ export const BROWSER_APPLICATIONS = new Set([
   "google-chrome",
   "google-chrome-stable",
   "rakazo-browser",
+]);
+export const TERMINAL_APPLICATIONS = new Set([
+  "terminal",
+  "xterm",
+  "gnome-terminal",
+  "org.gnome.terminal",
+  "xfce4-terminal",
+  "debian-xterm",
+  "x-terminal-emulator",
+  "konsole",
+  "alacritty",
+  "kitty",
 ]);
 export interface DesktopEnvironment {
   homeDir: string;
@@ -264,15 +286,41 @@ export function stopBrowserCommand(screenId: string, env = DEFAULT_DESKTOP_ENV) 
   );
 }
 
-/** Close one Chromium profile with Browser.close, then SIGTERM, before a checkpoint copies it. */
+/** Close one Chromium profile with Browser.close, then SIGTERM/SIGKILL across all matching PIDs, before a checkpoint copies it. */
 export function stopBrowserProfileCommand(profile: string, pidFile: string) {
   return [
     ...browserRunningFunction(profile, pidFile),
+    "signal_browsers() {",
+    '  sig="$1"',
+    '  signaled=""',
+    "  if [ -d /proc ]; then",
+    "    for proc_dir in /proc/[0-9]*; do",
+    '      [ -d "$proc_dir" ] || continue',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
+    '      cand="${proc_dir#/proc/}"',
+    '      if browser_matches "$cand"; then',
+    '        kill "$sig" "$cand" 2>/dev/null || true',
+    "        signaled=1",
+    "      fi",
+    "    done",
+    "  fi",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
+    '  if [ -z "$signaled" ] && [ -n "${pid:-}" ]; then kill "$sig" "$pid" 2>/dev/null || true; fi',
+    "}",
     `if browser_running; then`,
     `  python3 -c ${shellQuote(CLOSE_BROWSER)} "$pid" ${shellQuote(profile)} >/dev/null 2>&1 || true`,
     `  for i in $(seq 1 40); do browser_running || break; sleep 0.25; done`,
-    `  if browser_running; then kill "$pid" 2>/dev/null || true; for i in $(seq 1 40); do browser_running || break; sleep 0.25; done; fi`,
-    `  browser_running && kill -KILL "$pid" 2>/dev/null || true`,
+    `  if browser_running; then`,
+    `    signal_browsers -TERM`,
+    `    for i in $(seq 1 40); do browser_running || break; sleep 0.25; done`,
+    `  fi`,
+    `  if browser_running; then`,
+    `    for i in $(seq 1 20); do`,
+    `      signal_browsers -KILL`,
+    `      browser_running || break`,
+    `      sleep 0.1`,
+    `    done`,
+    `  fi`,
     `fi`,
     `if browser_running; then echo 'browser still running' >&2; exit 1; fi`,
     `rm -f ${pidFile}`,
@@ -510,6 +558,39 @@ function renderStopScreenTransportsCommand(index: number | undefined, env = DEFA
   ].join("\n");
 }
 
+const DISPLAY_PROBE_TIMEOUT_SECONDS = 2;
+
+function displayReadyCommand(display: string) {
+  // Shell functions (such as unit-test stubs) are invisible to external `timeout`;
+  // call them directly and bound real `xdpyinfo` binaries so a grabbed Xvfb
+  // display cannot hang screen probes indefinitely.
+  return `{ if declare -F xdpyinfo >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then xdpyinfo -display ${display} >/dev/null 2>&1; else timeout -k 1 ${DISPLAY_PROBE_TIMEOUT_SECONDS} xdpyinfo -display ${display} >/dev/null 2>&1; fi; }`;
+}
+
+/**
+ * Terminate stray interactive ImageMagick `import` processes (missing `-window`)
+ * that grab the X11 server/pointer and freeze Xvfb for the entire container.
+ * Runs only after a display probe fails so the healthy path has zero overhead.
+ */
+export function clearInteractiveImportCommand() {
+  return [
+    "{",
+    "if [ -d /proc ]; then",
+    "for _p in /proc/[0-9]*; do",
+    '[ -r "$_p/cmdline" ] || continue;',
+    "_cmd=$(tr '\\0' '\\n' <\"$_p/cmdline\" 2>/dev/null || true);",
+    "_prog=$(printf '%s\\n' \"$_cmd\" | sed -n '1p');",
+    'case "$_prog" in import|*/import)',
+    "if ! printf '%s\\n' \"$_cmd\" | grep -qx -- '-window'; then",
+    `kill -KILL "\${_p#/proc/}" 2>/dev/null || true;`,
+    "fi;;",
+    "esac;",
+    "done;",
+    "fi;",
+    "}",
+  ].join(" ");
+}
+
 function renderStopExtraScreenCommand(
   index: number | undefined,
   screenId: string,
@@ -539,8 +620,8 @@ function renderStopDesktopCommand(
             : []),
           `pkill -f ${quoteLayout(`[X]vfb ${layout.display} -screen`)} || true`,
           `pkill -f ${quoteLayout(`[f]luxbox -rc ${fluxHome}/.fluxbox/init`)} || true`,
-          `for i in $(seq 1 20); do if ! xdpyinfo -display ${layout.display} >/dev/null 2>&1; then break; fi; sleep 0.1; done`,
-          `if xdpyinfo -display ${layout.display} >/dev/null 2>&1; then echo 'computer screen failed to stop' >&2; exit 1; fi`,
+          `deadline=$((SECONDS + 3)); while [ "$SECONDS" -lt "$deadline" ]; do if ! ${displayReadyCommand(layout.display)}; then break; fi; sleep 0.1; done`,
+          `if ${displayReadyCommand(layout.display)}; then echo 'computer screen failed to stop' >&2; exit 1; fi`,
           `rm -f /tmp/.X${layout.displayNumber}-lock /tmp/.X11-unix/X${layout.displayNumber}`,
           ...(env.preservePrimaryDisplay ? ["fi"] : []),
         ]),
@@ -573,20 +654,21 @@ function renderEnsureScreenCommand(
   const setupDisplay =
     index === 0 && env.preservePrimaryDisplay
       ? [
-          `for i in $(seq 1 100); do xdpyinfo -display ${layout.display} >/dev/null 2>&1 && break; sleep 0.1; done`,
+          `if ! ${displayReadyCommand(layout.display)}; then ${clearInteractiveImportCommand()}; deadline=$((SECONDS + 10)); while [ "$SECONDS" -lt "$deadline" ]; do ${displayReadyCommand(layout.display)} && break; sleep 0.1; done; fi`,
         ]
       : [
+          `if ! ${displayReadyCommand(layout.display)}; then ${clearInteractiveImportCommand()}; fi`,
           // A display created before the Terminal entry already answers xdpyinfo, so the
           // branch below does not run. Rewrite the menu anyway; fluxbox rereads that file,
           // so leave the display and window manager running.
           `mkdir -p ${fluxHome}/.fluxbox`,
           `printf '[begin] (Desktop)\\n[exec] (Browser) {%s}\\n[exec] (Terminal) {%s}\\n[end]\\n' ${browserLauncherPath(layout.displayNumber)} ${shellQuote(TERMINAL_MENU_COMMAND)} >${fluxHome}/.fluxbox/menu`,
-          `if ! xdpyinfo -display ${layout.display} >/dev/null 2>&1; then`,
+          `if ! ${displayReadyCommand(layout.display)}; then`,
           `  mkdir -p /tmp/rakazo ${fluxHome}/.fluxbox /tmp/.X11-unix`,
           `  rm -f /tmp/.X${layout.displayNumber}-lock /tmp/.X11-unix/X${layout.displayNumber}`,
           `  nohup Xvfb ${layout.display} -screen 0 1280x800x24 -ac +extension RANDR +render -noreset -nolisten tcp 8>&- 9>&- </dev/null >${log}-xvfb.log 2>&1 &`,
-          `  for i in $(seq 1 100); do xdpyinfo -display ${layout.display} >/dev/null 2>&1 && break; sleep 0.1; done`,
-          `  xdpyinfo -display ${layout.display} >/dev/null 2>&1 || exit 1`,
+          `  deadline=$((SECONDS + 10)); while [ "$SECONDS" -lt "$deadline" ]; do ${displayReadyCommand(layout.display)} && break; sleep 0.1; done`,
+          `  ${displayReadyCommand(layout.display)} || exit 1`,
           `  if [ -f /etc/rakazo/fluxbox/init ]; then cp /etc/rakazo/fluxbox/init ${fluxHome}/.fluxbox/init; else printf "session.screen0.toolbar.visible: false\\n" >${fluxHome}/.fluxbox/init; fi`,
           `  cp /etc/rakazo/fluxbox/apps ${fluxHome}/.fluxbox/apps 2>/dev/null || true`,
           `  printf '\\nsession.menuFile: %s\\n' ${fluxHome}/.fluxbox/menu >>${fluxHome}/.fluxbox/init`,
@@ -622,7 +704,7 @@ function renderEnsureScreenCommand(
     `printf %s ${shellQuote(browserLauncherCommand(index, screenId, env))} >${browserLauncherPath(layout.displayNumber)}`,
     `chmod 700 ${browserLauncherPath(layout.displayNumber)}`,
     ...setupDisplay,
-    `xdpyinfo -display ${layout.display} >/dev/null 2>&1 || exit 1`,
+    `${displayReadyCommand(layout.display)} || exit 1`,
     `if [ ! -f /tmp/rakazo/control-token-${layout.displayNumber} ]; then\n${restoreDesktopSize(layout.display)}\nfi`,
     `mkdir -p /tmp/rakazo ${shellQuote(path.posix.dirname(profile))}`,
     ...browserRunningFunction(profile, pidFile),
@@ -830,6 +912,48 @@ function acceptLeaseCommand(leaseId?: string, release = false) {
   ];
 }
 
+// Keep the generation across display recycling. A release can precede the first grant.
+function controlGenerationCommand(
+  generation: number | undefined,
+  operation: "check" | "grant" | "revoke",
+) {
+  if (generation === undefined)
+    return operation === "revoke" ? [] : ['[ ! -f "$slot.control-floor" ] || exit 75'];
+  if (!Number.isSafeInteger(generation) || generation < 0)
+    throw new Error("invalid control generation");
+  const next = operation === "revoke" ? generation + 1 : generation;
+  return [
+    'floor=0; if [ -f "$slot.control-floor" ]; then floor=$(cat "$slot.control-floor"); fi',
+    ...(operation === "revoke" ? [] : [`[ ${generation} -ge "$floor" ] || exit 75`]),
+    // Retrying a failed revoke must still tear down the matching transport.
+    ...(operation === "check"
+      ? []
+      : [
+          `if [ ${next} -gt "$floor" ]; then`,
+          `  echo ${next} >"$slot.control-floor.next"`,
+          '  mv "$slot.control-floor.next" "$slot.control-floor"',
+          "fi",
+        ]),
+  ];
+}
+
+// Unbound actions require a free screen. Passive observations omit the check.
+function requireScreenControl(
+  token?: string,
+  generation?: number,
+  operation: "check" | "grant" = "check",
+) {
+  if (token === undefined) return [];
+  // Teaching can send a gesture before the stream is published. A versioned
+  // lease can use a free display, but never a released or replaced one.
+  if (token && generation !== undefined)
+    return [
+      `[ -z "$control_token" ] || [ "$control_token" = ${shellQuote(token)} ] || exit 75`,
+      ...controlGenerationCommand(generation, operation),
+    ];
+  return [`[ "$control_token" = ${shellQuote(token)} ] || exit 75`];
+}
+
 /** Run one finite operation only while its observed allocation still owns the display. */
 export function desktopWorkCommand(
   screenId: string,
@@ -838,6 +962,8 @@ export function desktopWorkCommand(
   index: number,
   viewToken: string,
   command: string,
+  expectedControl?: string,
+  controlGeneration?: number,
 ) {
   screenPorts(index, env);
   if (!/^[A-Za-z0-9_-]+$/.test(viewToken)) throw new Error("invalid desktop view token");
@@ -847,10 +973,39 @@ export function desktopWorkCommand(
     `[ "$index" = ${shellQuote(String(index))} ] && [ "$view_token" = ${shellQuote(viewToken)} ] || exit 75`,
     'case "$state" in active|idle) ;; *) exit 75 ;; esac',
     ...(leaseId === undefined ? [] : [`[ "$current" = ${shellQuote(leaseId)} ] || exit 75`]),
+    ...requireScreenControl(expectedControl, controlGeneration, "grant"),
     UNLOCK_REGISTRY,
     // The parent retains the lifecycle lock; background GUI children must not inherit it.
     `bash -eu -c ${shellQuote(command)} desktop-work 8>&- 9>&-`,
   ].join("\n");
+}
+
+type DesktopControl = { generation?: number; expectedToken?: string } | { releasedThrough: number };
+
+function prepareScreenControl(control?: DesktopControl) {
+  if (!control) return [];
+  // A paused host can retain a released lease. Recycle only its transports,
+  // never the browser or a more recent takeover.
+  if ("releasedThrough" in control)
+    return [
+      ...controlGenerationCommand(control.releasedThrough, "revoke"),
+      'if [ -n "$control_token" ]; then',
+      `  [ "$floor" -le ${control.releasedThrough} ] || exit 75`,
+      "  replace_access=1",
+      "fi",
+    ];
+  const { expectedToken, generation } = control;
+  if (expectedToken === undefined) return controlGenerationCommand(generation, "check");
+  if (!expectedToken || generation === undefined) return requireScreenControl(expectedToken);
+  // Teaching input may precede the stream. Only a strictly newer lease can
+  // retire another token. The gesture itself rechecks the resulting slot.
+  return [
+    ...controlGenerationCommand(generation, "grant"),
+    `if [ -n "$control_token" ] && [ "$control_token" != ${shellQuote(expectedToken)} ]; then`,
+    `  [ "$floor" -lt ${generation} ] || exit 75`,
+    "  replace_access=1",
+    "fi",
+  ];
 }
 
 /** Allocate a live slot while keeping the durable profile keyed by bot identity. */
@@ -859,11 +1014,14 @@ export function managedDesktopCommand(
   leaseId: string | undefined,
   env: DesktopEnvironment,
   viewToken: string,
+  control?: DesktopControl,
 ) {
   return [
     ...registryLockCommand(screenId),
     ...acceptLeaseCommand(leaseId),
     'case "$state" in active|idle) ;; *) exit 75 ;; esac',
+    "replace_access=0",
+    ...prepareScreenControl(control),
     'if [ -n "$control_token" ]; then [[ "$control_token" =~ ^[A-Za-z0-9_-]{1,128}$ ]] && [[ "$control_version" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || exit 75; fi',
     "retain_idle=0; retained_idle_at=$idle_at",
     'if [ "$state" = idle ] && [ -z "$control_token" ] && [ -z "$revoking_token" ]; then retain_idle=1; fi',
@@ -916,7 +1074,6 @@ else:
     "  fi",
     '  [ -n "$index" ] || exit 75',
     "fi",
-    "replace_access=0",
     'if [ -n "$incoming" ] && [ -n "$current" ] && [ "$incoming" != "$current" ]; then',
     // biome-ignore lint/suspicious/noTemplateCurlyInString: generated shell parameter expansion
     '  [ "${incoming%:*}" = "${current%:*}" ] || replace_access=1',
@@ -1004,6 +1161,7 @@ export function desktopControlCommand(
   interactive: boolean,
   token: string,
   grantVersion?: string,
+  options?: { generation?: number; viewToken?: string },
 ) {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(token)) throw new Error("invalid control token");
   if (grantVersion && !/^[A-Za-z0-9_-]{1,64}$/.test(grantVersion))
@@ -1013,6 +1171,9 @@ export function desktopControlCommand(
   const versionedCleanup = !interactive && Boolean(grantVersion);
   return [
     ...registryLockCommand(screenId),
+    ...(!interactive && !versionedCleanup
+      ? controlGenerationCommand(options?.generation, "revoke")
+      : []),
     `[ -f "$slot" ] || exit ${interactive ? 75 : 0}`,
     ...(versionedCleanup
       ? [
@@ -1030,6 +1191,15 @@ export function desktopControlCommand(
             `if [ -n "$control_token" ] && [ "$control_token" != ${shellQuote(token)} ]; then exit 0; fi`,
             `if [ "$control_token" != ${shellQuote(token)} ] && [ "$revoking_token" != ${shellQuote(token)} ] && [ "$(cat /tmp/rakazo/control-token-$((index + ${env.displayStart})) 2>/dev/null || true)" != ${shellQuote(token)} ]; then exit 0; fi`,
           ]),
+    ...(options?.viewToken
+      ? [`[ "$view_token" = ${shellQuote(options.viewToken)} ] || exit 75`]
+      : []),
+    ...(interactive ? controlGenerationCommand(options?.generation, "grant") : []),
+    ...(interactive && options?.viewToken
+      ? [
+          `if [ "$control_token" = ${shellQuote(token)} ]; then echo RAKAZO_CONTROL_REUSED; exit 0; fi`,
+        ]
+      : []),
     ...(!versionedCleanup ? ['[ -n "$incoming" ] && current=$incoming || true'] : []),
     ...(interactive ? [`control_version=${shellQuote(grantVersion ?? randomUUID())}`] : []),
     `control_token=""; revoking_token=${shellQuote(token)}; idle_at=""; state=blocked; write_slot`,
@@ -1039,6 +1209,21 @@ export function desktopControlCommand(
     `control_token=${shellQuote(interactive ? token : "")}; revoking_token=""; state=active`,
     ...(!interactive ? ['control_version=""'] : []),
     "write_slot",
+  ].join("\n");
+}
+
+/** Adopt a concurrent grant only after its URL has been published successfully. */
+export function confirmDesktopControlCommand(
+  screenId: string,
+  viewToken: string,
+  token: string,
+  version: string,
+) {
+  return [
+    ...registryLockCommand(screenId),
+    `[ "$view_token" = ${shellQuote(viewToken)} ] && [ "$state" = active ] || exit 75`,
+    ...requireScreenControl(token),
+    `control_version=${shellQuote(version)}; write_slot`,
   ].join("\n");
 }
 

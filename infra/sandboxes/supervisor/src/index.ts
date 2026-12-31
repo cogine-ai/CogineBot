@@ -15,6 +15,8 @@ import {
 } from "@rakazo/contracts";
 import {
   boundedSandboxCommandTimeoutMs,
+  canReleaseScreenLease,
+  canTakeScreenLease,
   DEFAULT_COMPUTER_SCREEN,
   readBoundedJsonResponse,
   resolveSupervisorToken,
@@ -29,6 +31,19 @@ import type { Context, Env } from "hono";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import type {
+  SupervisorExhaustionKind,
+  SupervisorHealthSnapshot,
+  SupervisorReclaimResult,
+} from "./computer-health.js";
+import {
+  callComputerManageEndpoint,
+  classifyContainerResourceFailure,
+  clearCachedComputerMetrics,
+  clearHostBrowserSessionRestore,
+  couldBeContainerResourceFailure,
+  readOutOfBandComputerHealth,
+} from "./computer-health.js";
 import {
   assertVolumeSubpathSupport,
   COMPUTER_GID,
@@ -78,6 +93,7 @@ import {
   computerActionSchema,
   computerCommandEnv,
   computerControlTimeoutMs,
+  computerInputSchema,
   containerActionSteps,
   createDockerStreamDemuxer,
   currentComputerScreens,
@@ -100,11 +116,13 @@ import {
   sandboxTimeoutCommand,
   screenReleaseStopCommand,
   shouldReplayComputerActions,
+  stopBrowserCommand,
   stopExtraScreenCommand,
   teardownReleasedScreen,
   terminalCommand,
-  toSandboxInput,
+  UnsupportedComputerActionError,
   withKeyedLock,
+  withKeyedLockWithTimeout,
   workspaceTarget,
 } from "./supervisor-logic.js";
 import {
@@ -134,6 +152,9 @@ const teamScreenLimit = resolveTeamScreenLimit();
 // IPs, so computer control must use a published loopback port instead.
 const controlViaLoopback = process.env.SANDBOX_CONTROL_VIA_LOOPBACK === "true";
 const computerScreens = new Map<string, Map<string, ScreenAssignment>>();
+// A computer has one human control lease. Its generation survives display
+// recycling and container restarts, and ends with the container itself.
+const computerControlFloors = new Map<string, number>();
 const computerScreenLifecycleLocks = new Map<string, Promise<unknown>>();
 // Container start time each screen registry was built under; see currentComputerScreens.
 const computerScreenBoots = new Map<string, string>();
@@ -202,6 +223,7 @@ app.post("/computers", async (c) => {
       botId: z.string().min(1),
       homePath: z.string().min(1),
       spaceId: z.string().min(1),
+      scope: z.enum(["dedicated", "team"]).optional(),
     })
     .parse(await c.req.json());
   try {
@@ -362,13 +384,16 @@ app.post("/computers", async (c) => {
         try {
           if (existing) {
             await withComputerScreenLock(existing.id, async () => {
-              if (replaceForDns) {
-                // Docker must refuse if this stopped computer started after inspection.
-                await existing.remove();
-              } else {
-                await existing.remove({ force: true }).catch(() => undefined);
+              try {
+                // Docker must refuse DNS replacement if the computer started after inspection.
+                if (replaceForDns) await existing.remove();
+                else await existing.remove({ force: true });
+                computerControlFloors.delete(existing.id);
+              } catch (error) {
+                if (replaceForDns) throw error;
               }
               clearComputerScreenRegistry(computerScreens, computerScreenBoots, existing.id);
+              clearCachedComputerMetrics(existing.id);
             });
           }
           container = await docker.createContainer(
@@ -377,6 +402,7 @@ app.post("/computers", async (c) => {
               image: COMPUTER_IMAGE,
               botId: body.botId,
               spaceId: body.spaceId,
+              scope: body.scope ?? (body.botId.startsWith("team-") ? "team" : "dedicated"),
               ...storage,
               projectStorage,
               user: computerUser,
@@ -432,6 +458,251 @@ app.get("/computers/:id", async (c) => {
     if (error && typeof error === "object" && "statusCode" in error && error.statusCode === 404)
       return c.json({ id, powerState: "gone", error: "computer not found" }, 404);
     return c.json({ error: "computer state is unavailable" }, 500);
+  }
+});
+
+async function computerHealthForRequest(
+  c: Context,
+  managed: { container: Docker.Container; info: Docker.ContainerInspectInfo },
+  deep = false,
+): Promise<SupervisorHealthSnapshot> {
+  const id = c.req.param("id")!;
+  const botId = c.req.header("x-rakazo-bot-id");
+  const screenId = c.req.header("x-rakazo-screen-id") || botId || id;
+  if (deep && managed.info.State?.Running) {
+    await rejoinComputerNetwork(managed.info).catch(() => undefined);
+  }
+  return readOutOfBandComputerHealth({
+    containerId: id,
+    container: managed.container,
+    info: managed.info,
+    homeKey: botId,
+    screenKey: screenId,
+    homeDirPath: botId ? path.join(dataDir, "homes", botId) : undefined,
+    assignedScreens: currentComputerScreens(
+      computerScreens,
+      computerScreenBoots,
+      id,
+      managed.info.State?.StartedAt,
+    ),
+    desktopControlEndpoint: deep ? computerControlEndpoint(managed.info) : undefined,
+    deep,
+  });
+}
+
+async function tryRespondResourceFailure(
+  c: Context,
+  errorText: string,
+  preloaded?: { container: Docker.Container; info: Docker.ContainerInspectInfo },
+) {
+  const id = c.req.param("id");
+  if (!id || !couldBeContainerResourceFailure(errorText)) return undefined;
+  try {
+    const managed =
+      preloaded ??
+      (await managedContainer(
+        id,
+        c.req.header("x-rakazo-bot-id"),
+        c.req.header("x-rakazo-space-id"),
+      ));
+    const health = await computerHealthForRequest(c, managed, true);
+    const classified = classifyContainerResourceFailure(
+      errorText,
+      health,
+      Boolean(managed.info.State?.Running ?? true),
+    );
+    if (!classified) return undefined;
+    return c.json(
+      {
+        error: classified.message,
+        resourceExhausted: classified.kind,
+        computerHealth: health,
+      },
+      classified.kind === "disk_full" ? 507 : 503,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+app.get("/computers/:id/health", async (c) => {
+  const id = c.req.param("id");
+  try {
+    const managed = await managedContainer(
+      id,
+      c.req.header("x-rakazo-bot-id"),
+      c.req.header("x-rakazo-space-id"),
+    );
+    const health = await computerHealthForRequest(c, managed, true);
+    return c.json({ id, running: Boolean(managed.info.State?.Running), health });
+  } catch (error) {
+    if (error instanceof ComputerIdentityError)
+      return c.json({ error: "invalid computer identity" }, 403);
+    if (error && typeof error === "object" && "statusCode" in error && error.statusCode === 404)
+      return c.json({ id, powerState: "gone", error: "computer not found" }, 404);
+    const message = error instanceof Error ? error.message : String(error);
+    return c.json({ error: message || "computer health is unavailable" }, 500);
+  }
+});
+
+app.post("/computers/:id/reclaim", async (c) => {
+  const id = c.req.param("id");
+  const rawBody = await c.req.text();
+  let jsonBody: unknown = {};
+  if (rawBody.trim() !== "") {
+    try {
+      jsonBody = JSON.parse(rawBody);
+    } catch {
+      return c.json({ error: "invalid JSON body" }, 400);
+    }
+  }
+  const parsed = z
+    .object({ scope: z.enum(["own_screen", "extra_tabs"]).optional() })
+    .safeParse(jsonBody);
+  if (!parsed.success) return c.json({ error: "invalid reclaim request" }, 400);
+  const scope = parsed.data.scope ?? "own_screen";
+  try {
+    const botId = c.req.header("x-rakazo-bot-id");
+    const spaceId = c.req.header("x-rakazo-space-id");
+    const screenKey = c.req.header("x-rakazo-screen-id") || botId || id;
+    const screenLeaseId = c.req.header("x-rakazo-screen-lease-id");
+    const managed = await managedContainer(id, botId, spaceId);
+    if (!managed.info.State?.Running) {
+      const result: SupervisorReclaimResult = {
+        ok: true,
+        scope,
+        reclaimed: false,
+        reason: "computer_not_running",
+      };
+      return c.json(result);
+    }
+    await rejoinComputerNetwork(managed.info).catch(() => undefined);
+    const outcome = await withComputerScreenLock(id, async (): Promise<SupervisorReclaimResult> => {
+      const info = await managed.container.inspect();
+      const assigned = currentComputerScreens(
+        computerScreens,
+        computerScreenBoots,
+        id,
+        info.State?.StartedAt,
+      );
+      const slot = assigned?.get(screenKey);
+      if (slot?.controlled || slot?.controlToken) {
+        const health = await computerHealthForRequest(
+          c,
+          { container: managed.container, info },
+          true,
+        );
+        return {
+          ok: false,
+          scope,
+          reclaimed: false,
+          reason: "screen_under_user_control",
+          health,
+        };
+      }
+      const leaseAuthorized =
+        !slot?.leaseId ||
+        (Boolean(screenLeaseId) &&
+          (canReleaseScreenLease(slot.leaseId, screenLeaseId) ||
+            canTakeScreenLease(slot.leaseId, screenLeaseId)));
+      if (!leaseAuthorized) {
+        const health = await computerHealthForRequest(
+          c,
+          { container: managed.container, info },
+          true,
+        );
+        return {
+          ok: false,
+          scope,
+          reclaimed: false,
+          reason: "stale_screen_lease",
+          health,
+        };
+      }
+      const layout = slot !== undefined ? screenPorts(slot.index) : undefined;
+      const profile = browserProfilePathForScreen(screenKey);
+      const control = computerControlEndpoint(info);
+      const manageReply = await callComputerManageEndpoint(
+        control,
+        {
+          op: "reclaim",
+          scope,
+          profile,
+          ...(layout ? { display: layout.display, debugPort: layout.debugPort } : {}),
+          preservePrimaryDisplay: true,
+        },
+        4_000,
+      );
+
+      let fallbackReclaimed = false;
+      let hostClearedSessions = false;
+      if (scope === "own_screen") {
+        if (!manageReply?.ok) {
+          const fallbackCommand =
+            slot !== undefined
+              ? stopExtraScreenCommand(slot.index, screenKey)
+              : stopBrowserCommand(screenKey);
+          const stopped = await runContainerCommand(managed.container, [
+            "bash",
+            "-c",
+            fallbackCommand,
+          ]).catch(() => undefined);
+          if (stopped?.code === 0) fallbackReclaimed = true;
+        }
+        const shutdownConfirmed = Boolean(manageReply?.ok || fallbackReclaimed);
+        if (shutdownConfirmed) {
+          const homeDirPath = botId ? path.join(dataDir, "homes", botId) : undefined;
+          hostClearedSessions = await clearHostBrowserSessionRestore(homeDirPath, screenKey);
+          assigned?.delete(screenKey);
+        }
+      }
+
+      clearCachedComputerMetrics(id);
+      const health = await computerHealthForRequest(
+        c,
+        { container: managed.container, info },
+        true,
+      );
+      if (manageReply) {
+        const clearedSessionRestore = Boolean(
+          manageReply.clearedSessionRestore || hostClearedSessions,
+        );
+        const ok = manageReply.ok !== false || fallbackReclaimed;
+        return {
+          ok,
+          scope,
+          reclaimed: Boolean(manageReply.reclaimed || hostClearedSessions || fallbackReclaimed),
+          ...(typeof manageReply.closedTabs === "number"
+            ? { closedTabs: manageReply.closedTabs }
+            : {}),
+          ...(typeof manageReply.remainingTabs === "number"
+            ? { remainingTabs: manageReply.remainingTabs }
+            : {}),
+          ...(typeof manageReply.killedProcesses === "number"
+            ? { killedProcesses: manageReply.killedProcesses }
+            : {}),
+          ...(scope === "own_screen" ? { clearedSessionRestore } : {}),
+          ...(!fallbackReclaimed && manageReply.reason ? { reason: manageReply.reason } : {}),
+          health,
+        };
+      }
+      return {
+        ok: scope === "own_screen" ? fallbackReclaimed : false,
+        scope,
+        reclaimed: fallbackReclaimed || hostClearedSessions,
+        ...(scope === "own_screen" ? { clearedSessionRestore: hostClearedSessions } : {}),
+        ...(!fallbackReclaimed ? { reason: "control_unreachable" } : {}),
+        health,
+      };
+    });
+    return c.json(outcome);
+  } catch (error) {
+    if (error instanceof ComputerIdentityError)
+      return c.json({ error: "invalid computer identity" }, 403);
+    if (error && typeof error === "object" && "statusCode" in error && error.statusCode === 404)
+      return c.json({ id, powerState: "gone", error: "computer not found" }, 404);
+    const message = error instanceof Error ? error.message : String(error);
+    return c.json({ error: message || "computer reclaim failed" }, 500);
   }
 });
 
@@ -621,6 +892,7 @@ app.post("/computers/:id/exec", async (c) => {
     .parse(await c.req.json());
   const timeoutMs = boundedSandboxCommandTimeoutMs(body.timeoutMs);
   let container: Docker.Container;
+  let managedInfo: Docker.ContainerInspectInfo;
   let layout: ReturnType<typeof screenPorts>;
   try {
     const managed = await managedContainer(
@@ -629,6 +901,7 @@ app.post("/computers/:id/exec", async (c) => {
       c.req.header("x-rakazo-space-id"),
     );
     container = managed.container;
+    managedInfo = managed.info;
     const screenId = c.req.header("x-rakazo-screen-id") || c.req.header("x-rakazo-bot-id") || id;
     const screenIndex = computerScreens.get(id)?.get(screenId)?.index ?? 0;
     layout = screenPorts(screenIndex);
@@ -636,15 +909,19 @@ app.post("/computers/:id/exec", async (c) => {
     const message = error instanceof Error ? error.message : String(error);
     return c.json({ stdout: "", stderr: message, code: 1 }, 200);
   }
+  const passiveHealth = await computerHealthForRequest(c, { container, info: managedInfo }, false);
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
       let closed = false;
       const send = (event: {
-        type: "stdout" | "stderr" | "exit";
+        type: "stdout" | "stderr" | "exit" | "resource_error";
         data?: string;
         code?: number;
         terminalStateVerified?: boolean;
+        kind?: SupervisorExhaustionKind;
+        error?: string;
+        computerHealth?: SupervisorHealthSnapshot;
       }) => {
         if (closed) return;
         try {
@@ -679,6 +956,27 @@ app.post("/computers/:id/exec", async (c) => {
         } else if (result.stderr.endsWith(timeoutNote) && !streamedStderr.endsWith(timeoutNote)) {
           send({ type: "stderr", data: timeoutNote });
         }
+        const combinedOutput = [result.stderr, result.stdout].filter(Boolean).join("\n");
+        if (result.code !== 0 && couldBeContainerResourceFailure(combinedOutput)) {
+          const freshHealth = await computerHealthForRequest(
+            c,
+            { container, info: managedInfo },
+            true,
+          ).catch(() => undefined);
+          const classified = classifyContainerResourceFailure(
+            combinedOutput,
+            freshHealth,
+            Boolean(managedInfo.State?.Running ?? true),
+          );
+          if (classified) {
+            send({
+              type: "resource_error",
+              kind: classified.kind,
+              error: classified.message,
+              ...(freshHealth ? { computerHealth: freshHealth } : {}),
+            });
+          }
+        }
         send({
           type: "exit",
           code: result.code,
@@ -686,6 +984,24 @@ app.post("/computers/:id/exec", async (c) => {
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        const freshHealth = await computerHealthForRequest(
+          c,
+          { container, info: managedInfo },
+          true,
+        ).catch(() => undefined);
+        const classified = classifyContainerResourceFailure(
+          message,
+          freshHealth,
+          Boolean(managedInfo.State?.Running ?? true),
+        );
+        if (classified) {
+          send({
+            type: "resource_error",
+            kind: classified.kind,
+            error: classified.message,
+            ...(freshHealth ? { computerHealth: freshHealth } : {}),
+          });
+        }
         send({ type: "stderr", data: message });
         send({ type: "exit", code: 1 });
       } finally {
@@ -704,6 +1020,9 @@ app.post("/computers/:id/exec", async (c) => {
       "content-type": "application/x-ndjson; charset=utf-8",
       "cache-control": "no-cache, no-transform",
       "x-accel-buffering": "no",
+      ...(passiveHealth.pressureWarning
+        ? { "x-rakazo-computer-pressure": passiveHealth.pressureWarning }
+        : {}),
     },
   });
 });
@@ -764,7 +1083,9 @@ app.post("/computers/:id/browser", async (c) => {
   const carriesSavedLogin =
     body.command === "act" && body.actions.some((step) => "origin" in step && step.origin);
   try {
-    return await withManagedScreenWork(c, async ({ container, layout }) => {
+    const access = body.command === "snapshot" ? "observe" : "agent";
+    return await withManagedScreenWork(c, access, async (screen) => {
+      const { container, info, layout, screenKey } = screen;
       const result = await runContainerCommand(
         container,
         // Arguments go over stdin: origin-bound fills carry saved logins, and argv is readable by
@@ -791,16 +1112,35 @@ app.post("/computers/:id/browser", async (c) => {
       );
       // A nonzero exit or malformed output cannot establish which mutations ran.
       if (result.code !== 0 || Buffer.byteLength(result.stdout) > 512 * 1024) {
+        const combinedOutput = [result.stderr, result.stdout].filter(Boolean).join("\n");
+        if (result.code !== 0 && combinedOutput) {
+          const resourceRes = await tryRespondResourceFailure(c, combinedOutput, {
+            container,
+            info,
+          });
+          if (resourceRes) return resourceRes;
+        }
         throw new Error("Page browser unavailable or interrupted");
       }
-      const payload = JSON.parse(result.stdout);
+      const payload = JSON.parse(result.stdout) as Record<string, unknown>;
       if (typeof payload?.ok !== "boolean") {
         throw new Error("Page browser unavailable or interrupted");
       }
-      return c.json(payload);
+      const { _openTabs, ...cleanPayload } = payload;
+      if (typeof _openTabs === "number" && Number.isFinite(_openTabs) && _openTabs >= 0) {
+        const slot = computerScreens.get(c.req.param("id"))?.get(screenKey);
+        if (slot) slot.lastOpenTabs = Math.round(_openTabs);
+      }
+      const passiveHealth = await computerHealthForRequest(c, { container, info }, false);
+      if (passiveHealth.pressureWarning) {
+        c.header("x-rakazo-computer-pressure", passiveHealth.pressureWarning);
+      }
+      return c.json(cleanPayload);
     });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
+    const resourceRes = await tryRespondResourceFailure(c, detail);
+    if (resourceRes) return resourceRes;
     return c.json({
       ok: false,
       fallback: "computer_act",
@@ -815,7 +1155,8 @@ app.post("/computers/:id/browser", async (c) => {
 
 app.post("/computers/:id/observe", async (c) => {
   try {
-    return await withManagedScreenWork(c, async ({ container, info, layout, browserProfile }) => {
+    return await withManagedScreenWork(c, "observe", async (screen) => {
+      const { container, info, layout, browserProfile } = screen;
       const control = computerControlEndpoint(info);
       const observation = await preferComputerControl(
         control
@@ -837,7 +1178,12 @@ app.post("/computers/:id/observe", async (c) => {
       return c.json(observation);
     });
   } catch (error) {
+    if (error instanceof UnsupportedComputerActionError) {
+      return c.json({ error: error.message }, 400);
+    }
     const message = error instanceof Error ? error.message : String(error);
+    const resourceRes = await tryRespondResourceFailure(c, message);
+    if (resourceRes) return resourceRes;
     return c.json({ error: message }, 500);
   }
 });
@@ -851,7 +1197,9 @@ app.post("/computers/:id/actions", async (c) => {
     })
     .parse(await c.req.json());
   try {
-    return await withManagedScreenWork(c, async ({ container, info, layout, browserProfile }) => {
+    const access = body.actions.length ? "agent" : "observe";
+    return await withManagedScreenWork(c, access, async (screen) => {
+      const { container, info, layout, browserProfile } = screen;
       const control = computerControlEndpoint(info);
       const attempt = await attemptComputerControl(
         control
@@ -883,7 +1231,13 @@ app.post("/computers/:id/actions", async (c) => {
       });
     });
   } catch (error) {
+    if (error instanceof ScreenControlReleasedError) return c.json({ error: error.message }, 409);
+    if (error instanceof UnsupportedComputerActionError) {
+      return c.json({ error: error.message }, 400);
+    }
     const message = error instanceof Error ? error.message : String(error);
+    const resourceRes = await tryRespondResourceFailure(c, message);
+    if (resourceRes) return resourceRes;
     return c.json({ error: message }, 500);
   }
 });
@@ -918,8 +1272,12 @@ app.on("GET", ["/computers/:id/files", "/computers/:id/project-files"], async (c
         const script = [
           "import base64, sys",
           "target, limit = sys.argv[1], int(sys.argv[2])",
-          "with open(target, 'rb') as source:",
-          "  content = source.read() if limit < 0 else source.read(limit + 1)",
+          "try:",
+          "  with open(target, 'rb') as source:",
+          "    content = source.read() if limit < 0 else source.read(limit + 1)",
+          "except OSError as error:",
+          "  sys.stderr.write(f'{type(error).__name__}: {error.strerror or error}\\n')",
+          "  sys.exit(1)",
           "if limit >= 0 and len(content) > limit: sys.exit(42)",
           "sys.stdout.write(base64.b64encode(content).decode())",
         ].join("\n");
@@ -935,18 +1293,28 @@ app.on("GET", ["/computers/:id/files", "/computers/:id/project-files"], async (c
         if (result.code === 42) {
           return c.json({ error: `computer file exceeds ${maxBytes} bytes` }, 413);
         }
-        if (result.code !== 0) return c.json({ error: result.stderr || "file not found" }, 404);
+        if (result.code !== 0) {
+          const combinedOutput = [result.stderr, result.stdout].filter(Boolean).join("\n").trim();
+          const resourceRes = await tryRespondResourceFailure(c, combinedOutput);
+          if (resourceRes) return resourceRes;
+          return c.json({ error: combinedOutput || "file not found" }, 404);
+        }
         return c.json({ content: result.stdout.trim() });
       }
       const script = [
         "import json, os, stat, sys",
         "root, rel = sys.argv[1], sys.argv[2]",
         "out = []",
-        "for item in os.scandir(root):",
-        "  if item.is_symlink(): continue",
-        "  info = item.stat(follow_symlinks=False)",
-        "  child = '/'.join(x for x in (rel, item.name) if x)",
-        "  out.append({'path': child, 'kind': 'dir' if item.is_dir(follow_symlinks=False) else 'file', 'size': info.st_size, **({'executable': True} if item.is_file(follow_symlinks=False) and bool(info.st_mode & stat.S_IXUSR) else {})})",
+        "try:",
+        "  with os.scandir(root) as entries:",
+        "    for item in entries:",
+        "      if item.is_symlink(): continue",
+        "      info = item.stat(follow_symlinks=False)",
+        "      child = '/'.join(x for x in (rel, item.name) if x)",
+        "      out.append({'path': child, 'kind': 'dir' if item.is_dir(follow_symlinks=False) else 'file', 'size': info.st_size, **({'executable': True} if item.is_file(follow_symlinks=False) and bool(info.st_mode & stat.S_IXUSR) else {})})",
+        "except OSError as error:",
+        "  sys.stderr.write(f'{type(error).__name__}: {error.strerror or error}\\n')",
+        "  sys.exit(1)",
         "print(json.dumps(sorted(out, key=lambda x: x['path'])))",
       ].join("\n");
       const result = await runContainerCommand(container, [
@@ -958,11 +1326,18 @@ app.on("GET", ["/computers/:id/files", "/computers/:id/project-files"], async (c
         target,
         relative,
       ]);
-      if (result.code !== 0) return c.json({ error: result.stderr || "directory not found" }, 404);
+      if (result.code !== 0) {
+        const combinedOutput = [result.stderr, result.stdout].filter(Boolean).join("\n").trim();
+        const resourceRes = await tryRespondResourceFailure(c, combinedOutput);
+        if (resourceRes) return resourceRes;
+        return c.json({ error: combinedOutput || "directory not found" }, 404);
+      }
       return c.json(JSON.parse(result.stdout));
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const resourceRes = await tryRespondResourceFailure(c, message);
+    if (resourceRes) return resourceRes;
     return c.json({ error: message }, 400);
   }
 });
@@ -1067,6 +1442,8 @@ app.on("POST", ["/computers/:id/files", "/computers/:id/project-files"], async (
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const resourceRes = await tryRespondResourceFailure(c, message);
+    if (resourceRes) return resourceRes;
     return c.json({ error: message }, 400);
   }
 });
@@ -1103,6 +1480,7 @@ app.post("/computers/:id/screen-mode", async (c) => {
         .optional(),
       revokeControl: z.boolean().optional(),
       fixedGeometry: z.boolean().optional(),
+      controlGeneration: z.number().int().nonnegative().optional(),
     })
     .refine((value) => !value.fixedGeometry || value.interactive)
     .refine((value) => !value.interactive || value.controlToken, {
@@ -1116,15 +1494,30 @@ app.post("/computers/:id/screen-mode", async (c) => {
     const screenId = c.req.header("x-rakazo-screen-id");
     const screenLeaseId = c.req.header("x-rakazo-screen-lease-id");
     const { container, info } = await managedContainer(id, botId, spaceId);
-    const { layout, viewToken } = await withComputerScreenLifecycle(c, () =>
+    const { layout, viewToken, screenKey } = await withComputerScreenLifecycle(c, () =>
       withComputerScreenLock(id, async () => {
+        // Reject delayed grants before setup can change a replacement screen.
+        const generation = body.controlGeneration;
+        const existing = computerScreens.get(id)?.get(screenId || botId || id);
+        if (body.interactive) requireControlGeneration(id, generation);
+        // Close a revoked generation even when the display has already stopped.
+        if (generation !== undefined && (body.interactive || body.revokeControl !== false))
+          computerControlFloors.set(
+            id,
+            Math.max(
+              computerControlFloors.get(id) ?? 0,
+              body.interactive ? generation : generation + 1,
+            ),
+          );
         const screen = await ensureManagedScreen(
           id,
           container,
           botId,
           screenId,
           screenLeaseId,
-          !body.interactive && body.revokeControl === false,
+          body.interactive
+            ? existing?.controlToken === body.controlToken
+            : body.revokeControl === false,
         );
         if (body.interactive || body.revokeControl !== false) {
           const assigned = computerScreens.get(id)!;
@@ -1151,6 +1544,11 @@ app.post("/computers/:id/screen-mode", async (c) => {
               },
             );
             if (result.code !== 0) throw new Error("Cannot verify teaching screen size");
+          }
+          // A refresh borrows the existing transport. Only the installer can roll it back.
+          if (body.interactive && slot.controlToken === body.controlToken) {
+            if (fixedGeometry) slot.fixedGeometry = true;
+            return screen;
           }
           const changesCurrentControl =
             body.interactive || !body.controlToken || body.controlToken === slot.controlToken;
@@ -1207,6 +1605,17 @@ app.post("/computers/:id/screen-mode", async (c) => {
       info,
       body.interactive ? layout.controlPort : layout.viewPort,
     );
+    if (body.interactive && !grant) {
+      await withComputerScreenLifecycle(c, () =>
+        withComputerScreenLock(id, async () => {
+          const slot = computerScreens.get(id)?.get(screenKey);
+          if (!slot || slot.viewToken !== viewToken || slot.controlToken !== body.controlToken)
+            throw new ScreenControlReleasedError();
+          // A concurrent initial publication can no longer tear down this connection.
+          slot.controlVersion = (slot.controlVersion ?? 0) + 1;
+        }),
+      );
+    }
     return c.json({
       ...(body.fixedGeometry ? { fixedGeometry: true } : {}),
       screenUrl: screenUrlWithToken(screenUrl, body.interactive ? body.controlToken! : viewToken),
@@ -1244,6 +1653,7 @@ app.post("/computers/:id/windows", async (c) => {
     .strictObject({
       controlToken: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
       action: DesktopWindowActionSchema,
+      controlGeneration: z.number().int().nonnegative().optional(),
     })
     .parse(await c.req.json());
   const id = c.req.param("id");
@@ -1256,6 +1666,7 @@ app.post("/computers/:id/windows", async (c) => {
       // Never provision, wake or reassign a screen for a desktop shortcut.
       const { container, layout, t3, slot } = await withComputerScreenLock(id, async () => {
         const { container, info } = await managedContainer(id, botId, spaceId);
+        requireControlGeneration(id, body.controlGeneration);
         const slot = computerScreens.get(id)?.get(screenId);
         if (
           !info.State.Running ||
@@ -1264,7 +1675,7 @@ app.post("/computers/:id/windows", async (c) => {
           slot.releasing ||
           slot.controlToken !== body.controlToken
         ) {
-          throw new TerminalControlReleasedError();
+          throw new ScreenControlReleasedError();
         }
         return {
           container,
@@ -1292,8 +1703,10 @@ app.post("/computers/:id/windows", async (c) => {
       );
       return c.json(state);
     });
-  } catch {
-    return c.json({ error: "Desktop window unavailable" }, 409);
+  } catch (error) {
+    if (error instanceof ScreenControlReleasedError) return c.json({ error: error.message }, 409);
+    getLogger().warn("Desktop window action failed", { action: body.action.kind });
+    return c.json({ error: "Desktop window unavailable" }, 500);
   }
 });
 
@@ -1323,16 +1736,16 @@ app.post("/computers/:id/terminal", async (c) => {
           c.req.header("x-rakazo-screen-id"),
           c.req.header("x-rakazo-screen-lease-id"),
         );
-        const result = await runContainerCommand(
+        const result = await runBoundedScreenCommand(
           container,
           [
             "bash",
             "-c",
             terminalCommand(body.controlToken, terminalToken, cwd, undefined, screen.layout),
           ],
-          { env: computerCommandEnv(screen.layout) },
+          { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS, env: computerCommandEnv(screen.layout) },
         );
-        if (result.code === 75) throw new TerminalControlReleasedError();
+        if (result.code === 75) throw new ScreenControlReleasedError();
         if (result.code !== 0) throw new Error(result.stderr || "terminal failed to start");
         return screen.layout;
       }),
@@ -1340,7 +1753,7 @@ app.post("/computers/:id/terminal", async (c) => {
     const screenUrl = await publishedScreenUrl(container, info, layout.controlPort);
     return c.json({ terminalUrl: screenUrlWithToken(screenUrl, terminalToken) });
   } catch (error) {
-    if (error instanceof TerminalControlReleasedError) {
+    if (error instanceof ScreenControlReleasedError) {
       return c.json({ error: "screen control is not active" }, 409);
     }
     const message = error instanceof Error ? error.message : String(error);
@@ -1348,31 +1761,33 @@ app.post("/computers/:id/terminal", async (c) => {
   }
 });
 
-class TerminalControlReleasedError extends Error {}
+class ScreenControlReleasedError extends Error {
+  constructor() {
+    super("The screen control lease has ended");
+  }
+}
+
+function requireControlGeneration(id: string, generation: number | undefined) {
+  const floor = computerControlFloors.get(id);
+  if (floor !== undefined && (generation === undefined || generation < floor))
+    throw new ScreenControlReleasedError();
+}
 
 app.post("/computers/:id/input", async (c) => {
   const body = z
     .object({
-      input: z.object({
-        kind: z.enum(["key", "pointer", "clipboard"]),
-        key: z.string().optional(),
-        modifiers: z.array(z.string()).optional(),
-        x: z.number().optional(),
-        y: z.number().optional(),
-        button: z.enum(["left", "right"]).optional(),
-        type: z.enum(["move", "down", "up", "click"]).optional(),
-        text: z.string().optional(),
-      }),
-      leaseId: z.string().optional(),
+      input: computerInputSchema,
+      leaseId: z.string().min(1).optional(),
+      controlGeneration: z.number().int().nonnegative().optional(),
     })
     .parse(await c.req.json());
-  const input = toSandboxInput(body.input);
   try {
-    return await withManagedScreenWork(c, async ({ container, layout }) => {
+    return await withManagedScreenWork(c, body, async (screen) => {
+      const { container, layout } = screen;
       const result = await runContainerCommand(container, [
         "env",
         `DISPLAY=${layout.display}`,
-        ...xdotoolCommand(input),
+        ...xdotoolCommand(body.input),
       ]);
       if (result.code !== 0) {
         return c.json({ ok: false, error: "input failed" }, 500);
@@ -1380,6 +1795,7 @@ app.post("/computers/:id/input", async (c) => {
       return c.json({ ok: true, leaseId: body.leaseId ?? null });
     });
   } catch (error) {
+    if (error instanceof ScreenControlReleasedError) return c.json({ error: error.message }, 409);
     const message = error instanceof Error ? error.message : String(error);
     return c.json({ ok: false, error: message }, 500);
   }
@@ -1436,22 +1852,27 @@ app.delete("/computers/:id/screen", async (c) => {
               assigned,
               screenId,
               index,
-              () => runContainerCommand(container, ["bash", "-c", stop]),
+              () =>
+                runBoundedScreenCommand(container, ["bash", "-c", stop], {
+                  timeoutMs: SCREEN_COMMAND_TIMEOUT_MS,
+                }),
               { retainBrowser: !cancelRunWork },
             );
           } catch (error) {
             if (cancelRunWork) throw error;
             // Uncertain access revocation cannot be a successful warm release.
             await teardownReleasedScreen(assigned, screenId, index, () =>
-              runContainerCommand(container, [
-                "bash",
-                "-c",
-                stopExtraScreenCommand(index, screenId),
-              ]),
+              runBoundedScreenCommand(
+                container,
+                ["bash", "-c", stopExtraScreenCommand(index, screenId)],
+                { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+              ),
             );
           }
         } else if (stop) {
-          const result = await runContainerCommand(container, ["bash", "-c", stop]);
+          const result = await runBoundedScreenCommand(container, ["bash", "-c", stop], {
+            timeoutMs: SCREEN_COMMAND_TIMEOUT_MS,
+          });
           if (result.code !== 0) {
             throw new Error(result.stderr || "computer screen failed to stop");
           }
@@ -1482,25 +1903,39 @@ app.post("/computers/:id/stop", async (c) => {
   const botId = c.req.header("x-rakazo-bot-id");
   try {
     const { container } = await managedContainer(id, botId, c.req.header("x-rakazo-space-id"));
-    await withComputerScreenLock(id, async () => {
+    await withComputerScreenLockWithTimeout(id, STOP_SCREEN_LOCK_WAIT_MS, async (acquired) => {
       const info = await container.inspect();
       if (info.State.Running) {
+        if (!acquired) {
+          getLogger().warn("computer screen lock timed out before stop; forcing container stop", {
+            "computer.id": id,
+          });
+        }
         try {
-          // Every profile on the home volume, not only screens still held in memory.
-          const checkpoint = await runContainerCommand(container, [
-            "bash",
-            "-c",
-            quiesceBrowserProfilesCommand(),
-          ]);
-          if (checkpoint.code !== 0)
-            throw new Error(checkpoint.stderr || "bot browsers failed to stop");
+          if (acquired) {
+            // Every profile on the home volume, not only screens still held in memory.
+            const checkpoint = await runBoundedScreenCommand(
+              container,
+              ["bash", "-c", quiesceBrowserProfilesCommand()],
+              { timeoutMs: BROWSER_QUIESCE_TIMEOUT_MS },
+            );
+            if (checkpoint.code !== 0)
+              throw new Error(checkpoint.stderr || "bot browsers failed to stop");
+          }
+        } catch (error) {
+          getLogger().warn("computer browser quiesce failed before stop", {
+            "computer.id": id,
+            error: error instanceof Error ? error.message : String(error),
+          });
         } finally {
           // Failed profiles remain on the durable home for recovery after restart.
           await container.stop();
           clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
+          clearCachedComputerMetrics(id);
         }
       }
       clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
+      clearCachedComputerMetrics(id);
     });
     if (botId && screenNetworkMode !== "internal") {
       await reclaimComputerNetwork(container, botId).catch((error) => {
@@ -1524,9 +1959,17 @@ app.delete("/computers/:id", async (c) => {
     if (!botId) throw new ComputerIdentityError();
     return await withBotLifecycleLock(botId, async () => {
       const { container } = await managedContainer(id, botId, c.req.header("x-rakazo-space-id"));
-      await withComputerScreenLock(id, async () => {
+      await withComputerScreenLockWithTimeout(id, STOP_SCREEN_LOCK_WAIT_MS, async (acquired) => {
+        if (!acquired) {
+          getLogger().warn(
+            "computer screen lock timed out before delete; forcing container removal",
+            { "computer.id": id },
+          );
+        }
         await container.remove({ force: true });
+        computerControlFloors.delete(id);
         clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
+        clearCachedComputerMetrics(id);
       });
       if (screenNetworkMode !== "internal") {
         await removeBotNetwork(botId);
@@ -1735,6 +2178,7 @@ function withComputerScreenLifecycle<T>(
 
 async function withManagedScreenWork<T>(
   c: Context<Env, "/computers/:id/*">,
+  access: "observe" | "agent" | { leaseId?: string; controlGeneration?: number },
   operation: (screen: Awaited<ReturnType<typeof ensureManagedScreen>>) => Promise<T>,
 ) {
   const signal = c.req.raw.signal;
@@ -1743,16 +2187,44 @@ async function withManagedScreenWork<T>(
     signal.throwIfAborted();
     const id = c.req.param("id");
     const botId = c.req.header("x-rakazo-bot-id");
-    const { container } = await managedContainer(id, botId, c.req.header("x-rakazo-space-id"));
+    const screenId = c.req.header("x-rakazo-screen-id");
     const screen = await withComputerScreenLock(id, async () => {
+      const { container, info } = await managedContainer(
+        id,
+        botId,
+        c.req.header("x-rakazo-space-id"),
+        signal,
+      );
+      const checkControl = (slot?: ScreenAssignment) => {
+        if (access === "observe") return;
+        const expected = access === "agent" ? undefined : access.leaseId;
+        // A teaching gesture can precede the stream. Only a live, versioned
+        // lease can use a free display, and a gesture never starts a stream.
+        if (access !== "agent" && expected && access.controlGeneration !== undefined) {
+          requireControlGeneration(id, access.controlGeneration);
+          if (!slot?.controlToken) return;
+        }
+        if (slot?.controlToken !== expected) throw new ScreenControlReleasedError();
+      };
+      const assigned = currentComputerScreens(
+        computerScreens,
+        computerScreenBoots,
+        id,
+        info.State?.StartedAt,
+      );
+      checkControl(assigned?.get(screenId || botId || id));
       const current = await ensureManagedScreen(
         id,
         container,
         botId,
-        c.req.header("x-rakazo-screen-id"),
+        screenId,
         c.req.header("x-rakazo-screen-lease-id"),
       );
+      // Setup may discover a container restart. Hold the lifecycle lock through dispatch.
       const slot = computerScreens.get(id)!.get(current.screenKey)!;
+      checkControl(slot);
+      if (typeof access === "object" && access.leaseId && access.controlGeneration !== undefined)
+        computerControlFloors.set(id, access.controlGeneration);
       slot.working = true;
       return { ...current, slot };
     });
@@ -1787,7 +2259,7 @@ async function ensureManagedScreen(
       restoreControl,
     );
     const info = await container.inspect();
-    if (info.State?.StartedAt === screen.info.State?.StartedAt) {
+    if (info.State?.Running !== false && info.State?.StartedAt === screen.info.State?.StartedAt) {
       // Confirm the pending boot marker only after setup completes against the same boot.
       if (info.State?.StartedAt) computerScreenBoots.set(id, info.State.StartedAt);
       try {
@@ -1798,6 +2270,9 @@ async function ensureManagedScreen(
       return { ...screen, info };
     }
     clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
+    if (info.State?.Running === false) {
+      throw new Error("computer stopped during screen setup");
+    }
   }
   throw new Error("computer restarted during screen setup");
 }
@@ -1819,11 +2294,11 @@ async function ensureManagedScreenAttempt(
     info.State?.StartedAt,
   );
   if (!assigned) {
-    const reset = await runContainerCommand(container, [
-      "bash",
-      "-c",
-      resetManagedScreensCommand(),
-    ]);
+    const reset = await runBoundedScreenCommand(
+      container,
+      ["bash", "-c", resetManagedScreensCommand()],
+      { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+    );
     if (reset.code !== 0) throw new Error(reset.stderr || "computer screens failed to reset");
     assigned = new Map();
     computerScreens.set(id, assigned);
@@ -1831,18 +2306,41 @@ async function ensureManagedScreenAttempt(
     if (info.State?.StartedAt) computerScreenBoots.set(id, info.State.StartedAt);
   }
   const screenKey = screenId || botId || id;
+  const staleReleasing = assigned.get(screenKey);
+  if (
+    staleReleasing?.releasing &&
+    (!screenLeaseId ||
+      !staleReleasing.leaseId ||
+      staleReleasing.leaseId === screenLeaseId ||
+      canTakeScreenLease(staleReleasing.leaseId, screenLeaseId))
+  ) {
+    // Callers hold withComputerScreenLock(id), so a slot still marked releasing
+    // is an abandoned teardown from an earlier failed release/setup. Finish its
+    // teardown here so the screen recovers on the same boot instead of 500-looping.
+    await teardownReleasedScreen(assigned, screenKey, staleReleasing.index, () =>
+      runBoundedScreenCommand(
+        container,
+        ["bash", "-c", stopExtraScreenCommand(staleReleasing.index, screenKey)],
+        { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+      ),
+    );
+  }
   if (!assigned.has(screenKey) && assigned.size >= teamScreenLimit) {
-    const evictedScreenId = oldestIdleScreen(assigned, teamScreenLimit);
+    const evictedScreenId =
+      oldestIdleScreen(assigned, teamScreenLimit) ??
+      [...assigned.entries()].find(
+        ([, slot]) => slot.releasing && slot.index < teamScreenLimit,
+      )?.[0];
     const evicted = evictedScreenId ? assigned.get(evictedScreenId) : undefined;
     if (evictedScreenId && evicted) {
       const evictedIndex = releaseAssignedScreen(assigned, evictedScreenId, evicted.leaseId);
       if (evictedIndex !== undefined) {
         await teardownReleasedScreen(assigned, evictedScreenId, evictedIndex, () =>
-          runContainerCommand(container, [
-            "bash",
-            "-c",
-            stopExtraScreenCommand(evictedIndex, evictedScreenId),
-          ]),
+          runBoundedScreenCommand(
+            container,
+            ["bash", "-c", stopExtraScreenCommand(evictedIndex, evictedScreenId)],
+            { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+          ),
         );
       }
     }
@@ -1852,23 +2350,41 @@ async function ensureManagedScreenAttempt(
   const slot = assigned.get(screenKey)!;
   slot.viewToken ??= randomUUID();
   const viewToken = slot.viewToken;
-  const ensured = await runContainerCommand(container, [
-    "bash",
-    "-c",
-    ensureScreenCommand(index, screenKey, viewToken),
-  ]);
-  if (ensured.code !== 0) {
-    const browserLog = await runContainerCommand(container, [
-      "bash",
-      "-c",
-      `tail -c 4000 /tmp/rakazo/screen-${layout.displayNumber}-browser.log 2>/dev/null || true`,
-    ]).catch(() => ({ stdout: "", stderr: "", code: 1 }));
+  const cleanupFailedScreen = async () => {
     releaseAssignedScreen(assigned, screenKey);
     await teardownReleasedScreen(assigned, screenKey, index, () =>
-      runContainerCommand(container, ["bash", "-c", stopExtraScreenCommand(index, screenKey)]),
+      runBoundedScreenCommand(container, ["bash", "-c", stopExtraScreenCommand(index, screenKey)], {
+        timeoutMs: SCREEN_COMMAND_TIMEOUT_MS,
+      }),
     );
     if (assigned.size === 0) clearComputerScreenRegistry(computerScreens, computerScreenBoots, id);
-    const detail = [ensured.stderr, browserLog.stdout].filter(Boolean).join("\n").trim();
+  };
+  let ensured: Awaited<ReturnType<typeof runContainerCommand>>;
+  try {
+    ensured = await runBoundedScreenCommand(
+      container,
+      ["bash", "-c", ensureScreenCommand(index, screenKey, viewToken)],
+      { timeoutMs: SCREEN_ENSURE_TIMEOUT_MS },
+    );
+  } catch (error) {
+    await cleanupFailedScreen().catch(() => undefined);
+    throw error;
+  }
+  if (ensured.code !== 0) {
+    const browserLog = await runBoundedScreenCommand(
+      container,
+      [
+        "bash",
+        "-c",
+        `tail -c 4000 /tmp/rakazo/screen-${layout.displayNumber}-browser.log 2>/dev/null || true`,
+      ],
+      { timeoutMs: SCREEN_LOG_READ_TIMEOUT_MS },
+    ).catch(() => ({ stdout: "", stderr: "", code: 1 }));
+    await cleanupFailedScreen();
+    const detail = [ensured.stderr, ensured.stdout, browserLog.stdout]
+      .filter(Boolean)
+      .join("\n")
+      .trim();
     throw new Error(detail || `computer screen ${layout.display} failed to start`);
   }
   if (restoreControl && slot.controlToken) {
@@ -1904,7 +2420,7 @@ function assertBotHomePath(homePath: string, botId: string) {
 }
 
 function computerControlEndpoint(info: Docker.ContainerInspectInfo) {
-  const token = info.Config.Env?.find((value) =>
+  const token = info.Config?.Env?.find((value) =>
     value.startsWith("RAKAZO_COMPUTER_CONTROL_TOKEN="),
   )?.slice("RAKAZO_COMPUTER_CONTROL_TOKEN=".length);
   const publishedHostPort = controlViaLoopback
@@ -1912,7 +2428,7 @@ function computerControlEndpoint(info: Docker.ContainerInspectInfo) {
     : undefined;
   return resolveComputerControlEndpoint({
     token,
-    networkMode: info.HostConfig.NetworkMode,
+    networkMode: info.HostConfig?.NetworkMode,
     networks: info.NetworkSettings?.Networks,
     publishedHostPort,
     requirePublishedHostPort: controlViaLoopback,
@@ -1930,6 +2446,7 @@ export async function controlDesktop(
   settleMs: number,
 ) {
   const signal = AbortSignal.timeout(computerControlTimeoutMs(actions, settleMs));
+  const steps = containerActionSteps(actions, display, browserProfile);
   let response: Response;
   try {
     response = await fetch(endpoint.url, {
@@ -1942,7 +2459,7 @@ export async function controlDesktop(
         "content-type": "application/json",
       },
       body: JSON.stringify({
-        steps: containerActionSteps(actions, display, browserProfile),
+        steps,
         display,
         observe,
         settleMs,
@@ -1966,7 +2483,7 @@ export async function controlDesktop(
   if (typeof payload.completed !== "number")
     throw new Error("computer control returned no completion count");
   return {
-    completed: payload.completed,
+    completed: steps.length === actions.length ? payload.completed : actions.length,
     ...(payload.observation ? { observation: payload.observation } : {}),
   };
 }
@@ -2058,11 +2575,11 @@ async function setInteractiveScreen(
   controlToken: string | undefined,
   layout: ReturnType<typeof screenPorts>,
 ) {
-  const result = await runContainerCommand(container, [
-    "bash",
-    "-c",
-    interactiveScreenCommand(interactive, controlToken, layout),
-  ]);
+  const result = await runBoundedScreenCommand(
+    container,
+    ["bash", "-c", interactiveScreenCommand(interactive, controlToken, layout)],
+    { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+  );
   if (result.code !== 0) throw new Error(result.stderr || "control screen failed to start");
   return interactive || !controlToken || result.stdout.includes("RAKAZO_CONTROL_RELEASED\n");
 }
@@ -2078,7 +2595,11 @@ async function teardownControlScreen(
   delete slot.controlToken;
   releaseAssignedScreen(assigned, screenKey);
   await teardownReleasedScreen(assigned, screenKey, slot.index, () =>
-    runContainerCommand(container, ["bash", "-c", stopExtraScreenCommand(slot.index, screenKey)]),
+    runBoundedScreenCommand(
+      container,
+      ["bash", "-c", stopExtraScreenCommand(slot.index, screenKey)],
+      { timeoutMs: SCREEN_COMMAND_TIMEOUT_MS },
+    ),
   );
 }
 
@@ -2386,10 +2907,39 @@ async function withBotLifecycleLock<T>(botId: string, task: () => Promise<T>): P
   return withKeyedLock(botLifecycleLocks, botId, task);
 }
 
+const SCREEN_COMMAND_TIMEOUT_MS = 30_000;
+const SCREEN_ENSURE_TIMEOUT_MS = 45_000;
+const BROWSER_QUIESCE_TIMEOUT_MS = 15_000;
+const SCREEN_LOG_READ_TIMEOUT_MS = 5_000;
+const STOP_SCREEN_LOCK_WAIT_MS = 10_000;
+const SCREEN_COMMAND_ABORT_GRACE_MS = 10_000;
+
 // Serialize screen claim/release/cancel for one computer so a restart-orphan
 // cancel cannot race a replacement claim and kill the newer Chromium session.
 async function withComputerScreenLock<T>(computerId: string, task: () => Promise<T>): Promise<T> {
   return withKeyedLock(computerScreenLocks, computerId, task);
+}
+
+async function withComputerScreenLockWithTimeout<T>(
+  computerId: string,
+  timeoutMs: number,
+  task: (acquired: boolean) => Promise<T>,
+): Promise<T> {
+  return withKeyedLockWithTimeout(computerScreenLocks, computerId, timeoutMs, task);
+}
+
+function runBoundedScreenCommand(
+  container: Docker.Container,
+  argv: string[],
+  options: {
+    timeoutMs: number;
+    env?: string[];
+  },
+) {
+  return runContainerCommand(container, argv, {
+    ...options,
+    signal: AbortSignal.timeout(options.timeoutMs + SCREEN_COMMAND_ABORT_GRACE_MS),
+  });
 }
 
 // Serialize per-space create admission (count + create) so different bots cannot
@@ -2521,12 +3071,11 @@ async function runContainerCommand(
 }
 
 async function consumeCompletionMarker(container: Docker.Container, marker: string) {
-  const result = await runContainerCommand(container, [
-    "sh",
-    "-c",
-    'if [ -f "$0" ]; then rm -f "$0"; exit 0; fi; exit 1',
-    marker,
-  ]);
+  const result = await runContainerCommand(
+    container,
+    ["sh", "-c", 'if [ -f "$0" ]; then rm -f "$0"; exit 0; fi; exit 1', marker],
+    { signal: AbortSignal.timeout(5_000) },
+  );
   return result.code === 0 && result.terminalStateVerified;
 }
 
@@ -2544,13 +3093,18 @@ async function applyContainerActions(
     "    result = subprocess.run(step['argv'])",
     "    if result.returncode: sys.exit(result.returncode)",
   ].join("\n");
-  const result = await runContainerCommand(container, [
-    "python3",
-    "-c",
-    script,
-    JSON.stringify(containerActionSteps(actions, display, browserProfile)),
-  ]);
-  if (result.code !== 0) throw new Error(result.stderr || "computer action failed");
+  const result = await runBoundedScreenCommand(
+    container,
+    [
+      "python3",
+      "-c",
+      script,
+      JSON.stringify(containerActionSteps(actions, display, browserProfile)),
+    ],
+    { timeoutMs: Math.max(SCREEN_COMMAND_TIMEOUT_MS, computerControlTimeoutMs(actions, 0)) },
+  );
+  if (result.code !== 0)
+    throw new Error(result.stderr || result.stdout || "computer action failed");
 }
 
 async function observeContainer(container: Docker.Container, display = ":1") {
@@ -2566,8 +3120,10 @@ async function observeContainer(container: Docker.Container, display = ":1") {
     "import -window root png:- 2>/dev/null | base64 -w0",
     'printf "\\n"',
   ].join("; ");
-  const result = await runContainerCommand(container, ["bash", "-lc", command]);
-  if (result.code !== 0) throw new Error(result.stderr || "screen capture failed");
+  const result = await runBoundedScreenCommand(container, ["bash", "-lc", command], {
+    timeoutMs: SCREEN_COMMAND_TIMEOUT_MS,
+  });
+  if (result.code !== 0) throw new Error(result.stderr || result.stdout || "screen capture failed");
   return parseObservation(result.stdout);
 }
 

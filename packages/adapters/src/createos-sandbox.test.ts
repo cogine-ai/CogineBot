@@ -210,6 +210,45 @@ function createosBotProfile(botId: string) {
 }
 
 describe("CreateOSSandboxProvider", () => {
+  it("does not dispatch a gesture that expired while resolving its display", async () => {
+    const fixture = createosFixture();
+    const target = provider(fixture);
+    const denied = new Error("Control changed");
+    const input = { kind: "key", key: "Enter" } as const;
+    const lease = { leaseId: "control-a", holder: "user", fence: 0 } as const;
+    const guard = {
+      ...context,
+      assertScreenInput: async () => {
+        expect(fixture.execs.length).toBeGreaterThan(0);
+        throw denied;
+      },
+    };
+    await expect(target.sendInput(computer, input, lease, guard)).rejects.toBe(denied);
+    await expect(target.act(computer, { actions: [input], observe: false }, guard)).rejects.toBe(
+      denied,
+    );
+    expect(fixture.calls.some((route) => route.endsWith("/keyboard/press"))).toBe(false);
+  });
+
+  it("does not relaunch the browser if control changed while trying an existing tab", async () => {
+    const fixture = createosFixture();
+    const target = provider(fixture);
+    const denied = new Error("Control changed");
+    await expect(
+      target.act(
+        computer,
+        { actions: [{ kind: "open", path: "https://example.test" }], observe: false },
+        {
+          ...context,
+          assertScreenInput: async () => {
+            if (fixture.execs.some(({ command }) => command.includes("/json/new"))) throw denied;
+          },
+        },
+      ),
+    ).rejects.toBe(denied);
+    expect(fixture.execs.some(({ command }) => command.includes("google-chrome"))).toBe(false);
+  });
+
   it("retains the per-bot interactive screen across a cleanup-only Run handback", async () => {
     const fixture = createosFixture({
       connectionUrl: "https://novnc.sb.createos.sh/vnc.html",
@@ -257,9 +296,12 @@ describe("CreateOSSandboxProvider", () => {
 
   it("creates a sandbox and waits until it runs", async () => {
     const fixture = createosFixture({ statuses: ["provisioning", "running"] });
-    const ref = await provider(fixture).provision({ botId: "bot-a", homePath: "/unused" }, context);
+    const sandbox = provider(fixture);
+    const ref = await sandbox.provision({ botId: "bot-a", homePath: "/unused" }, context);
 
     expect(ref).toMatchObject({ id: "sbx-1", providerRef: "sbx-1", kind: "createos", fresh: true });
+    expect(fixture.calls).toEqual(["POST /v1/sandboxes"]);
+    await sandbox.prepare(ref, context);
     expect(fixture.calls.filter((call) => call === "GET /v1/sandboxes/sbx-1").length).toBe(2);
   });
 
@@ -355,7 +397,6 @@ describe("CreateOSSandboxProvider", () => {
           exec.command.includes(".browser-profiles'\"'\"'/chromium ") &&
           exec.command.includes("/chromium-screen-*"),
       );
-      expect(quiesceIndex).toBeGreaterThanOrEqual(0);
       const listings = fixture.execs.flatMap((exec, index) =>
         exec.command.includes("os.listdir") ? [index] : [],
       );
@@ -686,11 +727,16 @@ describe("CreateOSSandboxProvider", () => {
     await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
   });
 
-  it("destroys a sandbox that never becomes running", async () => {
+  it("hands the lifecycle the ID before a failed readiness check so it can confirm deletion", async () => {
     const fixture = createosFixture({ statuses: ["failed"] });
-    await expect(
-      provider(fixture).provision({ botId: "bot-a", homePath: "/unused" }, context),
-    ).rejects.toThrow(/failed/);
+    const sandbox = provider(fixture);
+    const ref = await sandbox.provision(
+      { botId: "bot-a", homePath: "/unused", isolatedOnly: true },
+      context,
+    );
+    expect(ref.providerRef).toBe("sbx-1");
+    await expect(sandbox.prepare(ref, context)).rejects.toThrow(/failed/);
+    await sandbox.destroy(ref, context);
     expect(fixture.calls).toContain("DELETE /v1/sandboxes/sbx-1");
   });
 

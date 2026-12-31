@@ -32,10 +32,9 @@ import { BotSectionNameConflictError, IsolationError } from "./scope.js";
 import { lockSpaceForContentCreation } from "./spaces.js";
 import {
   activeRunSelection,
-  latestBotRunSelection,
+  loadLatestBotRuns,
   loadThreadAttention,
   loadThreadPreviews,
-  SIDEBAR_PREVIEW_MESSAGE_WINDOW,
 } from "./thread-listing.js";
 import { withTransactionRetry } from "./transaction-retry.js";
 
@@ -56,6 +55,8 @@ export type CreateBotRecordsInput = {
   modelId?: string | null;
   modelCredentialId?: string | null;
   thinkingLevel?: string | null;
+  useAllSkills?: boolean;
+  selectedSkillIds?: string[];
   disabledBuiltinTools?: string[];
   validateModel?: (
     tx: Prisma.TransactionClient,
@@ -155,6 +156,8 @@ export async function createBotRecordsInTransaction(
       modelId,
       modelCredentialId,
       thinkingLevel,
+      useAllSkills: input.useAllSkills,
+      selectedSkillIds: input.selectedSkillIds,
       disabledBuiltinTools,
       autoSpeakInherited: true,
     },
@@ -307,6 +310,8 @@ function mapBot<T extends string | null>(
     teamChatAmbientEnabled?: boolean;
     teamChatRules?: string;
     role?: string;
+    useAllSkills?: boolean;
+    selectedSkillIds?: string[];
     disabledBuiltinTools?: string[];
     webhookSecretId?: string | null;
     spawnKey?: string | null;
@@ -353,6 +358,7 @@ function mapBot<T extends string | null>(
     thinkingLevel: (bot.thinkingLevel as Bot["thinkingLevel"]) ?? null,
     teamChatAmbientEnabled: bot.teamChatAmbientEnabled ?? false,
     teamChatRules: bot.teamChatRules ?? "",
+    skillIds: bot.useAllSkills === false ? (bot.selectedSkillIds ?? []) : null,
     disabledBuiltinTools: bot.disabledBuiltinTools ?? [],
     webhookConfigured: Boolean(bot.webhookSecretId),
     spawnKey: bot.spawnKey ?? null,
@@ -424,7 +430,7 @@ export function createRepos(prisma: PrismaClient) {
   async function loadBotActivity(
     actor: Actor,
     spaceIds: string[],
-    personal: Parameters<typeof loadThreadPreviews>[1],
+    personal: readonly ({ id: string } | null)[],
     shared: { id: string; sharedChat: boolean }[],
   ) {
     // Discovering a shared bot never creates a chat or renews a withdrawn grant.
@@ -451,12 +457,6 @@ export function createRepos(prisma: PrismaClient) {
             memberGrant: true,
             unread: true,
             teamReaders: { where: { userId: actor.userId } },
-            messages: {
-              orderBy: { seq: "desc" },
-              take: SIDEBAR_PREVIEW_MESSAGE_WINDOW,
-              select: { blocks: true, runId: true, seq: true },
-            },
-            runs: latestBotRunSelection,
           },
         })
       : [];
@@ -470,12 +470,12 @@ export function createRepos(prisma: PrismaClient) {
         },
       ]),
     );
-    const [previews, attention] = await Promise.all([
-      loadThreadPreviews(prisma, [...personal, ...opened]),
-      loadThreadAttention(
-        prisma,
-        personal.flatMap((thread) => (thread ? [thread.id] : [])),
-      ),
+    const personalIds = personal.flatMap((thread) => (thread ? [thread.id] : []));
+    const threadIds = [...personalIds, ...opened.map((thread) => thread.id)];
+    const [previews, attention, latestRuns] = await Promise.all([
+      loadThreadPreviews(prisma, threadIds),
+      loadThreadAttention(prisma, personalIds),
+      loadLatestBotRuns(prisma, threadIds),
     ]);
     // Preview projection can outlive a withdrawal and republication. Match the
     // exact grant we read, without re-opening any threads during this check.
@@ -503,7 +503,7 @@ export function createRepos(prisma: PrismaClient) {
     function sharedSummary(id: string) {
       const thread = memberThreads.get(id);
       if (thread && thread.memberGrant !== grants.get(thread.id)) return null;
-      const latest = thread?.runs[0];
+      const latest = thread && latestRuns.get(thread.id);
       return {
         thread,
         preview: thread ? (previews.get(thread.id) ?? "") : "",
@@ -514,7 +514,7 @@ export function createRepos(prisma: PrismaClient) {
         runErrorId: latest?.status === "failed" ? latest.id : null,
       };
     }
-    return { previews, attention, sharedSummary };
+    return { previews, attention, latestRuns, sharedSummary };
   }
 
   async function listSpaceBotsForSpaces(actor: Actor, spaceIds: string[]): Promise<SpaceBot[]> {
@@ -538,18 +538,7 @@ export function createRepos(prisma: PrismaClient) {
           sectionId: true,
           updatedAt: true,
           parentBotId: true,
-          thread: {
-            select: {
-              id: true,
-              unread: true,
-              messages: {
-                orderBy: { seq: "desc" },
-                take: SIDEBAR_PREVIEW_MESSAGE_WINDOW,
-                select: { blocks: true, runId: true, seq: true },
-              },
-              runs: latestBotRunSelection,
-            },
-          },
+          thread: { select: { id: true, unread: true } },
           runs: {
             ...activeRunSelection,
             where: { ...activeRunSelection.where, userId: actor.userId },
@@ -584,7 +573,7 @@ export function createRepos(prisma: PrismaClient) {
         orderBy: { createdAt: "asc" },
       }),
     ]);
-    const { previews, attention, sharedSummary } = await loadBotActivity(
+    const { previews, attention, latestRuns, sharedSummary } = await loadBotActivity(
       actor,
       spaceIds,
       bots.map((bot) => bot.thread),
@@ -606,7 +595,7 @@ export function createRepos(prisma: PrismaClient) {
         parentBotId: bot.parentBotId,
         preview: previews.get(bot.thread.id) ?? "",
         status: bot.runs[0]?.status ?? "idle",
-        runErrorId: rosterRunErrorId(bot.thread.runs[0], bot.runs[0]),
+        runErrorId: rosterRunErrorId(latestRuns.get(bot.thread.id), bot.runs[0]),
         updatedAt: bot.updatedAt.toISOString(),
       };
     });
@@ -867,12 +856,7 @@ export function createRepos(prisma: PrismaClient) {
           archivedAt: options.archived ? { not: null } : null,
         },
         include: {
-          thread: {
-            include: {
-              messages: { orderBy: { seq: "desc" }, take: SIDEBAR_PREVIEW_MESSAGE_WINDOW },
-              runs: latestBotRunSelection,
-            },
-          },
+          thread: { select: { id: true, unread: true } },
           runs: {
             ...activeRunSelection,
             where: { ...activeRunSelection.where, userId: actor.userId },
@@ -882,7 +866,7 @@ export function createRepos(prisma: PrismaClient) {
         orderBy: [{ pinned: "desc" }, { position: "asc" }, { createdAt: "asc" }],
       });
       const shared = options.archived ? [] : (audience?.shared ?? []);
-      const { previews, attention, sharedSummary } = await loadBotActivity(
+      const { previews, attention, latestRuns, sharedSummary } = await loadBotActivity(
         actor,
         [actor.spaceId],
         bots.map((bot) => bot.thread),
@@ -895,7 +879,7 @@ export function createRepos(prisma: PrismaClient) {
             previews.get(bot.thread?.id ?? "") ?? "",
             bot.runs[0]?.status ?? "idle",
             attention.get(bot.thread?.id ?? "")?.attentionMessageId ?? null,
-            rosterRunErrorId(bot.thread?.runs[0], bot.runs[0]),
+            rosterRunErrorId(latestRuns.get(bot.thread?.id ?? ""), bot.runs[0]),
           ),
           ...((bot.teamMaintainerId
             ? bot.teamMaintainerId === actor.userId
@@ -919,6 +903,8 @@ export function createRepos(prisma: PrismaClient) {
               ...bot,
               thread: thread ?? { id: null, unread: false },
               computer: null,
+              useAllSkills: true,
+              selectedSkillIds: [],
               notifyOnFinish: false,
               pinned: false,
               sectionId: null,
@@ -986,6 +972,8 @@ export function createRepos(prisma: PrismaClient) {
           tx: Prisma.TransactionClient,
           binding: { modelProvider: string; modelId: string; modelCredentialId: string },
         ) => Promise<void>;
+        useAllSkills?: boolean;
+        selectedSkillIds?: string[];
         disabledBuiltinTools?: string[];
         initialMessage?: {
           role: "user" | "bot" | "system";
@@ -1005,6 +993,7 @@ export function createRepos(prisma: PrismaClient) {
       let modelId = input.modelId ?? null;
       let modelCredentialId = input.modelCredentialId ?? null;
       let thinkingLevel = input.thinkingLevel ?? null;
+      let { useAllSkills, selectedSkillIds } = input;
       let disabledBuiltinTools = input.disabledBuiltinTools ?? [];
       if (input.parentBotId) {
         const parent = await prisma.bot.findFirst({
@@ -1021,6 +1010,10 @@ export function createRepos(prisma: PrismaClient) {
           modelCredentialId = parent.modelCredentialId ?? null;
         }
         if (thinkingLevel == null) thinkingLevel = parent.thinkingLevel ?? null;
+        if (useAllSkills === undefined) {
+          useAllSkills = parent.useAllSkills;
+          selectedSkillIds = parent.selectedSkillIds;
+        }
         if (input.disabledBuiltinTools === undefined) {
           disabledBuiltinTools = parent.disabledBuiltinTools;
         }
@@ -1040,6 +1033,8 @@ export function createRepos(prisma: PrismaClient) {
                   modelId,
                   modelCredentialId,
                   thinkingLevel,
+                  useAllSkills,
+                  selectedSkillIds,
                   disabledBuiltinTools,
                 },
                 kind,
@@ -1106,14 +1101,21 @@ export function createRepos(prisma: PrismaClient) {
           },
           select: { id: true },
         });
-        const existing = new Set(bots.map((bot) => bot.id));
-        if (existing.size !== botIds.length || botIds.some((id) => !existing.has(id))) {
+        const requested = new Set(botIds);
+        if (bots.length !== botIds.length || bots.some(({ id }) => !requested.has(id))) {
           throw new IsolationError();
         }
-        // ponytail: rosters are small; switch to one SQL CASE update only if this becomes hot.
-        await Promise.all(
-          botIds.map((id, position) => tx.bot.update({ where: { id }, data: { position } })),
-        );
+        // Prisma's @updatedAt would make every conversation look newly active.
+        const count = await tx.$executeRaw`
+          UPDATE public.bots AS bot
+          SET position = (requested.ordinality - 1)::integer
+          FROM unnest(${botIds}::text[]) WITH ORDINALITY AS requested(id, ordinality)
+          WHERE bot.id = requested.id
+            AND bot."spaceId" = ${actor.spaceId} AND bot."userId" = ${actor.userId}
+            AND bot."archivedAt" IS NULL
+            AND NOT (bot."sharedChat" AND bot."teamAccessKey" IS NOT NULL)
+        `;
+        if (count !== botIds.length) throw new IsolationError();
       });
     },
 

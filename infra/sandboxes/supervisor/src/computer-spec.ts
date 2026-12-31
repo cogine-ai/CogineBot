@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { isIP, SocketAddress } from "node:net";
 import path from "node:path";
-import { MAX_DESKTOP_DISPLAY, screenPorts } from "@rakazo/core/node/desktop-runtime";
+import {
+  MAX_DESKTOP_DISPLAY,
+  sanitizeIdentifier,
+  screenPorts,
+} from "@rakazo/core/node/desktop-runtime";
 import type Docker from "dockerode";
 
 export const COMPUTER_IMAGE = process.env.RAKAZO_COMPUTER_IMAGE ?? "rakazo/computer:local";
@@ -15,6 +19,7 @@ export const COMPUTER_IMAGE_CONTEXT_FILES = [
   "rakazo-browser",
   "rakazo-focus-or-launch",
   "rakazo-page-browser",
+  "rakazo-import",
   "page_secrets.py",
   "install-agent-browser.sh",
   "project-tools/project_patch.py",
@@ -82,6 +87,7 @@ export function resolveSpaceComputerLimit(
 const DEFAULT_COMPUTER_MEMORY = "2g";
 const DEFAULT_COMPUTER_CPUS = "2";
 const DEFAULT_COMPUTER_PIDS_LIMIT = "2048";
+const DEFAULT_TEAM_COMPUTER_PIDS_LIMIT = "4096";
 /** The daemon refuses HostConfig.Memory below this at container creation. */
 const MIN_DOCKER_MEMORY_BYTES = 6 * 1024 ** 2;
 
@@ -146,7 +152,7 @@ function envOrDefault(name: string, fallback: string): string {
 }
 
 /** The host resource ceilings applied to every bot computer. */
-export function computerResourceLimits() {
+export function computerResourceLimits(scope: "dedicated" | "team" = "dedicated") {
   const memoryBytes = parseMemoryBytes(
     "RAKAZO_COMPUTER_MEMORY",
     envOrDefault("RAKAZO_COMPUTER_MEMORY", DEFAULT_COMPUTER_MEMORY),
@@ -157,7 +163,10 @@ export function computerResourceLimits() {
   );
   const pidsLimit = parsePidsLimit(
     "RAKAZO_COMPUTER_PIDS_LIMIT",
-    envOrDefault("RAKAZO_COMPUTER_PIDS_LIMIT", DEFAULT_COMPUTER_PIDS_LIMIT),
+    envOrDefault(
+      "RAKAZO_COMPUTER_PIDS_LIMIT",
+      scope === "team" ? DEFAULT_TEAM_COMPUTER_PIDS_LIMIT : DEFAULT_COMPUTER_PIDS_LIMIT,
+    ),
   );
   return {
     // Memory and MemorySwap are set together: leaving MemorySwap unset lets the
@@ -366,6 +375,7 @@ export interface ComputerCreateInput {
   image: string;
   botId: string;
   spaceId: string;
+  scope?: "dedicated" | "team";
   homePath: string;
   homeVolume?: { name: string; subpath: string };
   projectStorage?: ReturnType<typeof computerHomeStorage>;
@@ -408,6 +418,7 @@ interface PointerInput {
 export type SandboxInput =
   | { kind: "key"; key: string; modifiers?: string[] }
   | PointerInput
+  | { kind: "scroll"; direction: "up" | "down"; amount?: number }
   | { kind: "clipboard"; text: string };
 
 /** Keep the saved home mounted while applying deployment-selected isolation and resolver settings. */
@@ -433,6 +444,8 @@ export function containerCreateOptions(input: ComputerCreateInput) {
       "rakazo.managed": "true",
       "rakazo.botId": input.botId,
       "rakazo.spaceId": input.spaceId,
+      "rakazo.computerScope":
+        input.scope ?? (input.botId.startsWith("team-") ? "team" : "dedicated"),
     },
     ExposedPorts: ports.ExposedPorts,
     HostConfig: {
@@ -458,10 +471,11 @@ export function containerCreateOptions(input: ComputerCreateInput) {
             Mounts: projectMounts.length ? projectMounts : undefined,
           }),
       PortBindings: ports.PortBindings,
+      Init: true,
       ShmSize: 256 * 1024 * 1024,
       CapDrop: ["ALL"],
       SecurityOpt: ["no-new-privileges:true"],
-      ...computerResourceLimits(),
+      ...computerResourceLimits(input.scope),
       ReadonlyPaths: ["/usr/share/novnc"],
       AutoRemove: false,
       NetworkMode: input.networkMode ?? "bridge",
@@ -471,14 +485,7 @@ export function containerCreateOptions(input: ComputerCreateInput) {
   };
 }
 
-export function sanitizeIdentifier(botId: string) {
-  const safe = botId.replace(/[^a-zA-Z0-9_.-]/g, "").slice(0, 40);
-  return safe || "box";
-}
-
-export function containerNameFor(botId: string) {
-  return `rakazo-bot-${sanitizeIdentifier(botId)}`;
-}
+export { containerNameFor, sanitizeIdentifier } from "@rakazo/core/node/desktop-runtime";
 
 export function computerNetworkNameFor(botId: string) {
   // Keep distinct botIds on distinct networks even when sanitization collapses
@@ -613,6 +620,10 @@ export function resolveComputerControlEndpoint(input: {
 }
 
 export function xdotoolCommand(input: SandboxInput): string[] {
+  if (input.kind === "scroll") {
+    const repeat = Math.min(Math.max(Math.round(input.amount ?? 3), 1), 20);
+    return ["xdotool", "click", "--repeat", String(repeat), input.direction === "up" ? "4" : "5"];
+  }
   if (input.kind === "key") {
     const key = mapKey(input.key);
     const mods = (input.modifiers ?? []).map(mapKey);

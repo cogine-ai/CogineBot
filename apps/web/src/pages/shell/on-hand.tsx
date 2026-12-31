@@ -9,7 +9,7 @@ import type {
   ThreadMessage,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
-import { askUserBatchQuestions } from "@rakazo/core";
+import { askUserBatchQuestions, isRoutineFailurePaused } from "@rakazo/core";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -604,20 +604,36 @@ export function OnHandPanel({
                   </span>
                 </h3>
                 {standing.map(renderRow)}
-                {scheduled.map((routine) => (
-                  <button
-                    key={routine.id}
-                    type="button"
-                    onClick={() => onOpenRoutine(routine)}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2.5 text-start text-sm hover:bg-accent"
-                  >
-                    <Clock3 className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">{routine.name}</span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {routine.active ? formatHoldingNextTime(routine.nextRunAt) : t`Paused`}
-                    </span>
-                  </button>
-                ))}
+                {scheduled.map((routine) => {
+                  const failurePaused = isRoutineFailurePaused(routine);
+                  return (
+                    <button
+                      key={routine.id}
+                      type="button"
+                      onClick={() => onOpenRoutine(routine)}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2.5 text-start text-sm hover:bg-accent"
+                    >
+                      {failurePaused ? (
+                        <AlertCircle className="size-4 shrink-0 text-warning" />
+                      ) : (
+                        <Clock3 className="size-4 shrink-0 text-muted-foreground" />
+                      )}
+                      <span className="min-w-0 flex-1 truncate">{routine.name}</span>
+                      <span
+                        className={cn(
+                          "shrink-0 text-xs",
+                          failurePaused ? "text-warning" : "text-muted-foreground",
+                        )}
+                      >
+                        {routine.active
+                          ? formatHoldingNextTime(routine.nextRunAt)
+                          : failurePaused
+                            ? t`Paused after failures`
+                            : t`Paused`}
+                      </span>
+                    </button>
+                  );
+                })}
               </section>
             ) : null}
             {closed.length ? (

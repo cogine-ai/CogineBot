@@ -1,22 +1,30 @@
 import { t } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { ModelCatalogEntry, ModelCredential, Routine } from "@rakazo/contracts";
+import type { ModelCatalogEntry, ModelCredential, Routine, WebhookFilter } from "@rakazo/contracts";
+import { RoutineWebpageUrl, WEBHOOK_CONDITION_LIMIT } from "@rakazo/contracts";
+import type { NativeRoutineTriggerDraft, WebhookFilterDraft } from "@rakazo/core";
 import {
   type CronFreq,
   type CronPreset,
+  catalogPickerItems,
   connectedModelChoices,
   credentialForModel,
   cronFromPreset,
   defaultCronPreset,
   defaultRoutineDateTimeLocal,
+  draftFromNativeRoutineTrigger,
+  emptyNativeRoutineTriggerDraft,
   formatCron,
   formatRoutineTime,
   isOneShotRoutineCrons,
+  isRoutineFailurePaused,
   modelOptionKey,
   parseModelOptionKey,
   parseRoutineDateTime,
   routineCronPresets,
   routineDateTimeLocal,
+  webhookFilterChange,
+  webhookFilterDraft,
 } from "@rakazo/core";
 import {
   Button,
@@ -30,9 +38,11 @@ import {
   Input,
   NativeSelect,
   NativeSelectOption,
+  Switch,
   Textarea,
 } from "@rakazo/ui-web";
 import {
+  AlertCircle,
   ChevronLeft,
   Clock,
   GitBranch,
@@ -43,17 +53,15 @@ import {
   Puzzle,
   X,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { RunErrorDetails } from "../components/RunErrorDetails";
+import { useMemberToolGrant } from "../lib/member-tools";
+import { providerLabel } from "../lib/messaging";
 import { rpc } from "../lib/rpc";
+import { ModelPicker } from "./model-picker";
 import { RoutineNativeEvents } from "./RoutineNativeEvents";
 import { RoutineRunHistory } from "./RoutineRunHistory";
 import { RoutineSchedule } from "./RoutineSchedule";
-import type { NativeRoutineTriggerDraft } from "./routine-native-events";
-import {
-  draftFromNativeRoutineTrigger,
-  emptyNativeRoutineTriggerDraft,
-} from "./routine-native-events";
 
 export function routineNeedsOneShotArm(
   routine: Pick<Routine, "nextRunAt" | "lastRunAt">,
@@ -82,14 +90,18 @@ const COMING_SOON = [
 type RoutineDateTimeDraft = { value: string; timezone: string };
 
 export type RoutineDraftState = {
+  offerMessageId?: string;
   nativeTriggers: NativeRoutineTriggerDraft[];
   nativeTriggersDirty: boolean;
   name: string;
   prompt: string;
   schedules: CronPreset[];
+  watchUrl?: string | null;
   webhookEnabled: boolean;
+  webhookFilter?: WebhookFilterDraft | null;
   githubEnabled: boolean;
   messageProvider: string | null;
+  deliverToMessaging: boolean;
   active: boolean;
   activeDirty: boolean;
   runAt?: RoutineDateTimeDraft;
@@ -111,6 +123,7 @@ export function emptyRoutineDraft(): RoutineDraftState {
     webhookEnabled: false,
     githubEnabled: false,
     messageProvider: null,
+    deliverToMessaging: false,
     active: true,
     activeDirty: false,
     runAtDirty: false,
@@ -127,9 +140,12 @@ export function draftFromRoutine(routine: Routine): RoutineDraftState {
     name: routine.name,
     prompt: routine.prompt,
     schedules: routineCronPresets(routine.crons, routine.intervalBased),
+    watchUrl: routine.watchUrl ?? null,
     webhookEnabled: routine.webhookEnabled,
+    webhookFilter: webhookFilterDraft(routine.webhookFilter),
     githubEnabled: routine.githubEnabled,
     messageProvider: routine.messageProvider,
+    deliverToMessaging: routine.deliverToMessaging ?? false,
     active: routine.active,
     activeDirty: false,
     runAt: routineNeedsOneShotArm(routine, routine.crons)
@@ -170,8 +186,12 @@ export function nativeRoutineTriggerSummary(routine: Pick<Routine, "nativeTrigge
   return parts.join(" · ");
 }
 
+export { isRoutineFailurePaused };
+
 export function routineTriggerSummary(routine: Routine): string {
-  if (!routine.active) return t`Paused`;
+  if (!routine.active) {
+    return isRoutineFailurePaused(routine) ? t`Paused after failures` : t`Paused`;
+  }
   const parts: string[] = [];
   const nativeSummary = nativeRoutineTriggerSummary(routine);
   if (nativeSummary) parts.push(nativeSummary);
@@ -180,6 +200,7 @@ export function routineTriggerSummary(routine: Routine): string {
   if (routine.messageProvider === "slack") parts.push(t`Slack message`);
   else if (routine.messageProvider === "teams") parts.push(t`Teams message`);
   else if (routine.messageProvider) parts.push(t`Message event`);
+  if (routine.watchUrl) parts.push(routine.watchFailed ? t`Last check failed` : t`Webpage changes`);
   for (const cron of routine.crons) parts.push(formatCron(cron));
   return parts.length > 0 ? parts.join(" · ") : t`No trigger`;
 }
@@ -216,6 +237,7 @@ export function RoutineListRow({
   onOpen: () => void;
   onStop: () => void;
 }) {
+  const failurePaused = isRoutineFailurePaused(routine);
   return (
     <div className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2.5 hover:bg-accent">
       <button
@@ -226,6 +248,8 @@ export function RoutineListRow({
         <span className="grid h-5 w-5 place-items-center">
           {routine.active ? (
             <Clock size={16} strokeWidth={1.6} className="text-success" aria-hidden />
+          ) : failurePaused ? (
+            <AlertCircle size={15} className="text-warning" aria-hidden />
           ) : (
             <Pause size={14} className="text-muted-foreground" />
           )}
@@ -234,7 +258,11 @@ export function RoutineListRow({
           <span className="block truncate text-[14.5px] font-medium text-foreground" dir="auto">
             {routine.name}
           </span>
-          <span className="block truncate text-[12.5px] text-muted-foreground/80">
+          <span
+            className={`block truncate text-[12.5px] ${
+              failurePaused ? "text-warning" : "text-muted-foreground/80"
+            }`}
+          >
             {routineTriggerSummary(routine)}
           </span>
         </span>
@@ -261,6 +289,7 @@ export function RoutineEditor({
   webhook,
   githubPath,
   messageProviders,
+  linkedMessagingProviders = [],
   installedSlack = "unavailable",
   onRetrySlack,
   connectionsRevision,
@@ -280,11 +309,24 @@ export function RoutineEditor({
   draft: RoutineDraftState;
   onChange: (next: RoutineDraftState) => void;
   editing: Routine | null;
-  liveTiming?: Pick<Routine, "active" | "startAt" | "nextRunAt" | "lastRunAt" | "timezone">;
+  liveTiming?: Pick<
+    Routine,
+    | "active"
+    | "failurePaused"
+    | "failurePausedAt"
+    | "startAt"
+    | "nextRunAt"
+    | "lastRunAt"
+    | "timezone"
+    | "watchUrl"
+    | "watchCheckedAt"
+    | "watchFailed"
+  >;
   timezone: string;
   webhook: { path: string; secret: string | null; configured: boolean };
   githubPath: string;
   messageProviders: string[];
+  linkedMessagingProviders?: string[];
   installedSlack?: "available" | "unavailable" | "checking" | "error";
   onRetrySlack?: () => void;
   connectionsRevision: number;
@@ -296,16 +338,18 @@ export function RoutineEditor({
   error: string | null;
   onBack: () => void;
   onClose: () => void;
-  onSave: () => void;
+  onSave: (watchUrl: string | null, webhookFilter: WebhookFilter | null | undefined) => void;
   onTestRun: () => void;
   onDelete: () => void;
   onEnsureWebhook: () => Promise<void>;
 }) {
+  const memberGrant = useMemberToolGrant();
   const { t, i18n } = useLingui();
   const fieldId = useId();
   const [credentials, setCredentials] = useState<ModelCredential[]>([]);
   const [catalog, setCatalog] = useState<ModelCatalogEntry[]>([]);
   useEffect(() => {
+    if (memberGrant) return;
     let current = true;
     void Promise.all([rpc.models.credentials(), rpc.models.list()])
       .then(([nextCredentials, nextCatalog]) => {
@@ -317,7 +361,7 @@ export function RoutineEditor({
     return () => {
       current = false;
     };
-  }, [scopeKey]);
+  }, [scopeKey, memberGrant]);
   const modelOptions = connectedModelChoices(credentials, catalog);
   const selectedModel = draft.modelKey ? parseModelOptionKey(draft.modelKey) : null;
   const selectedCredential = credentialForModel(
@@ -349,13 +393,29 @@ export function RoutineEditor({
     draft.githubEnabled ||
     Boolean(draft.messageProvider) ||
     draft.nativeTriggers.length > 0;
-  const canTest = Boolean(editing) && !saving && !running;
+
   const timing = liveTiming ?? editing;
   const active = draft.activeDirty ? draft.active : (timing?.active ?? draft.active);
   const needsOneShotArm =
     timing != null && routineNeedsOneShotArm(timing, draft.schedules.map(cronFromPreset));
   const repeats =
     draft.schedules.length > 0 && !isOneShotRoutineCrons(draft.schedules.map(cronFromPreset));
+  const watching = draft.watchUrl != null;
+  const [triedSave, setTriedSave] = useState(false);
+  const watchInput = useRef<HTMLInputElement>(null);
+  const watch = RoutineWebpageUrl.nullable().safeParse(draft.watchUrl ?? null);
+  const filter = webhookFilterChange(
+    draft.webhookEnabled ? draft.webhookFilter : null,
+    editing?.webhookFilter,
+  );
+  const watchError = !watching
+    ? null
+    : !repeats
+      ? t`Add a repeating schedule for webpage checks.`
+      : triedSave && !watch.success
+        ? t`Enter a public HTTPS URL.`
+        : null;
+  const checked = timing?.watchUrl === draft.watchUrl && timing?.watchCheckedAt;
   const nextRun = timing?.nextRunAt
     ? formatRoutineTime(timing.nextRunAt, timing.timezone, i18n?.locale)
     : null;
@@ -449,15 +509,33 @@ export function RoutineEditor({
           </button>
           <Trans>Active</Trans>
         </label>
-        <div className="flex items-center gap-2">
-          <Button variant="secondary" disabled={saving || running} onClick={onDelete}>
-            <Trans>Delete</Trans>
-          </Button>
-          <Button variant="secondary" disabled={!canTest} onClick={onTestRun}>
-            {running ? t`Running…` : t`Test run`}
-          </Button>
-        </div>
+        {editing && (
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" disabled={saving || running} onClick={onDelete}>
+              <Trans>Delete</Trans>
+            </Button>
+            <Button variant="secondary" disabled={saving || running} onClick={onTestRun}>
+              {running ? t`Running…` : t`Test run`}
+            </Button>
+          </div>
+        )}
       </div>
+
+      {editing && !active && isRoutineFailurePaused(liveTiming ?? editing) ? (
+        <div
+          role="status"
+          data-testid="routine-failure-paused-notice"
+          className="mb-5 flex items-start gap-2.5 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2.5 text-sm text-warning"
+        >
+          <AlertCircle size={16} className="mt-0.5 shrink-0" aria-hidden />
+          <span>
+            <Trans>
+              Paused automatically after repeated failures. Check Run history or model settings,
+              then turn Active back on to resume.
+            </Trans>
+          </span>
+        </div>
+      ) : null}
 
       <label htmlFor={`${fieldId}-name`} className="block text-sm text-muted-foreground">
         <Trans>Name</Trans>
@@ -530,6 +608,56 @@ export function RoutineEditor({
             </div>
           ))}
 
+          {watching ? (
+            <div className="rounded-xl border bg-card p-3">
+              <div className="flex items-center gap-2 text-foreground">
+                <Globe className="size-4 text-muted-foreground" />
+                <label htmlFor={`${fieldId}-watch`} className="flex-1 font-medium">
+                  <Trans>Webpage changes</Trans>
+                </label>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t`Remove webpage check`}
+                  onClick={() => onChange({ ...draft, watchUrl: null })}
+                >
+                  <X />
+                </Button>
+              </div>
+              <Input
+                id={`${fieldId}-watch`}
+                ref={watchInput}
+                type="url"
+                inputMode="url"
+                autoCapitalize="none"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={t`Public HTTPS URL`}
+                aria-invalid={Boolean(watchError)}
+                aria-describedby={watchError ? `${fieldId}-watch-error` : undefined}
+                placeholder="https://example.com/pricing"
+                className="mt-2 text-foreground"
+                value={draft.watchUrl ?? ""}
+                onChange={(e) => onChange({ ...draft, watchUrl: e.target.value })}
+              />
+              {watchError ? (
+                <p
+                  id={`${fieldId}-watch-error`}
+                  role="alert"
+                  className="mt-2 text-xs text-destructive"
+                >
+                  {watchError}
+                </p>
+              ) : !checked || timing?.watchFailed ? (
+                <p className="mt-2 text-xs">
+                  {checked
+                    ? t`Last check failed`
+                    : t`The first check saves a baseline. Later checks run the Bot only if the text changes.`}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
           {draft.webhookEnabled ? (
             <InboundTriggerCard
               kind="webhook"
@@ -537,9 +665,19 @@ export function RoutineEditor({
               path={webhook.path}
               secret={webhook.secret}
               configured={webhook.configured}
-              onRemove={() => onChange({ ...draft, webhookEnabled: false })}
+              onRemove={() => onChange({ ...draft, webhookEnabled: false, webhookFilter: null })}
               onRotate={() => void onEnsureWebhook()}
-            />
+            >
+              <WebhookConditions
+                value={draft.webhookFilter}
+                onChange={(webhookFilter) => onChange({ ...draft, webhookFilter })}
+              />
+              {triedSave && !filter.success ? (
+                <p className="text-sm text-destructive" role="alert">
+                  <Trans>Check the webhook conditions.</Trans>
+                </p>
+              ) : null}
+            </InboundTriggerCard>
           ) : null}
 
           {draft.githubEnabled ? (
@@ -583,7 +721,7 @@ export function RoutineEditor({
           ) : null}
           {repeats ? (
             <label htmlFor={`${fieldId}-start-at`} className="block text-sm text-muted-foreground">
-              <Trans>First run</Trans>
+              {watching ? <Trans>First check</Trans> : <Trans>First run</Trans>}
               <Input
                 id={`${fieldId}-start-at`}
                 type="datetime-local"
@@ -597,7 +735,7 @@ export function RoutineEditor({
           ) : null}
           {nextRun ? (
             <div>
-              <Trans>Next run: {nextRun}</Trans>
+              {watching ? <Trans>Next check: {nextRun}</Trans> : <Trans>Next run: {nextRun}</Trans>}
             </div>
           ) : null}
         </div>
@@ -611,19 +749,21 @@ export function RoutineEditor({
             <Trans>Add trigger</Trans>
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top">
-            <DropdownMenuItem
-              disabled={draft.nativeTriggers.length >= 20}
-              onClick={() =>
-                onChange({
-                  ...draft,
-                  nativeTriggers: [...draft.nativeTriggers, emptyNativeRoutineTriggerDraft()],
-                  nativeTriggersDirty: true,
-                })
-              }
-            >
-              <Puzzle />
-              <Trans>Application event</Trans>
-            </DropdownMenuItem>
+            {!memberGrant && (
+              <DropdownMenuItem
+                disabled={draft.nativeTriggers.length >= 20}
+                onClick={() =>
+                  onChange({
+                    ...draft,
+                    nativeTriggers: [...draft.nativeTriggers, emptyNativeRoutineTriggerDraft()],
+                    nativeTriggersDirty: true,
+                  })
+                }
+              >
+                <Puzzle />
+                <Trans>Application event</Trans>
+              </DropdownMenuItem>
+            )}
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
                 <Clock />
@@ -638,7 +778,22 @@ export function RoutineEditor({
               </DropdownMenuSubContent>
             </DropdownMenuSub>
 
-            {editing?.groupScoped ? null : (
+            {!memberGrant && !watching && (repeats || !draft.schedules.length) ? (
+              <DropdownMenuItem
+                onClick={() =>
+                  onChange({
+                    ...draft,
+                    watchUrl: "",
+                    schedules: repeats ? draft.schedules : [defaultCronPreset()],
+                  })
+                }
+              >
+                <Globe />
+                <Trans>Webpage changes</Trans>
+              </DropdownMenuItem>
+            ) : null}
+
+            {memberGrant || editing?.groupScoped ? null : (
               <>
                 <span className="block" title={slackAvailable ? undefined : slackUnavailableReason}>
                   <DropdownMenuItem
@@ -690,7 +845,7 @@ export function RoutineEditor({
           {slackAvailable ? t`Slack message trigger is available.` : slackUnavailableReason}
         </span>
 
-        {!hasTriggers ? (
+        {!memberGrant && !hasTriggers ? (
           <p className="mt-2 text-xs text-muted-foreground/70">
             <Trans>
               Add a schedule, application event, webhook, GitHub, or message trigger to run this
@@ -700,69 +855,99 @@ export function RoutineEditor({
         ) : null}
       </fieldset>
 
-      <details className="mt-5 text-sm text-muted-foreground">
-        <summary className="w-fit cursor-pointer">
-          <Trans>Model</Trans>
-        </summary>
-        <NativeSelect
-          className="mt-2 w-full"
-          aria-label={t`Routine model`}
-          value={draft.modelKey}
-          disabled={saving || running}
-          onChange={(event) => {
-            const option = modelOptions.find((entry) => entry.key === event.target.value);
-            onChange({
-              ...draft,
-              modelKey: event.target.value,
-              modelRevision: option?.connectionRevision,
-              thinkingLevel: "",
-              modelDirty: true,
-            });
-          }}
-        >
-          <NativeSelectOption value="">
-            <Trans>Bot model</Trans>
-          </NativeSelectOption>
-          {draft.modelKey && !modelOptions.some((entry) => entry.key === draft.modelKey) ? (
-            <NativeSelectOption value={draft.modelKey}>
-              {selectedModel?.modelId ?? draft.modelKey}
-            </NativeSelectOption>
-          ) : null}
-          {modelOptions.map((entry) => (
-            <NativeSelectOption key={entry.key} value={entry.key}>
-              {entry.label}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-        {thinkingOptions.length ? (
-          <NativeSelect
-            className="mt-2 w-full"
-            aria-label={t`Thinking`}
-            value={draft.thinkingLevel}
+      {!memberGrant && (
+        <details className="mt-5 text-sm text-muted-foreground">
+          <summary className="w-fit cursor-pointer">
+            <Trans>Model</Trans>
+          </summary>
+          <ModelPicker
+            className="mt-2 w-full justify-between"
+            label={t`Routine model`}
+            value={draft.modelKey}
             disabled={saving || running}
-            onChange={(event) =>
+            models={[
+              { id: "", label: t`Bot model`, fixed: true },
+              ...catalogPickerItems(modelOptions, catalog),
+            ]}
+            placeholder={selectedModel?.modelId}
+            onChange={(key) =>
               onChange({
                 ...draft,
-                thinkingLevel: event.target.value,
-                modelRevision: draft.modelRevision ?? selectedCredential?.connectionRevision,
+                modelKey: key,
+                modelRevision: modelOptions.find((entry) => entry.key === key)?.connectionRevision,
+                thinkingLevel: "",
                 modelDirty: true,
               })
             }
-          >
-            <NativeSelectOption value="">
-              <Trans>Default</Trans>
-            </NativeSelectOption>
-            {thinkingOptions.map((level) => (
-              <NativeSelectOption key={level} value={level}>
-                {level}
+          />
+          {thinkingOptions.length ? (
+            <NativeSelect
+              className="mt-2 w-full"
+              aria-label={t`Thinking`}
+              value={draft.thinkingLevel}
+              disabled={saving || running}
+              onChange={(event) =>
+                onChange({
+                  ...draft,
+                  thinkingLevel: event.target.value,
+                  modelRevision: draft.modelRevision ?? selectedCredential?.connectionRevision,
+                  modelDirty: true,
+                })
+              }
+            >
+              <NativeSelectOption value="">
+                <Trans>Default</Trans>
               </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        ) : null}
-      </details>
+              {thinkingOptions.map((level) => (
+                <NativeSelectOption key={level} value={level}>
+                  {level}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          ) : null}
+        </details>
+      )}
+
+      {!memberGrant &&
+      !editing?.groupScoped &&
+      (linkedMessagingProviders.length > 0 || draft.deliverToMessaging) ? (
+        <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-border px-3.5 py-2.5">
+          <label
+            htmlFor={`${fieldId}-deliver-messaging`}
+            className="min-w-0 flex-1 cursor-pointer text-[14px] font-medium text-foreground"
+          >
+            {linkedMessagingProviders.length === 1 ? (
+              <Trans>Send replies to {providerLabel(linkedMessagingProviders[0]!)}</Trans>
+            ) : (
+              <Trans>Send replies to linked chat</Trans>
+            )}
+          </label>
+          <Switch
+            id={`${fieldId}-deliver-messaging`}
+            checked={draft.deliverToMessaging}
+            disabled={saving || running}
+            onCheckedChange={(checked) => onChange({ ...draft, deliverToMessaging: checked })}
+          />
+        </div>
+      ) : null}
 
       <div className="mt-5">
-        <Button disabled={saving || running || !hasTriggers} onClick={onSave}>
+        <Button
+          disabled={saving || running || !hasTriggers}
+          onClick={() => {
+            if (!watch.success || watchError) {
+              setTriedSave(true);
+              watchInput.current?.focus();
+              return;
+            }
+            if (!filter.success) {
+              setTriedSave(true);
+              return;
+            }
+            setTriedSave(false);
+            onSave(watch.data, filter.data);
+          }}
+        >
           {saving ? t`Saving…` : draft.nativeTriggersDirty ? t`Save event changes` : t`Save`}
         </Button>
       </div>
@@ -828,7 +1013,102 @@ function MessageTriggerCard({
   );
 }
 
+function WebhookConditions({
+  value,
+  onChange,
+}: {
+  value?: WebhookFilterDraft | null;
+  onChange: (value: WebhookFilterDraft | null) => void;
+}) {
+  const { t } = useLingui();
+  if (!value)
+    return (
+      <Button
+        variant="ghost"
+        size="xs"
+        className="px-0"
+        onClick={() => onChange({ keywords: "", fields: [] })}
+      >
+        <Plus />
+        <Trans>Add conditions</Trans>
+      </Button>
+    );
+  const { fields } = value;
+  return (
+    <div className="space-y-2 border-b border-border pb-2">
+      <Input
+        aria-label={t`Any keyword, separated by commas`}
+        placeholder={t`Any keyword, separated by commas`}
+        value={value.keywords}
+        onChange={(e) => onChange({ ...value, keywords: e.target.value })}
+      />
+      {fields.map((field, index) => (
+        <div className="flex items-center gap-1.5" key={index}>
+          <Input
+            aria-label={t`Field path`}
+            placeholder="data.status"
+            className="min-w-0 flex-1 font-mono"
+            maxLength={256}
+            value={field.path}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                fields: fields.map((f, i) => (i === index ? { ...f, path: e.target.value } : f)),
+              })
+            }
+          />
+          <span aria-hidden className="text-muted-foreground">
+            =
+          </span>
+          <Input
+            aria-label={t`Equals`}
+            placeholder={t`Equals`}
+            className="min-w-0 flex-1"
+            maxLength={256}
+            value={field.value}
+            onChange={(e) =>
+              onChange({
+                ...value,
+                fields: fields.map((f, i) => (i === index ? { ...f, value: e.target.value } : f)),
+              })
+            }
+          />
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t`Remove field`}
+            onClick={() => onChange({ ...value, fields: fields.filter((_, i) => i !== index) })}
+          >
+            <X />
+          </Button>
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        {fields.length < WEBHOOK_CONDITION_LIMIT ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => onChange({ ...value, fields: [...fields, { path: "", value: "" }] })}
+          >
+            <Plus />
+            <Trans>Add field</Trans>
+          </Button>
+        ) : null}
+        <Button
+          variant="ghost"
+          size="xs"
+          className="ml-auto text-muted-foreground"
+          onClick={() => onChange(null)}
+        >
+          <Trans>Remove conditions</Trans>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function InboundTriggerCard({
+  children,
   kind,
   saved,
   path,
@@ -837,6 +1117,7 @@ function InboundTriggerCard({
   onRemove,
   onRotate,
 }: {
+  children?: ReactNode;
   kind: "webhook" | "github";
   saved: boolean;
   path: string;
@@ -889,6 +1170,7 @@ function InboundTriggerCard({
         </Button>
       </div>
       <div className="mt-2.5 space-y-2.5 text-[13.5px]">
+        {children}
         <div className="block text-muted-foreground/70">
           <Trans>POST to</Trans>
           <div className={`mt-1 ${cellClass}`}>{postValue}</div>

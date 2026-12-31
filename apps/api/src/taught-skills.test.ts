@@ -25,7 +25,6 @@ function fixture() {
   const connectScreen = vi.fn();
   const updateMany = vi.fn().mockResolvedValue({ count: 1 });
   const setScreenControl = vi.fn();
-  const finalizeComputerControlRelease = vi.fn();
   const findRecording = vi.fn().mockResolvedValue(null);
   const db = {
     bot: {
@@ -43,7 +42,7 @@ function fixture() {
   const service = createTaughtSkillsService({
     prisma: db,
     sandbox: { connectScreen, setScreenControl },
-    events: { finalizeComputerControlRelease },
+    events: {},
     jobs: { enqueue: vi.fn(), cancel: vi.fn() },
   } as unknown as TaughtSkillsDeps);
   return {
@@ -51,7 +50,6 @@ function fixture() {
     connectScreen,
     updateMany,
     setScreenControl,
-    finalizeComputerControlRelease,
     findRecording,
     cancelRuns: db.run.updateManyAndReturn,
     expireLeases: db.computerExecutionLease.updateMany,
@@ -94,9 +92,8 @@ it("does not start teaching when geometry verification fails", async () => {
   expect(f.cancelRuns).not.toHaveBeenCalled();
   expect(f.expireLeases).not.toHaveBeenCalled();
   expect(f.clearProgress).not.toHaveBeenCalled();
-  expect(f.finalizeComputerControlRelease).toHaveBeenCalledWith(
-    expect.objectContaining({ leaseId: "lease" }),
-  );
+  // The lease predates teaching. A failed start must not revoke that session.
+  expect(f.setScreenControl).not.toHaveBeenCalled();
 });
 
 it("checks control again if the lease changes during display preparation", async () => {
@@ -107,13 +104,7 @@ it("checks control again if the lease changes during display preparation", async
   });
   await expect(f.start()).rejects.toMatchObject({ code: "CONFLICT" });
   expect(f.create).not.toHaveBeenCalled();
-  expect(f.finalizeComputerControlRelease).not.toHaveBeenCalled();
-  expect(f.setScreenControl).toHaveBeenCalledWith(
-    expect.anything(),
-    false,
-    expect.anything(),
-    "lease",
-  );
+  expect(f.setScreenControl).not.toHaveBeenCalled();
 });
 
 it("keeps control when a competing start already created the recording", async () => {

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareSharedPageUpdate, sharedPageUpdateRequest } from "./page-share-update.js";
+import { preparePageToolRequest } from "./page-tool-request.js";
 import type { PageToolContext } from "./page-tools.js";
 
 import { recoverSavedPageFromTool, savePageFromTool } from "./page-tools.js";
@@ -77,7 +78,14 @@ function context(
   const ctx = {
     deps: { prisma },
     effect: pending.effect,
-    run: { id: "run-1", spaceId: "space-1", userId: "user-1", threadId: "t-1", trigger: "user" },
+    run: {
+      id: "run-1",
+      spaceId: "space-1",
+      userId: "user-1",
+      threadId: "t-1",
+      trigger: "user",
+      createdAt: new Date("2026-02-01T00:00:00Z"),
+    },
     bot: { id: "bot-1" },
     thread: { groupId: null },
     secrets,
@@ -371,6 +379,53 @@ describe("save_page", () => {
     expect(page.updateMany).not.toHaveBeenCalled();
     expect(pageVersion.create).not.toHaveBeenCalled();
     expect(writeCard).not.toHaveBeenCalled();
+  });
+
+  it("validates data before creating a receipt, even for keys or deeply nested values", () => {
+    const pageId = "page-1";
+    const data = { sales: [1] };
+    expect(preparePageToolRequest({ pageId, data }, [])).toMatchObject({ ok: true, mode: "write" });
+    for (const args of [
+      { data },
+      { pageId, data, edits: [{ find: "a", replace: "b" }] },
+      { pageId, data, source: "a" },
+      { pageId, data, list: true },
+      { pageId, data, help: true },
+      { pageId, data: {} },
+      { pageId, data: [1] },
+      { pageId, data: { sales: [{ value: Number.NaN }] } },
+      { pageId, data: { sales: [{ value: "\0" }] } },
+      { pageId, data: { sales: [{ "\ud800": 1 }] } },
+      { pageId, data: { sales: ["sensitive-value"] } },
+      { pageId, data: { "sensitive-value": 1 } },
+    ]) {
+      const prepared = preparePageToolRequest(args, ["sensitive-value"]);
+      expect(prepared).toMatchObject({ ok: false, result: { unchanged: true } });
+      expect(JSON.stringify(prepared)).not.toContain("sensitive-value");
+    }
+  });
+
+  it("binds approval to the same snapshot after JSONB key reordering and saves it once", async () => {
+    const previous = `/* page-sources\n{"sales":{"snapshot":1},"stock":{"snapshot":5}}\n*/\n${source("Weekly")}`;
+    const { ctx, pageVersion } = linkedPage(previous);
+    const args = { pageId: "page-1", data: { sales: { units: 9, cost: 3 } } };
+    const request = await prepareLinkedUpdate(ctx, args);
+    expect(request.detail).toContain('"units":9');
+    expect(request.detail).toContain(ctx.run.createdAt.toISOString());
+    expect(pageVersion.create).not.toHaveBeenCalled();
+    const replay = { pageId: args.pageId, data: { sales: { cost: 3, units: 9 } } };
+    ctx.approvedSharedPageRequest = { ...request, args: replay };
+    newPageCalls.get(ctx)!(ctx.approvedSharedPageRequest);
+    await savePageFromTool(ctx, replay);
+    await savePageFromTool(ctx, replay);
+    expect(pageVersion.create).toHaveBeenCalledTimes(1);
+    expect(pageVersion.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          source: expect.stringContaining('"snapshot":{"cost":3,"units":9}'),
+        }),
+      }),
+    );
   });
 
   it("shows the exact changed text and before/after title with visible control characters", async () => {
@@ -1067,6 +1122,130 @@ describe("save_page", () => {
     ).toMatchObject({ unchanged: true, error: expect.stringContaining("version limit") });
     expect(ctx.deps.prisma.externalEffect.update).not.toHaveBeenCalled();
     expect(writeCard).not.toHaveBeenCalled();
+  });
+
+  it("lists scoped pages with redacted titles, scope, truncation flag, and taint tracking", async () => {
+    const updatedAt = new Date("2026-12-24T15:00:00.000Z");
+    const findMany = vi.fn(async () => [
+      {
+        id: "page-2",
+        title: "Report token-12345",
+        groupId: "group-1",
+        currentVersion: 3,
+        visibility: "link",
+        shareSecretId: "sec-1",
+        shareTokenHash: "hash-1",
+        updatedAt,
+      },
+      {
+        id: "page-1",
+        title: "Dashboard",
+        groupId: null,
+        currentVersion: 1,
+        visibility: "private",
+        shareSecretId: null,
+        shareTokenHash: null,
+        updatedAt,
+      },
+    ]);
+    const ctx = context({}, undefined, ["token-12345"]);
+    (ctx.deps.prisma.page as unknown as { findMany: typeof findMany }).findMany = findMany;
+    const listed = await savePageFromTool(ctx, { list: true });
+    expect(listed).toEqual({
+      pages: [
+        {
+          pageId: "page-2",
+          title: "Report [redacted]",
+          scope: "group",
+          version: 3,
+          updatedAt: updatedAt.toISOString(),
+          sharedByLink: true,
+        },
+        {
+          pageId: "page-1",
+          title: "Dashboard",
+          scope: "bot",
+          version: 1,
+          updatedAt: updatedAt.toISOString(),
+        },
+      ],
+    });
+    expect(ctx.state.tainted).toBe(true);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          spaceId: "space-1",
+          userId: "user-1",
+          OR: [{ botId: "bot-1", groupId: null }],
+        },
+        take: 51,
+      }),
+    );
+
+    // Truncates cleanly at 50 pages and signals truncated: true.
+    const manyRows = Array.from({ length: 51 }, (_, index) => ({
+      id: `page-${index}`,
+      title: `Page ${index}`,
+      groupId: null,
+      currentVersion: 1,
+      visibility: "private",
+      shareSecretId: null,
+      shareTokenHash: null,
+      updatedAt,
+    }));
+    findMany.mockResolvedValueOnce(manyRows);
+    const truncatedResult = (await savePageFromTool(ctx, { list: true })) as {
+      pages: unknown[];
+      truncated?: boolean;
+    };
+    expect(truncatedResult.pages).toHaveLength(50);
+    expect(truncatedResult.truncated).toBe(true);
+
+    // Empty listing does not taint the run, and mixed help+list is rejected even on direct call.
+    const emptyCtx = context({});
+    (emptyCtx.deps.prisma.page as unknown as { findMany: ReturnType<typeof vi.fn> }).findMany =
+      vi.fn(async () => []);
+    await expect(savePageFromTool(emptyCtx, { list: true })).resolves.toEqual({ pages: [] });
+    expect(emptyCtx.state.tainted).toBe(false);
+    await expect(savePageFromTool(emptyCtx, { help: true, list: true })).resolves.toMatchObject({
+      unchanged: true,
+      error: expect.stringContaining("help or list"),
+    });
+  });
+
+  it("validates list mode in preparePageToolRequest as read-only and rejects mixed flags", () => {
+    expect(preparePageToolRequest({ list: true }, [])).toEqual({
+      ok: true,
+      args: { list: true },
+      mode: "read",
+    });
+    expect(preparePageToolRequest({ list: true, help: true }, [])).toMatchObject({
+      ok: false,
+      result: { unchanged: true },
+    });
+    expect(preparePageToolRequest({ list: true, pageId: "page-1" }, [])).toMatchObject({
+      ok: false,
+      result: { unchanged: true },
+    });
+    expect(
+      preparePageToolRequest({ list: true, title: "Plan", source: source("Plan") }, []),
+    ).toMatchObject({
+      ok: false,
+      result: { unchanged: true },
+    });
+  });
+
+  it("warns with the existing pageId when creating a duplicate page with the same title", async () => {
+    const f = receiptContext(false);
+    f.page.findFirst.mockResolvedValueOnce({ id: "page-existing" } as never);
+    const args = { title: "Plan", source: source("Plan") };
+    f.setRequest(args);
+    const result = (await savePageFromTool(f.ctx, args)) as {
+      pageId: string;
+      warnings?: string[];
+    };
+    expect(result.pageId).toBe("page-1");
+    expect(result.warnings).toEqual([expect.stringContaining("page-existing")]);
   });
 });
 

@@ -1,7 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { LinkFavicons } from "@rakazo/chat-ui/web";
 import { LinkFaviconsContext, RemoteImagesContext } from "@rakazo/chat-ui/web";
-import { isPageShareDocumentPath, LOCAL_SETTINGS_PAGE } from "@rakazo/contracts";
+import { isMobileMcpState, isPageShareDocumentPath, LOCAL_SETTINGS_PAGE } from "@rakazo/contracts";
 import { parseDeploymentTransferPage, spaceInvitationToken } from "@rakazo/core";
 import { Button, CogineBotWordmark, Skeleton } from "@rakazo/ui-web";
 import { PanelLeftClose } from "lucide-react";
@@ -132,7 +132,14 @@ const linkFavicons: LinkFavicons = {
 };
 
 export function App() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  // A native browser may have no web session or a different user. Only
+  // hand off here. The original authenticated App must redeem the code.
+  if (
+    pathname === "/mcp/oauth/callback" &&
+    isMobileMcpState(new URLSearchParams(search).get("state") ?? "")
+  )
+    return <McpOAuthCallbackPage />;
   if (isPageShareDocumentPath(pathname)) {
     return (
       <ErrorBoundary fallback={<AppFailed />}>

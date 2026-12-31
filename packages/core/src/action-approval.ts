@@ -17,6 +17,7 @@ const APPROVAL_EXEMPT_TOOLS = new Set([
   "shell",
   "open_path",
   "launch_app",
+  "manage_computer",
   "remember",
   "request_takeover",
   "request_secret",
@@ -165,6 +166,9 @@ const OWN_STATE_RESULT_TOOLS = new Set([
   "attach_file",
   "end_call",
   "generate_secret",
+  "inspect_usage",
+  "manage_computer",
+  "suggest_routine",
   "list_secrets",
   "message_user",
   "notify_owner",
@@ -194,8 +198,18 @@ const OWN_STATE_RESULT_TOOLS = new Set([
   "write_file",
 ]);
 
-export function toolResultTaintsRun(toolName: string): boolean {
-  return !OWN_STATE_RESULT_TOOLS.has(toolName);
+export function toolResultTaintsRun(toolName: string, result?: unknown): boolean {
+  if (OWN_STATE_RESULT_TOOLS.has(toolName)) return false;
+  if (
+    toolName === "generate_image" &&
+    result !== null &&
+    typeof result === "object" &&
+    (result as { ok?: unknown }).ok === true &&
+    !("error" in result)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 const MEMORY_WRITE_TOOLS = new Set(["remember", "save_memory", "save_shared_memory"]);
@@ -244,6 +258,11 @@ export const SITE_SENDING_TOOLS: ReadonlySet<string> = new Set(["web_fetch"]);
 export const OUTBOUND_HTTP_TOOLS: ReadonlySet<string> = new Set([
   ...SITE_SENDING_TOOLS,
   "secret_request",
+]);
+export const ALLOW_RUN_WEB_READ_ACTION = "allow_run_web_read";
+export const CROSS_CHAT_RUN_WEB_READ_TOOLS: ReadonlySet<string> = new Set([
+  "web_search",
+  "web_fetch",
 ]);
 
 export const MAX_APPROVAL_DETAIL_LENGTH = 4_000;
@@ -525,6 +544,72 @@ export function isApprovalAskBlock(block: {
   return (
     actionIds.has("allow") &&
     actionIds.has("deny") &&
-    [...actionIds].every((id) => id === "allow" || id === "always" || id === "deny")
+    [...actionIds].every(
+      (id) =>
+        id === "allow" || id === "always" || id === ALLOW_RUN_WEB_READ_ACTION || id === "deny",
+    )
   );
+}
+
+/**
+ * True only for ordinary non-approval, non-secret, single-question `ask` cards that can safely be
+ * answered with plain text (including from verified owner IM DMs). Fails closed on any approval,
+ * secret, login, site-scoped, settings, outgoing-draft, screen-review, or multi-question card.
+ */
+export function isOrdinaryTextAnswerableAsk(
+  block: {
+    kind: string;
+    status?: string;
+    input?: string;
+    approvalEffectId?: string;
+    approvalReason?: unknown;
+    approvalScope?: unknown;
+    approvalDetails?: unknown;
+    reviewMode?: string;
+    botSettings?: unknown;
+    loginFields?: unknown;
+    loginRequestEffectId?: unknown;
+    loginBotName?: unknown;
+    loginExpectedRevision?: unknown;
+    credential?: unknown;
+    purpose?: unknown;
+    outgoingDraft?: unknown;
+    site?: unknown;
+    actions?: Array<{ id: string; label: string; outcome?: unknown }>;
+  },
+  allBlocks?: ReadonlyArray<{
+    kind?: unknown;
+    status?: unknown;
+  }>,
+  options?: { singlePendingAsk?: boolean },
+): boolean {
+  if (block.kind !== "ask" || block.status === "answered") return false;
+  if (isApprovalAskBlock(block) || isSecretAskBlock(block)) return false;
+  if (
+    (block.input !== undefined && block.input !== "text") ||
+    block.approvalEffectId ||
+    block.approvalReason ||
+    block.approvalScope ||
+    block.approvalDetails ||
+    block.reviewMode ||
+    block.botSettings ||
+    block.loginFields ||
+    block.loginRequestEffectId ||
+    block.loginBotName ||
+    block.loginExpectedRevision !== undefined ||
+    block.credential ||
+    block.purpose ||
+    block.outgoingDraft ||
+    block.site ||
+    block.actions?.some((action) => Boolean(action.outcome))
+  ) {
+    return false;
+  }
+  if (allBlocks && options?.singlePendingAsk) {
+    const pendingAsks = allBlocks.filter(
+      (item) => item.kind === "ask" && item.status !== "answered",
+    );
+    if (pendingAsks.length > 1) return false;
+  }
+  return true;
 }

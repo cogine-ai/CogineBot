@@ -25,6 +25,7 @@ type TaskCatalogInput = {
   threadId?: string;
   workThreadId?: string;
   tools: readonly Pick<ConnectorTool, "name" | "description" | "readOnly">[];
+  skillIds?: string[] | null;
   skillsQuery?: unknown;
   skillsOffset?: unknown;
   skillsLimit?: unknown;
@@ -125,6 +126,7 @@ export async function taskCatalogFromTool(deps: TaskCatalogToolDeps, input: Task
     }),
     deps.prisma.taughtSkill.findMany({
       where: {
+        memberThreadId: null,
         spaceId: input.spaceId,
         botId: input.botId,
         status: "saved",
@@ -133,6 +135,7 @@ export async function taskCatalogFromTool(deps: TaskCatalogToolDeps, input: Task
       select: { id: true, name: true, goal: true, status: true },
     }),
     listAgentSkillRecords(deps.prisma, {
+      skillIds: input.skillIds,
       spaceId: input.spaceId,
       userId: input.userId,
     }),

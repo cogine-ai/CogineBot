@@ -93,8 +93,20 @@ vi.mock("@lingui/react/macro", () => {
       value === 1 ? one : other,
   };
 });
+vi.mock("@lingui/core/macro", () => ({
+  t: (parts: TemplateStringsArray | { message: string }, ...values: unknown[]) =>
+    "message" in parts
+      ? parts.message
+      : parts.reduce(
+          (text, part, index) => `${text}${index > 0 ? String(values[index - 1]) : ""}${part}`,
+          "",
+        ),
+  plural: (value: number, forms: { one?: string; other: string }) =>
+    (value === 1 && forms.one ? forms.one : forms.other).replace("#", String(value)),
+}));
 vi.mock("@rakazo/ui-web", async () => {
-  const { ModelSettingsFields, Spinner } = await vi.importActual<typeof UiWeb>("@rakazo/ui-web");
+  const { ModelSettingsFields, Spinner, Popover, PopoverTrigger, PopoverContent } =
+    await vi.importActual<typeof UiWeb>("@rakazo/ui-web");
   const Pass = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
     AlertDialog: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
@@ -160,6 +172,9 @@ vi.mock("@rakazo/ui-web", async () => {
     Input: (props: ComponentProps<"input">) => <input {...props} />,
     ModelThinkingOptions: Pass,
     ModelSettingsFields,
+    Popover,
+    PopoverTrigger,
+    PopoverContent,
     Spinner,
     Switch: ({
       checked,
@@ -612,9 +627,251 @@ it("reports local disconnect when remote ChatGPT revocation could not be confirm
   }
 });
 
+it.each([
+  { provider: "opencode-go", providerName: "OpenCode Go", buttonLabel: "Sign in with OpenCode Go" },
+  { provider: "opencode", providerName: "OpenCode Zen", buttonLabel: "Sign in with OpenCode" },
+])(
+  "offers device-code sign-in alongside API key for $provider",
+  async ({ provider, providerName, buttonLabel }) => {
+    models.list.mockResolvedValue([
+      {
+        provider,
+        providerName,
+        id: "glm-5.3",
+        label: "GLM-5.3",
+        billing: "",
+        auth: "both",
+        signIn: "device-code",
+        oauthLabel: buttonLabel,
+        authHint: `${providerName} / key`,
+        subscription: provider === "opencode-go",
+      },
+    ]);
+    vi.mocked(rpc.me).mockResolvedValue(account(provider, "glm-5.3"));
+    models.credentials.mockResolvedValue([]);
+    models.beginOAuth.mockResolvedValue({
+      loginId: `${provider}-login`,
+      provider,
+      mode: "device-code",
+      verificationUri:
+        "https://opencode.ai/console/device?user_code=FAKE-OC&client_id=opencode-cli",
+      userCode: "FAKE-OC",
+      expiresInSeconds: 600,
+    });
+    models.completeOAuth.mockResolvedValue({ status: "pending" });
+    models.cancelOAuth.mockResolvedValue({ ok: true });
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const view = await renderSettings();
+    try {
+      expect(buttons(view.container, buttonLabel)).toHaveLength(1);
+      expect(view.container.textContent).toContain("Or connect an API key");
+      await act(async () => buttons(view.container, buttonLabel)[0]?.click());
+      expect(models.beginOAuth).toHaveBeenCalledWith(
+        expect.objectContaining({ provider, modelId: "glm-5.3" }),
+        expect.anything(),
+      );
+      expect(view.container.textContent).toContain("FAKE-OC");
+      expect(
+        view.container.querySelector(
+          'a[href="https://opencode.ai/console/device?user_code=FAKE-OC&client_id=opencode-cli"]',
+        ),
+      ).not.toBeNull();
+    } finally {
+      await view.unmount();
+      open.mockRestore();
+    }
+  },
+);
+
 afterEach(() => {
   document.body.replaceChildren();
   vi.clearAllMocks();
+});
+
+it("chooses across connections from the defaults section and searches older models by provider", async () => {
+  vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
+  const entries = [
+    { ...deepseekEntry, id: "saved", label: "Saved", releaseDate: "2025-03-01" },
+    { ...deepseekEntry, id: "recent", label: "Recent", releaseDate: "2026-11-01" },
+    {
+      ...deepseekEntry,
+      provider: "openai",
+      providerName: "OpenAI",
+      id: "new",
+      label: "New",
+      releaseDate: "2026-12-01",
+    },
+    {
+      ...deepseekEntry,
+      provider: "openai",
+      providerName: "OpenAI",
+      id: "old",
+      label: "Old",
+      releaseDate: "2025-01-01",
+    },
+  ];
+  vi.mocked(rpc.me).mockResolvedValue({
+    ...account("deepseek", "saved"),
+    defaultModelCredentialId: "first",
+    defaultModelUnavailable: null,
+  });
+  models.list.mockResolvedValue(entries);
+  models.credentials.mockResolvedValue([
+    {
+      id: "first",
+      provider: "deepseek",
+      label: "DeepSeek",
+      hasKey: true,
+      connectionRevision: 1,
+      modelId: "saved",
+    },
+    {
+      id: "second",
+      provider: "openai",
+      label: "Personal",
+      hasKey: true,
+      connectionRevision: 3,
+      modelId: "new",
+    },
+  ]);
+  const view = await renderSettings(false, "main");
+  const ids = () =>
+    [...view.container.querySelectorAll<HTMLElement>("[data-model-id]")].map(
+      (row) => row.dataset.modelId,
+    );
+  try {
+    const picker = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Default model"]',
+    );
+    expect(picker?.textContent).toContain("Saved");
+    await act(async () => picker!.click());
+    expect(ids()).toEqual(["new", "recent", "saved"]);
+    const search = field(view.container, "Search 4 models");
+    await typeInto(search, "OpenAI");
+    expect(ids()).toEqual(["new", "old"]);
+    await typeInto(search, "personal");
+    expect(ids()).toEqual(["new", "old"]);
+    await act(async () =>
+      view.container.querySelector<HTMLButtonElement>('[data-model-id="old"]')!.click(),
+    );
+    expect(view.container.textContent).toContain("Change my default model?");
+    expect(models.setAccountDefault).not.toHaveBeenCalled();
+    await act(async () => buttons(view.container, "Cancel")[0]!.click());
+    expect(models.setDefault).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    await view.unmount();
+  }
+});
+
+it("searches the entire test model list without changing defaults or sending a probe", async () => {
+  vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
+  models.list.mockResolvedValue(
+    [
+      ["deepseek-chat", "2025-02-20"],
+      ["undated"],
+      ["older", "2025-09-05"],
+      ["recent", "2026-09-01"],
+      ["new", "2026-12-02"],
+    ].map(([id, releaseDate]) => ({
+      ...deepseekEntry,
+      id,
+      label: id,
+      releaseDate,
+      catalogProbe: true,
+    })),
+  );
+  const view = await renderSettings();
+  try {
+    const trigger = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Model to test"]',
+    );
+    expect(trigger?.value).toBe("deepseek-chat");
+    await act(async () => trigger!.click());
+    const popup = document.querySelector<HTMLElement>('[data-slot="popover-content"]')!;
+    const rows = () =>
+      [...popup.querySelectorAll<HTMLElement>("[data-model-id]")].map((row) => row.dataset.modelId);
+    expect(rows()).toEqual(["new", "recent", "deepseek-chat"]);
+    expect(popup.querySelector("time")?.textContent).toBe("2026-12-02");
+    const search = field(popup, "Search 5 models");
+    await typeInto(search, "absent");
+    expect(popup.textContent).toContain("No matching models");
+    await typeInto(search, "undated");
+    expect(rows()).toEqual(["undated"]);
+    expect(popup.textContent).toContain("Release date unknown");
+    await typeInto(search, "");
+    await act(async () => buttons(popup, "Show more")[0]!.click());
+    expect(rows()).toEqual(["new", "recent", "older", "deepseek-chat", "undated"]);
+    await act(async () =>
+      popup.querySelector<HTMLButtonElement>('[data-model-id="older"]')!.click(),
+    );
+    expect(trigger?.value).toBe("older");
+    expect(models.probeCatalog).not.toHaveBeenCalled();
+    expect(models.connect).not.toHaveBeenCalled();
+    expect(models.setDefault).not.toHaveBeenCalled();
+    expect(models.setAccountDefault).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    await view.unmount();
+  }
+});
+
+it("shows recent models first without changing the default and searches folded models", async () => {
+  vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
+  vi.mocked(rpc.me).mockResolvedValue({
+    ...account("deepseek", "saved"),
+    defaultModelCredentialId: "connection",
+    defaultModelUnavailable: null,
+  });
+  models.list.mockResolvedValue(
+    [
+      ["saved", "2025-02-20"],
+      ["missing"],
+      ["previous", "2026-10-22"],
+      ["older", "2025-09-05"],
+      ["newest", "2026-12-02"],
+    ].map(([id, releaseDate]) => ({ ...deepseekEntry, id, label: id, releaseDate })),
+  );
+  models.credentials.mockResolvedValue([
+    {
+      id: "connection",
+      provider: "deepseek",
+      label: "DeepSeek",
+      hasKey: true,
+      isDefault: true,
+      connectionRevision: 2,
+      modelId: "saved",
+    },
+  ]);
+  const view = await renderSettings();
+  const rows = () =>
+    [...view.container.querySelectorAll<HTMLElement>("[data-model-id]")].map(
+      (row) => row.dataset.modelId,
+    );
+  try {
+    const limits = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Model for limits"]',
+    );
+    expect(limits?.value).toBe("saved");
+    expect(rows()).toEqual(["newest", "previous", "saved"]);
+    expect(
+      view.container.querySelector('[data-model-id="saved"]')?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    await act(async () => buttons(view.container, "Show more")[0]!.click());
+    expect(rows()).toEqual(["newest", "previous", "older", "saved", "missing"]);
+    expect(view.container.textContent).toContain("Release date unknown");
+    await act(async () => buttons(view.container, "Show less")[0]!.click());
+    const search = field(view.container, "Search 5 models");
+    await typeInto(search, "missing");
+    expect(rows()).toEqual(["missing"]);
+    await typeInto(search, "   ");
+    expect(rows()).toEqual(["newest", "previous", "saved"]);
+    expect(models.setAccountDefault).not.toHaveBeenCalled();
+    expect(models.setDefault).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    await view.unmount();
+  }
 });
 
 it("shows a stored BYOK key when provider settings reopen", async () => {
@@ -820,6 +1077,23 @@ function field(container: HTMLElement, label: string): HTMLInputElement {
   const input = container.querySelector(`input[aria-label="${label}"]`);
   if (!(input instanceof HTMLInputElement)) throw new Error(`Missing input: ${label}`);
   return input;
+}
+
+function serverPicker(container: HTMLElement) {
+  const trigger = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Models from server"]',
+  );
+  if (!trigger) throw new Error("Missing server model picker");
+  return trigger;
+}
+
+async function chooseServerModel(container: HTMLElement, value: string) {
+  await act(async () => serverPicker(container).click());
+  const option = [
+    ...document.querySelectorAll<HTMLButtonElement>('[data-slot="popover-content"] button[value]'),
+  ].find((row) => row.value === value);
+  if (!option) throw new Error("Missing server model option");
+  await act(async () => option.click());
 }
 
 function select(container: HTMLElement, label: string): HTMLSelectElement {
@@ -1146,7 +1420,7 @@ it.each(["space ABA", "logout"])("ignores late discovery after %s", async (chang
     });
     expect(view.container.textContent).not.toContain("stale-result");
     expect(view.container.textContent).not.toContain("Found 1 model.");
-    expect(select(view.container, "Models from server").value).toBe("model-a");
+    expect(serverPicker(view.container).value).toBe("model-a");
     expect(buttons(view.container, "Find models")[0]?.disabled).toBe(false);
   } finally {
     await view.unmount();
@@ -1226,9 +1500,14 @@ it("lists connection impacts and prevents disconnect while a bot is pinned", asy
   }
 });
 
-it.each([false, true])(
-  "saves the exact connection at the chosen model scope (%s)",
-  async (spaceOnly) => {
+it.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+])(
+  "saves the exact connection with space override %s from the shared picker %s",
+  async (spaceOnly, fromPicker) => {
     useCompatibleConnections();
     const snapshot = {
       account: { value: null, revision: 0 },
@@ -1245,8 +1524,12 @@ it.each([false, true])(
     models.setAccountDefault.mockResolvedValue({ status: "updated", settings: snapshot });
     const view = await renderSettings(false, "main");
     try {
-      expect(view.container.querySelector('button[aria-label="Default model"]')).toBeNull();
-      await view.openProvider("openai-compatible");
+      const picker = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Default model"]',
+      );
+      expect(picker).not.toBeNull();
+      if (fromPicker) await act(async () => picker!.click());
+      else await view.openProvider("openai-compatible");
       const modelB = view.container.querySelector<HTMLButtonElement>('[data-model-id="model-b"]')!;
       await act(async () => modelB.click());
       if (!spaceOnly) {
@@ -1324,7 +1607,7 @@ it("keeps a found-model draft chosen after Save starts when the old receipt arri
     await act(async () => {
       buttons(view.container, "Find models")[0]?.click();
     });
-    await choose(select(view.container, "Models from server"), "");
+    await chooseServerModel(view.container, "");
     await typeInto(field(view.container, "Model id"), "manual-model");
     await act(async () => {
       buttons(view.container, "Save")[0]?.click();
@@ -1335,12 +1618,12 @@ it("keeps a found-model draft chosen after Save starts when the old receipt arri
     await act(async () => {
       found?.click();
     });
-    expect(select(view.container, "Models from server").value).toBe("model-c");
+    expect(serverPicker(view.container).value).toBe("model-c");
     await act(async () => {
       pending.resolve(compatibleConnection());
       await pending.promise;
     });
-    expect(select(view.container, "Models from server").value).toBe("model-c");
+    expect(serverPicker(view.container).value).toBe("model-c");
     expect(compatibleKeyField(view.container).value).toBe("draft-secret");
     expect(models.credentials).toHaveBeenCalledTimes(1);
     expect(view.container.textContent).not.toContain("Saved.");
@@ -1761,7 +2044,7 @@ it.each(["save", "reset"] as const)(
     });
     const view = await renderSettings();
     try {
-      await choose(select(view.container, "Models from server"), "model-b");
+      await chooseServerModel(view.container, "model-b");
       const panel = () =>
         view.container.querySelector<HTMLDetailsElement>('[data-testid="model-settings-panel"]')!;
 
@@ -1776,7 +2059,7 @@ it.each(["save", "reset"] as const)(
         await typeInto(output(), "2048");
         await blur(output());
       } else await act(async () => buttons(panel(), "Restore")[0]?.click());
-      expect(select(view.container, "Models from server").value).toBe("model-b");
+      expect(serverPicker(view.container).value).toBe("model-b");
       expect(output().value).toBe(action === "save" ? "2048" : "");
       expect(panel().textContent).toContain("Saved");
       expect(saved["model-a"]).toEqual({ maxTokens: 1024 });
@@ -2206,3 +2489,262 @@ it.each(["fixed", "legacy"] as const)(
     }
   },
 );
+
+it("keeps the backups page open when an earlier default selection finishes saving", async () => {
+  useCompatibleConnections();
+  const snapshot = {
+    account: { value: null, revision: 0 },
+    space: { value: true, revision: 1 },
+    effective: {
+      choice: { provider: "openai-compatible", modelId: "model-a" },
+      source: "space",
+      unavailable: null,
+    },
+    choices: [],
+    followingSpaces: [{ id: "space-1", name: "Fixture space" }],
+  };
+  models.defaults.mockResolvedValue(snapshot);
+  const saving = deferred<void>();
+  models.setDefault.mockReturnValueOnce(saving.promise);
+  const view = await renderSettings(false, "main");
+  const backupsVisible = () =>
+    view.container.querySelector('[data-testid="model-backups"]')?.closest("[hidden]") === null;
+  try {
+    await act(async () =>
+      view.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Default model"]')!
+        .click(),
+    );
+    await act(async () =>
+      view.container.querySelector<HTMLButtonElement>('[data-model-id="model-b"]')!.click(),
+    );
+    expect(models.setDefault).toHaveBeenCalledOnce();
+    await view.openBackups();
+    expect(backupsVisible()).toBe(true);
+    await act(async () => saving.resolve());
+    expect(backupsVisible()).toBe(true);
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("drops old-key discovered catalog models when typing a replacement API key on a saved connection", async () => {
+  const savedCred: ModelCredential = {
+    id: "cred-ds",
+    provider: "deepseek",
+    label: "DeepSeek",
+    modelId: "deepseek-chat",
+    authKind: "api_key",
+    hasKey: true,
+    isDefault: true,
+    connectionRevision: 1,
+    providerListedModelIds: ["deepseek-chat", "deepseek-r2-old-key"],
+  };
+  models.list.mockResolvedValue([{ ...deepseekEntry, catalogProbe: true }]);
+  models.credentials.mockResolvedValue([savedCred]);
+  models.defaults.mockResolvedValue({
+    account: { value: null, revision: 0 },
+    space: { value: true, revision: 1 },
+    effective: {
+      choice: { provider: "deepseek", modelId: "deepseek-chat" },
+      source: "space",
+      unavailable: null,
+    },
+    choices: [{ provider: "deepseek", modelId: "deepseek-chat" }],
+    followingSpaces: [],
+  });
+  vi.mocked(rpc.me).mockResolvedValue(account("deepseek", "deepseek-chat"));
+
+  const view = await renderSettings(false, "main");
+  try {
+    await act(async () => buttons(view.container, "DeepSeek")[0]!.click());
+    // Before typing a replacement key, the old key's listed model makes "Model to test" multi-option.
+    expect(view.container.querySelector('[aria-label="Model to test"]')).not.toBeNull();
+    // Open replacement key input and type a new draft key; the old key's unconfirmed model must disappear.
+    await act(async () => buttons(view.container, "Replace")[0]!.click());
+    await typeInto(keyField(view.container), "sk-replacement-key");
+    expect(view.container.querySelector('[aria-label="Model to test"]')).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("clears the replacement key and shows the saved timeout notice even if post-save refresh fails", async () => {
+  const savedCred: ModelCredential = {
+    id: "cred-ds",
+    provider: "deepseek",
+    label: "DeepSeek",
+    modelId: "deepseek-chat",
+    authKind: "api_key",
+    hasKey: true,
+    isDefault: true,
+    connectionRevision: 1,
+  };
+  models.list.mockResolvedValue([{ ...deepseekEntry, catalogProbe: true }]);
+  models.credentials
+    .mockResolvedValueOnce([savedCred])
+    .mockRejectedValueOnce(new Error("Service Unavailable (503)"));
+  models.defaults.mockResolvedValue({
+    account: { value: null, revision: 0 },
+    space: { value: true, revision: 1 },
+    effective: {
+      choice: { provider: "deepseek", modelId: "deepseek-chat" },
+      source: "space",
+      unavailable: null,
+    },
+    choices: [{ provider: "deepseek", modelId: "deepseek-chat" }],
+    followingSpaces: [],
+  });
+  vi.mocked(rpc.me).mockResolvedValue(account("deepseek", "deepseek-chat"));
+  models.connect.mockResolvedValue({
+    ...savedCred,
+    connectionRevision: 2,
+    inferenceStatus: "timeout",
+  });
+
+  const view = await renderSettings(false, "main");
+  try {
+    await act(async () => buttons(view.container, "DeepSeek")[0]!.click());
+    await act(async () => buttons(view.container, "Replace")[0]!.click());
+    await typeInto(keyField(view.container), "sk-new-timeout-key");
+    await act(async () => buttons(view.container, "Replace API key")[0]!.click());
+    await act(async () => {});
+    // Even though post-commit refresh threw 503, the replacement key must be cleared and "Saved." shown.
+    expect(view.container.querySelector("#model-api-key")).toBeNull();
+    expect(view.container.textContent).toContain("Saved.");
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("surfaces a load failure alert when Check models updates the catalog but follow-up refresh fails", async () => {
+  const savedCred: ModelCredential = {
+    id: "cred-ds",
+    provider: "deepseek",
+    label: "DeepSeek",
+    modelId: "deepseek-chat",
+    authKind: "api_key",
+    hasKey: true,
+    isDefault: true,
+    connectionRevision: 1,
+    providerListedModelIds: ["deepseek-chat"],
+  };
+  models.list.mockResolvedValue([
+    { ...deepseekEntry, catalogProbe: true, savedCatalogProbe: true, inferenceProbe: true },
+  ]);
+  models.credentials
+    .mockResolvedValueOnce([savedCred])
+    .mockRejectedValueOnce(new Error("Service Unavailable (503)"));
+  models.defaults.mockResolvedValue({
+    account: { value: null, revision: 0 },
+    space: { value: true, revision: 1 },
+    effective: {
+      choice: { provider: "deepseek", modelId: "deepseek-chat" },
+      source: "space",
+      unavailable: null,
+    },
+    choices: [{ provider: "deepseek", modelId: "deepseek-chat" }],
+    followingSpaces: [],
+  });
+  vi.mocked(rpc.me).mockResolvedValue(account("deepseek", "deepseek-chat"));
+  models.probeCatalog.mockResolvedValueOnce({
+    models: ["deepseek-chat"],
+    catalogUpdated: true,
+  });
+
+  const view = await renderSettings(false, "main");
+  try {
+    await act(async () => buttons(view.container, "DeepSeek")[0]!.click());
+    await act(async () => buttons(view.container, "Check models")[0]!.click());
+    await act(async () => {});
+    expect(view.container.textContent).toContain("Could not load model settings");
+    expect(view.container.textContent).not.toContain("Chat was not tested.");
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("reports model inference test conflict and billing refusal without claiming success", async () => {
+  const savedCred: ModelCredential = {
+    id: "cred-ds",
+    provider: "deepseek",
+    label: "DeepSeek",
+    modelId: "deepseek-chat",
+    authKind: "api_key",
+    hasKey: true,
+    isDefault: true,
+    connectionRevision: 1,
+  };
+  models.list.mockResolvedValue([
+    { ...deepseekEntry, catalogProbe: true, savedCatalogProbe: true, inferenceProbe: true },
+  ]);
+  models.credentials.mockResolvedValue([savedCred]);
+  models.defaults.mockResolvedValue({
+    account: { value: null, revision: 0 },
+    space: { value: true, revision: 1 },
+    effective: {
+      choice: { provider: "deepseek", modelId: "deepseek-chat" },
+      source: "space",
+      unavailable: null,
+    },
+    choices: [{ provider: "deepseek", modelId: "deepseek-chat" }],
+    followingSpaces: [],
+  });
+  vi.mocked(rpc.me).mockResolvedValue(account("deepseek", "deepseek-chat"));
+  models.probeInference
+    .mockRejectedValueOnce(Object.assign(new Error("conflict"), { code: "CONFLICT" }))
+    .mockResolvedValueOnce({ status: "credit" });
+
+  const view = await renderSettings(false, "main");
+  try {
+    await act(async () => buttons(view.container, "DeepSeek")[0]!.click());
+    await act(async () => buttons(view.container, "Test model")[0]!.click());
+    await act(async () => {});
+    expect(view.container.textContent).toContain("Model connection changed. Reload and try again.");
+
+    await act(async () => buttons(view.container, "Test model")[0]!.click());
+    await act(async () => {});
+    expect(view.container.textContent).not.toContain("Model connection changed");
+    expect(view.container.textContent).toMatch(/billing|credit|balance|payment/i);
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("clears draft-probed directory models when the user edits the unsaved API key", async () => {
+  models.list.mockResolvedValue([
+    { ...deepseekEntry, catalogProbe: true, savedCatalogProbe: true, inferenceProbe: true },
+  ]);
+  models.credentials.mockResolvedValue([]);
+  models.defaults.mockResolvedValue({
+    account: { value: null, revision: 0 },
+    space: { value: null, revision: 0 },
+    effective: { choice: null, source: "none", unavailable: null },
+    choices: [],
+    followingSpaces: [],
+  });
+  vi.mocked(rpc.me).mockResolvedValue({
+    ...account("deepseek", "deepseek-chat"),
+    defaultProvider: null,
+    defaultModel: null,
+  });
+  models.probeCatalog.mockResolvedValueOnce({
+    models: ["deepseek-chat", "deepseek-draft-v2"],
+    draftModelIds: ["deepseek-chat", "deepseek-draft-v2"],
+  });
+
+  const view = await renderSettings();
+  try {
+    await typeInto(keyField(view.container), "sk-draft-key-one");
+    await act(async () => buttons(view.container, "Test API key")[0]!.click());
+    await act(async () => {});
+    // Probing key A discovered a second draft model so "Model to test" appears.
+    expect(view.container.querySelector('[aria-label="Model to test"]')).not.toBeNull();
+
+    // Editing to key B must drop key A's unconfirmed draft directory immediately.
+    await typeInto(keyField(view.container), "sk-draft-key-two");
+    expect(view.container.querySelector('[aria-label="Model to test"]')).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});

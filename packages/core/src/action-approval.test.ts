@@ -14,6 +14,7 @@ import {
   siteAlwaysAllowed,
   toolRequiresApproval,
   toolRequiresExplicitApproval,
+  toolResultTaintsRun,
   unattendedTriggerToolRequiresApproval,
 } from "./action-approval.js";
 
@@ -50,6 +51,23 @@ describe("toolRequiresApproval", () => {
     ]) {
       expect(toolRequiresApproval(name, false)).toBe(false);
     }
+  });
+
+  it("taints generate_image on failure or unknown outcome while exempting local success receipts", () => {
+    expect(
+      toolResultTaintsRun("generate_image", {
+        ok: true,
+        artifactId: "art-1",
+        version: 1,
+        name: "logo.png",
+        mimeType: "image/png",
+      }),
+    ).toBe(false);
+    expect(
+      toolResultTaintsRun("generate_image", { error: "Upstream endpoint rejected prompt" }),
+    ).toBe(true);
+    expect(toolResultTaintsRun("generate_image")).toBe(true);
+    expect(toolResultTaintsRun("generate_image", undefined)).toBe(true);
   });
 
   it("gates connector executes except obvious reads", () => {
@@ -183,6 +201,17 @@ describe("isApprovalAskBlock", () => {
         actions: [
           { id: "allow", label: "Allow once" },
           { id: "always", label: "Always allow" },
+          { id: "deny", label: "Deny" },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      isApprovalAskBlock({
+        kind: "ask",
+        approvalEffectId: "effect-2",
+        actions: [
+          { id: "allow", label: "Allow once" },
+          { id: "allow_run_web_read", label: "Allow web lookups for this run" },
           { id: "deny", label: "Deny" },
         ],
       }),

@@ -106,8 +106,9 @@ describe("production mobile OTA workflow", () => {
 
   it("only publishes after all read-only checks pass on a main push", () => {
     expect(workflow).toContain("permissions:\n  contents: read");
-    expect(mobileJob).toContain(
-      "if: github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    const condition = mobileJob.match(/^ {4}if: (.+)$/m)?.[1];
+    expect(condition).toBe(
+      "github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled() && needs.result.result == 'success'",
     );
     expect(mobileJob).toContain("needs: result");
     expect(workflow).toContain("needs: [repository, checks, screenshots]");
@@ -119,11 +120,36 @@ describe("production mobile OTA workflow", () => {
     expect(mobileJob).not.toMatch(/contents:\s*write|packages:\s*write/);
   });
 
+  it("admits main runs one at a time and locks a whole run, never individual shards", () => {
+    const entry = readFileSync(
+      new URL("../../../.github/workflows/main-ci.yml", import.meta.url),
+      "utf8",
+    );
+    expect(entry).toContain("push:\n    branches: [main]");
+    expect(entry).toContain("workflow_dispatch:");
+    expect(entry).toContain(
+      "group: repository-ci-admission\n      queue: max\n      cancel-in-progress: false",
+    );
+    expect(entry).toContain("run: node scripts/ci-slot.mjs");
+    expect(entry).toContain("needs: admit");
+    expect(entry).toContain("uses: ./.github/workflows/repository-ci.yml");
+    expect(entry).toMatch(/slot: \$\{\{ needs\.admit\.outputs\.slot \}\}/);
+    expect(workflow).toContain("on:\n  pull_request:\n  workflow_call:");
+    expect(workflow).not.toContain("  push:");
+    const group = workflow.split("\n  group: ")[1]!.split("\n  queue:")[0]!;
+    expect(group).toContain("github.ref == 'refs/heads/main' &&");
+    expect(group).toContain("inputs.slot == 'odd' && 'main-odd' || 'main-even'");
+    expect(group).toContain("|| github.event.pull_request.number || github.ref");
+    expect(workflow).toMatch(
+      /max-parallel: \$\{\{ github\.ref == 'refs\/heads\/main' && 8 \|\| 256 \}\}/,
+    );
+    expect(workflow).toContain("fail-fast: false");
+  });
+
   it("finishes running main workflows and serializes production publications", () => {
     expect(workflow).toMatch(
       /queue: \$\{\{ github\.ref == 'refs\/heads\/main' && 'max' \|\| 'single' \}\}\n {2}cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}/,
     );
-    expect(workflow).toMatch(/cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}/);
     expect(mobileJob).toContain(
       "group: mobile-production-update\n      queue: max\n      cancel-in-progress: false",
     );
@@ -213,7 +239,8 @@ describe("CI result gate", () => {
     REPOSITORY_RESULT: "success",
     CHECKS_SELECTED: "true",
     CHECKS_RESULT: "success",
-    SCREENSHOTS_SELECTED: "true",
+    EVENT_NAME: "pull_request",
+    WEB_SELECTED: "true",
     SCREENSHOTS_RESULT: "success",
   };
   function gate(environment: Record<string, string> = {}) {
@@ -223,6 +250,16 @@ describe("CI result gate", () => {
     }).status;
   }
 
+  it("accepts a main push with passing checks and rejects unsuccessful checks", () => {
+    const main = { EVENT_NAME: "push", SCREENSHOTS_RESULT: "skipped" };
+    expect(gate(main)).toBe(0);
+    expect(gate({ ...main, EVENT_NAME: "workflow_dispatch" })).toBe(0);
+    expect(gate({ ...main, EVENT_NAME: "" })).not.toBe(0);
+    for (const status of ["failure", "cancelled", "skipped"]) {
+      expect(gate({ ...main, CHECKS_RESULT: status }), status).not.toBe(0);
+    }
+  });
+
   it("accepts all selected checks and intentional documentation-only skips", () => {
     expect(resultJob).toContain("if: always()");
     expect(gate()).toBe(0);
@@ -230,16 +267,24 @@ describe("CI result gate", () => {
       gate({
         CHECKS_SELECTED: "false",
         CHECKS_RESULT: "skipped",
-        SCREENSHOTS_SELECTED: "false",
+        WEB_SELECTED: "false",
         SCREENSHOTS_RESULT: "skipped",
       }),
     ).toBe(0);
   });
 
+  it("only skips screenshot verification outside a web PR", () => {
+    expect(gate({ WEB_SELECTED: "false", SCREENSHOTS_RESULT: "skipped" })).toBe(0);
+    expect(gate({ WEB_SELECTED: "", SCREENSHOTS_RESULT: "skipped" })).not.toBe(0);
+    expect(gate({ WEB_SELECTED: "false" })).not.toBe(0);
+    expect(gate({ CHECKS_SELECTED: "false", CHECKS_RESULT: "skipped" })).not.toBe(0);
+    expect(gate({ CHECKS_SELECTED: "", CHECKS_RESULT: "skipped" })).not.toBe(0);
+  });
+
   it.each(["REPOSITORY_RESULT", "CHECKS_RESULT", "SCREENSHOTS_RESULT"])(
     "rejects unsuccessful selected dependency %s",
     (dependency) => {
-      for (const status of ["failure", "cancelled", "skipped"]) {
+      for (const status of ["", "failure", "cancelled", "skipped", "neutral", "pending"]) {
         expect(gate({ [dependency]: status }), `${dependency}: ${status}`).not.toBe(0);
       }
     },

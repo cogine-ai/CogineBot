@@ -492,7 +492,7 @@ describe.each([
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("reads real SDK SSE without injecting an unsupported transport", async () => {
+  it("reads real SDK SSE with the native transport", async () => {
     const fetch = vi.fn(async () => {
       const chunk = {
         candidates: [{ content: { parts: [{ text: "hi" }], role: "model" }, finishReason: "STOP" }],
@@ -647,7 +647,6 @@ it.each([401, 403, 429])("classifies an SDK error when its HTTP %i body stalls",
 
     const terminal = await result;
     expect(terminal.stopReason).toBe("error");
-    expect(terminal.errorMessage).toBeDefined();
     expect(terminal.errorMessage).toContain(
       status === 429 ? MODEL_STREAM_IDLE_TIMEOUT_MESSAGE : String(status),
     );

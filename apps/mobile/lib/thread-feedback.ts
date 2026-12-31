@@ -29,6 +29,7 @@ export function settleComposer(submitted: ComposerSnapshot, current: ComposerSna
 
 export type SendPayload = {
   memberGrant?: string;
+  fromSkill?: true;
   originThreadKey: string;
   displayText: string;
   replyPreview: string | null;
@@ -112,6 +113,7 @@ export async function deliverSend(
       ...(payload.memberGrant && { memberGrant: payload.memberGrant }),
       clientNonce: attempt.clientNonce,
       text: plan.trimmed || undefined,
+      fromSkill: payload.fromSkill,
       mentions: plan.mentionPayload.length ? plan.mentionPayload : undefined,
       artifactIds: artifactIds.length ? artifactIds : undefined,
       imageHandling: payload.imageHandling ?? "confirm",

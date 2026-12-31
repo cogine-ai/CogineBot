@@ -36,6 +36,7 @@ import {
 import {
   CHATGPT_USAGE_SETTINGS_URL,
   canUseCompatibleModelAsDefault,
+  catalogPickerItems,
   clampCatalogThinkingLevel,
   compatibleConnectionReady,
   compatibleModelRows,
@@ -46,9 +47,7 @@ import {
   credentialModelSettings,
   effectiveDefaultModelCredential,
   featuredModelProviders,
-  filterModelCatalog,
   initialModelProbeState,
-  matchesSearchQuery,
   modelCatalogProbeInput,
   modelCatalogProbeOutcome,
   modelConnectChecksInference,
@@ -56,6 +55,7 @@ import {
   modelConnectRequest,
   modelInferenceProbeInput,
   modelInferenceProbeMessage,
+  modelPickerRows,
   modelThinkingLevels,
   prioritizeProviderListedModels,
   savedCompatibleModelIds,
@@ -89,8 +89,10 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ApprovalModelSettingsRows } from "../../components/approval-model-settings";
+import { ImageModelSettingsRows } from "../../components/image-model-settings";
 import { MenuPicker } from "../../components/menu-picker";
 import { ModelDefaultSettingsRows } from "../../components/model-default-settings";
+import { ModelPicker, ModelPickerSheet } from "../../components/model-picker";
 import { ModelSettingsPanel } from "../../components/model-settings-panel";
 import { BackupModelList } from "../../components/models/BackupModelList";
 import {
@@ -126,7 +128,6 @@ import { useSpaceSettings } from "../../lib/space-settings";
 import { errorText } from "../../lib/user-error";
 
 /** Providers with more models than this get a search field. */
-const MODEL_SEARCH_THRESHOLD = 10;
 
 type ModelLoadOptions = {
   keepCatalogCheck?: boolean;
@@ -234,6 +235,7 @@ function ModelsForm({
   const [modelId, setModelId] = useState("");
   const explicitModelChoice = useRef(false);
   const [enabledModelIds, setEnabledModelIds] = useState<string[]>([]);
+  const [modelsExpanded, setModelsExpanded] = useState(false);
   const [modelSearch, setModelSearch] = useState({ provider: "", query: "" });
   const [apiKey, setApiKey] = useState("");
   const [draftDirectory, setDraftDirectory] = useState<{
@@ -309,6 +311,7 @@ function ModelsForm({
   }
   const [oauthPending, setOauthPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [backupPicker, setBackupPicker] = useState<{ choose: (key: string) => void } | null>(null);
   const [backupModels, setBackupModels] = useState<ModelBackupChoice[]>([]);
   const [savedBackupModels, setSavedBackupModels] = useState<ModelBackupChoice[]>([]);
   const [backupLoading, setBackupLoading] = useState(true);
@@ -526,6 +529,7 @@ function ModelsForm({
       backupLoadingRef.current = true;
       setBackupReady(false);
       setBackupLoading(true);
+      setBackupPicker(null);
       setBackupModels([]);
       setSavedBackupModels([]);
       setBackupError(null);
@@ -615,6 +619,7 @@ function ModelsForm({
         backupReadyRef.current = false;
         backupLoadingRef.current = true;
         backupSavingRef.current = false;
+        setBackupPicker(null);
         setBackupModels([]);
         setSavedBackupModels([]);
         setBackupReady(false);
@@ -719,21 +724,21 @@ function ModelsForm({
     connectionRevision,
     apiKey,
   );
-  const showModelSearch = modelsForProvider.length > MODEL_SEARCH_THRESHOLD;
-  // Hide a query typed for another provider until load()/chooseProvider clears it.
   const modelQuery = modelSearch.provider === provider ? modelSearch.query : "";
-  const matchedModels = showModelSearch
-    ? filterModelCatalog(orderedModels, modelQuery)
-    : orderedModels;
+  const {
+    canExpand,
+    searchable: showModelSearch,
+    visible: matchedModels,
+    searching,
+    firstUndated,
+  } = modelPickerRows(orderedModels, selected?.id, modelQuery, modelsExpanded);
   // Use and Save still apply to the staged model, so its radio stays visible.
   const stagedModelHidden =
-    showModelSearch &&
-    selected !== undefined &&
-    modelQuery.trim().length > 0 &&
-    !matchedModels.some((entry) => entry.id === selected.id);
+    searching && selected !== undefined && !matchedModels.some((entry) => entry.id === selected.id);
   const visibleModels =
     stagedModelHidden && selected ? [selected, ...matchedModels] : matchedModels;
-  const noModelMatches = showModelSearch && matchedModels.length === 0;
+
+  const noModelMatches = searching && matchedModels.length === 0;
 
   // The search field keeps focus, so tell screen readers once when the results run out.
   useEffect(() => {
@@ -764,7 +769,7 @@ function ModelsForm({
     (entry) => entry.modelCredentialId === connectionId,
   );
   const blockingConnectionReferences = connectionReferences.filter(
-    (entry) => entry.kind !== "space-default",
+    (entry) => entry.kind !== "space-default" && entry.kind !== "image-default",
   );
   const unresolvedReferences = references.filter((entry) => entry.unresolved);
   const currentEntry = catalog.find(
@@ -809,6 +814,13 @@ function ModelsForm({
     enabledModelIds,
     probeModels,
   );
+  const compatibleList = modelPickerRows(
+    compatibleRows.map((id) => ({ id, label: id })),
+    modelId,
+    modelQuery,
+    true,
+  );
+
   const unconfirmedDraft = selected?.draftCatalogModel === "unconfirmed";
   const directoryStatus = selectedModelDirectoryStatus(
     credential,
@@ -959,6 +971,7 @@ function ModelsForm({
     Keyboard.dismiss();
     setProvider(nextProvider);
     setModelSearch({ provider: nextProvider, query: "" });
+    setModelsExpanded(false);
     setModelId(nextModelId);
     applyConnectionFields(
       connectionFormFields({
@@ -1687,9 +1700,34 @@ function ModelsForm({
         style={{ marginTop: 12 }}
       />
       {feedbackAnchor === "probe" ? feedback : null}
-      <Text style={[styles.sectionTitle, { marginTop: 12 }]}>{t("Model")}</Text>
-      {/* The switches stay visible while the default is "Other model…" or a typed id. */}
-      {compatibleRows.length > MODEL_SEARCH_THRESHOLD ? (
+      {compatibleRows.length ? (
+        <View style={styles.card}>
+          <ModelPicker
+            label={t("Model")}
+            disabled={probing || busy}
+            value={compatibleRows.includes(modelId) ? modelId : ""}
+            models={[...compatibleList.ordered, { id: "", label: t("Other model…"), fixed: true }]}
+            onChange={stageCompatibleModelId}
+          />
+        </View>
+      ) : (
+        <Text style={[styles.sectionTitle, { marginTop: 12 }]}>{t("Model")}</Text>
+      )}
+      {compatibleRows.includes(modelId) ? null : (
+        <TextInput
+          accessibilityLabel={t("Model id")}
+          autoCapitalize="none"
+          autoCorrect={false}
+          editable={!busy && !probing}
+          onChangeText={stageCompatibleModelId}
+          placeholder={t("exact-model-id")}
+          placeholderTextColor={native.tertiaryLabel}
+          style={styles.keyInput}
+          value={modelId}
+        />
+      )}
+      {/* Enabled models remain editable independently of the default. */}
+      {compatibleList.searchable ? (
         <TextInput
           accessibilityLabel={t("Search models")}
           autoCapitalize="none"
@@ -1703,78 +1741,25 @@ function ModelsForm({
       ) : null}
       {compatibleRows.length ? (
         <View style={styles.card}>
-          {compatibleRows
-            .filter((entry) => !modelQuery.trim() || matchesSearchQuery(modelQuery, entry))
-            .map((entry) => (
-              // The switch sits beside the radio, not inside it: an accessible
-              // Pressable would merge it into the row and hide it from VoiceOver.
-              <View key={entry} style={styles.modelRow}>
-                <Pressable
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected: entry === modelId }}
-                  disabled={probing}
-                  onPress={() => stageCompatibleModelId(entry)}
-                  style={({ pressed }) => [
-                    styles.modelRowChoice,
-                    probing && styles.disabled,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text style={styles.modelLabel}>{entry}</Text>
-                  {entry === modelId ? <Checkmark /> : null}
-                </Pressable>
-                <NativeSwitch
-                  accessibilityLabel={entry}
-                  value={entry === modelId || enabledModelIds.includes(entry)}
-                  onValueChange={(value) => {
-                    selectionRevisionRef.current += 1;
-                    setEnabledModelIds((current) => toggleEnabledModelId(current, entry, value));
-                  }}
-                  disabled={busy || entry === modelId}
-                />
-              </View>
-            ))}
-          {compatibleRows.includes(modelId) ? (
-            <Pressable
-              accessibilityRole="radio"
-              accessibilityState={{ selected: false }}
-              disabled={probing}
-              onPress={() => stageCompatibleModelId("")}
-              style={({ pressed }) => [
-                styles.modelRow,
-                probing && styles.disabled,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={styles.modelLabel}>{t("Other model…")}</Text>
-            </Pressable>
-          ) : null}
+          <Text style={styles.groupLabel}>
+            {compatibleList.firstUndated ? t("Release date unknown") : t("No matching models")}
+          </Text>
+          {compatibleList.visible.map(({ id: entry }) => (
+            <View key={entry} style={styles.modelRow}>
+              <Text style={styles.modelLabel}>{entry}</Text>
+              <NativeSwitch
+                accessibilityLabel={entry}
+                value={entry === modelId || enabledModelIds.includes(entry)}
+                onValueChange={(value) => {
+                  selectionRevisionRef.current += 1;
+                  setEnabledModelIds((current) => toggleEnabledModelId(current, entry, value));
+                }}
+                disabled={busy || entry === modelId}
+              />
+            </View>
+          ))}
         </View>
       ) : null}
-      {compatibleRows.includes(modelId) ? null : (
-        <>
-          <TextInput
-            accessibilityLabel={t("Model id")}
-            autoCapitalize="none"
-            autoCorrect={false}
-            editable={!busy && !probing}
-            onChangeText={stageCompatibleModelId}
-            placeholder={t("exact-model-id")}
-            placeholderTextColor={native.tertiaryLabel}
-            style={styles.keyInput}
-            value={modelId}
-          />
-          {probeModels.length ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => stageCompatibleModelId(probeModels[0] ?? "")}
-              style={({ pressed }) => [pressed && styles.pressed]}
-            >
-              <Text style={styles.textAction}>{t("Use a found model")}</Text>
-            </Pressable>
-          ) : null}
-        </>
-      )}
       {!credential ? (
         <>
           {disclosureRow(t("Advanced"), showAdvanced, () => setShowAdvanced((visible) => !visible))}
@@ -1939,9 +1924,18 @@ function ModelsForm({
         <View style={styles.card}>
           {visibleModels.map((entry, index) => (
             <Fragment key={`${entry.provider}:${entry.id}`}>
+              {entry === firstUndated ? (
+                <Text style={styles.groupLabel}>{t("Release date unknown")}</Text>
+              ) : null}
               <Pressable
+                accessibilityLabel={entry.label}
+                accessibilityValue={entry.releaseDate ? { text: entry.releaseDate } : undefined}
                 accessibilityRole="radio"
-                accessibilityState={{ selected: entry.id === selected.id }}
+                accessibilityState={{
+                  selected: entry.id === selected.id,
+                  checked: entry.id === selected.id,
+                  disabled: pending === "connect",
+                }}
                 disabled={pending === "connect"}
                 onPress={() => {
                   selectionRevisionRef.current += 1;
@@ -1960,6 +1954,9 @@ function ModelsForm({
                 style={({ pressed }) => [styles.modelRow, pressed && styles.pressed]}
               >
                 <Text style={styles.modelLabel}>{entry.label}</Text>
+                {entry.releaseDate ? (
+                  <Text style={styles.secondary}>{entry.releaseDate}</Text>
+                ) : null}
                 {entry.id === selected.id ? <Checkmark /> : null}
               </Pressable>
               {stagedModelHidden && noModelMatches && index === 0 ? (
@@ -1975,6 +1972,14 @@ function ModelsForm({
             <View style={styles.modelRow}>
               <Text style={[styles.modelLabel, styles.mutedLabel]}>{t("No matching models")}</Text>
             </View>
+          ) : null}
+          {canExpand && !searching ? (
+            <NativeActionButton
+              label={modelsExpanded ? t("Show less") : t("Show more")}
+              onPress={() => setModelsExpanded(!modelsExpanded)}
+              prominence="plain"
+              fill
+            />
           ) : null}
           {catalogThinkingLevels.length ? (
             <Pressable
@@ -2310,34 +2315,29 @@ function ModelsForm({
     const spaceGeneration = currentSpaceSelectionGeneration();
     const sessionGeneration = currentSessionGeneration();
     const apiBase = currentApiBase();
-    presentMessageActionSheet({
-      title: t("Add connected model"),
-      actions: addableBackupOptions.map((option) => ({
-        text: `${option.providerName} · ${option.label}`,
-        onPress: () => {
-          if (
-            !owner ||
-            generation !== backupRequestGenerationRef.current ||
-            spaceGeneration !== currentSpaceSelectionGeneration() ||
-            sessionGeneration !== currentSessionGeneration() ||
-            apiBase !== currentApiBase() ||
-            owner.userId !== meRef.current?.userId ||
-            owner.spaceId !== meRef.current?.spaceId ||
-            !settingsCurrent() ||
-            (settingsSelectedSpaceId() !== null && settingsSelectedSpaceId() !== owner.spaceId)
-          )
-            return;
-          addBackupChoice({
-            provider: option.provider,
-            modelId: option.modelId,
-            modelCredentialId: option.modelCredentialId,
-            expectedRevision: option.expectedRevision,
-          });
-        },
-      })),
-      colorScheme,
-      cancel: t("Cancel"),
-      more: t("More"),
+    setBackupPicker({
+      choose: (key) => {
+        const option = addableBackupOptions.find((entry) => backupChoiceKey(entry) === key);
+        if (!option) return;
+        if (
+          !owner ||
+          generation !== backupRequestGenerationRef.current ||
+          spaceGeneration !== currentSpaceSelectionGeneration() ||
+          sessionGeneration !== currentSessionGeneration() ||
+          apiBase !== currentApiBase() ||
+          owner.userId !== meRef.current?.userId ||
+          owner.spaceId !== meRef.current?.spaceId ||
+          !settingsCurrent() ||
+          (settingsSelectedSpaceId() !== null && settingsSelectedSpaceId() !== owner.spaceId)
+        )
+          return;
+        addBackupChoice({
+          provider: option.provider,
+          modelId: option.modelId,
+          modelCredentialId: option.modelCredentialId,
+          expectedRevision: option.expectedRevision,
+        });
+      },
     });
   }
 
@@ -2528,12 +2528,7 @@ function ModelsForm({
             key={defaultsRevision}
             target={settings}
             busy={busy}
-            label={({ provider, modelId }) => {
-              const entry = catalog.find(
-                (candidate) => candidate.id === modelId && candidate.provider === provider,
-              );
-              return `${entry?.label ?? modelId} · ${entry?.providerName ?? provider}`;
-            }}
+            catalog={catalog}
             begin={beginPreferenceWrite}
             finish={finishPreferenceWrite}
             onChange={async () => {
@@ -2559,9 +2554,19 @@ function ModelsForm({
 
         {me ? (
           <ApprovalModelSettingsRows
+            catalog={catalog}
             rpc={rpc}
             isCurrent={settingsCurrent}
             connections={credentials}
+            onSaved={refreshReferences}
+          />
+        ) : null}
+        {me ? (
+          <ImageModelSettingsRows
+            rpc={rpc}
+            isCurrent={settingsCurrent}
+            refreshKey={credentials}
+            disabled={busy}
             onSaved={refreshReferences}
           />
         ) : null}
@@ -2688,6 +2693,23 @@ function ModelsForm({
         )}
 
         {modelSettingsPanel}
+        {backupPicker ? (
+          <ModelPickerSheet
+            label={t("Add connected model")}
+            value=""
+            disabled={backupLocked}
+            models={catalogPickerItems(
+              addableBackupOptions.map((option) => ({
+                ...option,
+                key: backupChoiceKey(option),
+                label: `${option.providerName} · ${option.label}`,
+              })),
+              catalog,
+            )}
+            onClose={() => setBackupPicker(null)}
+            onChange={backupPicker.choose}
+          />
+        ) : null}
         <BackupModelList
           t={t}
           styles={styles}

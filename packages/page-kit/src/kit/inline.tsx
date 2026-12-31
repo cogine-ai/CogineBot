@@ -3,6 +3,8 @@ import { Children, Fragment } from "react";
 
 /** The frame cannot open windows itself; the host opens web links it is asked to. */
 const OPEN_LINK_MESSAGE = "rakazo-page:open-link";
+// Match the viewer host's maximum open-link URL length.
+export const MAX_LINK_URL_LENGTH = 4096;
 
 export function webUrl(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -16,7 +18,11 @@ export function webUrl(value: unknown): string | undefined {
 
 export function openViaHost(event: MouseEvent<HTMLAnchorElement>) {
   event.preventDefault();
-  window.parent?.postMessage({ type: OPEN_LINK_MESSAGE, url: event.currentTarget.href }, "*");
+  requestPageLink(event.currentTarget.href);
+}
+
+export function requestPageLink(url: string) {
+  window.parent?.postMessage({ type: OPEN_LINK_MESSAGE, url }, "*");
 }
 
 export function Link({ href, children }: { href: string; children?: ReactNode }) {
@@ -29,8 +35,6 @@ export function Link({ href, children }: { href: string; children?: ReactNode })
 
 const WORD = /[\p{L}\p{N}_]/u;
 const URL_END = /[\s<>"]/;
-// Match the viewer host's maximum open-link URL length.
-const MAX_BARE_URL_LENGTH = 4096;
 /** Punctuation that ends a sentence rather than the link, trimmed by walking back from the end. */
 const URL_TRAILING = new Set([".", ",", ";", ":", "!", "?", ")", "]", "'"]);
 
@@ -102,10 +106,10 @@ export function inlineMarkup(text: string): ReactNode[] {
         while (tokenEnd < text.length && !URL_END.test(text[tokenEnd]!)) tokenEnd++;
         linkEnd = trimmedUrlEnd(text, index, tokenEnd);
       }
-      if (linkEnd - index > MAX_BARE_URL_LENGTH) continue;
+      if (linkEnd - index > MAX_LINK_URL_LENGTH) continue;
       const raw = text.slice(index, linkEnd);
       const href = webUrl(char === "w" ? `https://${raw}` : raw);
-      if (href && href.length <= MAX_BARE_URL_LENGTH) {
+      if (href && href.length <= MAX_LINK_URL_LENGTH) {
         emit(index, linkEnd, <Link href={href}>{raw}</Link>);
         index = linkEnd - 1;
       }

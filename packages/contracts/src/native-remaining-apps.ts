@@ -58,9 +58,9 @@ export const NATIVE_REMAINING_APPLICATIONS = [
   { id: "dropbox", name: "Dropbox" },
   { id: "hubspot", name: "HubSpot" },
   { id: "figma", name: "Figma" },
-  { id: "feishu-lark", name: "飞书 / Lark" },
-  { id: "dingtalk", name: "钉钉" },
-  { id: "wecom", name: "企业微信" },
+  { id: "feishu-lark", name: "Feishu / Lark" },
+  { id: "dingtalk", name: "DingTalk" },
+  { id: "wecom", name: "WeCom" },
   { id: "telegram-bot", name: "Telegram Bot" },
   { id: "discord", name: "Discord" },
 ] as const;

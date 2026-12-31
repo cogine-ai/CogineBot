@@ -502,16 +502,8 @@ export async function archiveBot(
       where: { botId: bot.id, status: { in: [...ACTIVE_RUN_STATUSES] } },
       select: { id: true, taskId: true },
     });
-    const activeRoutines = await tx.routine.findMany({
-      where: { botId: bot.id, active: true },
-      select: { id: true },
-    });
     const now = new Date();
     const cancelledRuns = await cancelRunsInTransaction(tx, activeRuns, now);
-    await tx.routine.updateMany({
-      where: { botId: bot.id },
-      data: { active: false, nextRunAt: null, latestRunId: null, autoCompletedRunId: null },
-    });
     await expireComputerExecutionLeases(tx, { botId: bot.id });
     // An execution lease can outlive a member's access. Do not erase a pending
     // provider revocation or another bot's control on the same computer.
@@ -520,7 +512,9 @@ export async function archiveBot(
       data: { executionRunId: null, executionBotId: null, executionLeaseExpiresAt: null },
     });
     await tx.computer.updateMany({
-      where: { controlBotId: bot.id },
+      // Archiving revokes member grants below. Their desktops need the original
+      // lease until the provider confirms release, even across a retry.
+      where: { controlBotId: bot.id, scope: { not: "member" } },
       data: stoppedComputerControl,
     });
     if (dedicated) {
@@ -551,6 +545,23 @@ export async function archiveBot(
         outcome = "restored";
       }
     }
+    // Archiving has now revoked the grants used to create private routines.
+    // The parent bot cannot see those routines. Only return IDs for queue cancellation.
+    const activeRoutines =
+      outcome === "restored"
+        ? []
+        : await runAsSystemInTransaction(tx, "pause all routines of the archived bot", async () => {
+            const where = { spaceId: bot.spaceId, botId: bot.id };
+            const active = await tx.routine.findMany({
+              where: { ...where, active: true },
+              select: { id: true },
+            });
+            await tx.routine.updateMany({
+              where,
+              data: { active: false, nextRunAt: null, latestRunId: null, autoCompletedRunId: null },
+            });
+            return active;
+          });
     // Restore and re-archive both advance this generation, even in the same millisecond.
     const archivedBot =
       dedicated && outcome !== "restored"
@@ -630,7 +641,7 @@ export async function archiveBot(
       );
       let stopped = evidence === "stopped" || evidence === "gone" ? evidence : undefined;
       if (!stopped) {
-        stopped = await requestClaimedComputerStop(deps, claim, ref, childContext);
+        stopped = (await requestClaimedComputerStop(deps, claim, ref, childContext)).outcome;
         requested = true;
       }
       await deps.prisma.computer.updateMany({

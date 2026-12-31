@@ -1,8 +1,37 @@
 import { describe, expect, it } from "vitest";
-import { buildApprovalAskBlock } from "./approval-ask.js";
+import { buildApprovalAskBlock, RULE_APPROVAL_REASON } from "./approval-ask.js";
+import { boundDirectApprovalRequest, CATALOG_APPROVAL_TOOL } from "./approval-effect.js";
 import { connectorBatchActionNames } from "./composio-batch.js";
 
 describe("buildApprovalAskBlock", () => {
+  it("offers a single plain text send on its original account for one-time review", () => {
+    const route = {
+      connectorId: "native",
+      resourceId: "gmail",
+      resourceRevision: "rev",
+      toolName: "gmail.messages.send",
+      connectionId: "work",
+    };
+    const args = {
+      message: { to: ["team@example.test"], subject: "Update", text: "See you Monday." },
+    };
+    const block = buildApprovalAskBlock("effect", "mail", args, [], {
+      resolvedScope: { action: route.toolName, connection: "Work" },
+      draftRequest: boundDirectApprovalRequest(route, args, CATALOG_APPROVAL_TOOL),
+      reviewReason: RULE_APPROVAL_REASON,
+    });
+    expect(block.outgoingDraft).toMatchObject({
+      account: "Work",
+      to: "team@example.test",
+      subject: "Update",
+      body: "See you Monday.",
+    });
+    expect(block.reviewMode).toBe("screen");
+    expect(block.actions?.map((action) => action.id)).toEqual(["allow", "deny"]);
+    expect(block.approvalDetails).toBeUndefined();
+    expect(block.detail).toBeUndefined();
+  });
+
   it("shows the owner every field of a bot a Bot wants to create", () => {
     const block = buildApprovalAskBlock(
       "effect",
@@ -423,4 +452,34 @@ describe("buildApprovalAskBlock", () => {
       expect(JSON.stringify(block)).not.toContain("fixture-secret");
     },
   );
+
+  it("humanizes Cloud T3 MCP tool names in approval cards while keeping external target disambiguation", () => {
+    const externalBlock = buildApprovalAskBlock(
+      "effect-ext-t3",
+      "mcp__cloud-t3-ecfcc171f6__t3_thread_send",
+      { threadId: "mcp:1234", message: "Continue" },
+      [],
+      {
+        externalT3Target: {
+          threadId: "mcp:1234",
+          title: "Fix checkout race",
+        },
+      },
+    );
+    expect(externalBlock.text).toBe(
+      "Review before send message to work session “Fix checkout race” (mcp:1234)",
+    );
+    expect(externalBlock.text).not.toContain("mcp__cloud-t3");
+    expect(externalBlock.detail).toContain("threadId: mcp:1234");
+    expect(externalBlock.detail).toContain("title: Fix checkout race");
+
+    const launchBlock = buildApprovalAskBlock(
+      "effect-launch-t3",
+      "mcp__cloud-t3-ecfcc171f6__t3_thread_launch",
+      { title: "Add unit tests" },
+      [],
+    );
+    expect(launchBlock.text).toBe("Review before start work session → Add unit tests");
+    expect(launchBlock.text).not.toContain("mcp__cloud-t3");
+  });
 });

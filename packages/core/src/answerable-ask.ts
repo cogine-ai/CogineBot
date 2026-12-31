@@ -1,13 +1,17 @@
 import type { MessageBlock } from "@rakazo/contracts";
 
+type AskRun = { id: string; status: string };
+
 type AskSnapshot = {
+  botId?: string;
+  groupId?: string;
   messages: readonly {
     id: string;
     runId?: string | null;
     blocks: readonly { kind: string; status?: string }[];
   }[];
-  run?: { id: string; status: string } | null;
-  activeRuns?: readonly { id: string; status: string }[];
+  run?: AskRun | null;
+  activeRuns?: readonly AskRun[];
 };
 
 type LoginAnswerMessage = {
@@ -66,21 +70,35 @@ export async function reconcileWebsiteLoginAnswer(
   throw new WebsiteLoginAnswerUnconfirmed(check);
 }
 
-export function latestAnswerableAskMessageId(snapshot: AskSnapshot | null): string | null {
-  if (!snapshot) return null;
-  const waitingRunIds = new Set(
+/** Newest open question per waiting run, most recent first. Groups keep a single prompt. */
+export function answerableAskMessageIds(
+  snapshot: AskSnapshot | null,
+  runId?: string,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (!snapshot) return ids;
+  const waiting = new Set(
     (snapshot.activeRuns ?? (snapshot.run ? [snapshot.run] : []))
-      .filter((run) => run.status === "waiting_input")
+      .filter((run) => run.status === "waiting_input" && (runId === undefined || run.id === runId))
       .map((run) => run.id),
   );
-  for (let index = snapshot.messages.length - 1; index >= 0; index -= 1) {
+  for (let index = snapshot.messages.length - 1; index >= 0 && waiting.size; index -= 1) {
     const message = snapshot.messages[index];
-    if (!message?.runId || !waitingRunIds.has(message.runId)) continue;
+    if (!message?.runId || !waiting.has(message.runId)) continue;
     if (message.blocks.some((block) => block.kind === "ask" && block.status !== "answered")) {
-      return message.id;
+      ids.add(message.id);
+      waiting.delete(message.runId);
+      if (!snapshot.botId || snapshot.groupId) break;
     }
   }
-  return null;
+  return ids;
+}
+
+export function latestAnswerableAskMessageId(
+  snapshot: AskSnapshot | null,
+  runId?: string,
+): string | null {
+  return answerableAskMessageIds(snapshot, runId).values().next().value ?? null;
 }
 
 export function selectedAskActionLabel(
@@ -229,4 +247,64 @@ export function resolveAskChoice(
   if (byId) return byId;
   const lower = trimmed.toLowerCase();
   return actions.find((action) => action.label.trim().toLowerCase() === lower);
+}
+
+/**
+ * Resolve a verified owner's plain-text IM reply to an ordinary `ask_user` card.
+ * Maps 1-based option indices ("1", or "1, 2" for multi-select) onto the card's actions
+ * while leaving free-text answers intact.
+ */
+export function resolveMessagingAskReply(
+  rawReply: string,
+  actions?: readonly AskAction[],
+): { answer: string; choiceAnswer?: string } {
+  const trimmed = rawReply.trim();
+  if (!trimmed || !actions?.length) {
+    return { answer: trimmed };
+  }
+  if (askUserSelectionMode(actions) === "multiple") {
+    const tokens = trimmed.split(/[\s,，、;；]+/).filter(Boolean);
+    if (tokens.length > 0 && tokens.every((token) => /^[1-9]\d*$/.test(token))) {
+      const seen = new Set<number>();
+      const selected: AskAction[] = [];
+      let valid = true;
+      for (const token of tokens) {
+        const index = Number(token);
+        if (index < 1 || index > actions.length || seen.has(index)) {
+          valid = false;
+          break;
+        }
+        seen.add(index);
+        selected.push(actions[index - 1]!);
+      }
+      if (valid && selected.length > 0) {
+        return {
+          answer: selected.map((action) => action.label.trim() || action.id).join(", "),
+          choiceAnswer: multipleAskChoiceAnswer(actions, new Set(selected.map(({ id }) => id))),
+        };
+      }
+    }
+    return { answer: trimmed };
+  }
+  if (/^[1-9]\d*$/.test(trimmed)) {
+    const index = Number(trimmed);
+    if (index >= 1 && index <= actions.length) {
+      const matched = actions[index - 1]!;
+      return {
+        answer: matched.label.trim() || trimmed,
+        choiceAnswer: matched.id,
+      };
+    }
+  }
+  const matched = resolveAskChoice(trimmed, actions);
+  if (matched) {
+    return {
+      answer: matched.label.trim() || trimmed,
+      choiceAnswer: matched.id,
+    };
+  }
+  return {
+    answer: trimmed,
+    choiceAnswer: trimmed,
+  };
 }

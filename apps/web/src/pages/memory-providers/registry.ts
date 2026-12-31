@@ -1,12 +1,11 @@
 import type { SpaceMemoryConfig } from "@rakazo/contracts";
+import type { MemoryProviderConnectionDraft } from "@rakazo/core";
+import { MEMORY_PROVIDER_OPTIONS } from "@rakazo/core";
 import type { ComponentType } from "react";
 import { SerenitySettingsForm } from "./SerenitySettingsForm";
 import { SupermemorySettingsForm } from "./SupermemorySettingsForm";
 
-export interface MemoryProviderConnectionDraft {
-  settings: Record<string, string>;
-  credentials: Record<string, string>;
-}
+export type { MemoryProviderConnectionDraft } from "@rakazo/core";
 
 export interface MemoryProviderSettingsFormProps {
   busy: boolean;
@@ -23,16 +22,14 @@ export interface MemoryProviderSettingsRegistration {
 
 export const MEMORY_PROVIDER_SETTINGS: readonly MemoryProviderSettingsRegistration[] = [
   {
-    id: "supermemory",
-    name: "Supermemory",
+    ...MEMORY_PROVIDER_OPTIONS.supermemory,
     description: "Add semantic recall alongside native MEMORY.md memory.",
     SettingsForm: SupermemorySettingsForm,
     connectedLabel: (config) =>
       config.settings.mode === "cloud" ? "Supermemory Cloud" : `Local · ${config.settings.baseUrl}`,
   },
   {
-    id: "serenity",
-    name: "Serenity",
+    ...MEMORY_PROVIDER_OPTIONS.serenity,
     description: "Hosted or self-hosted Serenity brain for durable memory.",
     SettingsForm: SerenitySettingsForm,
     connectedLabel: (config) => {

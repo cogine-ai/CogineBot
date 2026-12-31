@@ -22,6 +22,7 @@ import {
   trackToolNameStreak,
   withLiveStreamingProgress,
   withToolStepOutcomes,
+  workToolLabel,
 } from "./events.js";
 
 describe("tool step outcomes", () => {
@@ -980,13 +981,64 @@ describe("createStreamingRedactor", () => {
 });
 
 describe("sanitizeUtf16ForJson", () => {
-  it("keeps complete surrogate pairs and replaces unpaired surrogates", () => {
+  it("preserves pairs surrounded by orphaned surrogates in long event text", () => {
+    const prefix = "a".repeat(65_535);
+    const text = `${prefix}\uD800😀\uDFFF字符\uDBFF\uDFFF\uDC00\uD800`;
+    expect(sanitizeJsonValue({ text })).toEqual({
+      text: `${prefix}\uFFFD😀\uFFFD字符\u{10FFFF}\uFFFD\uFFFD`,
+    });
+  });
+
+  it("keeps complete surrogate pairs and replaces NUL bytes and unpaired surrogates", () => {
     expect(sanitizeUtf16ForJson("😀")).toBe("😀");
+    expect(sanitizeUtf16ForJson("a\u0000b")).toBe("a\uFFFDb");
     expect(sanitizeUtf16ForJson("a\uD83D")).toBe("a\uFFFD");
     expect(sanitizeUtf16ForJson("\uDE00b")).toBe("\uFFFDb");
-    expect(sanitizeJsonValue({ delta: "x\uD83D", nested: ["\uDE00"] })).toEqual({
+    expect(
+      sanitizeJsonValue({
+        delta: "x\uD83D",
+        stdout: "bin\u0000data",
+        nested: ["\uDE00", "\u0000"],
+      }),
+    ).toEqual({
       delta: "x\uFFFD",
-      nested: ["\uFFFD"],
+      stdout: "bin\uFFFDdata",
+      nested: ["\uFFFD", "\uFFFD"],
+    });
+  });
+
+  it("replaces NUL bytes and unpaired surrogates when String.prototype.toWellFormed is absent", () => {
+    const original = Object.getOwnPropertyDescriptor(String.prototype, "toWellFormed");
+    Object.defineProperty(String.prototype, "toWellFormed", {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(sanitizeUtf16ForJson("a\u0000😀\uD83D\uDE00\uD83D\u0000")).toBe(
+        "a\uFFFD😀😀\uFFFD\uFFFD",
+      );
+    } finally {
+      if (original) Object.defineProperty(String.prototype, "toWellFormed", original);
+    }
+  });
+
+  it("replaces NUL bytes in strings and nested JSON values while preserving Date instances", () => {
+    const when = new Date("2026-12-29T10:00:00.000Z");
+    expect(sanitizeUtf16ForJson("\x7fELF\0bin\0")).toBe("\x7fELF\uFFFDbin\uFFFD");
+    expect(
+      sanitizeJsonValue({
+        stdout: "head\0tail\uD83D",
+        nested: ["a\0b"],
+        // biome-ignore lint/complexity/useLiteralKeys: intentional NUL-containing key fixture
+        ["k\0"]: 1,
+        when,
+      }),
+    ).toEqual({
+      stdout: "head\uFFFDtail\uFFFD",
+      nested: ["a\uFFFDb"],
+      "k\uFFFD": 1,
+      when,
     });
   });
 
@@ -1006,5 +1058,20 @@ describe("sanitizeUtf16ForJson", () => {
         "meta\uFFFD#2": "also",
       },
     });
+  });
+});
+
+describe("workToolLabel", () => {
+  it("humanizes both local t3 and dynamic cloud-t3 MCP slugs in raw and humanized forms", () => {
+    expect(workToolLabel("mcp__t3__t3_thread_read")).toBe("Read work session");
+    expect(workToolLabel("Mcp  t3  t3 thread send")).toBe("Send message to work session");
+    expect(workToolLabel("mcp__cloud-t3-ecfcc171f6__t3_thread_read")).toBe("Read work session");
+    expect(workToolLabel("Mcp  cloud-t3-ecfcc171f6  t3 thread read")).toBe("Read work session");
+    expect(workToolLabel("mcp__cloud-t3-ecfcc171f6__t3_thread_send")).toBe(
+      "Send message to work session",
+    );
+    expect(workToolLabel("Mcp  cloud-t3-ecfcc171f6  t3 thread launch")).toBe("Start work session");
+    expect(workToolLabel("mcp__cloud-t3-ecfcc171f6__t3_project_list")).toBe("Use a work tool");
+    expect(workToolLabel("mcp__github__list_issues")).toBeUndefined();
   });
 });

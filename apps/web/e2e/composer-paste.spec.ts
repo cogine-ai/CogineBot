@@ -262,6 +262,7 @@ test("pending attachment cards share the composer, retain drafts and keep the fo
     description: "",
     notifyOnFinish: true,
   });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const roster = page.getByTestId("bots-sidebar");
   await roster.locator(`[data-roster-bot-id="${partner.id}"]`).click();
   const partnerComposer = page.getByRole("combobox", { name: "Message Researcher", exact: true });

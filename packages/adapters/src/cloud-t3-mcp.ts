@@ -13,9 +13,18 @@ export const cloudProjectFile = Symbol("dedicated T3 project file");
 /** Maximum consecutive unattended `t3_thread_send` continuations on a holding-backed Cloud T3 wake without an owner message. */
 export const CLOUD_WAKE_MAX_AUTO_SENDS = 10;
 
+export type CloudReadTarget = {
+  threadId: string;
+  environmentId?: string;
+};
+
 export type CloudWakeAccess = {
   threadId: string;
   environmentId?: string;
+  /** Optional additional DB-verified read-only targets (used for signal_pool triage). */
+  readTargets?: readonly CloudReadTarget[];
+  /** Permits read-only fleet inspection (`t3_thread_list`, `t3_thread_read`, `list_thread_pull_requests`) when `allowSend` is not true. */
+  readOnlyFleet?: boolean;
   /** Permits scoped auto-continuation via `t3_thread_send` to this exact bound thread. */
   allowSend?: boolean;
   /** Number of `t3_thread_send` calls already reserved/used in this wake run. */
@@ -43,17 +52,23 @@ export type CloudWakeAutoSendBudget = {
   limit: number;
 };
 
+const SIGNAL_FLEET_READ_TOOLS = new Set([
+  "t3_thread_list",
+  "t3_thread_read",
+  "list_thread_pull_requests",
+]);
+
 export function cloudWakeAllowedTools(
   access: CloudContext[typeof cloudAccess],
   mode?: string,
 ): ReadonlySet<string> {
-  if (
-    access &&
-    access !== "owner" &&
-    access.allowSend === true &&
-    cloudModeSetting(mode) === "full-access"
-  ) {
-    return new Set(["t3_thread_read", "t3_thread_send"]);
+  if (access && access !== "owner") {
+    if (access.allowSend === true && cloudModeSetting(mode) === "full-access") {
+      return new Set(["t3_thread_read", "t3_thread_send"]);
+    }
+    if (access.readOnlyFleet === true && access.allowSend !== true) {
+      return SIGNAL_FLEET_READ_TOOLS;
+    }
   }
   return new Set(["t3_thread_read"]);
 }
@@ -182,6 +197,73 @@ export function cloudModeSetting(value?: string) {
   if (value === "inspect") return "inspect";
 }
 
+/**
+ * Whether a routine run is strictly an owner-authored, non-event-driven scheduled/test run on
+ * the owner's private dedicated Bot thread and may therefore mount the Bot's dedicated Cloud T3
+ * MCP server under the owner's normal action-approval rules.
+ *
+ * Excludes group chats, external/messaging threads, shared team bots, member grants, bot-created
+ * schedules (`routineInstructions == null`), webhooks (`trigger === "webhook"`), and untrusted
+ * native resource event deliveries (`native-event:*` / non-empty `task.connectionIds`).
+ */
+export function isOwnerDedicatedCloudRoutine(input: {
+  voiceCall: boolean;
+  messagingChannelRun: boolean;
+  channelId?: string | null;
+  thread: {
+    userId: string;
+    botId?: string | null;
+    groupId?: string | null;
+    externalConversationId?: string | null;
+    memberBotId?: string | null;
+    teamBotId?: string | null;
+  };
+  bot: {
+    id: string;
+    userId: string;
+    teamAccessKey?: string | null;
+    sharedChat?: boolean | null;
+  };
+  run: {
+    userId: string;
+    trigger: string;
+    origin?: string | null;
+    routineId?: string | null;
+    sourceMessageId?: string | null;
+    parentRunId?: string | null;
+    memberGrant?: unknown;
+    clientNonce?: string | null;
+  };
+  task: {
+    routineInstructions?: string | null;
+    connectionIds?: readonly string[];
+  };
+}): boolean {
+  return (
+    !input.voiceCall &&
+    !input.messagingChannelRun &&
+    !input.channelId &&
+    !input.thread.groupId &&
+    !input.thread.externalConversationId &&
+    !input.thread.memberBotId &&
+    !input.thread.teamBotId &&
+    input.thread.userId === input.run.userId &&
+    input.thread.botId === input.bot.id &&
+    input.bot.userId === input.run.userId &&
+    !(input.bot.teamAccessKey && input.bot.sharedChat) &&
+    input.run.trigger === "routine" &&
+    input.run.origin === "human" &&
+    !input.run.parentRunId &&
+    !input.run.memberGrant &&
+    Boolean(input.run.routineId) &&
+    !input.run.sourceMessageId &&
+    !input.run.clientNonce?.startsWith("native-event:") &&
+    (input.task.connectionIds?.length ?? 0) === 0 &&
+    typeof input.task.routineInstructions === "string" &&
+    input.task.routineInstructions.trim().length > 0
+  );
+}
+
 export function eligibleCloudComputer(
   computer: Pick<
     Computer,
@@ -194,7 +276,7 @@ export function eligibleCloudComputer(
     | "stopRequestedAt"
     | "state"
   > & { providerRef?: string | null },
-  context: AdapterContext,
+  context: Pick<AdapterContext, "botId" | "spaceId" | "userId">,
   options?: { sandboxKind?: string },
 ) {
   const supportedKind =
@@ -304,10 +386,26 @@ export function permitsCloud(
     );
   if (!access) return false;
   if (!call) return true;
-  const targetMatches =
+  const matchesPrimaryTarget =
     call.args.threadId === access.threadId && call.args.environmentId === access.environmentId;
-  if (!targetMatches) return false;
-  if (call.name === "t3_thread_read") return true;
+  const matchesReadTarget =
+    matchesPrimaryTarget ||
+    Boolean(
+      access.readTargets?.some(
+        (target) =>
+          call.args.threadId === target.threadId &&
+          call.args.environmentId === target.environmentId,
+      ),
+    );
+  if (call.name === "t3_thread_read") {
+    return matchesReadTarget;
+  }
+  if (access.readOnlyFleet === true && access.allowSend !== true) {
+    if (call.name === "t3_thread_list") return true;
+    if (call.name === "list_thread_pull_requests") return matchesReadTarget;
+    return false;
+  }
+  if (!matchesPrimaryTarget) return false;
   if (call.name === "t3_thread_send") {
     const maxSends = access.maxSendsInRun ?? 1;
     const sendsUsed = access.sendsUsed ?? 0;

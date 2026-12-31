@@ -34,7 +34,7 @@ export function withoutMisroutedLoginUsername(name: string, args: Record<string,
 export function createProtectedToolTranscriptSanitizer(
   bridgeToolNames: ReadonlySet<string> | undefined,
   secrets: () => string[],
-  checkpoint?: { pendingToolCallId: string; unstartedCalls: ReadonlySet<string> },
+  checkpoint?: { pendingToolCallId: string | null; unstartedCalls: ReadonlySet<string> },
 ) {
   const pageCalls = new Map<string, { name: string; rejected: boolean }>();
   const protectedErrors = new Map<string, string>();

@@ -7,6 +7,7 @@ import {
   DISMISSED_CHOICE_ANSWER_ID,
   hasVisibleMessagePresentation,
   isCenteredAgentEvent,
+  messageCardSegments,
   messagePresentationSegments,
   quotableMessageSegments,
   threadCardWidth,
@@ -14,6 +15,47 @@ import {
 } from "./message-presentation";
 
 describe("mobile message presentation", () => {
+  it("keeps live charts between their own text segments and out of the placeholder bubble", () => {
+    const chart = {
+      kind: "chart",
+      name: "Revenue",
+      spec: { marks: [{ type: "barY", options: { x: "month", y: "amount" } }] },
+      data: [{ month: "May", amount: 12 }],
+    } satisfies MessageBlock;
+    const before = { kind: "text", text: "Monthly results" } satisfies MessageBlock;
+    const after = { kind: "text", text: "Source: ledger" } satisfies MessageBlock;
+    expect(hasVisibleMessagePresentation([chart])).toBe(true);
+    expect(messageCardSegments([chart])).toEqual([{ kind: "chart", block: chart }]);
+    expect(messageCardSegments([before, chart, after, chart])).toEqual([
+      { kind: "content", blocks: [before] },
+      { kind: "chart", block: chart },
+      { kind: "content", blocks: [after] },
+      { kind: "chart", block: chart },
+    ]);
+  });
+
+  it.each([
+    { kind: "file", artifactId: "doc", name: "orders.csv", mimeType: "text/csv", size: 15 },
+    { kind: "image", artifactId: "image", name: "orders.png", mimeType: "image/png" },
+  ] satisfies MessageBlock[])("keeps captions with each chart when a $kind is attached", (file) => {
+    const first = { kind: "text", text: "Orders by day" } satisfies MessageBlock;
+    const second = { kind: "text", text: "Orders by city" } satisfies MessageBlock;
+    const a = { kind: "chart", name: "Daily", spec: {}, data: [] } satisfies MessageBlock;
+    const b = { ...a, name: "City" };
+    const page = {
+      kind: "page",
+      pageId: "report",
+      version: 1,
+      title: "Report",
+    } satisfies MessageBlock;
+    expect(messageCardSegments([file, first, a, page, second, b])).toEqual([
+      { kind: "content", blocks: [file, first] },
+      { kind: "chart", block: a },
+      { kind: "content", blocks: [page, second] },
+      { kind: "chart", block: b },
+    ]);
+  });
+
   it("centers handoffs, inter-agent messages, and channel mirrors", () => {
     const blocks = [
       { kind: "handoff", fromBotId: "a", toBotId: "b", text: "Go" },
@@ -135,6 +177,22 @@ describe("mobile message presentation", () => {
     expect(messagePresentationSegments([{ kind: "text", text: "Pick one." }, choice])).toEqual([
       { kind: "content", blocks: [{ kind: "text", text: "Pick one." }] },
     ]);
+  });
+
+  it("keeps a choice prompt from appearing twice when steps separate it from its card", () => {
+    const prompt = { kind: "text", text: choice.question } satisfies MessageBlock;
+    const tool = {
+      kind: "steps",
+      steps: [{ label: "Read file", count: 1 }],
+    } satisfies MessageBlock;
+    expect(messageCardSegments([prompt, tool, choice], true)).toEqual([
+      { kind: "steps", block: tool },
+      { kind: "content", blocks: [choice] },
+    ]);
+    expect(messageCardSegments([prompt, tool, choice], true, false)[0]).toEqual({
+      kind: "content",
+      blocks: [prompt],
+    });
   });
 
   it("lists every choice option until one is picked, then only that one", () => {
@@ -261,7 +319,39 @@ describe("truncateQuoteExcerpt", () => {
   it("does not split a surrogate pair at the boundary", () => {
     const excerpt = "x".repeat(REPLY_QUOTE_MAX_LENGTH - 1) + "😀";
     const truncated = truncateQuoteExcerpt(excerpt + "tail");
-    expect(truncated).toHaveLength(REPLY_QUOTE_MAX_LENGTH - 1);
     expect(truncated).toBe("x".repeat(REPLY_QUOTE_MAX_LENGTH - 1));
   });
+});
+
+it("preserves the order of visible tool steps between text and charts and hides raw activity", () => {
+  const before = { kind: "text", text: "Checking stock" } satisfies MessageBlock;
+  const activity = {
+    kind: "progress",
+    text: "Internal activity",
+    activity: true,
+  } satisfies MessageBlock;
+  const steps = {
+    kind: "steps",
+    steps: [{ label: "Read inventory", count: 1 }],
+  } satisfies MessageBlock;
+  const after = { kind: "text", text: "All set" } satisfies MessageBlock;
+  expect(hasVisibleMessagePresentation([steps])).toBe(false);
+  expect(hasVisibleMessagePresentation([steps], true)).toBe(true);
+  expect(hasVisibleMessagePresentation([activity], true)).toBe(false);
+  expect(hasVisibleMessagePresentation([{ kind: "steps", steps: [] }], true)).toBe(false);
+  expect(messageCardSegments([before, activity, steps, after])).toEqual([
+    { kind: "content", blocks: [before, after] },
+  ]);
+  const chart = {
+    kind: "chart",
+    name: "Stock",
+    spec: { marks: [{ type: "barY", options: { x: "item", y: "qty" } }] },
+    data: [{ item: "A", qty: 1 }],
+  } satisfies MessageBlock;
+  expect(messageCardSegments([before, activity, steps, chart, after], true)).toEqual([
+    { kind: "content", blocks: [before] },
+    { kind: "steps", block: steps },
+    { kind: "chart", block: chart },
+    { kind: "content", blocks: [after] },
+  ]);
 });

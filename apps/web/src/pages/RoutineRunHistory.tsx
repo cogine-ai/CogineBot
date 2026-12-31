@@ -1,22 +1,35 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { RoutineHistory } from "@rakazo/contracts";
+import { memberAccessDenied } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
 import { ChevronDown } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { RunErrorDetails } from "../components/RunErrorDetails";
+import { useMemberToolGrant } from "../lib/member-tools";
 import { rpc } from "../lib/rpc";
 import { formatToolActivityDuration } from "../lib/tool-activity-view";
 import { statusLabel, statusTone } from "./ActivityList";
 
-export function RoutineRunHistory({
-  routineId,
-  onAddKey,
-}: {
+type HistoryProps = {
   routineId: string;
   onAddKey?: () => void;
-}) {
+};
+
+export function RoutineRunHistory(props: HistoryProps) {
+  const memberGrant = useMemberToolGrant();
+  return (
+    <RunHistory
+      key={JSON.stringify([props.routineId, memberGrant])}
+      {...props}
+      memberGrant={memberGrant}
+    />
+  );
+}
+
+function RunHistory({ routineId, onAddKey, memberGrant }: HistoryProps & { memberGrant?: string }) {
   const { i18n } = useLingui();
+  const [denied, setDenied] = useState(false);
   const [history, setHistory] = useState<RoutineHistory | null>(null);
   const [failed, setFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -29,12 +42,30 @@ export function RoutineRunHistory({
   const hasLoadedOlder = useRef(false);
   const listId = useId();
   const runs = history?.runs ?? null;
+  const readPage = useCallback(
+    (before?: RoutineHistory["nextCursor"]) =>
+      rpc.routines
+        .history({
+          ...(memberGrant && { memberGrant }),
+          routineId,
+          ...(before && { before }),
+        })
+        .catch((error) => {
+          if (memberGrant && memberAccessDenied(error)) {
+            setHistory(null);
+            setDenied(true);
+          }
+          throw error;
+        }),
+    [routineId, memberGrant],
+  );
 
   useEffect(() => {
     expandedRef.current = expanded;
   }, [expanded]);
 
   useEffect(() => {
+    if (denied) return;
     let cancelled = false;
     let timer: number | undefined;
     generation.current += 1;
@@ -45,7 +76,7 @@ export function RoutineRunHistory({
 
     async function loadFirstPage() {
       try {
-        const page = await rpc.routines.history({ routineId });
+        const page = await readPage();
         if (cancelled) return;
         hasLoadedOlder.current = false;
         setHistory(page);
@@ -64,7 +95,7 @@ export function RoutineRunHistory({
       const request = generation.current;
       const sequence = ++firstPageRequest.current;
       try {
-        const page = await rpc.routines.history({ routineId });
+        const page = await readPage();
         if (
           cancelled ||
           request !== generation.current ||
@@ -97,7 +128,7 @@ export function RoutineRunHistory({
       generation.current += 1;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [routineId, revision]);
+  }, [readPage, revision, denied]);
 
   function toggleExpanded() {
     const next = !expanded;
@@ -108,8 +139,7 @@ export function RoutineRunHistory({
     if (next || !hasLoadedOlder.current) return;
     const request = generation.current;
     const sequence = ++firstPageRequest.current;
-    void rpc.routines
-      .history({ routineId })
+    void readPage()
       .then((page) => {
         if (
           request !== generation.current ||
@@ -137,7 +167,7 @@ export function RoutineRunHistory({
     const request = generation.current;
     setLoadingMore(true);
     try {
-      const page = await rpc.routines.history({ routineId, before: history.nextCursor });
+      const page = await readPage(history.nextCursor);
       if (request !== generation.current) return;
       hasLoadedOlder.current = true;
       setHistory((current) =>
@@ -161,6 +191,7 @@ export function RoutineRunHistory({
     }
   }
 
+  if (denied) return null;
   return (
     <section data-testid="routine-run-history" className="mt-8 text-sm text-muted-foreground">
       <div className="flex items-center justify-between gap-2">

@@ -29,7 +29,7 @@ export async function startFakeMcpServer(tools: readonly unknown[]): Promise<Fak
       response.writeHead(405).end();
       return;
     }
-    let message: { id?: number | string; method?: string; params?: Record<string, any> };
+    let message: { id?: number | string; method?: string; params?: Record<string, unknown> };
     try {
       message = JSON.parse(await readBody(request));
     } catch {

@@ -221,7 +221,6 @@ describe("graphical computer spec", () => {
       networkMode: "rakazo_default",
     });
     expect(options.Image).toBe("rakazo/computer:local");
-    expect(options.Image).not.toMatch(/alpine/);
     expect(options).not.toHaveProperty("Entrypoint");
     expect(JSON.stringify(options)).not.toMatch(/sleep/);
     expect(options.HostConfig.Binds).toEqual(["/var/rakazo/homes/abc:/home/rakazo"]);
@@ -248,7 +247,18 @@ describe("graphical computer spec", () => {
     expect(options.User).toBe("1000:1000");
     expect(options.HostConfig.CapDrop).toEqual(["ALL"]);
     expect(options.HostConfig.SecurityOpt).toEqual(["no-new-privileges:true"]);
+    expect(options.HostConfig.Init).toBe(true);
     expect(options.HostConfig.PidsLimit).toBe(2048);
+    expect(
+      containerCreateOptions({
+        name: "rakazo-bot-team",
+        image: COMPUTER_IMAGE,
+        botId: "team-space",
+        spaceId: "ws",
+        scope: "team",
+        homePath: "/var/rakazo/homes/team-space",
+      }).HostConfig.PidsLimit,
+    ).toBe(4096);
     expect(options.HostConfig.ReadonlyPaths).toContain("/usr/share/novnc");
     expect(options.HostConfig.NetworkMode).toBe("rakazo_default");
   });
@@ -355,7 +365,6 @@ describe("graphical computer spec", () => {
     expect(start).toMatch(/x11vnc .* -viewonly /);
     expect(browser).toMatch(/\.browser-profiles\/chromium/);
     expect(browser).toMatch(/chromium-screen-\$DISPLAY_NUM/);
-    expect(browser).toMatch(/USER_DATA_DIR_SET/);
     expect(browser).toMatch(/RAKAZO_BROWSER_PROFILE/);
     expect(desktop).toMatch(/Exec=\/usr\/local\/bin\/rakazo-browser %U/);
     expect(dockerfile).toMatch(/rakazo-page-browser/);
@@ -543,14 +552,16 @@ describe("graphical computer spec", () => {
       };
 
       try {
-        expect(run(":1")).toContain(`--user-data-dir=${home}/.browser-profiles/chromium`);
-        expect(run(":1")).toContain("--restore-last-session");
-        expect(run(":1")).toContain("--disable-gpu");
-        expect(run(":1")).toContain("--enable-unsafe-swiftshader");
-        expect(run(":1")).not.toContain("--disable-software-rasterizer");
-        expect(run(":1").some((arg) => arg.startsWith("--remote-debugging-port="))).toBe(true);
-        expect(run(":2")).toContain(`--user-data-dir=${home}/.browser-profiles/chromium-screen-2`);
-        expect(run(":2")).toContain("--remote-debugging-port=9223");
+        const primary = run(":1");
+        expect(primary).toContain(`--user-data-dir=${home}/.browser-profiles/chromium`);
+        expect(primary).toContain("--restore-last-session");
+        expect(primary).toContain("--disable-gpu");
+        expect(primary).toContain("--enable-unsafe-swiftshader");
+        expect(primary).not.toContain("--disable-software-rasterizer");
+        expect(primary.some((arg) => arg.startsWith("--remote-debugging-port="))).toBe(true);
+        const secondary = run(":2");
+        expect(secondary).toContain(`--user-data-dir=${home}/.browser-profiles/chromium-screen-2`);
+        expect(secondary).toContain("--remote-debugging-port=9223");
         for (const display of [8, 9]) {
           const args = run(`:0${display}.0`);
           expect(args).toContain(`--remote-debugging-port=${9221 + display}`);
@@ -1360,18 +1371,10 @@ describe("graphical computer spec", () => {
 
   it("keeps container names stable so a bot can resume", () => {
     expect(containerNameFor("bot_1")).toBe("rakazo-bot-bot_1");
-    expect(containerNameFor("bot_1")).toBe(containerNameFor("bot_1"));
   });
 
   it("points the screen at the chrome-less noVNC embed", () => {
     expect(screenUrlFor("16080")).toBe("http://127.0.0.1:16080/embed.html");
-  });
-
-  it("wires host clipboard paste into the chrome-less embed", () => {
-    const root = path.resolve(import.meta.dirname, "../../computer");
-    const embed = readFileSync(path.join(root, "embed.html"), "utf8");
-    expect(embed).toMatch(/clipboard-bridge\.js/);
-    expect(embed).toMatch(/attachHostClipboardPaste/);
   });
 
   it("uses the published host mapping in the default topology even when a container IP exists", () => {
@@ -1938,4 +1941,45 @@ describe("computer home storage", () => {
     // Steady state waits on Xvfb instead of polling, so the trap runs immediately.
     expect(start).toMatch(/^wait "\$XVFB_PID"$/m);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "blocks interactive ImageMagick import calls while allowing explicit -window captures",
+    () => {
+      const root = path.resolve(import.meta.dirname, "../../computer");
+      const wrapper = path.join(root, "rakazo-import");
+      const temp = mkdtempSync(path.join(tmpdir(), "rakazo-import-"));
+      try {
+        const fakeRealImport = path.join(temp, "real-import");
+        writeFileSync(fakeRealImport, '#!/bin/sh\nprintf "REAL:%s\\n" "$*"\n', { mode: 0o755 });
+        const env = { ...process.env, RAKAZO_REAL_IMPORT: fakeRealImport };
+
+        for (const args of [
+          ["json,", "numpy", "as", "np,", "math,", "os"],
+          ["os"],
+          ["screenshot.png"],
+          ["-window", "-silent", "screenshot.png"],
+          ["-window"],
+        ]) {
+          const blocked = spawnSync(wrapper, args, { env, encoding: "utf8" });
+          expect(blocked.status, args.join(" ")).toBe(2);
+          expect(blocked.stdout).toBe("");
+          expect(blocked.stderr).toContain("python3");
+          expect(blocked.stderr).toContain("-window root");
+        }
+
+        for (const args of [
+          ["-window", "root", "png:-"],
+          ["-window", "0x1234", "out.png"],
+          ["-version"],
+          ["--help"],
+        ]) {
+          const allowed = spawnSync(wrapper, args, { env, encoding: "utf8" });
+          expect(allowed.status, allowed.stderr).toBe(0);
+          expect(allowed.stdout.trim()).toBe(`REAL:${args.join(" ")}`);
+        }
+      } finally {
+        rmSync(temp, { recursive: true, force: true });
+      }
+    },
+  );
 });

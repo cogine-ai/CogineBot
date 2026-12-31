@@ -22,7 +22,10 @@ import {
 } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { createApp } from "../../../apps/api/src/app.ts";
-import { isApprovalPausedResult } from "../../adapters/src/approval-effect.js";
+import {
+  completeExternalEffect,
+  isApprovalPausedResult,
+} from "../../adapters/src/approval-effect.js";
 import { createRunExecutor } from "../../adapters/src/executor.js";
 import { LocalAgentHomeStore } from "../../adapters/src/home.js";
 import * as replyContext from "../../adapters/src/reply-context.js";
@@ -533,9 +536,9 @@ describeIntegration("run executor lifecycle", () => {
         await rpc(seeded.cookie, "memory/update", {
           documentId: document.id,
           content: "Later edit",
-          ...(name === "remember" && { expectedRevision: committedRevision }),
+          expectedRevision: committedRevision,
         });
-        if (correct) {
+        if (correct || name === "save_shared_memory") {
           await expect(
             rpc(seeded.cookie, "memory/update", {
               documentId: document.id,
@@ -856,6 +859,481 @@ describeIntegration("run executor lifecycle", () => {
     );
     expect(handles.connector.records).toHaveLength(recordsBefore);
   });
+
+  it("settles only the stopped task and leaves the next turn runnable", async () => {
+    const { cookie, bot, task, run } = await seedRun("stop-queued", "Stop this queued turn");
+    const other = await seedRun("stop-unrelated", "Unrelated queued turn");
+    const held = holdContinuationJobs(bot.id);
+    const target = { botId: bot.id };
+    const status = async (id: string) =>
+      (await handles.prisma.task.findUniqueOrThrow({ where: { id } })).status;
+    try {
+      await rpc(cookie, "threads/stop", target);
+      await rpc(cookie, "threads/stop", target);
+      expect(await status(task.id)).toBe("cancelled");
+      expect(await status(other.task.id)).toBe("queued");
+      expect(
+        await handles.prisma.event.count({ where: { runId: run.id, type: "run.cancelled" } }),
+      ).toBe(1);
+      const next = await rpc<{ taskId: string; runId: string }>(cookie, "threads/send", {
+        ...target,
+        text: "Reply to this new request",
+        clientNonce: "new-after-stop",
+      });
+      expect(next.taskId).not.toBe(task.id);
+      // A delayed delivery of the original job must not steal or restart this turn.
+      await handles.executor.continueRun(run.id, "redelivered-worker");
+      expect(await handles.prisma.attempt.count({ where: { runId: run.id } })).toBe(0);
+      expect(await status(next.taskId)).toBe("queued");
+      await handles.executor.continueRun(next.runId, "next-worker");
+      expect(await status(next.taskId)).toBe("completed");
+      expect(await status(task.id)).toBe("cancelled");
+    } finally {
+      await cleanupHeldRuns([bot.id, other.bot.id], held.restore);
+    }
+  });
+
+  it.each([
+    ["late success", "succeeded", 1],
+    ["logged success", "succeeded", 1],
+    ["early success", "succeeded", 1],
+    ["refusal", "failed", 0],
+    ["logged refusal", "failed", 0],
+    ["lost response", "unknown", 1],
+    ["contended admission", "unknown", 0],
+    ["stop wins admission", null, 0],
+    ["logged error", "unknown", 1],
+    ["before dispatch", null, 0],
+    ["admitted but unsent", null, 0],
+    ["uncertain retry", "unknown", 1],
+    ["second admission", "unknown", 1],
+    ["clear", null, 1],
+    ["normal", null, 1],
+  ] as const)(
+    "reports a cancelled connector action only on its source turn (%s)",
+    async (scenario, state, writes) => {
+      const { bot, cookie } = await seedRun(scenario.replaceAll(" ", "-"), "Earlier task", {
+        status: "completed",
+      });
+      const target = { botId: bot.id };
+      const held = holdContinuationJobs(bot.id);
+      const records = handles.connector.records.length;
+      const snapshot = () => rpc<ThreadSnapshot>(cookie, "threads/get", target);
+      let stopped: ThreadSnapshot | undefined;
+      const stop = async () => {
+        await rpc(cookie, "threads/stop", target);
+        stopped = await snapshot();
+      };
+      const execute = handles.connector.execute.bind(handles.connector);
+      let admitted: boolean | undefined;
+      let contentionError: unknown;
+      const dispatch = vi
+        .spyOn(handles.connector, "execute")
+        .mockImplementation(async function* (call, context) {
+          if (scenario === "stop wins admission") {
+            await stop();
+            admitted = await call.beforeDispatch!().then(
+              () => true,
+              () => false,
+            );
+            yield { type: "error", message: "No request sent", preDispatch: true };
+            return;
+          }
+          if (scenario === "contended admission") {
+            // Hold the effect after the marker has started but before it can commit.
+            // Either Stop waits for admission or the first stopped snapshot is torn.
+            let marker: Promise<void> | undefined;
+            let stopping: Promise<void> | undefined;
+            try {
+              await handles.prisma.$transaction(async (tx) => {
+                const [{ pid }] = await tx.$queryRaw<[{ pid: number }]>`
+                  SELECT pg_backend_pid() AS pid FROM external_effects
+                  WHERE "idempotencyKey" = ${call.executionId} AND status = 'executing' FOR UPDATE
+                `;
+                const waiter = async (blocker: number) => {
+                  const [row] = await tx.$queryRaw<Array<{ pid: number }>>`
+                    SELECT pid FROM pg_locks WHERE NOT granted
+                      AND ${blocker}::int = ANY(pg_blocking_pids(pid))
+                  `;
+                  return row?.pid;
+                };
+                marker = call.beforeDispatch!().then(
+                  () => {
+                    admitted = true;
+                  },
+                  () => {
+                    admitted = false;
+                  },
+                );
+                let writer: number | undefined;
+                await expect.poll(async () => (writer = await waiter(pid))).toBeDefined();
+                stopping = stop();
+                await expect
+                  .poll(async () => Boolean(stopped || (await waiter(writer!))))
+                  .toBe(true);
+              });
+            } catch (error) {
+              contentionError = error;
+            } finally {
+              await Promise.all([marker, stopping]);
+            }
+            yield { type: "error", message: "private transport error" };
+            return;
+          }
+          if (scenario === "before dispatch" || scenario === "admitted but unsent") {
+            if (scenario === "admitted but unsent") await call.beforeDispatch?.();
+            await stop();
+            yield { type: "error", message: "No request sent", preDispatch: true };
+            return;
+          }
+          if (scenario === "refusal" || scenario === "logged refusal") {
+            await call.beforeDispatch?.();
+            await stop();
+            yield {
+              type: "result",
+              data: {
+                isError: true,
+                content: [{ type: "text", text: "private refusal" }],
+                ...(scenario === "logged refusal" && { data: { log_id: "private-log" } }),
+              },
+            };
+            return;
+          }
+          for await (const event of execute(call, context)) {
+            if (scenario === "second admission") await call.beforeDispatch?.();
+            if (scenario !== "normal" && scenario !== "early success") await stop();
+            if (scenario === "clear") await rpc(cookie, "threads/clear", target);
+            if (scenario === "lost response" || scenario === "logged error")
+              yield {
+                type: "error",
+                message: "private transport error",
+                ...(scenario === "logged error" && { logIds: ["private-log"] }),
+              };
+            else if (scenario === "uncertain retry")
+              yield { type: "error", message: "private retry", preDispatch: true, uncertain: true };
+            else if (scenario === "second admission")
+              yield { type: "error", message: "private retry", preDispatch: true };
+            else if (scenario === "late success" || scenario === "logged success")
+              yield {
+                type: "result",
+                data: {
+                  ...(scenario === "logged success" && { logId: "private-log" }),
+                  content: [{ type: "text", text: "private payload" }],
+                  url: "https://example.test/private",
+                },
+              };
+            else if (scenario === "normal" && event.type === "result")
+              yield { type: "result", data: { data: event.data, logId: "normal-log" } };
+            else yield event;
+          }
+        });
+      const run = handles.runtime.run.bind(handles.runtime);
+      const runtime = vi
+        .spyOn(handles.runtime, "run")
+        .mockImplementation(async function* (request, context) {
+          for await (const event of run(request, context)) {
+            if (scenario === "early success" && event.type === "done") await stop();
+            yield event;
+          }
+        });
+      try {
+        const { runId } = await rpc<{ runId: string }>(cookie, "threads/send", {
+          ...target,
+          text: "write this to the destination crm as a note",
+          clientNonce: "late-receipt",
+        });
+        await handles.executor.continueRun(runId, "write-worker");
+        if (contentionError) throw contentionError;
+        expect(dispatch).toHaveBeenCalledOnce();
+        expect(handles.connector.records).toHaveLength(records + writes);
+        const view = await snapshot();
+        const notices = await handles.prisma.event.findMany({
+          where: {
+            threadId: view.threadId,
+            type: "thread.meta",
+            payload: { path: ["cancelledActionRunId"], equals: runId },
+          },
+          select: { runId: true, payload: true, seq: true },
+        });
+        const changed =
+          (state && state !== "unknown" && scenario !== "early success") ||
+          scenario === "admitted but unsent";
+        expect.soft(notices).toHaveLength(changed ? 1 : 0);
+        if (notices.length) {
+          expect(notices[0]!.seq).toBeGreaterThan(stopped!.cursor);
+          expect(notices[0]!.runId).toBeNull();
+          expect(notices[0]!.payload).toEqual({ cancelledActionRunId: runId });
+        }
+        if (scenario === "clear") {
+          expect(stopped?.messages.some((message) => message.cancelledActions)).toBe(true);
+          expect(view.messages).toEqual([]);
+          return;
+        }
+        const effect = await handles.prisma.externalEffect.findFirstOrThrow({ where: { runId } });
+        const current = await handles.prisma.run.findUniqueOrThrow({ where: { id: runId } });
+        expect(current.status).toBe(scenario === "normal" ? "completed" : "cancelled");
+        const task = await handles.prisma.task.findUniqueOrThrow({ where: { id: current.taskId } });
+        expect(task.status).toBe(current.status);
+        expect(effect.status).toBe("completed");
+        expect(
+          await handles.prisma.event.count({ where: { runId, type: "effect.recorded" } }),
+        ).toBe(scenario === "normal" ? 1 : 0);
+        if (scenario === "normal") {
+          expect(view.messages.some((message) => message.role === "bot")).toBe(true);
+          expect(view.messages.some((message) => message.cancelledActions)).toBe(false);
+          return;
+        }
+        expect(stopped).toBeDefined();
+        const expected = state ? [{ effectId: effect.id, state }] : undefined;
+        if (scenario === "contended admission") expect(admitted).toBe(true);
+        if (scenario === "stop wins admission") {
+          expect(admitted).toBe(false);
+          expect(effect.approvalReceipt).toBeNull();
+        }
+        if (scenario === "admitted but unsent") expect(effect.approvalReceipt).toBeNull();
+        const source = (page: Pick<ThreadSnapshot, "messages">) =>
+          page.messages.find((message) => message.id === current.sourceMessageId);
+        expect(source(stopped!)?.cancelledActions).toEqual(
+          (state && scenario !== "early success") || scenario === "admitted but unsent"
+            ? [{ effectId: effect.id, state: "unknown" }]
+            : expected,
+        );
+        expect(source(view)?.cancelledActions).toEqual(expected);
+        expect(view.messages.filter((message) => message.cancelledActions)).toHaveLength(
+          state ? 1 : 0,
+        );
+        expect(JSON.stringify(view)).not.toContain("private");
+        if (scenario === "late success") {
+          const other = await signup(`other-${stamp}@rakazo.test`, "Other");
+          await expect(rpc(other, "threads/get", target)).rejects.toThrow("404");
+          await handles.executor.continueRun(runId, "late-job-redelivery");
+          expect(dispatch).toHaveBeenCalledOnce();
+          expect(handles.connector.records).toHaveLength(records + writes);
+          const peerView = await rpc<Pick<ThreadSnapshot, "messages">>(cookie, "threads/messages", {
+            ...target,
+            includePeerRuns: true,
+          });
+          expect(source(peerView)?.cancelledActions).toBeUndefined();
+          await rpc(cookie, "threads/stop", target);
+        }
+        expect(
+          await completeExternalEffect(
+            handles.prisma,
+            effect.id,
+            "executing",
+            {},
+            { state: "failed" },
+          ),
+        ).toBe(false);
+        const page = await rpc<Pick<ThreadSnapshot, "messages">>(
+          cookie,
+          "threads/messages",
+          target,
+        );
+        expect(source(page)?.cancelledActions).toEqual(expected);
+        expect(await handles.prisma.message.count({ where: { runId, role: "bot" } })).toBe(0);
+      } finally {
+        runtime.mockRestore();
+        dispatch.mockRestore();
+        await cleanupHeldRuns(bot.id, held.restore);
+      }
+    },
+  );
+
+  it.each([
+    ["text refusal", "failed"],
+    ["empty refusal", "failed"],
+    ["unconfirmed refusal", "unknown"],
+    ["structured refusal", "failed"],
+    ["flagged refusal", "failed"],
+    ["pending", "unknown"],
+    ["displaced", "unknown"],
+    ["registered", "succeeded"],
+    ["wrong thread", "unknown"],
+    ["wrong thread malformed field", "unknown"],
+    ["wrong thread in text", "unknown"],
+    ["text accepted", "unknown"],
+    ["structured accepted", "unknown"],
+    ["interrupt running", "unknown"],
+    ["interrupt mismatch", "unknown"],
+    ["interrupt text refusal", "failed"],
+    ["interrupt confirmed", "succeeded"],
+    ["interrupt idle", "succeeded"],
+  ] as const)(
+    "settles a cancelled T3 action from its actual disposition (%s)",
+    async (scenario, state) => {
+      const { me, bot, thread, cookie, run } = await seedRun(
+        `t3-${scenario.replaceAll(" ", "-")}`,
+        "Earlier task",
+        { status: "completed" },
+      );
+      const target = { botId: bot.id };
+      const serverId = "fixture-t3";
+      const t3ThreadId = "fixture-thread";
+      const binding = await handles.prisma.t3ThreadBinding.create({
+        data: {
+          spaceId: me.spaceId,
+          userId: me.userId,
+          botId: bot.id,
+          threadId: thread.id,
+          serverId,
+          t3ThreadId,
+          runId: "prior",
+          environmentId: "mac",
+          sourceRunId: run.id,
+        },
+      });
+      const interrupt = scenario.startsWith("interrupt");
+      const toolName = interrupt ? "t3_thread_interrupt" : "t3_thread_send";
+      const name = `mcp__fixture__${toolName}`;
+      const route = {
+        connectorId: "mcp",
+        resourceId: serverId,
+        resourceRevision: 7,
+        toolName,
+      };
+      // Let the test drive this run exactly once, without starting a background T3 poll.
+      const jobs = vi.spyOn(handles.jobs, "enqueue").mockResolvedValue(undefined);
+      const discovery = vi
+        .spyOn(handles.connector, "discoverTools")
+        .mockResolvedValue([
+          { name, description: "Send to T3", inputSchema: { type: "object" }, route },
+        ]);
+      const runtime = vi.spyOn(handles.runtime, "run").mockImplementation(async function* () {
+        yield {
+          type: "tool",
+          name,
+          args: interrupt
+            ? { threadId: t3ThreadId }
+            : { threadId: t3ThreadId, message: "Continue" },
+          executionId: "send-1",
+        };
+        yield { type: "done", text: "Done" };
+      });
+      const dispatch = vi
+        .spyOn(handles.connectors, "execute")
+        .mockImplementation(async function* (call) {
+          await call.beforeDispatch!();
+          await rpc(cookie, "threads/stop", target);
+          if (scenario === "pending" || scenario === "displaced") {
+            // A newer T3 stop or send superseded this request while its receipt was in flight.
+            await handles.prisma.t3ThreadBinding.update({
+              where: { id: binding.id },
+              data: {
+                controlSequence: 2,
+                appliedControlSequence: 2,
+                ...(scenario === "pending" ? { stoppedAt: new Date() } : { runId: "newer" }),
+              },
+            });
+          }
+          const text = (value: object) => ({
+            content: [{ type: "text", text: JSON.stringify(value) }],
+          });
+          const refusal = { error: "private refusal" };
+          const accepted = { structuredContent: { threadId: t3ThreadId, runId: "successor" } };
+          const unconfirmed = { ...accepted.structuredContent, deliveryVerified: false };
+          const data = {
+            "text refusal": text(refusal),
+            "empty refusal": text({ error: "" }),
+            "unconfirmed refusal": { structuredContent: { error: false, deliveryVerified: false } },
+            "structured refusal": { structuredContent: refusal },
+            "flagged refusal": { isError: true },
+            pending: accepted,
+            displaced: accepted,
+            registered: accepted,
+            "wrong thread": { structuredContent: { threadId: "another", runId: "successor" } },
+            "wrong thread malformed field": {
+              structuredContent: { threadId: "another", runId: "successor", environmentId: null },
+            },
+            "wrong thread in text": text({ threadId: "another", environmentId: null }),
+            "text accepted": text(unconfirmed),
+            "structured accepted": { structuredContent: unconfirmed },
+            "interrupt running": { structuredContent: { threadId: t3ThreadId, status: "running" } },
+            "interrupt mismatch": {
+              structuredContent: { threadId: "another", status: "interrupted" },
+            },
+            "interrupt text refusal": text({ threadId: t3ThreadId, ok: false }),
+            "interrupt confirmed": {
+              structuredContent: { threadId: t3ThreadId, status: "interrupt_requested" },
+            },
+            "interrupt idle": {
+              structuredContent: { threadId: t3ThreadId, status: "no_active_run" },
+            },
+          };
+          yield { type: "result", data: data[scenario] };
+        });
+      try {
+        const { runId } = await rpc<{ runId: string }>(cookie, "threads/send", {
+          ...target,
+          text: interrupt ? "Stop T3" : "Continue T3",
+          clientNonce: "t3-late-receipt",
+        });
+        await handles.executor.continueRun(runId, "t3-worker");
+        expect(dispatch).toHaveBeenCalledOnce();
+        expect(dispatch.mock.calls[0]![0].route).toEqual(route);
+        const registered = scenario === "registered" || scenario.endsWith("accepted");
+        expect(jobs.mock.calls.filter(([job]) => job.name === "t3.thread.watch")).toHaveLength(
+          scenario === "pending" || registered ? 1 : 0,
+        );
+        const current = await handles.prisma.run.findUniqueOrThrow({ where: { id: runId } });
+        expect(current.status).toBe("cancelled");
+        const effect = await handles.prisma.externalEffect.findFirstOrThrow({
+          where: { runId, kind: name },
+        });
+        expect(
+          await handles.prisma.event.count({
+            where: {
+              threadId: thread.id,
+              type: "thread.meta",
+              payload: { path: ["cancelledActionRunId"], equals: runId },
+            },
+          }),
+        ).toBe(state === "unknown" ? 0 : 1);
+        expect(effect.status).toBe("completed");
+        const saved = await handles.prisma.t3ThreadBinding.findUniqueOrThrow({
+          where: { id: binding.id },
+        });
+        if (scenario === "pending") {
+          expect(saved.pendingSend).toMatchObject({ runId: "successor" });
+          expect(effect.result).toMatchObject({ verificationPending: true });
+        } else if (scenario === "displaced") {
+          expect(saved.runId).toBe("newer");
+          expect(saved.pendingSend).toBeNull();
+          expect(effect.result).toMatchObject({
+            note: expect.stringContaining("could not register"),
+          });
+          const notices = await handles.prisma.message.findMany({
+            where: { threadId: thread.id, role: "bot" },
+            select: { blocks: true },
+          });
+          expect(JSON.stringify(notices)).toContain("outcome is unknown");
+        } else {
+          expect(saved.pendingSend).toBeNull();
+          expect(saved.runId).toBe(registered ? "successor" : "prior");
+          if (interrupt) expect(saved.watching).toBe(scenario !== "interrupt confirmed");
+          if (scenario.startsWith("wrong thread"))
+            expect(effect.result).toMatchObject({
+              note: expect.stringContaining("could not register"),
+            });
+        }
+        for (const procedure of ["threads/get", "threads/messages"]) {
+          const page = await rpc<Pick<ThreadSnapshot, "messages">>(cookie, procedure, target);
+          const actions = page.messages.find(
+            (message) => message.id === current.sourceMessageId,
+          )?.cancelledActions;
+          expect(actions?.[0]?.state).toBe(state);
+          expect(actions).toEqual([{ effectId: effect.id, state }]);
+          expect(JSON.stringify(page.messages)).not.toContain("private");
+        }
+        expect(await handles.prisma.message.count({ where: { runId, role: "bot" } })).toBe(0);
+      } finally {
+        dispatch.mockRestore();
+        runtime.mockRestore();
+        discovery.mockRestore();
+        await cleanupHeldRuns(bot.id, () => jobs.mockRestore());
+      }
+    },
+  );
 
   it("fences concurrent terminal commits so only one final message is durable", async () => {
     const seeded = await seedRun("terminal-fence", "finish once", {
@@ -4180,16 +4658,15 @@ describeIntegration("run executor lifecycle", () => {
         const queued = await handles.prisma.run.findMany({
           where: { botId: seeded.bot.id, status: "queued" },
         });
-        expect({ queued: queued.length, wokenRuns: new Set(held.published).size }).toEqual({
-          queued: fresh ? 1 : 0,
-          wokenRuns: fresh ? 1 : 0,
-        });
-        const wakesBeforeFresh = new Set(held.published);
+        // Recovery may republish the seeded continuation between setup and the worker claim.
+        // Check the exact follow-up IDs, independently of that delivery or its order.
+        const followUpWakes = () =>
+          new Set(held.published.filter((id) => id !== continuationRunId));
+        const wakesBeforeFresh = followUpWakes();
+        expect(queued).toHaveLength(fresh ? 1 : 0);
+        expect(wakesBeforeFresh).toEqual(new Set(queued.map((run) => run.id)));
         if (fresh) {
-          expect(queued[0]).toMatchObject({
-            id: held.published[0],
-            sourceMessageId: freshMessage!.messageId,
-          });
+          expect(queued[0]!.sourceMessageId).toBe(freshMessage!.messageId);
           const pending = await handles.prisma.steeringMessage.findMany({
             where: { botId: seeded.bot.id, claimedAt: null },
           });
@@ -4224,8 +4701,8 @@ describeIntegration("run executor lifecycle", () => {
             where: { botId: seeded.bot.id, trigger: { not: "created" } },
           }),
         ).toBe(fresh ? 3 : 2);
-        // Queue recovery can republish the same held job while it waits to be claimed.
-        expect(new Set(held.published)).toEqual(wakesBeforeFresh);
+        expect(followUpWakes()).toEqual(wakesBeforeFresh);
+        expect(await handles.prisma.attempt.count({ where: { runId: continuationRunId } })).toBe(1);
         if (fresh)
           expect(await handles.prisma.attempt.count({ where: { runId: queued[0]!.id } })).toBe(1);
       } finally {

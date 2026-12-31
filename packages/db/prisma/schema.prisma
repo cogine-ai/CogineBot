@@ -284,6 +284,10 @@ model Space {
   tickets                     Ticket[]
   ticketComments              TicketComment[]
   workPoolAssignmentWakes     WorkPoolAssignmentWake[]
+  workPoolDecisions           WorkPoolDecision[]
+  workPoolItemStates          WorkPoolItemState[]
+  workPoolOwnerNotifications  WorkPoolOwnerNotification[]
+  workPoolVerificationRounds  WorkPoolVerificationRound[]
 
   pages Page[]
 
@@ -304,6 +308,9 @@ model SpaceMember {
   member           Member                 @relation(fields: [organizationId, userId], references: [organizationId, userId], onDelete: Cascade)
   role             String                 @default("member")
   createdAt        DateTime
+  primaryAssistant Json                   @default("{}")
+  reminderHistory  Json                   @default("{}")
+  nextReminderAt   DateTime?
   modelPreferences SpaceModelPreference[]
   modelOAuthSessions ModelOAuthSession[]
   voicePreferences SpaceVoicePreference[]
@@ -317,8 +324,12 @@ model SpaceMember {
   approvalModelThinkingLevel String?
   approvalModelBackups Json @default("[]")
   approvalModelRevision Int              @default(0)
+  confirmBackgroundActions Boolean        @default(false)
   approvalModelOverride Boolean?
   approvalModelScopeHistory Json @default("[]")
+  imageModelProvider String?
+  imageModelId String?
+  imageModelCredentialId String?
   aiDataConsents AiDataConsent[]
   backupModels SpaceBackupModel[]
 
@@ -541,6 +552,7 @@ model Bot {
   description       String            @default("")
   instructions      String            @default("")
   teamAccessVersion Int @default(0)
+  privateReminderGeneration Int @default(0)
   deletionPending Boolean @default(false)
   teamAccessKey     String?
   /// The original user continues to own their private session and resources after handover.
@@ -583,6 +595,8 @@ model Bot {
   modelId           String?
   modelCredentialId String?
   thinkingLevel     String?
+  useAllSkills Boolean @default(true)
+  selectedSkillIds String[] @default([])
   disabledBuiltinTools String[] @default([])
   webhookSecretId   String?
   teamChatAmbientEnabled Boolean @default(false)
@@ -784,6 +798,9 @@ model Thread {
   teamBotId                   String? @unique
   teamBot                     Bot? @relation("TeamChat", fields: [teamBotId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction)
   teamReaders                 TeamReader[]
+  memberComputer Computer?
+  privateRoutines Routine[] @relation("PrivateRoutines")
+  privateSkills TaughtSkill[]
   memberBotId                 String?
   memberBot                   Bot? @relation("MemberChat", fields: [memberBotId, spaceId], references: [id, spaceId], onDelete: NoAction, onUpdate: NoAction)
   memberGrant                 String?
@@ -998,6 +1015,8 @@ model Run {
   clientNonce          String?
   sourceMessageId      String?
   sourceMessage        Message?         @relation("RunSourceMessage", fields: [sourceMessageId], references: [id], onDelete: SetNull)
+  /// Validated sources of inbound events handled by this run. Only routineId drives scheduling.
+  inboundRoutineIds    String[]         @default([])
   routineId            String?
   routine              Routine?         @relation(fields: [routineId], references: [id], onDelete: SetNull)
   retryOfRunId          String?          @unique
@@ -1014,6 +1033,8 @@ model Run {
   botOutcomeReturnedAt DateTime?
   /// Terminal report for this continuation, available to the parent request before delivery.
   peerOutcomeText      String?
+  /// MCP revision that supplied this T3 wake. Older reports without provenance cannot be reassigned.
+  t3WakeServerRevision Int?
   messagingMirroredAt  DateTime?
   /// Assignment link captured before a question answer replaces the Task prompt.
   workPoolItemUrl      String?
@@ -1033,6 +1054,10 @@ model Run {
   workPoolBindings     T3ThreadBinding[]
   /// Scope for ordinary card answers carried across work pool attempts.
   workPoolScope        String?
+  /// Server-owned work pool identifier for assignment wakes and inherited work-pool runs.
+  workPoolPoolId       String?
+  /// Server-owned work pool item identifier for assignment wakes and inherited work-pool runs.
+  workPoolItemId       String?
   /// Current assignment that authorized a direct Bot request to report on one item.
   workPoolMessageRootId String?
   workPoolReportStatus String?
@@ -1056,6 +1081,7 @@ model Run {
   @@index([trigger, status, messagingMirroredAt, updatedAt])
   @@index([trigger, status, teamChatMirroredAt, updatedAt])
   @@index([spaceId, botId])
+  @@index([spaceId, trigger, createdAt])
   @@index([sourceMessageId])
   @@index([collaborationSourceSpaceId, collaborationStatus])
   @@index([spaceId, origin, status, startedAt])
@@ -1064,6 +1090,7 @@ model Run {
   @@index([threadId, status, createdAt])
   // The partial runs_conversation_timeline_idx is maintained in SQL migrations.
   @@index([routineId])
+  @@index([inboundRoutineIds], type: Gin)
   @@index([routineRetryAt, id])
   @@index([holdingId, status])
   @@map("runs")
@@ -1078,6 +1105,8 @@ model SteeringMessage {
   bot       Bot      @relation(fields: [botId], references: [id], onDelete: Cascade)
   userId    String
   connectionIds String[] @default([])
+  /// Kept while an inbound delivery waits for a run to accept it.
+  inboundRoutineIds String[] @default([])
   runId     String?
   run       Run?     @relation(fields: [runId], references: [id], onDelete: SetNull)
   /// Set when a pending row must resume as this trigger so its reply can be delivered.
@@ -1190,6 +1219,16 @@ model T3ThreadBinding {
   skillNames       String[]  @default([])
   /// Catalog ids of the connector tools the Bot loaded or ran for the thread, listed directly in a continuation run.
   toolIds          String[]  @default([])
+  /// Order of local sends and interrupts admitted before connector dispatch.
+  controlSequence        Int @default(0)
+  /// Exclusive dispatch until the connector replies. Expiry allows recovery after a crash.
+  controlLeaseUntil      DateTime?
+  /// Last successful receipt applied. A rejected dispatch must not supersede earlier work.
+  appliedControlSequence Int @default(0)
+  /// Receipt identifiers awaiting an authorized read after a stop. The message is never replayed.
+  pendingSend      Json?
+  /// A thread interrupt named a different run. Only that run's interruption is acknowledged.
+  interruptedRunId String?
   /// Set when the Bot stopped the thread itself. A stop it asked for never wakes it; a later send clears this.
   stoppedAt        DateTime?
   /// Event whose delivery to the Bot is not yet confirmed (`terminal:<run>`, `pending:<request>` or `check:<run>`). Cleared once the run carrying it completes.
@@ -1256,6 +1295,7 @@ model ExternalEffect {
 
   @@unique([idempotencyKey])
   @@index([runId, status])
+  @@index([spaceId, createdAt])
   @@map("external_effects")
   @@schema("public")
 }
@@ -1287,13 +1327,16 @@ model WorkPoolDispatch {
 }
 
 model WorkPoolAssignmentWake {
-  spaceId   String
-  space     Space  @relation(fields: [spaceId], references: [id], onDelete: Cascade)
-  projectId String
-  itemId    String
-  botId     String
+  spaceId           String
+  space             Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  projectId         String
+  itemId            String
+  botId             String
+  assignmentVersion String   @default("legacy")
+  stageVersion      String?
+  createdAt         DateTime @default(now())
 
-  @@id([spaceId, projectId, itemId, botId])
+  @@id([spaceId, projectId, itemId, botId, assignmentVersion])
   @@map("work_pool_assignment_wakes")
   @@schema("public")
 }
@@ -1302,25 +1345,204 @@ enum WorkPoolCommentWriteState {
   reserved
   pending
   confirmed
+  invalidated
 
   @@schema("public")
 }
 
 model WorkPoolCommentWrite {
-  id        String @id
-  runId     String
-  run       Run @relation(fields: [runId], references: [id], onDelete: Cascade)
-  subjectId String
-  repository String?
-  marker    String
-  state     WorkPoolCommentWriteState @default(reserved)
+  id              String                    @id
+  runId           String
+  run             Run                       @relation(fields: [runId], references: [id], onDelete: Cascade)
+  spaceId         String?
+  poolId          String?
+  itemId          String?
+  subjectId       String
+  repository      String?
+  marker          String
+  stageVersion    String?
+  ownerVersion    String?
+  state           WorkPoolCommentWriteState @default(reserved)
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @default(now()) @updatedAt
+  staleNotifiedAt DateTime?
+  invalidatedAt   DateTime?
 
   @@index([runId])
+  @@index([state, createdAt])
+  @@index([spaceId, poolId, state, updatedAt])
   @@map("work_pool_comment_writes")
   @@schema("public")
 }
 
+enum WorkPoolDecisionStatus {
+  active
+  superseded
+
+  @@schema("public")
+}
+
+model WorkPoolDecision {
+  id               String                 @id @default(cuid())
+  spaceId          String
+  space            Space                  @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  poolId           String
+  itemId           String
+  decisionKey      String
+  version          Int                    @default(1)
+  status           WorkPoolDecisionStatus @default(active)
+  question         String
+  answer           String
+  sourceMessageId  String?
+  sourceEventSeq   Int?
+  sourceRunId      String?
+  answeredByUserId String
+  createdAt        DateTime               @default(now())
+
+  @@unique([spaceId, poolId, itemId, decisionKey, version])
+  @@index([spaceId, poolId, itemId, status, createdAt])
+  @@map("work_pool_decisions")
+  @@schema("public")
+}
+
+model WorkPoolItemState {
+  spaceId      String
+  space        Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  poolId       String
+  itemId       String
+  stage        String
+  stageVersion String?
+  owner                String?
+  ownerVersion         String?
+  lastDevelopmentOwner String?
+  isTerminal           Boolean  @default(false)
+  reopenId     String?
+  syncedAt     DateTime @default(now())
+
+  @@id([spaceId, poolId, itemId])
+  @@index([spaceId, poolId, isTerminal])
+  @@map("work_pool_item_states")
+  @@schema("public")
+}
+
+enum WorkPoolNotificationPushStatus {
+  pending
+  sent
+  skipped
+
+  @@schema("public")
+}
+
+model WorkPoolOwnerNotification {
+  id                  String                         @id @default(cuid())
+  spaceId             String
+  space               Space                          @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  poolId              String
+  itemId              String
+  conclusionVersion   String
+  conclusionKind      String
+  recipientUserId     String
+  botId               String
+  runId               String?
+  pushStatus          WorkPoolNotificationPushStatus @default(pending)
+  /// Cleared in the transaction that writes the owner message after a push attempt.
+  pendingChatText     String?
+  pendingChatThreadId String?
+  pendingChatScope    String?
+  createdAt           DateTime                       @default(now())
+
+  @@unique([spaceId, poolId, itemId, conclusionVersion, conclusionKind, recipientUserId])
+  @@index([spaceId, poolId, itemId, createdAt])
+  @@map("work_pool_owner_notifications")
+  @@schema("public")
+}
+
+enum WorkPoolVerificationRole {
+  review
+  testing
+
+  @@schema("public")
+}
+
+enum WorkPoolVerdictDecision {
+  pass
+  changes_requested
+  blocked
+
+  @@schema("public")
+}
+
+enum WorkPoolVerificationTransitionStatus {
+  none
+  pending
+  comment_posted
+  stage_updated
+  completed
+  aborted_external_change
+
+  @@schema("public")
+}
+
+model WorkPoolVerificationRound {
+  id                             String                               @id @default(cuid())
+  spaceId                        String
+  space                          Space                                @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  poolId                         String
+  itemId                         String
+  roundNumber                    Int                                  @default(1)
+  prNumber                       Int?
+  prUrl                          String?
+  headSha                        String
+  lastDevelopmentOwner           String?
+  transitionStatus               WorkPoolVerificationTransitionStatus @default(none)
+  transitionTargetStage          String?
+  transitionTargetOwner          String?
+  transitionCommentKey           String?
+  transitionCommentBody          String?
+  transitionExpectedStage        String?
+  transitionExpectedStageVersion String?
+  transitionExpectedOwner        String?
+  transitionExpectedOwnerVersion String?
+  transitionLeaseExpiresAt       DateTime?
+  transitionError                String?
+  createdAt                      DateTime                             @default(now())
+  updatedAt                      DateTime                             @default(now()) @updatedAt
+  verdicts                       WorkPoolRoleVerdict[]
+
+  @@unique([spaceId, poolId, itemId, roundNumber])
+  @@index([spaceId, poolId, transitionStatus])
+  @@map("work_pool_verification_rounds")
+  @@schema("public")
+}
+
+model WorkPoolRoleVerdict {
+  id        String                    @id @default(cuid())
+  roundId   String
+  round     WorkPoolVerificationRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  spaceId   String
+  poolId    String
+  itemId    String
+  headSha   String
+  role      WorkPoolVerificationRole
+  botId     String
+  botName   String
+  runId     String
+  verdict   WorkPoolVerdictDecision
+  summary   String
+  findings  Json                      @default("[]")
+  createdAt DateTime                  @default(now())
+  updatedAt DateTime                  @default(now()) @updatedAt
+
+  @@unique([roundId, headSha, role])
+  @@index([spaceId, poolId, itemId, headSha])
+  @@map("work_pool_role_verdicts")
+  @@schema("public")
+}
+
 model Routine {
+  memberThreadId String?
+  memberThread Thread? @relation("PrivateRoutines", fields: [memberThreadId], references: [id], onDelete: Cascade)
+  @@index([memberThreadId])
   nativeEventTriggers NativeRoutineTrigger[]
   id             String    @id @default(cuid())
   spaceId        String
@@ -1336,11 +1558,19 @@ model Routine {
   authorizedInstructions String?
   /// Canonical sites approved for model-written instructions.
   authorizedSites String[] @default([])
+  /// A public page can qualify recurring timer ticks. Its last good text stays server-side.
+  watchUrl       String?
+  watchText      String?
+  watchCheckedAt DateTime?
+  watchFailed    Boolean   @default(false)
   crons          String[]
   timezone       String    @default("UTC")
   active         Boolean   @default(false)
   notify         Boolean   @default(true)
+  /// When true, substantive replies from direct routine runs mirror to the owner's linked messaging DM.
+  deliverToMessaging Boolean @default(false)
   webhookEnabled Boolean   @default(false)
+  webhookFilter  Json?
   githubEnabled  Boolean   @default(false)
   messageProvider String?
   modelProvider  String?
@@ -1351,6 +1581,8 @@ model Routine {
   nextRunAt      DateTime?
   /// Only an automatic failure pause starts a new streak.
   failurePausedAt DateTime?
+  /// True only while currently paused by an automatic consecutive-failure pause.
+  failurePaused  Boolean   @default(false)
   /// Optional earliest occurrence of a repeat, including while paused.
   startAt        DateTime?
   /// True only for a single recurring interval explicitly selected by its author.
@@ -1365,12 +1597,19 @@ model Routine {
   autoCompletedRunId String?
   /// T3 thread of the delegated task this one-off check follows, set by the Bot when it creates the check.
   t3ThreadId     String?
+  /// Server-owned work pool card binding for terminal auto-stop & reopen.
+  workPoolPoolId           String?
+  workPoolItemId           String?
+  /// Strictly owner-writable JSON grant permitting post-done observation watches.
+  workPoolObservationGrant Json?
+  workPoolAutoPausedAt     DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
   runs           Run[]
 
   @@index([active, nextRunAt])
   @@index([spaceId, botId])
+  @@index([spaceId, workPoolPoolId, workPoolItemId])
   @@map("routines")
   @@schema("public")
 }
@@ -1400,6 +1639,7 @@ model ScratchpadItem {
   handoffWakePrompt String?
   ownerMessageIds   String[]       @default([])
   missedPlans       Int            @default(0)
+  consecutiveSilentWakes Int       @default(0)
   attentionAt       DateTime?
   closedOutcome     String?
   pullRequestUrl    String?
@@ -1412,10 +1652,17 @@ model ScratchpadItem {
   handoffBotId      String?
   handoffBotName    String?
   planRequired      Boolean        @default(true)
+  /// Server-owned work pool card binding for terminal auto-stop & reopen.
+  workPoolPoolId           String?
+  workPoolItemId           String?
+  /// Strictly owner-writable JSON grant permitting post-done observation watches.
+  workPoolObservationGrant Json?
+  workPoolAutoClosedAt     DateTime?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
 
   @@index([spaceId, botId, status])
+  @@index([spaceId, workPoolPoolId, workPoolItemId])
   @@index([spaceId, botId, updatedAt])
   // Partial index "scratchpad_items_due_idx" (WHERE status = 'open' AND nextWakeAt IS NOT NULL) is maintained in SQL migrations.
   @@map("scratchpad_items")
@@ -1449,6 +1696,9 @@ model BotSignal {
 }
 
 model TaughtSkill {
+  memberThreadId String?
+  memberThread Thread? @relation(fields: [memberThreadId], references: [id], onDelete: Cascade)
+  @@index([memberThreadId])
   id        String    @id @default(cuid())
   spaceId   String
   space     Space     @relation(fields: [spaceId], references: [id], onDelete: Cascade)
@@ -1469,7 +1719,7 @@ model TaughtSkill {
   @@index([spaceId, botId])
   @@index([spaceId, botId, status])
   // Partial unique index taught_skills_botId_recording_key is created in SQL:
-  // one recording session per bot.
+  // one recording session per bot or private thread.
   @@map("taught_skills")
   @@schema("public")
 }
@@ -1673,7 +1923,25 @@ model ComputerUpdate {
   @@schema("public")
 }
 
+/// A lost create response can arrive after its computer and Space are gone.
+model ComputerAllocationCleanup {
+  lookupRef         String    @id
+  homeKey           String
+  kind              String
+  providerAuthority String?
+  cleanupRef        String?
+  createdAt         DateTime  @default(now())
+  nextAttemptAt     DateTime?
+
+  @@index([nextAttemptAt], map: "computer_allocation_cleanups_due_idx")
+  @@map("computer_allocation_cleanups")
+  @@schema("public")
+}
+
 model Computer {
+  memberThreadId String? @unique
+  memberThread Thread? @relation(fields: [memberThreadId], references: [id], onDelete: SetNull)
+  memberCleanup String?
   cleanupPlans ComputerCleanupPlan[]
   screenGeneration Int @default(0)
   id                      String                   @id @default(cuid())
@@ -1931,8 +2199,15 @@ model McpServer {
   enabled       Boolean           @default(true)
   allowAllTools Boolean           @default(false)
   verbatimResults Boolean         @default(false)
+  allowServerGuidance Boolean     @default(false)
+  approvedGuidanceHash String?
+  observedGuidanceHash String?
+  botScope      String            @default("all")
   allowedTools  Json              @default("[]")
   revision      Int               @default(1)
+  /// Consecutive revisions that only changed tool sharing, never the connection.
+  t3PolicyFrom  Int?
+  t3PolicyThrough Int?
   healthRevision Int?
   healthStatus String @default("unknown")
   healthMessage String?
@@ -1981,13 +2256,12 @@ model BotMcpServer {
   serverId      String
   server        McpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
   userId        String
-  allowAllTools Boolean   @default(true)
-  allowedTools  Json      @default("[]")
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
   @@unique([botId, serverId])
   @@index([spaceId, userId, botId])
+  @@index([spaceId, userId, serverId])
   @@map("bot_mcp_servers")
   @@schema("public")
 }
@@ -2691,6 +2965,8 @@ model PageVersion {
   /// The source compiled for the viewer when it was saved, so reads never run the compiler.
   code      String
   createdAt DateTime @default(now())
+  /// Owner-only annotations, separate from the immutable source and rendered output.
+  privateComments Json @default("[]")
 
   @@unique([pageId, version])
   @@map("page_versions")

@@ -11,13 +11,14 @@ import {
 } from "@rakazo/ui-web";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
+import { useMemberToolGrant } from "../../lib/member-tools";
 import { rpc } from "../../lib/rpc";
 import { errorText } from "../../lib/user-error";
 
 /**
  * Keep the dialog and recording state mounted when the menu closes.
  *
- * Mount with key={botId} from Shell so a bot switch remounts clean state.
+ * Shell keys the toolbar by member grant or bot ID so switching computers clears local state.
  * Async completions still check botIdRef so a late response from bot A cannot
  * mutate bot B if the instance is reused.
  */
@@ -34,6 +35,7 @@ export function TeachComputerOverlayControl({
   busy?: boolean;
   onRefresh: () => Promise<void>;
 }) {
+  const memberGrant = useMemberToolGrant();
   const { t } = useLingui();
   const [goalOpen, setGoalOpen] = useState(false);
   const [goal, setGoal] = useState("");
@@ -65,7 +67,10 @@ export function TeachComputerOverlayControl({
     setGoalOpen(false);
     async function syncRecordingLock() {
       try {
-        const skills = await rpc.skills.list({ botId: probeBotId });
+        const skills = await rpc.skills.list({
+          ...(memberGrant && { memberGrant }),
+          botId: probeBotId,
+        });
         if (cancelled || botIdRef.current !== probeBotId) return;
         const recording = skills.some((skill) => skill.status === "recording");
         if (!recording) {
@@ -113,7 +118,10 @@ export function TeachComputerOverlayControl({
       await onRefresh();
       if (botIdRef.current !== requestBotId) return;
       // Confirm with skills.list. onRefresh can resolve before Shell applies skills.
-      const skills = await rpc.skills.list({ botId: requestBotId });
+      const skills = await rpc.skills.list({
+        ...(memberGrant && { memberGrant }),
+        botId: requestBotId,
+      });
       if (botIdRef.current !== requestBotId) return;
       if (skills.some((skill) => skill.status === "recording")) {
         setNeedsRefresh(true);
@@ -145,8 +153,12 @@ export function TeachComputerOverlayControl({
     setLocalBusy(true);
     setError(null);
     try {
-      await rpc.computer.boot({ botId: requestBotId });
-      await rpc.skills.start({ botId: requestBotId, goal: requestGoal });
+      await rpc.computer.boot({ ...(memberGrant && { memberGrant }), botId: requestBotId });
+      await rpc.skills.start({
+        ...(memberGrant && { memberGrant }),
+        botId: requestBotId,
+        goal: requestGoal,
+      });
       if (botIdRef.current !== requestBotId) return;
       // Recording has started. Keep Start locked; only refresh the view.
       setGoalOpen(false);

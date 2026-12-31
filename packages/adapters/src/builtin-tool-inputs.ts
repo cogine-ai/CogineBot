@@ -1,4 +1,8 @@
-import { HistoryReadInputSchema, HistorySearchInputSchema } from "@rakazo/contracts";
+import {
+  HistoryReadInputSchema,
+  HistorySearchInputSchema,
+  RoutineWebpageUrl,
+} from "@rakazo/contracts";
 import { isScheduleValueProvided, scheduleTimingArguments } from "./schedule-tools.js";
 import type { ScratchpadNotesEdit } from "./scratchpad-tools.js";
 import { checkNotesEdit } from "./scratchpad-tools.js";
@@ -216,6 +220,11 @@ function prepareHoldingInput(name: string, args: Args): PreparedInput {
 }
 
 function prepareScheduleInput(args: Args): PreparedInput {
+  if (args.watchUrl !== undefined) {
+    const url = RoutineWebpageUrl.safeParse(args.watchUrl);
+    if (!url.success) return { error: "Choose a public HTTPS web page." };
+    args = { ...args, watchUrl: url.data };
+  }
   if (args.timing !== undefined) {
     const { timing: raw, ...legacy } = args;
     const timing = record(raw);

@@ -54,6 +54,14 @@ export function workPoolItemLink(value: string): string | null {
 export type WorkPoolDeliveryOutcome = "completed" | "failed" | "cancelled" | "unverified";
 const DELIVERY_OUTCOMES = ["no_work", "completed", "unverified", "cancelled", "failed"] as const;
 
+const WORK_POOL_FAILURE_NOTICE = "Board task failed.";
+// Older workers already honor failed outcomes, including when the carrier says NO_WORK.
+// Only an unstarted dispatch carries both the failure and this placeholder text.
+export const EMPTY_WORK_POOL_LAUNCH = {
+  workPoolDeliveryOutcome: "failed",
+  workPoolDeliveryText: WORK_POOL_FAILURE_NOTICE,
+} as const;
+
 const MAX_WORK_POOL_CONCLUSION_CHARS = 1_000;
 
 function botAuthoredWorkPoolSummary(
@@ -161,7 +169,7 @@ export async function writeWorkPoolConclusionInTransaction(
         : undefined;
   const statusNotice =
     outcome === "failed"
-      ? "Board task failed."
+      ? WORK_POOL_FAILURE_NOTICE
       : outcome === "cancelled"
         ? "Board task was cancelled."
         : undefined;

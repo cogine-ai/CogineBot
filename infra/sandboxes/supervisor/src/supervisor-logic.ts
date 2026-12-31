@@ -1,5 +1,6 @@
 import {
   BROWSER_APPLICATIONS as DOCKER_BROWSER_ALIASES,
+  TERMINAL_APPLICATIONS as DOCKER_TERMINAL_ALIASES,
   MAX_DESKTOP_DISPLAY,
   resetDesktopRuntimeCommand,
   shellQuote,
@@ -24,9 +25,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { canReleaseScreenLease, canTakeScreenLease } from "@rakazo/core";
 import { z } from "zod";
-import { type SandboxInput, xdotoolCommand } from "./computer-spec.js";
+import { xdotoolCommand } from "./computer-spec.js";
 
-export const computerActionSchema = z.discriminatedUnion("kind", [
+export const computerInputSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("key"), key: z.string(), modifiers: z.array(z.string()).optional() }),
   z.object({
     kind: z.literal("pointer"),
@@ -41,13 +42,20 @@ export const computerActionSchema = z.discriminatedUnion("kind", [
     direction: z.enum(["up", "down"]),
     amount: z.number().optional(),
   }),
+]);
+
+export const computerActionSchema = z.discriminatedUnion("kind", [
+  ...computerInputSchema.options,
   z.object({ kind: z.literal("wait"), ms: z.number() }),
   z.object({ kind: z.literal("open"), path: z.string() }),
   z.object({ kind: z.literal("launch"), application: z.string(), uri: z.string().optional() }),
   z.object({ kind: z.literal("focus"), application: z.string(), uri: z.string().optional() }),
 ]);
 
-export { BROWSER_APPLICATIONS as DOCKER_BROWSER_ALIASES } from "@rakazo/core/node/desktop-runtime";
+export {
+  BROWSER_APPLICATIONS as DOCKER_BROWSER_ALIASES,
+  TERMINAL_APPLICATIONS as DOCKER_TERMINAL_ALIASES,
+} from "@rakazo/core/node/desktop-runtime";
 
 export function assertRequestIdentity(
   botId: string | undefined,
@@ -95,6 +103,13 @@ export class ComputerControlUnavailableError extends Error {
   }
 }
 
+export class UnsupportedComputerActionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsupportedComputerActionError";
+  }
+}
+
 function errorText(error: unknown) {
   if (!(error instanceof Error)) return String(error).toLowerCase();
   const cause = error.cause instanceof Error ? ` ${error.cause.message}` : "";
@@ -104,6 +119,7 @@ function errorText(error: unknown) {
 /** True when the control service was never reached, so actions were not applied. */
 export function isComputerControlUnavailable(error: unknown) {
   if (error instanceof ComputerControlUnavailableError) return true;
+  if (error instanceof UnsupportedComputerActionError) return false;
   if (!(error instanceof Error)) return false;
   if (error.name === "TimeoutError" || error.name === "AbortError") return false;
   const text = errorText(error);
@@ -155,52 +171,49 @@ const MAX_CONTROL_ACTIONS = 24;
 const MAX_MAPPED_WAIT_MS = 5_000;
 // control.py waits this long for one focus wrapper (FOCUS_COMPLETION_SEC).
 const FOCUS_ACTION_BUDGET_MS = 13_400;
+// xdotool type defaults to 12ms/keystroke on containers without --delay tuning;
+// chunking at 300 code points keeps each control.py step (~3.6s) safely under
+// CONTROL_TIMEOUT_SEC (10s) while keeping wire argv backwards-compatible.
+export const MAX_TYPING_CHUNK_CHARS = 300;
+const TYPING_CHAR_BUDGET_MS = 20;
 // One control request already accepts 24 actions. Focus is the slow step, so the
 // HTTP ceiling covers a full batch of them plus settle. Each focus step stays 13.4s.
 const CONTROL_MAX_TIMEOUT_MS =
   CONTROL_BASE_TIMEOUT_MS + MAX_CONTROL_ACTIONS * FOCUS_ACTION_BUDGET_MS + MAX_MAPPED_WAIT_MS;
 
-/** Bound the HTTP control deadline by focus steps, mapped waits, and settle time. */
+function chunkTypingText(text: string): string[] {
+  if (text.length <= MAX_TYPING_CHUNK_CHARS) return [text];
+  const codePoints = Array.from(text);
+  if (codePoints.length <= MAX_TYPING_CHUNK_CHARS) return [text];
+  const chunks: string[] = [];
+  for (let offset = 0; offset < codePoints.length; offset += MAX_TYPING_CHUNK_CHARS) {
+    chunks.push(codePoints.slice(offset, offset + MAX_TYPING_CHUNK_CHARS).join(""));
+  }
+  return chunks;
+}
+
+/** Bound the HTTP control deadline by focus steps, mapped waits, typing length, and settle time. */
 export function computerControlTimeoutMs(
   actions: Array<z.infer<typeof computerActionSchema>>,
   settleMs = 0,
 ) {
   let waits = 0;
   let focusSteps = 0;
+  let typingMs = 0;
   for (const action of actions) {
     if (action.kind === "wait") waits += Math.min(Math.max(action.ms, 0), MAX_MAPPED_WAIT_MS);
     else if (action.kind === "focus") focusSteps += 1;
+    else if (action.kind === "clipboard")
+      typingMs += Array.from(action.text).length * TYPING_CHAR_BUDGET_MS;
   }
   return Math.min(
     CONTROL_MAX_TIMEOUT_MS,
     CONTROL_BASE_TIMEOUT_MS +
       waits +
       focusSteps * FOCUS_ACTION_BUDGET_MS +
+      typingMs +
       Math.min(Math.max(settleMs, 0), MAX_MAPPED_WAIT_MS),
   );
-}
-
-export function toSandboxInput(input: {
-  kind: "key" | "pointer" | "clipboard";
-  key?: string;
-  modifiers?: string[];
-  x?: number;
-  y?: number;
-  button?: "left" | "right";
-  type?: "move" | "down" | "up" | "click";
-  text?: string;
-}): SandboxInput {
-  if (input.kind === "key") {
-    return { kind: "key", key: input.key ?? "", modifiers: input.modifiers };
-  }
-  if (input.kind === "clipboard") return { kind: "clipboard", text: input.text ?? "" };
-  return {
-    kind: "pointer",
-    x: input.x ?? 0,
-    y: input.y ?? 0,
-    button: input.button,
-    type: input.type ?? "click",
-  };
 }
 
 export function nextScreenIndex(
@@ -313,6 +326,7 @@ export interface ScreenAssignment {
   fixedGeometry?: boolean;
   desktopReturnWindow?: string;
   working?: boolean;
+  lastOpenTabs?: number;
 }
 
 /** Forget screen assignments and their boot marker together on every cleanup path. */
@@ -403,6 +417,55 @@ export async function withKeyedLock<T>(
   }
 }
 
+/**
+ * Acquire a keyed lock within `timeoutMs`, or proceed unlocked (`acquired = false`)
+ * when an earlier holder is wedged so destructive stop/delete paths cannot deadlock.
+ */
+export async function withKeyedLockWithTimeout<T>(
+  locks: Map<string, Promise<unknown>>,
+  key: string,
+  timeoutMs: number,
+  operation: (acquired: boolean) => Promise<T>,
+): Promise<T> {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  while (true) {
+    const previous = locks.get(key);
+    if (!previous) {
+      return withKeyedLock(locks, key, () => operation(true));
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return operation(false);
+    }
+    const settled = await new Promise<boolean>((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        resolve(false);
+      }, remaining);
+      timer.unref?.();
+      void previous.then(
+        () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(true);
+        },
+        () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(true);
+        },
+      );
+    });
+    if (!settled) {
+      return operation(false);
+    }
+  }
+}
+
 export function containerActionStep(
   action: z.infer<typeof computerActionSchema>,
   display = ":1",
@@ -412,18 +475,13 @@ export function containerActionStep(
     return { waitMs: Math.min(Math.max(action.ms, 0), 5_000) };
   }
   let argv: string[];
-  if (action.kind === "key" || action.kind === "pointer" || action.kind === "clipboard") {
-    argv = ["env", `DISPLAY=${display}`, ...xdotoolCommand(toSandboxInput(action))];
-  } else if (action.kind === "scroll") {
-    argv = [
-      "env",
-      `DISPLAY=${display}`,
-      "xdotool",
-      "click",
-      "--repeat",
-      String(Math.min(Math.max(Math.round(action.amount ?? 3), 1), 20)),
-      action.direction === "up" ? "4" : "5",
-    ];
+  if (
+    action.kind === "key" ||
+    action.kind === "pointer" ||
+    action.kind === "clipboard" ||
+    action.kind === "scroll"
+  ) {
+    argv = ["env", `DISPLAY=${display}`, ...xdotoolCommand(action)];
   } else if (action.kind === "open") {
     const isHttpUrl = /^https?:\/\//i.test(action.path);
     const target = isHttpUrl
@@ -438,7 +496,25 @@ export function containerActionStep(
       target,
     ];
   } else {
-    const browser = DOCKER_BROWSER_ALIASES.has(action.application.toLowerCase());
+    const normalizedApp = action.application.trim().toLowerCase();
+    const browser = DOCKER_BROWSER_ALIASES.has(normalizedApp);
+    const terminal = !browser && DOCKER_TERMINAL_ALIASES.has(normalizedApp);
+    if (!browser && !terminal) {
+      const label = action.application
+        .trim()
+        .replace(/[\r\n\t]+/g, " ")
+        .slice(0, 80);
+      throw new UnsupportedComputerActionError(
+        `Unsupported application "${label || "(empty)"}". Installed graphical applications: browser (chromium), terminal (xterm).`,
+      );
+    }
+    const uri = action.uri?.trim();
+    if (terminal && uri) {
+      throw new UnsupportedComputerActionError(
+        'Terminal does not accept a uri. Use open_path or launch_app with application "browser" for URLs.',
+      );
+    }
+    const targetApp = browser ? "rakazo-browser" : "xterm";
     argv = [
       "env",
       `DISPLAY=${display}`,
@@ -446,8 +522,8 @@ export function containerActionStep(
       // focus routes through the image wrapper, which raises a matching window
       // by WM_CLASS or execs the allowlisted launcher to spawn one.
       ...(action.kind === "focus" ? ["rakazo-focus-or-launch"] : []),
-      browser ? "rakazo-browser" : action.application,
-      ...(action.uri ? [action.uri] : []),
+      targetApp,
+      ...(browser && uri ? [uri] : []),
     ];
   }
   return { argv };
@@ -458,7 +534,14 @@ export function containerActionSteps(
   display = ":1",
   browserProfile?: string,
 ) {
-  return actions.map((action) => containerActionStep(action, display, browserProfile));
+  return actions.flatMap((action) => {
+    if (action.kind === "clipboard") {
+      return chunkTypingText(action.text).map((text) =>
+        containerActionStep({ kind: "clipboard", text }, display, browserProfile),
+      );
+    }
+    return [containerActionStep(action, display, browserProfile)];
+  });
 }
 
 export function normalizeWorkspaceRelative(value: string) {

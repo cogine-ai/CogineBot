@@ -47,7 +47,7 @@ function publisher() {
 }
 
 function notifications() {
-  const send = vi.fn(async () => undefined);
+  const send = vi.fn<NotificationProvider["send"]>(async () => undefined);
   return { provider: { send } as unknown as NotificationProvider, send };
 }
 
@@ -360,33 +360,37 @@ describe("reconcileStuckWork", () => {
     expect(stamps).toEqual([pending]);
   });
 
-  it("retries the four-hour reminder when the push fails", async () => {
-    const run = candidate("waiting_input", 5);
-    const stamps: Array<{ runId: string | null; payload: unknown }> = [];
-    const prisma = noticePrisma(run, stamps);
-    const { jobs } = publisher();
-    const { provider, send } = notifications();
-    send.mockRejectedValueOnce(new Error("push down"));
+  it.each(["exception", "undeliverable"])(
+    "retries the four-hour reminder after %s",
+    async (failure) => {
+      const run = candidate("waiting_input", 5);
+      const stamps: Array<{ runId: string | null; payload: unknown }> = [];
+      const prisma = noticePrisma(run, stamps);
+      const { jobs } = publisher();
+      const { provider, send } = notifications();
+      if (failure === "exception") send.mockRejectedValueOnce(new Error("push down"));
+      else send.mockResolvedValueOnce("undeliverable");
 
-    await reconcileStuckWork({ prisma, jobs, notifications: provider, now, batchSize: 100 });
+      await reconcileStuckWork({ prisma, jobs, notifications: provider, now, batchSize: 100 });
 
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(stamps).toHaveLength(0);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(stamps).toHaveLength(0);
 
-    await reconcileStuckWork({ prisma, jobs, notifications: provider, now, batchSize: 100 });
+      await reconcileStuckWork({ prisma, jobs, notifications: provider, now, batchSize: 100 });
 
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(stamps).toEqual([
-      expect.objectContaining({
-        runId: run.id,
-        payload: {
-          notice: STUCK_WORK_NOTICE,
-          updatedAt: run.updatedAt.toISOString(),
-          state: "delivered",
-        },
-      }),
-    ]);
-  });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(stamps).toEqual([
+        expect.objectContaining({
+          runId: run.id,
+          payload: {
+            notice: STUCK_WORK_NOTICE,
+            updatedAt: run.updatedAt.toISOString(),
+            state: "delivered",
+          },
+        }),
+      ]);
+    },
+  );
 
   it("still reminds a group thread when finish notices are off", async () => {
     const run = candidate("queued", 5);
@@ -517,6 +521,7 @@ describe("reconcileStuckWork", () => {
         }),
       },
       routine: { findMany: vi.fn(async () => []) },
+      taughtSkill: { findMany: vi.fn(async () => []) },
       computer: { findMany: vi.fn(async () => []) },
       messagingOutbound: { findFirst: vi.fn(async () => null) },
     } as unknown as PrismaClient;

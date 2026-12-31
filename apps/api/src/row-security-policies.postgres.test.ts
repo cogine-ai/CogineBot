@@ -1,22 +1,43 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { ArtifactStore, ManagedConnectorProvider } from "@rakazo/adapter-kit";
-import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
+import type { ArtifactStore, ManagedConnectorProvider, SandboxProvider } from "@rakazo/adapter-kit";
+import { routineJobKey, SecretStoreUnavailableError } from "@rakazo/adapter-kit";
+import {
+  archiveSpawnedBot,
+  ComputerBusyError,
+  createBackgroundJobHandlers,
+  createRunExecutor,
+  E2BSandboxProvider,
+  FakeSandboxProvider,
+  LocalAgentHomeStore,
+  provisionComputer,
+  reconcileMemberComputers,
+  replaceComputer,
+  routineAdmissionError,
+} from "@rakazo/adapters";
 import type { Actor, ApprovalModelDefaults } from "@rakazo/contracts";
 import type { Prisma, RowSecurityPolicyStatus } from "@rakazo/db";
 import {
   answerRunInput,
   applyRowSecurityPolicies,
+  botAudience,
+  claimEmptySpaceDeletionForMember,
   createDb,
+  createSpaceForMember,
+  createThreadEvents,
   currentDbContext,
   describeRowSecurity,
   describeRowSecurityPolicies,
+  ensureMemberChat,
   IsolationError,
   issueMessagingLinkCode,
   listTicketComments,
+  lockOrganizationSpacesForDeletion,
   provisionRuntimeRole,
   pruneAuditEvents,
   recordToolCompletionAudit,
@@ -25,12 +46,23 @@ import {
   runAsSystem,
   runAsSystemInTransaction,
   runAsTenant,
+  SpaceDeletionInProgressError,
   scramSha256Verifier,
   toTicketCommentDto,
   verifyRuntimeDatabase,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { ROW_SECURITY_POLICIES } from "../../../packages/db/src/row-security-policies.js";
 import { deleteArtifactFamily, readArtifact } from "./artifacts.js";
 import * as modelBindings from "./model-bindings.js";
@@ -186,6 +218,48 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       }
     },
   );
+
+  it("plans rollback before allocation cleanup is installed and detects retained receipts after it", async () => {
+    const plan = async () => {
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        [
+          "--import",
+          "tsx",
+          fileURLToPath(new URL("./cli/row-security.ts", import.meta.url)),
+          "verify",
+          "--plan-rollback",
+        ],
+        {
+          env: { ...process.env, DATABASE_URL: runtimeUrl, REALTIME_DATABASE_URL: runtimeUrl },
+          timeout: 15_000,
+        },
+      );
+      return stdout.trim();
+    };
+    await owner.pool.query("CREATE SCHEMA later_cleanup_fixture");
+    await owner.pool.query(
+      "ALTER TABLE public.computer_allocation_cleanups SET SCHEMA later_cleanup_fixture",
+    );
+    try {
+      await expect(verifyRuntimeDatabase(runtime!.prisma)).rejects.toThrow("policies");
+      expect(await plan()).toContain("rollback-writers=standard");
+    } finally {
+      await owner.pool.query(
+        "ALTER TABLE later_cleanup_fixture.computer_allocation_cleanups SET SCHEMA public",
+      );
+      await owner.pool.query("DROP SCHEMA later_cleanup_fixture");
+    }
+    const lookupRef = id("allocation");
+    await owner.prisma.computerAllocationCleanup.create({
+      data: { lookupRef, kind: "fake", homeKey: id("home") },
+    });
+    try {
+      expect(await plan()).toContain("rollback-writers=member-tools");
+    } finally {
+      await owner.prisma.computerAllocationCleanup.delete({ where: { lookupRef } });
+    }
+  }, 40_000);
 
   it("keeps bot credential mutations scoped and preserves a write when audit insertion fails", async () => {
     const botId = id("bot-a");
@@ -974,6 +1048,61 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     } finally {
       await secondRuntime.prisma.$disconnect();
       await secondRuntime.pool.end();
+    }
+  });
+
+  it("isolates background confirmations without pinning automatic review or losing legacy edits", async () => {
+    const api = (await auditRouterFor(userA, spaceA)).autoReview;
+    const other = (await auditRouterFor(userA, spaceC)).autoReview;
+    const scope = { spaceId: spaceA, userId: userA };
+    const save = () => inA(() => api.set({ confirmBackgroundActions: true }));
+    const changes = {
+      actorId: userA,
+      spaceId: spaceA,
+      action: "approval.policy.changed",
+      targetType: "space_member",
+    };
+    try {
+      vi.stubEnv("RAKAZO_AUTO_REVIEW", "1");
+      expect((await inA(() => api.get())).confirmBackgroundActions).toBeFalsy();
+      const initial = (await inA(() => api.getModel())).revision;
+      expect(await save()).toMatchObject({ enabled: true, confirmBackgroundActions: true });
+      const enabled = (await inA(() => api.getModel())).revision;
+      expect(enabled).not.toBe(initial);
+      await save();
+      expect((await inA(() => api.getModel())).revision).toBe(enabled);
+      expect(await owner.prisma.actionAutoReviewPreference.count({ where: scope })).toBe(0);
+      expect(
+        (await runAsTenant({ spaceId: spaceC, userId: userA }, () => other.get()))
+          .confirmBackgroundActions,
+      ).toBeFalsy();
+      expect(await inA(() => api.set({ enabled: false }))).toMatchObject({
+        enabled: false,
+        confirmBackgroundActions: true,
+      });
+      expect((await inA(() => api.set({ confirmBackgroundActions: false }))).enabled).toBe(false);
+      const audit = await owner.prisma.auditEvent.findMany({
+        where: changes,
+        select: { metadata: true },
+      });
+      expect(audit).toHaveLength(2);
+      expect(audit).toEqual(
+        expect.arrayContaining(
+          [true, false].map((confirmBackgroundActions) => ({
+            metadata: { confirmBackgroundActions },
+          })),
+        ),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      await owner.prisma.spaceMember.updateMany({
+        where: scope,
+        data: { confirmBackgroundActions: false },
+      });
+      await owner.prisma.actionAutoReviewPreference.deleteMany({ where: scope });
+      await owner.prisma.auditEvent.deleteMany({
+        where: { actorId: userA, spaceId: spaceA, action: "approval.policy.changed" },
+      });
     }
   });
 
@@ -3284,6 +3413,425 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     }
   });
 
+  it("counts other members' private timers toward the bot limit without revealing their names", async () => {
+    const botId = id("bot-a");
+    const threadId = id("timer-quota-thread");
+    const viewer = { spaceId: spaceA, userId: userA };
+    const teammate = { spaceId: spaceA, userId: userB };
+    const admit = () =>
+      runAsTenant(viewer, () =>
+        runtime!.prisma.$transaction((tx) =>
+          routineAdmissionError(tx, {
+            ...viewer,
+            botId,
+            threadId: null,
+            name: "Private schedule",
+          }),
+        ),
+      );
+    const data = {
+      ...teammate,
+      botId,
+      memberThreadId: threadId,
+      prompt: "Check",
+      crons: ["0 8 * * *"],
+      active: true,
+    };
+    try {
+      await owner.prisma.thread.create({
+        data: { id: threadId, ...teammate, memberBotId: botId, memberGrant: id("quota-grant") },
+      });
+      await owner.prisma.routine.create({ data: { ...data, name: "Private schedule" } });
+      expect(await admit()).toBeUndefined();
+      await owner.prisma.routine.createMany({
+        data: Array.from({ length: 49 }, (_, i) => ({ ...data, name: `Schedule ${i}` })),
+      });
+      expect(await admit()).toContain("50 active routines");
+    } finally {
+      await owner.prisma.thread.deleteMany({ where: { id: threadId } });
+    }
+  });
+
+  it("fires private timers under the member's policies, discards revoked retries and skips shared intervals", async () => {
+    const prisma = runtime!.prisma;
+    const botId = id("bot-a");
+    const threadId = id("timer-thread");
+    const routineId = id("private-timer");
+    const memberGrant = id("timer-grant");
+    const viewer = { spaceId: spaceA, userId: userB };
+    const jobs = { enqueue: vi.fn(async () => undefined) };
+    const deps = { prisma, jobs, events: createThreadEvents(prisma) };
+    const executor = createRunExecutor(deps as unknown as Parameters<typeof createRunExecutor>[0]);
+    const handlers = createBackgroundJobHandlers({
+      ...deps,
+      executor,
+    } as unknown as Parameters<typeof createBackgroundJobHandlers>[0]);
+    const fire = async () => {
+      const due = new Date(Date.now() - 2_000);
+      await owner.prisma.routine.update({ where: { id: routineId }, data: { nextRunAt: due } });
+      await handlers["routine.wakeup"]({ routineId, scheduledFor: due.toISOString() });
+      const row = await owner.prisma.routine.findUniqueOrThrow({ where: { id: routineId } });
+      expect(row.nextRunAt!.getTime()).toBeGreaterThan(due.getTime());
+      return owner.prisma.run.findMany({ where: { routineId, status: "queued" } });
+    };
+    try {
+      await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: id("share") } });
+      await owner.prisma.thread.create({
+        data: { id: threadId, ...viewer, memberBotId: botId, memberGrant },
+      });
+      await owner.prisma.routine.create({
+        data: {
+          ...viewer,
+          id: routineId,
+          botId,
+          memberThreadId: threadId,
+          active: true,
+          name: "Private timer",
+          prompt: "Read my notes.",
+          crons: ["0 8 * * *"],
+        },
+      });
+      const runs = await fire();
+      expect(runs).toMatchObject([{ ...viewer, threadId, memberGrant }]);
+      const runId = runs[0]!.id;
+      await owner.prisma.run.update({
+        where: { id: runId },
+        data: { status: "failed", routineRetryAt: new Date(0) },
+      });
+      await owner.prisma.bot.update({
+        where: { id: botId },
+        data: { sharedChat: true, teamAccessKey: id("shared-mode") },
+      });
+      await handlers["routine.retry"]({ runId });
+      expect(await owner.prisma.run.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({
+        routineRetryAt: null,
+      });
+      expect(await owner.prisma.run.count({ where: { retryOfRunId: runId } })).toBe(0);
+      expect(await fire()).toEqual([]);
+      await owner.prisma.bot.update({
+        where: { id: botId },
+        data: { sharedChat: false, teamAccessKey: id("private-mode") },
+      });
+      const fresh = await fire();
+      expect(fresh).toMatchObject([{ ...viewer, threadId, memberGrant: expect.any(String) }]);
+      expect(fresh[0]!.memberGrant).not.toBe(memberGrant);
+    } finally {
+      await owner.prisma.bot.update({
+        where: { id: botId },
+        data: { sharedChat: false, teamAccessKey: null },
+      });
+      await owner.prisma.thread.deleteMany({ where: { id: threadId } });
+    }
+  });
+
+  async function memberBootFixture(sandbox: SandboxProvider) {
+    const botId = id("bot-a");
+    const threadId = id("boot-thread");
+    const memberGrant = id("boot-grant");
+    const viewer = { spaceId: spaceA, userId: userB };
+    const prisma = runtime!.prisma;
+    const where = { id: id("boot-computer") };
+    const root = await mkdtemp(join(tmpdir(), "member-boot-"));
+    onTestFinished(async () => {
+      await rm(root, { recursive: true, force: true });
+      await owner.prisma.bot.update({
+        where: { id: botId },
+        data: { sharedChat: false, teamAccessKey: null },
+      });
+      await owner.prisma.computer.deleteMany({ where });
+      await owner.prisma.thread.deleteMany({ where: { id: threadId } });
+    });
+    await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: id("share") } });
+    await owner.prisma.thread.create({
+      data: { id: threadId, ...viewer, memberBotId: botId, memberGrant },
+    });
+    const homeKey = `member-${threadId}`;
+    await owner.prisma.computer.create({
+      data: {
+        ...viewer,
+        ...where,
+        scope: "member",
+        memberThreadId: threadId,
+        scopeKey: id("boot-key"),
+        homeKey,
+        kind: sandbox.describe().id,
+      },
+    });
+    const deps = {
+      prisma,
+      sandbox,
+      home: new LocalAgentHomeStore(root),
+      jobs: { enqueue: vi.fn(), cancel: vi.fn(), close: vi.fn() },
+      events: createThreadEvents(prisma),
+    };
+    const context = {
+      ...viewer,
+      botId,
+      memberGrant,
+      operationId: id("boot"),
+      traceId: id("trace"),
+      signal: new AbortController().signal,
+    };
+    const provision = () => provisionComputer(deps, where.id, context);
+    const boot = () => runAsTenant(viewer, provision);
+    const reset = () =>
+      runAsTenant(viewer, () => replaceComputer(deps, where.id, "reset", context));
+    const visible = () => runAsTenant(viewer, () => prisma.computer.count({ where }));
+    const read = () => owner.prisma.computer.findUnique({ where });
+    return { botId, threadId, homeKey, boot, provision, reset, visible, read, deps };
+  }
+
+  it("discards a fresh sandbox even when withdrawal hides the boot from the member", async () => {
+    const sandbox = new FakeSandboxProvider();
+    const { threadId, boot, visible, read } = await memberBootFixture(sandbox);
+    const allocate = sandbox.provision.bind(sandbox);
+    vi.spyOn(sandbox, "provision").mockImplementationOnce(async (...args) => {
+      const ref = await allocate(...args);
+      await owner.prisma.thread.update({ where: { id: threadId }, data: { memberGrant: null } });
+      return ref;
+    });
+    await expect(boot()).rejects.toBeInstanceOf(ComputerBusyError);
+    expect(await visible()).toBe(0);
+    expect(sandbox.boxes.size).toBe(0);
+    expect(await read()).toMatchObject({
+      state: "error",
+      memberCleanup: "stop",
+      providerRef: null,
+      stopRequestedAt: null,
+    });
+  });
+
+  it.each(["before", "after"])(
+    "remembers a failed startup's cleanup target when the grant ends %s the provider reports its ID",
+    async (withdraw) => {
+      const list = vi.fn().mockReturnValue({ hasNext: false });
+      const kill = vi.fn().mockResolvedValue(false);
+      const sandbox = new E2BSandboxProvider("test-key", {
+        async create(_options, allocated) {
+          if (withdraw === "before") await retire();
+          await allocated?.("started");
+          throw new Error("Desktop startup failed");
+        },
+        list,
+        kill,
+        connect: vi.fn(),
+        pause: vi.fn(),
+      });
+      const { botId, boot, homeKey, visible, read, deps } = await memberBootFixture(sandbox);
+      const retire = () =>
+        owner.prisma.bot.update({
+          where: { id: botId },
+          data: { sharedChat: true, teamAccessKey: id("shared-mode") },
+        });
+      if (withdraw === "before") await expect(boot()).rejects.toBeInstanceOf(ComputerBusyError);
+      else {
+        await expect(boot()).rejects.toThrow("Desktop startup failed");
+        await retire();
+      }
+      expect(await visible()).toBe(0);
+      expect(await read()).toMatchObject({
+        memberCleanup: "retire",
+        providerRef: expect.any(String),
+      });
+      const remove = vi.spyOn(deps.home, "removeHome");
+      await reconcileMemberComputers(deps);
+      expect(kill).toHaveBeenCalledExactlyOnceWith("started", expect.anything());
+      expect(list).not.toHaveBeenCalled();
+      expect(remove).toHaveBeenCalledWith(homeKey);
+      expect(await read()).toBeNull();
+    },
+  );
+
+  it("blocks Space deletion for a retiring private computer hidden from the Space owner", async () => {
+    const { id: spaceId } = await createSpaceForMember(owner.prisma, {
+      currentSpaceId: spaceA,
+      userId: userA,
+      name: "Temporary",
+    });
+    onTestFinished(async () => {
+      await owner.prisma.space.deleteMany({ where: { id: spaceId } });
+    });
+    const db = runtime!.prisma;
+    const computer = await owner.prisma.computer.create({
+      data: {
+        spaceId,
+        userId: userB,
+        scope: "member",
+        scopeKey: id("retired-scope"),
+        homeKey: id("private-home"),
+        memberCleanup: "retire",
+        kind: "fake",
+        providerRef: id("retiring-provider"),
+      },
+    });
+    await runAsTenant({ spaceId, userId: userA }, async () => {
+      expect(await db.computer.findUnique({ where: { id: computer.id } })).toBeNull();
+      await expect(
+        claimEmptySpaceDeletionForMember(db, { currentSpaceId: spaceA, spaceId, userId: userA }),
+      ).rejects.toBeInstanceOf(SpaceDeletionInProgressError);
+    });
+    expect(await owner.prisma.space.findUnique({ where: { id: spaceId } })).toMatchObject({
+      deletionClaimId: null,
+      deletingAt: null,
+    });
+    // The auth transaction must catch a retirement that missed its initial check.
+    const canDelete = await runAsSystem("final account deletion check", () =>
+      db.$transaction((tx) => lockOrganizationSpacesForDeletion(tx, [orgA])),
+    );
+    expect(canDelete).toBe(false);
+  });
+
+  it("keeps the missing create receipt system-only while the member resets to a new allocation", async () => {
+    const create = vi.fn().mockRejectedValue(new Error("Lost create response"));
+    const sandbox = new E2BSandboxProvider("test-key", {
+      create,
+      list: vi.fn().mockReturnValue({ hasNext: false }),
+      kill: vi.fn(),
+      connect: vi.fn(),
+      pause: vi.fn(),
+    });
+    const { boot, reset, read, homeKey, deps } = await memberBootFixture(sandbox);
+    const receipts = owner.prisma.computerAllocationCleanup;
+    onTestFinished(async () => {
+      await receipts.deleteMany({ where: { homeKey } });
+    });
+    await expect(boot()).rejects.toThrow("Lost create response");
+    const where = { lookupRef: (await read())!.providerRef! };
+    await expect(reset()).rejects.toThrow("not yet visible");
+    expect(create).toHaveBeenCalledOnce();
+    await receipts.update({ where, data: { createdAt: new Date(0) } });
+    await expect(reset()).rejects.toThrow("Lost create response");
+    expect(create).toHaveBeenCalledTimes(2);
+    expect((await read())?.providerRef).not.toBe(where.lookupRef);
+    expect((await receipts.findUniqueOrThrow({ where })).nextAttemptAt).toBeInstanceOf(Date);
+    const visible = await runAsTenant({ spaceId: spaceA, userId: userB }, () =>
+      deps.prisma.computerAllocationCleanup.findUnique({ where }),
+    );
+    expect(visible).toBeNull();
+  });
+
+  it.each(["tenant", "system", "reset"] as const)(
+    "retires a confirmed allocation without replacing it after a switch to shared chat (%s)",
+    async (scope) => {
+      const create = vi.fn().mockRejectedValue(new Error("Lost create response"));
+      const list = vi.fn().mockReturnValue({ hasNext: false });
+      const kill = vi.fn();
+      const sandbox = new E2BSandboxProvider("test-key", {
+        create,
+        list,
+        kill,
+        connect: vi.fn(),
+        pause: vi.fn(),
+      });
+      const { botId, boot, provision, reset, homeKey, visible, read, deps } =
+        await memberBootFixture(sandbox);
+      await expect(boot()).rejects.toThrow("Lost create response");
+      expect((await read())?.providerRef).toMatch(/^allocation:/);
+      list.mockReturnValueOnce({
+        hasNext: true,
+        async nextItems() {
+          this.hasNext = false;
+          return [{ sandboxId: "delayed", metadata: create.mock.calls[0]![0].metadata }];
+        },
+      });
+      kill.mockImplementationOnce(async () => {
+        await owner.prisma.bot.update({
+          where: { id: botId },
+          data: { sharedChat: true, teamAccessKey: id("shared-mode") },
+        });
+        return true;
+      });
+      const retry = {
+        tenant: boot,
+        system: () => runAsSystem("retry a member boot", provision),
+        reset,
+      }[scope]();
+      await expect(retry).rejects.toBeInstanceOf(ComputerBusyError);
+      expect(await visible()).toBe(0);
+      expect(create).toHaveBeenCalledOnce();
+      expect(kill).toHaveBeenCalledWith("delayed", expect.anything());
+      expect(await read()).toMatchObject({
+        memberCleanup: "retire",
+        providerRef: null,
+        stopRequestedAt: null,
+      });
+      const remove = vi.spyOn(deps.home, "removeHome");
+      await reconcileMemberComputers(deps);
+      expect(list).toHaveBeenCalledOnce();
+      expect(kill).toHaveBeenCalledOnce();
+      expect(remove).toHaveBeenCalledWith(homeKey);
+      expect(await read()).toBeNull();
+    },
+  );
+
+  it("does not restart another member's private routine after restoring a child bot", async () => {
+    const prisma = runtime!.prisma;
+    const parentBotId = id("bot-a");
+    const botId = id("shared-child");
+    const actor = { spaceId: spaceA, userId: userA };
+    const member = { spaceId: spaceA, userId: userB };
+    const bot = await owner.prisma.bot.create({
+      data: {
+        ...actor,
+        id: botId,
+        parentBotId,
+        name: "Reminder",
+        color: "#3EC5A8",
+        teamMaintainerId: userA,
+        teamAccessKey: id("child-share"),
+      },
+    });
+    onTestFinished(async () => {
+      await owner.prisma.thread.deleteMany({ where: { memberBotId: botId } });
+      await owner.prisma.bot.delete({ where: { id: botId } });
+    });
+    const open = () => ensureMemberChat(prisma, member, botId, { allowShared: false });
+    const { thread } = await open();
+    const routine = await owner.prisma.routine.create({
+      data: {
+        ...member,
+        botId,
+        memberThreadId: thread.id,
+        name: "Private reminder",
+        prompt: "Read my notes.",
+        crons: ["0 8 * * *"],
+        active: true,
+        nextRunAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const read = () => prisma.routine.findUnique({ where: { id: routine.id } });
+    expect(await inA(read)).toBeNull();
+    expect(await runAsTenant(member, read)).toMatchObject({ active: true });
+    const jobs = { enqueue: vi.fn(), cancel: vi.fn(), close: vi.fn() };
+    const result = await inA(() =>
+      archiveSpawnedBot(
+        {
+          prisma,
+          jobs,
+          sandbox: new FakeSandboxProvider(),
+          home: new LocalAgentHomeStore(tmpdir()),
+        },
+        { ...actor, botId, spawnedByBotId: parentBotId, confirmName: bot.name },
+        {
+          ...actor,
+          botId: parentBotId,
+          operationId: id("archive"),
+          traceId: id("trace"),
+          signal: new AbortController().signal,
+        },
+      ),
+    );
+    expect(result).toMatchObject({ archiveOutcome: "archived" });
+    const client = await auditRouterFor(userA, spaceA);
+    await inA(() => client.bots.restore({ botId }));
+    const target = { spaceId: spaceA, botId };
+    const { revision } = await botAudience(prisma, actor, target);
+    await botAudience(prisma, actor, { ...target, revision, change: { kind: "resume" } });
+    await open();
+    expect(await runAsTenant(member, read)).toMatchObject({ active: false, nextRunAt: null });
+    expect(jobs.cancel).toHaveBeenCalledWith(routineJobKey(routine.id));
+  });
+
   it("restricts private chats and their contents to the current grant, including for a Space owner", async () => {
     const botId = id("bot-a");
     const threadId = id("member-chat");
@@ -3310,15 +3858,39 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
           storageKey: id("private-blob"),
         },
       });
+      await owner.prisma.computer.create({
+        data: {
+          ...viewer,
+          scope: "member",
+          memberThreadId: threadId,
+          scopeKey: id("member-key"),
+          homeKey: id("member-home"),
+          kind: "fake",
+        },
+      });
+      await owner.prisma.routine.create({
+        data: {
+          ...target,
+          name: "Personal reminder",
+          prompt: "Read my notes.",
+          crons: ["0 8 * * *"],
+        },
+      });
+      await owner.prisma.taughtSkill.create({
+        data: { ...target, goal: "Review", status: "saved" },
+      });
       const read = async () =>
         Promise.all([
           db.thread.count({ where: { id: threadId } }),
           db.message.count({ where: { threadId } }),
           db.memoryDocument.count({ where: { memberThreadId: threadId } }),
           db.artifact.count({ where: { memberThreadId: threadId } }),
+          db.routine.count({ where: { memberThreadId: threadId } }),
+          db.taughtSkill.count({ where: { memberThreadId: threadId } }),
+          db.computer.count({ where: { memberThreadId: threadId } }),
         ]);
-      expect(await runAsTenant(viewer, read)).toEqual([1, 1, 1, 1]);
-      expect(await inA(read)).toEqual([0, 0, 0, 0]);
+      expect(await runAsTenant(viewer, read)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+      expect(await inA(read)).toEqual([0, 0, 0, 0, 0, 0, 0]);
       expect(await inA(() => db.message.deleteMany({ where: { threadId } }))).toEqual({ count: 0 });
       expect(
         await runAsTenant(viewer, () => db.message.count({ where: { id: id("message-a") } })),
@@ -3349,7 +3921,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: null } });
       await expect(download()).rejects.toBeInstanceOf(IsolationError);
       expect(get).toHaveBeenCalledTimes(2);
-      expect(await runAsTenant(viewer, read)).toEqual([0, 0, 0, 0]);
+      expect(await runAsTenant(viewer, read)).toEqual([0, 0, 0, 0, 0, 0, 0]);
       expect(
         await runAsTenant(viewer, () =>
           db.memoryDocument.updateMany({
@@ -3360,6 +3932,7 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
       ).toEqual({ count: 0 });
     } finally {
       await owner.prisma.bot.update({ where: { id: botId }, data: { teamAccessKey: null } });
+      await owner.prisma.computer.deleteMany({ where: { memberThreadId: threadId } });
       await owner.prisma.thread.deleteMany({ where: { id: threadId } });
     }
   });

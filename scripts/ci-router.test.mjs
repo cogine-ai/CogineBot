@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -98,6 +106,7 @@ test("deployment and every shell suite select static and shell", () => {
     "scripts/restore-page-share-fence.sql",
     "scripts/install-ci-cjk-fonts.mjs",
     "packages/testkit/src/deploy-script.test.ts",
+    "packages/testkit/src/deploy-script-fixture.ts",
     "packages/testkit/src/firewall-script.test.ts",
     "packages/testkit/src/backup-scripts.test.ts",
     "packages/testkit/src/compose.backup.test.ts",
@@ -211,6 +220,58 @@ test("unsafe paths and empty comparisons cannot suppress checks", () => {
     "-apps/www/page.astro",
   ]) {
     assert.deepEqual(selected(routeChangedPaths([file])), laneNames, JSON.stringify(file));
+  }
+});
+
+test("web groups cover every spec exactly once with separate harness settings", () => {
+  const jobs = routeChangedPaths(["apps/web/src/App.tsx"]).matrix.include.filter(
+    ({ lane }) => lane === "web",
+  );
+  const directory = fileURLToPath(new URL("../apps/web/e2e/", import.meta.url));
+  const files = globSync("**/*.spec.ts", { cwd: directory });
+  const extra = jobs.flatMap(({ extra }) => extra ?? []);
+  assert.deepEqual(extra.sort(), ["board", "onboarding-model-skip"]);
+  const selected = [...jobs.flatMap(({ specs }) => specs), ...extra].map(
+    (spec) => `${spec}.spec.ts`,
+  );
+  assert.deepEqual(selected.sort(), files.sort());
+  for (const { specs } of jobs) assert.ok(specs.length > 0);
+});
+
+test("web groups keep Vite fixtures and module routes on the dev server", () => {
+  const jobs = routeChangedPaths(["apps/web/src/App.tsx"]).matrix.include.filter(
+    ({ lane }) => lane === "web",
+  );
+  const dev = jobs.filter((job) => job.preview === false);
+  const preview = jobs.filter((job) => job.preview === true);
+  assert.equal(dev.length, 1);
+  assert.equal(preview.length, 5);
+  for (const spec of [
+    "avatar-editor",
+    "chart-links",
+    "chat-progress-messages",
+    "conversation-cards",
+    "live",
+    "load-failure",
+    "pages",
+    "response-streaming",
+    "tool-activity",
+    "tool-activity-disclosure",
+  ]) {
+    assert.ok(dev[0].specs.includes(spec), spec);
+  }
+  // The development group must share ordinary work instead of sitting idle.
+  assert.ok(
+    dev[0].specs.some((spec) => {
+      const file = new URL(`../apps/web/e2e/${spec}.spec.ts`, import.meta.url);
+      return !/\/e2e\/fixtures\/|\/live\.html|\/@fs|\\\.tsx/.test(readFileSync(file, "utf8"));
+    }),
+  );
+  for (const spec of ["model-settings", "space-settings"]) {
+    assert.ok(
+      preview.some((job) => job.specs.includes(spec)),
+      spec,
+    );
   }
 });
 
@@ -334,6 +395,26 @@ test("NUL-delimited Git output preserves spaces and rejects control-character pa
     ),
     laneNames,
   );
+});
+
+test("main schedules long checks first without changing the full matrix", () => {
+  const full = routeChangedPaths([".github/workflows/repository-ci.yml"]).matrix.include;
+  const byName = (a, b) => a.check.localeCompare(b.check);
+  for (const event of ["push", "workflow_dispatch"]) {
+    const plan = planForEnvironment({ GITHUB_EVENT_NAME: event, GITHUB_REF: "refs/heads/main" });
+    const checks = plan.matrix.include;
+    assert.equal(plan.has_checks, true);
+    assert.deepEqual(checks.toSorted(byName), full.toSorted(byName));
+    assert.deepEqual(
+      checks.slice(0, 8).map(({ lane }) => lane),
+      ["shell-deploy", "web", "web", "web", "web", "web", "web", "integration"],
+    );
+  }
+  const manual = planForEnvironment({
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF: "refs/heads/topic",
+  });
+  assert.deepEqual(manual.matrix.include, full);
 });
 
 test("push, manual, and unrecognized events always run every lane", () => {

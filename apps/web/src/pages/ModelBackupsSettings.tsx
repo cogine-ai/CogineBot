@@ -7,11 +7,12 @@ import {
   moveBackupChoice,
   sameBackupChoices,
 } from "@rakazo/contracts";
-import { Button, NativeSelect, NativeSelectOption } from "@rakazo/ui-web";
+import { catalogPickerItems } from "@rakazo/core";
+import { Button } from "@rakazo/ui-web";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { currentSpaceSelectionGeneration, selectedSpaceId } from "../lib/rpc";
-
 import { useBoundSpaceId, useSpaceRpc, useSpaceRpcCurrent } from "../lib/space-rpc";
+import { ModelPicker } from "./model-picker";
 
 type Scope = { userId: string; spaceId: string };
 export type ModelConnectionSave = Scope & {
@@ -453,40 +454,42 @@ export function ModelBackupsSettings({
               <label htmlFor="model-backup-picker">
                 <Trans>Add connected model</Trans>
               </label>
-              <NativeSelect
+              <ModelPicker
                 id="model-backup-picker"
-                aria-label={t`Add connected model`}
-                className="mt-1.5 w-full text-foreground"
+                label={t`Add connected model`}
+                className="mt-1.5 w-full justify-between text-foreground"
                 value={addableKey}
+                models={[
+                  { id: "", label: t`Select a connected model`, fixed: true },
+                  ...catalogPickerItems(
+                    addableOptions.map((option) => ({
+                      ...option,
+                      key: backupChoiceKey(option),
+                      label: `${option.providerName} · ${option.label}`,
+                    })),
+                    catalog,
+                  ),
+                ]}
                 disabled={
                   !editable ||
                   currentState.draft.length >= MAX_MODEL_BACKUPS ||
-                  addableOptions.length === 0
+                  !addableOptions.length
                 }
-                onChange={(event) => {
+                onChange={(key) => {
                   if (!editable) return;
                   setState((previous) =>
                     previous.scopeKey === activeScopeKey
                       ? {
                           ...previous,
-                          selectedKey: event.target.value,
-                          selectedChoice: optionByKey.get(event.target.value) ?? null,
+                          selectedKey: key,
+                          selectedChoice: optionByKey.get(key) ?? null,
                           error: null,
                           notice: null,
                         }
                       : previous,
                   );
                 }}
-              >
-                <NativeSelectOption value="">
-                  <Trans>Select a connected model</Trans>
-                </NativeSelectOption>
-                {addableOptions.map((option) => (
-                  <NativeSelectOption key={backupChoiceKey(option)} value={backupChoiceKey(option)}>
-                    {option.providerName} · {option.label}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+              />
             </div>
             <Button
               type="button"

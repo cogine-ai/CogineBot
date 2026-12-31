@@ -300,6 +300,67 @@ describe("LinuxDesktop finite work allocation", () => {
     },
   );
 
+  it("accepts the first teaching gesture before the stream opens but not after release", async () => {
+    const f = fixture();
+    const human = { ...context, screenLeaseId: undefined };
+    const ref = { ...computer, controlGeneration: 1 };
+    const scroll = { kind: "scroll", direction: "down", amount: 2 } as const;
+    await f.desktop.sendInput(ref, scroll, human, "first");
+    expect(f.entries()).toBe("click --repeat 2 5\n");
+    await f.desktop.setScreenControl(ref, false, human, "first");
+    await expect(f.desktop.sendInput(ref, scroll, human, "first")).rejects.toBeInstanceOf(
+      ComputerScreenUnavailableError,
+    );
+    expect(f.entries()).toBe("click --repeat 2 5\n");
+  });
+
+  it("returns the retained bot display to the agent after a member withdrawal", async () => {
+    const f = fixture();
+    const human = { ...context, screenLeaseId: undefined };
+    const ref = { ...computer, controlGeneration: 1 };
+    await f.desktop.connectScreen(
+      ref,
+      { view: "stream", interactive: true, controlToken: "first" },
+      human,
+    );
+    await f.desktop.setScreenControl({ ...ref, controlGeneration: 2 }, false, human, "first");
+    await f.desktop.act(
+      ref,
+      { actions: [{ kind: "key", key: "Return" }], observe: false },
+      context,
+    );
+    expect(f.entries()).toBe("key Return\n");
+  });
+
+  it.each(["user", "agent"])(
+    "rejects queued %s input when control changes after screen setup",
+    async (holder) => {
+      const f = fixture();
+      const human = { ...context, screenLeaseId: undefined };
+      const grant = (controlToken: string) =>
+        f.desktop.connectScreen(
+          computer,
+          { view: "stream", interactive: true, controlToken },
+          human,
+        );
+      if (holder === "user") await grant("first");
+      f.beforeWork(async () => {
+        f.beforeWork();
+        if (holder === "user") await f.desktop.setScreenControl(computer, false, human, "first");
+        await grant("second");
+      });
+      const key = { kind: "key", key: "Return" } as const;
+      const pending =
+        holder === "user"
+          ? f.desktop.sendInput(computer, key, human, "first")
+          : f.desktop.act(computer, { actions: [key], observe: false }, context);
+      await expect(pending).rejects.toBeInstanceOf(ComputerScreenUnavailableError);
+      expect(f.entries()).toBe("");
+      await f.desktop.sendInput(computer, key, human, "second");
+      expect(f.entries()).toBe("key Return\n");
+    },
+  );
+
   it("rejects a same-bot allocation ABA with a newly rotated view token", async () => {
     const f = fixture();
     await f.idle();

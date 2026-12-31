@@ -312,7 +312,7 @@ export function SettingsOverlay({
         initialFocus={() =>
           section === "usage" ? (usageRef.current ?? panelRef.current) : panelRef.current
         }
-        className="flex h-[720px] max-h-[calc(100%-2rem)] w-[1040px] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-[18px] bg-card p-0 sm:max-w-[1040px]"
+        className="flex h-[720px] max-h-[calc(100%-2rem)] w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-[18px] bg-card p-0 sm:max-w-[1040px]"
       >
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           <nav
@@ -453,10 +453,19 @@ export function SettingsOverlay({
                         headerActions={headerActions}
                         reviewServerId={mcpReviewId}
                         onSubpageChange={setSubpage}
+                        onOpenMessaging={
+                          messagingEnabled
+                            ? () => {
+                                setSubpage(null);
+                                setSection("messaging");
+                              }
+                            : undefined
+                        }
                         onClose={requestClose}
                         ownerKey={ownerKey}
                         spaceId={space?.id ?? null}
                         activeBotId={space?.id === currentSpaceId ? currentBotId : undefined}
+                        isDeploymentOwner={isDeploymentOwner}
                         onConnectionsChanged={onConnectionsChanged}
                       />
                     ) : null}

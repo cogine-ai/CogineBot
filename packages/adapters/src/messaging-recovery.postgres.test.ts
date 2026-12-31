@@ -1078,4 +1078,148 @@ describePostgres("failed messaging recovery (PostgreSQL)", () => {
     );
     expect(await protectedRows()).toEqual(protectedBefore);
   });
+
+  it("mirrors and recovers opted-in cross-Space routine replies to the owner's linked DM without touching opted-out routines", async () => {
+    const secondSpaceId = randomUUID();
+    await prisma.member.create({
+      data: {
+        id: randomUUID(),
+        organizationId: scope.organizationId,
+        userId: scope.userId,
+        role: "owner",
+        createdAt: new Date(),
+      },
+    });
+    await prisma.space.create({
+      data: { id: secondSpaceId, organizationId: scope.organizationId, name: "Markets Space" },
+    });
+    await prisma.spaceMember.create({
+      data: {
+        id: randomUUID(),
+        spaceId: secondSpaceId,
+        organizationId: scope.organizationId,
+        userId: scope.userId,
+        role: "owner",
+        createdAt: new Date(),
+      },
+    });
+    const marketsBot = await prisma.bot.create({
+      data: {
+        spaceId: secondSpaceId,
+        userId: scope.userId,
+        name: "Global Markets",
+        color: "emerald",
+        thread: { create: { spaceId: secondSpaceId, userId: scope.userId } },
+      },
+      include: { thread: true },
+    });
+    const optedIn = await prisma.routine.create({
+      data: {
+        spaceId: secondSpaceId,
+        botId: marketsBot.id,
+        userId: scope.userId,
+        threadId: marketsBot.thread!.id,
+        name: "Hourly Brief",
+        prompt: "Report markets",
+        crons: ["5 * * * *"],
+        timezone: "Asia/Shanghai",
+        active: true,
+        notify: true,
+        deliverToMessaging: true,
+      },
+    });
+    const optedOut = await prisma.routine.create({
+      data: {
+        spaceId: secondSpaceId,
+        botId: marketsBot.id,
+        userId: scope.userId,
+        threadId: marketsBot.thread!.id,
+        name: "Silent Audit",
+        prompt: "Audit quietly",
+        crons: ["15 * * * *"],
+        timezone: "Asia/Shanghai",
+        active: true,
+        notify: true,
+        deliverToMessaging: false,
+      },
+    });
+
+    const createRoutineTerminalRun = async (routineId: string, reply: string) => {
+      const task = await prisma.task.create({
+        data: {
+          spaceId: secondSpaceId,
+          userId: scope.userId,
+          botId: marketsBot.id,
+          threadId: marketsBot.thread!.id,
+          prompt: "Routine run",
+          status: "completed",
+        },
+      });
+      const run = await prisma.run.create({
+        data: {
+          spaceId: secondSpaceId,
+          userId: scope.userId,
+          botId: marketsBot.id,
+          threadId: marketsBot.thread!.id,
+          taskId: task.id,
+          routineId,
+          trigger: "routine",
+          status: "completed",
+          completedAt: new Date(),
+        },
+      });
+      const message = await prisma.message.create({
+        data: {
+          threadId: marketsBot.thread!.id,
+          runId: run.id,
+          botId: marketsBot.id,
+          role: "bot",
+          seq: (await prisma.message.count({ where: { threadId: marketsBot.thread!.id } })) + 1,
+          blocks: [{ kind: "text", text: reply }],
+        },
+      });
+      messageIds.add(message.id);
+      return { run, message };
+    };
+
+    const delivered = await createRoutineTerminalRun(optedIn.id, "SPX +0.5%");
+    const skipped = await createRoutineTerminalRun(optedOut.id, "Internal audit only");
+
+    const fixture = recovery();
+    await fixture.reconciler.reconcileOnce();
+    const enqueued = fixture.enqueue.mock.calls.map(([job]) => job);
+    expect(enqueued).toContainEqual(
+      expect.objectContaining({
+        name: "messaging.deliver",
+        payload: { runId: delivered.run.id },
+      }),
+    );
+    expect(enqueued).not.toContainEqual(
+      expect.objectContaining({
+        name: "messaging.deliver",
+        payload: { runId: skipped.run.id },
+      }),
+    );
+
+    const sent: Array<{ threadId: string; body: string }> = [];
+    await deliverMessagingOutbound(
+      outboundDeps(async (request) => {
+        sent.push({ threadId: request.threadId, body: request.body });
+        return { handle: `h-${sent.length}` };
+      }),
+      { runId: delivered.run.id },
+      deliveryContext(),
+    );
+    expect(sent).toEqual([
+      { threadId: "slack:synthetic-recovery", body: "[Global Markets]\nSPX +0.5%" },
+    ]);
+    const refreshedDelivered = await prisma.run.findUniqueOrThrow({
+      where: { id: delivered.run.id },
+    });
+    const refreshedSkipped = await prisma.run.findUniqueOrThrow({
+      where: { id: skipped.run.id },
+    });
+    expect(refreshedDelivered.messagingMirroredAt).toBeInstanceOf(Date);
+    expect(refreshedSkipped.messagingMirroredAt).toBeNull();
+  });
 });

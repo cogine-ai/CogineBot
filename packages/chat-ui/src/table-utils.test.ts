@@ -174,6 +174,18 @@ describe("extractTable", () => {
     const keys = extracted?.rows.map((row) => extracted?.rowKeys.get(row));
     expect(new Set(keys).size).toBe(3);
   });
+
+  it("caps long column min widths so inline prose columns can wrap within the bubble", () => {
+    const extracted = extractTable(
+      table([
+        row(cell("th", "维度"), cell("th", "Claim"), cell("th", "Verified")),
+        row(cell("td", "营收增速"), cell("td", "x".repeat(90)), cell("td", "y".repeat(120))),
+      ]),
+    );
+    expect(extracted?.minWidths[0]).toBe("calc(8ch + 1.5rem)");
+    expect(extracted?.minWidths[1]).toBe("calc(14ch + 1.5rem)");
+    expect(extracted?.minWidths[2]).toBe("calc(14ch + 1.5rem)");
+  });
 });
 
 describe("parseNumericText", () => {

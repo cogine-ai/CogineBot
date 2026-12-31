@@ -35,6 +35,7 @@ import type {
   ComputerActionRequest,
   ComputerActionResult,
   ComputerFileEntry,
+  ComputerHealthSnapshot,
   ComputerInput,
   ComputerObservation,
   ComputerRef,
@@ -63,6 +64,8 @@ import type {
   PageBrowserResult,
   PortableFile,
   ProcessEvent,
+  ReclaimComputerResult,
+  ReclaimComputerScope,
   SandboxCapabilities,
   SandboxPowerState,
   ScreenRequest,
@@ -110,12 +113,32 @@ export interface ProjectCommandRequest {
 
 export interface SandboxProvider {
   describe(): AdapterDescriptor<SandboxCapabilities>;
+  /** An empty listing returns null. An ordinary or already resolved reference returns undefined. */
+  resolveAllocation?(
+    computer: ComputerRef,
+    signal: AbortSignal,
+  ): Promise<string | null | undefined>;
+  /** Delete a failed create by its provider receipt without a live computer or tenant. */
+  discardAllocation?(botId: string, reference: string, signal: AbortSignal): Promise<void>;
   /** Inspect an existing workspace without starting, extending, or creating a computer. */
   getDiskUsage?(
     computer: ComputerRef,
     request: ManagedDiskProbe,
     context: AdapterContext,
   ): Promise<ComputerDiskProbeOutcome>;
+  /** Out-of-band resource health snapshot without requiring container exec. */
+  inspectComputerHealth?(
+    computer: ComputerRef,
+    context: AdapterContext,
+  ): Promise<ComputerHealthSnapshot>;
+  /** Out-of-band per-bot resource reclamation (zero impact on teammates). */
+  reclaimBotResources?(
+    computer: ComputerRef,
+    request: { scope?: ReclaimComputerScope },
+    context: AdapterContext,
+  ): Promise<ReclaimComputerResult>;
+  /** Latest >=80% resource pressure warning observed for this computer and bot, if any. */
+  consumePressureWarning?(computer: ComputerRef, context: AdapterContext): string | undefined;
   /** Whether this provider bills for the running time of this computer. */
   billsWhileRunning?(computer: ComputerRef): boolean;
   /** Optional live browser on the same leased screen as observe/act. */
@@ -129,12 +152,16 @@ export interface SandboxProvider {
     request: {
       botId: string;
       homePath: string;
+      scope?: "dedicated" | "team";
       providerRef?: string;
       providerKind?: ComputerRef["kind"];
+      isolatedOnly?: boolean;
       /** Allocate a distinct local workspace when the previous reference cannot be reused. */
       isolateWorkspaceGeneration?: boolean;
-      /** Persist restore intent before replacing workspace bytes under an existing reference. */
+      /** Persist restore intent before replacement. Pass the lookup key if known before allocation. */
       beforeWorkspaceReplacement?: (candidate?: ComputerRef) => Promise<void>;
+      /** Replace a provisional key with a cleanup target. Two nulls confirm a rejected keyless create. */
+      onAllocationResolved?: (reference: string | null, cleanupRef: string | null) => Promise<void>;
     },
     context: AdapterContext,
   ): Promise<ComputerRef>;
@@ -450,7 +477,11 @@ export interface RealtimeFanout {
 
 export interface NotificationProvider {
   describe(): AdapterDescriptor<{ push: boolean; email: boolean }>;
-  send(message: NotificationMessage, context: AdapterContext): Promise<void>;
+  /** A resolved legacy void means accepted. Reject on provider errors. Acceptance does not imply device display. */
+  send(
+    message: NotificationMessage,
+    context: AdapterContext,
+  ): Promise<"delivered" | "undeliverable"> | Promise<void>;
 }
 
 /** Outbound account and security email. Product code owns content; adapters own delivery. */

@@ -172,7 +172,13 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, rev
             onChange={(e) => {
               const sharedChat = e.target.value === "shared";
               ask(
-                { kind: "mode", sharedChat },
+                {
+                  kind: "mode",
+                  sharedChat,
+                  ...(sharedChat && bot.privateComputers
+                    ? { deleteComputers: bot.privateComputers }
+                    : {}),
+                },
                 sharedChat
                   ? bot.hasHistory
                     ? t`Resume the shared chat?`
@@ -214,6 +220,9 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, rev
                     ? t`They’ll see the shared history and files. Private chats stay private.`
                     : t`The shared chat starts empty. Private chats stay private.`}
                 </p>
+                {review.change.deleteComputers ? (
+                  <p className="text-destructive">{t`Private computers to delete · ${review.change.deleteComputers}. Files stored only there will be lost. Chat attachments stay.`}</p>
+                ) : null}
               </>
             ) : (
               <p>{t`Each person returns to their own chat. Shared history stays separate.`}</p>
@@ -267,7 +276,15 @@ export function TeamAudience({ spaceId, botId, blocked, onChange, onArchive, rev
               disabled={saving}
               onClick={() => setReview(undefined)}
             >{t`Cancel`}</Button>
-            <Button disabled={disabled || stale} onClick={() => void save(review.change)}>
+            <Button
+              variant={
+                review.change.kind === "mode" && review.change.deleteComputers
+                  ? "destructive"
+                  : "default"
+              }
+              disabled={disabled || stale}
+              onClick={() => void save(review.change)}
+            >
               {personal ? t`Share bot` : review.change.kind === "pause" ? t`Turn off` : t`Confirm`}
             </Button>
           </div>

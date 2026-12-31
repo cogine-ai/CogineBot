@@ -2,6 +2,7 @@ import { i18n } from "@lingui/core";
 import { t } from "@lingui/core/macro";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { useDelegatedApprovals } from "@rakazo/chat-ui/delegated-approvals";
+import { useReplyChain } from "@rakazo/chat-ui/reply-chain";
 import type {
   AgentSkillCatalogEntry,
   Bot,
@@ -50,6 +51,7 @@ import type {
   ComposerMention,
   MemoryCleanupObservation,
   PeerReceiptTarget,
+  SubagentSelection,
 } from "@rakazo/core";
 import {
   applyThreadClearReceipt,
@@ -58,6 +60,7 @@ import {
   createComputerHeartbeat,
   createGroupSettingsSave,
   cronFromPreset,
+  findSubagent,
   formatMessageTime,
   hasNewThreadWork,
   holdingProgress,
@@ -68,6 +71,9 @@ import {
   isRunTerminalEvent,
   isServerUnreachable,
   latestAnswerableAskMessageId,
+  memberAccessDenied,
+  memberComputerAccessDenied,
+  nativeRoutineTriggerInputs,
   nestRosterByParent,
   observeMemoryCleanup,
   parseModelOptionKey,
@@ -75,14 +81,18 @@ import {
   peerReceiptReplyTimes,
   reconcileWebsiteLoginAnswer,
   reorderBotTo,
+  replyableSubagent,
   resolveComposerSendPlan,
   routineCronPresets,
   runThreadSubscription,
   searchHitThreadTarget,
+  selectBotSkills,
   selectRunStatus,
   shouldResetHistoryAfterClear,
   speechFromBlocks,
+  subagentReplyIssue,
   threadClearCancelledRunIds,
+  USAGE_COMMAND,
   userVisibleMessages,
   withLiveStreamingProgress,
   withoutPeerReceipts,
@@ -108,6 +118,7 @@ import {
 } from "@rakazo/ui-web";
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Bell,
   Box,
@@ -120,10 +131,12 @@ import {
   Keyboard,
   Layers,
   LayoutGrid,
+  ListTodo,
   LogOut,
   Maximize2,
   Menu,
   MessageSquare,
+  MessagesSquare,
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
@@ -145,6 +158,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -212,16 +226,19 @@ import {
 } from "../lib/computer-screen";
 import { publishComputerCommand } from "../lib/computer-workspace";
 import { conversationMessages } from "../lib/conversation-messages";
-import { desktopBridge } from "../lib/desktop";
+import { desktopBridge, windowChromeKind } from "../lib/desktop";
 import {
   calculateDesktopWorkspaceLayout,
+  MIN_CHAT_WIDTH,
   useDesktopWorkspaceLayout,
 } from "../lib/desktop-workspace-layout";
 import { useGroupPeerReplies } from "../lib/group-peer-replies";
 import { syncSavedGroupSnapshot } from "../lib/group-settings-state";
 import { formatHoldingNextTime, formatHoldingSummaryLine } from "../lib/holding-summary";
 import { localTimezone } from "../lib/local-timezone";
+import { MemberToolGrant } from "../lib/member-tools";
 import { groupCreationIntent, newChatDraft } from "../lib/new-chat";
+import { hideNotificationDetails } from "../lib/notification-privacy";
 import { projectPageCards } from "../lib/page-cards";
 import type { PageSession } from "../lib/pages";
 import { PAGE_PARAM, PagesProvider, usePagesForChat } from "../lib/pages";
@@ -248,6 +265,7 @@ import {
   rpc,
   selectedSpaceId,
   selectSpace,
+  subscribeMemberToolDenial,
 } from "../lib/rpc";
 import { readSeenRunErrorIds, rememberSeenRunErrorId } from "../lib/run-error-storage";
 import { useRunStatusLabel } from "../lib/run-status-label";
@@ -301,7 +319,6 @@ import {
   RoutineListRow,
   routineNeedsOneShotArm,
 } from "./RoutineEditor";
-import { nativeRoutineTriggerInputs } from "./routine-native-events";
 import type { SettingsSection } from "./SettingsOverlay";
 import { SpaceSearchResults } from "./SpaceSearch";
 import { BotSettings, CreateBotForm } from "./shell/bot-panel";
@@ -323,6 +340,9 @@ import { HoldingProgressCard, useHoldingProgressView } from "./shell/holding-pro
 import { InlineSectionName } from "./shell/inline-section-name";
 import { FALLBACK_BOT_COLOR, previewMessageText } from "./shell/MessageView";
 import { OnHandPanel } from "./shell/on-hand";
+import type { AddRoutine } from "./shell/RoutineOfferCard";
+import type { SubagentDetails } from "./shell/SubagentCard";
+import { SubagentPanel } from "./shell/SubagentCard";
 import { SidebarSectionHeader } from "./shell/sidebar-section-header";
 import {
   collapsedRosterParentsStorageKey,
@@ -365,6 +385,7 @@ type PendingBrowserNotification = {
 
 /** Bound Settings leave so a hung voice status refresh cannot block dismissal. */
 const VOICE_STATUS_REFRESH_TIMEOUT_MS = 10_000;
+const NO_SKILL_IDS: readonly string[] = [];
 
 const MOBILE_SIDEBAR_SWIPE_EDGE_PX = 32;
 
@@ -516,6 +537,9 @@ export function ShellPage() {
   const [peerSelection, setPeerConversation] = useState<
     (PeerReceiptTarget & { botId: string; scope: string }) | null
   >(null);
+  const [helperSelection, setHelperSelection] = useState<
+    (SubagentSelection & { activation: symbol }) | null
+  >(null);
   const peerTrigger = useRef<HTMLButtonElement | null>(null);
   const peerReadingPosition = useRef<{
     viewport: HTMLDivElement;
@@ -526,28 +550,45 @@ export function ShellPage() {
   const invalidatePeerReadingPosition = useCallback(() => {
     if (peerReadingPosition.current) peerReadingPosition.current.restore = false;
   }, []);
-  const closePeerConversation = useCallback(() => {
+  const closeConversationPanel = useCallback(() => {
     const trigger = peerTrigger.current;
+    setHelperSelection(null);
     setPeerConversation(null);
     requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
   }, []);
   const peerFullPageRef = useRef(false);
   const hadPeerFullPage = useRef(false);
-  const setPanel = useCallback((next: Panel | ((current: Panel) => Panel)) => {
-    setPeerConversation(null);
-    // A user navigation wins over a saved routine still waiting for its list.
-    pendingPanelRestore.current = null;
-    pendingExplicitPanel.current = panelStorageKeyRef.current === null;
-    setRestoredPanelKey(panelStorageKeyRef.current);
-    setRestoredOnHand(false);
-    setPanelState(next);
-    const currentSearch = panelSearch.current;
-    if (currentSearch.searchParams.has("routine")) {
-      const params = new URLSearchParams(currentSearch.searchParams);
-      params.delete("routine");
-      currentSearch.setSearchParams(params, { replace: true });
-    }
+  const [computerOpen, setComputerOpen] = useState(false);
+  const [showComputerChat, setShowComputerChat] = useState(false);
+  const chatColumn = useRef<HTMLElement>(null);
+  const revealChatPanel = useCallback(() => {
+    // A late panel update must not interrupt typing into the remote desktop.
+    if (
+      chatColumn.current?.hasAttribute("data-beside-computer") &&
+      document.activeElement?.tagName !== "IFRAME"
+    )
+      setComputerOpen(false);
   }, []);
+  const setPanel = useCallback(
+    (next: Panel | ((current: Panel) => Panel)) => {
+      if (next) revealChatPanel();
+      setHelperSelection(null);
+      setPeerConversation(null);
+      // A user navigation wins over a saved routine still waiting for its list.
+      pendingPanelRestore.current = null;
+      pendingExplicitPanel.current = panelStorageKeyRef.current === null;
+      setRestoredPanelKey(panelStorageKeyRef.current);
+      setRestoredOnHand(false);
+      setPanelState(next);
+      const currentSearch = panelSearch.current;
+      if (currentSearch.searchParams.has("routine")) {
+        const params = new URLSearchParams(currentSearch.searchParams);
+        params.delete("routine");
+        currentSearch.setSearchParams(params, { replace: true });
+      }
+    },
+    [revealChatPanel],
+  );
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [routinesBotId, setRoutinesBotId] = useState<string | null>(null);
   const [taughtSkills, setTaughtSkills] = useState<TaughtSkill[]>([]);
@@ -565,6 +606,7 @@ export function ShellPage() {
   const [teachBusy, setTeachBusy] = useState(false);
   const [computer, setComputer] = useState<ComputerStatus | null>(null);
   const computerRef = useRef<ComputerStatus | null>(null);
+  const memberControlRead = useRef(0);
   const threadRefreshEpoch = useRef(0);
   const groupRefreshEpoch = useRef(0);
   const savedGroupUpdates = useRef(new Map<string, Group>());
@@ -604,6 +646,7 @@ export function ShellPage() {
     botId: string,
     patch: Partial<{ computer: ComputerStatus | null; screenUrl: string | null }>,
   ) {
+    if (botsRef.current.find((bot) => bot.id === botId)?.chatAccess?.kind === "member") return;
     const cache = computerCacheRef.current;
     const prev = cache.get(botId) ?? { computer: null, screenUrl: null };
     cache.delete(botId);
@@ -816,6 +859,7 @@ export function ShellPage() {
   }, [searchParams, setSearchParams]);
   const [messagingSurfaceEnabled, setMessagingSurfaceEnabled] = useState(false);
   const [messagingProviders, setMessagingProviders] = useState<string[]>([]);
+  const [linkedMessagingProviders, setLinkedMessagingProviders] = useState<string[]>([]);
   const [memoryProviderConfig, setMemoryProviderConfig] = useState<
     SpaceMemoryConfig | null | undefined
   >(undefined);
@@ -835,12 +879,30 @@ export function ShellPage() {
   const inNewChat = searchParams.has("new-chat");
   const inGroup = Boolean(groupId);
   const active = inGroup || inNewChat ? undefined : (bots.find((b) => b.id === botId) ?? bots[0]);
+  const singleDraftRecipient = inNewChat && pendingChat.botIds.length === 1;
+  const skillBot = singleDraftRecipient
+    ? bots.find((bot) => bot.id === pendingChat.botIds[0])
+    : active;
+  const composerSkillIds =
+    skillBot?.chatAccess?.kind === "member" || (singleDraftRecipient && !skillBot)
+      ? NO_SKILL_IDS
+      : skillBot?.skillIds;
   const memberGrant = active?.chatAccess?.kind === "member" ? active.chatAccess.grant : undefined;
   const isMemberChat = memberGrant !== undefined;
   const sharedChat = active?.chatAccess?.kind === "member" && Boolean(active.chatAccess.sharedChat);
+  const privateGrant =
+    memberGrant &&
+    !sharedChat &&
+    snapshot?.memberGrant === memberGrant &&
+    snapshot.botId === active?.id
+      ? memberGrant
+      : undefined;
+  const [privatePanel, setPrivatePanel] = useState<string>();
+  const privatePanelOpen = Boolean(privateGrant && privatePanel === privateGrant);
   // A creator panel can outlive its route until effects run. Never mount it for a member.
   const panel =
     isMemberChat &&
+    !(privatePanelOpen && (requestedPanel === "computer" || requestedPanel === "routine")) &&
     requestedPanel !== "settings" &&
     requestedPanel !== "create" &&
     requestedPanel !== "create-group"
@@ -1004,7 +1066,7 @@ export function ShellPage() {
   const [deleteRoutineTarget, setDeleteRoutineTarget] = useState<Routine | null>(null);
   const [savingRoutine, setSavingRoutine] = useState(false);
   const [runningRoutine, setRunningRoutine] = useState(false);
-  const [routineError, setRoutineError] = useState<string | null>(null);
+  const [routineError, setRoutineError] = useState<string | { saveError: unknown } | null>(null);
   const [screenUrl, setScreenUrl] = useState<string | null>(null);
   const [visibleComputerScreen, setVisibleComputerScreen] = useState<{
     botId: string;
@@ -1014,7 +1076,6 @@ export function ShellPage() {
   } | null>(null);
   const workspace = useRef<WorkspaceHandle>(null);
   const [immersive, setImmersive] = useState(false);
-  const [computerOpen, setComputerOpen] = useState(false);
   const [takingComputerControl, setTakingComputerControl] = useState(false);
   const computerControlPending = useRef(false);
   const [computerBotId, setComputerBotId] = useState<string | undefined>();
@@ -1089,6 +1150,9 @@ export function ShellPage() {
         if (!cancelled) {
           setMessagingSurfaceEnabled(status.enabled);
           setMessagingProviders(status.providers);
+          setLinkedMessagingProviders(
+            Array.from(new Set((status.identities ?? []).map((identity) => identity.provider))),
+          );
         }
       })
       .catch(() => undefined);
@@ -1149,7 +1213,25 @@ export function ShellPage() {
   const computerVisible = useRef(false);
   const computerSelection = currentSpaceSelectionGeneration();
   const [savedFilesBotId, setSavedFilesBotId] = useState<string | null>(null);
-  const watchingComputer = !isMemberChat && (panel === "computer" || computerOpen);
+  useEffect(() => {
+    if (!privateGrant) return;
+    return () => {
+      invalidateComputerBoot();
+      setPrivatePanel(undefined);
+      setComputerOpen(false);
+      setComputerBotId(undefined);
+      commitComputer(null);
+      setScreenUrl(null);
+      setTaughtSkills([]);
+      setTaughtSkillsBotId(null);
+      setRoutines([]);
+      setRoutinesBotId(null);
+      resetRoutineEditor(null);
+      setDeleteRoutineTarget(null);
+    };
+  }, [privateGrant, resetRoutineEditor]);
+  const watchingComputer =
+    (!isMemberChat || privatePanelOpen) && (panel === "computer" || computerOpen);
   computerVisible.current = watchingComputer;
   const autoSpoken = useRef<string | null>(null);
   const autoSpokenBotId = useRef<string | null>(null);
@@ -1179,13 +1261,20 @@ export function ShellPage() {
   const botActivation = useMemo(() => Symbol(draftScopeKey ?? undefined), [draftScopeKey]);
   const [validatedTimelineActivation, setValidatedTimelineActivation] = useState<symbol>();
   const peerConversation = !panel && peerSelection?.scope === draftScopeKey ? peerSelection : null;
+  const selectedHelper =
+    !panel && !peerConversation && helperSelection?.activation === botActivation
+      ? helperSelection
+      : null;
   const responsiveOnHand = panel === "on-hand" && restoredOnHand;
-  const { layout, resizePanel, isDesktop, panelVisible, peerFullPage } = useDesktopWorkspaceLayout({
-    sidebarCollapsed: botsSidebarCollapsed,
-    panelOpen: Boolean(panel && (active || activeGroup || panel === "create")),
-    panelRequiresWideLayout: responsiveOnHand,
-    peerPanelOpen: Boolean(peerConversation),
-  });
+  const { layout, resizePanel, isDesktop, viewportWidth, panelVisible, peerFullPage } =
+    useDesktopWorkspaceLayout({
+      sidebarCollapsed: botsSidebarCollapsed,
+      panelOpen: Boolean(
+        selectedHelper || (panel && (active || activeGroup || panel === "create")),
+      ),
+      panelRequiresWideLayout: responsiveOnHand || !!selectedHelper,
+      peerPanelOpen: Boolean(peerConversation),
+    });
   peerFullPageRef.current = peerFullPage;
   const { draft: composerDraft, updateDraft: updateComposerDraft } =
     useComposerDraft(draftScopeKey);
@@ -1199,6 +1288,12 @@ export function ShellPage() {
   useEffect(() => {
     if (threadCheckpoint.current?.scope !== draftScopeKey) threadCheckpoint.current = null;
   }, [draftScopeKey]);
+  useEffect(() => {
+    const selected = composerDraft.selectedSkill;
+    if (selected && composerSkillIds && !composerSkillIds.includes(selected.id)) {
+      updateComposerDraft({ selectedSkill: null });
+    }
+  }, [composerSkillIds, composerDraft.selectedSkill, updateComposerDraft]);
   const pendingAttachments = composerDraft.attachments;
   const activePendingAttachments = pendingAttachments;
   const replyTarget = composerDraft.replyTarget;
@@ -1348,6 +1443,20 @@ export function ShellPage() {
   }
   const activeTaughtSkills = taughtSkillsBotId === active?.id ? taughtSkills : [];
   const recordingSkill = activeTaughtSkills.find((skill) => skill.status === "recording") ?? null;
+  const canShowComputerChat =
+    computerOpen &&
+    !booting &&
+    !recordingSkill &&
+    !isMemberChat &&
+    viewportWidth >= 1024 &&
+    !!active &&
+    computerBot?.id === active.id;
+  const besideComputer = canShowComputerChat && showComputerChat;
+  const chatCovered = mobileSidebarOpen || peerFullPage || (computerOpen && !besideComputer);
+  const computerChatLabel = besideComputer ? t`Hide chat` : t`Show chat`;
+  useEffect(() => {
+    if (!computerOpen) setShowComputerChat(false);
+  }, [computerOpen]);
   const routeBotId = useRef<string | undefined>(botId);
   routeBotId.current = botId;
   const routeGroupId = useRef<string | undefined>(groupId);
@@ -1370,6 +1479,10 @@ export function ShellPage() {
     ]),
     settingsCurrentSpaceId,
   );
+  // Changing the Page binding must not restart the chat reader during a Space switch.
+  const observePageSave = useEffectEvent((event: ProductEvent) => {
+    pages.store.onPageSave(pages.session.dock.get().page?.id, event);
+  });
   const settingsOwner = useMemo(() => ({ key: settingsOwnerKey }), [settingsOwnerKey]);
   const voiceStatusRequest = useRef(0);
   const refreshSettingsVoiceStatus = useCallback(async () => {
@@ -1394,7 +1507,8 @@ export function ShellPage() {
     JSON.stringify([settingsOwnerKey, bootstrapMe?.spaceId, currentSpaceSelectionGeneration()]),
   );
   const creationSpaceId = userId && bootstrapMe?.userId === userId ? bootstrapMe.spaceId : null;
-  const routineMessagingBot = panel === "routine" && !inGroup ? active?.id : undefined;
+  const routineMessagingBot =
+    !isMemberChat && panel === "routine" && !inGroup ? active?.id : undefined;
   const routineMessagingScope =
     routineMessagingBot && creationSpaceId && creationSpaceId === settingsCurrentSpaceId
       ? JSON.stringify([settingsOwnerKey, creationSpaceId, routineMessagingBot])
@@ -1723,6 +1837,7 @@ export function ShellPage() {
       currentBot.name || pending.botName,
       {
         enabled: pending.groupNotification || currentBot.notifyOnFinish,
+        hideDetails: hideNotificationDetails(),
         pageVisible: document.visibilityState === "visible",
         windowFocused: document.hasFocus(),
         permission: Notification.permission,
@@ -1817,6 +1932,14 @@ export function ShellPage() {
             pendingBotOrderRef.current === null
           )
             setBotOrderStatus(null);
+        } else {
+          // A pending reorder owns only the order. The server requires the latest membership.
+          const position = new Map(botsRef.current.map((bot, index) => [bot.id, index]));
+          const next = [...list].sort(
+            (a, b) => (position.get(a.id) ?? position.size) - (position.get(b.id) ?? position.size),
+          );
+          setBots(next);
+          if (pendingBotOrderRef.current) pendingBotOrderRef.current = reorderableBotIds(next);
         }
         setBotSections(sections);
         setGroups(groupList);
@@ -1840,15 +1963,8 @@ export function ShellPage() {
           navigate("/onboarding", { replace: true });
           return;
         }
-        const currentGroupId = routeGroupId.current;
-        if (currentGroupId) {
-          if (!groupList.some((group) => group.id === currentGroupId)) {
-            navigate(firstThreadRoute(list, groupList) + pageSearch, { replace: true });
-          }
-          return;
-        }
-        const currentBotId = routeBotId.current;
-        if (!currentBotId || !list.some((bot) => bot.id === currentBotId)) {
+        if (inNewChatRef.current) return;
+        if (!hasThreadRoute(list, groupList, routeBotId.current, routeGroupId.current)) {
           navigate(firstThreadRoute(list, groupList) + pageSearch, { replace: true });
         }
       } finally {
@@ -2040,6 +2156,7 @@ export function ShellPage() {
         if (
           event.type === "thread.cleared" ||
           event.type === "thread.meta" ||
+          (event.type === "run.cancelled" && Array.isArray(event.payload.cancelledActions)) ||
           event.type === "thread.message.created" ||
           event.type === "thread.message.updated" ||
           event.type === "group.handoff" ||
@@ -2201,8 +2318,10 @@ export function ShellPage() {
     );
     commitSnapshot(reconciled.snapshot);
     setValidatedTimelineActivation(botActivation);
-    commitComputer(reconciled.computer);
-    cacheComputerFor(id, { computer: reconciled.computer });
+    if (!snap.memberGrant) {
+      commitComputer(reconciled.computer);
+      cacheComputerFor(id, { computer: reconciled.computer });
+    }
     if (
       stickToEnd &&
       (!scrollElement || transcriptIsNearEnd(scrollElement)) &&
@@ -2210,11 +2329,13 @@ export function ShellPage() {
     ) {
       snapTranscriptToEndAfterFrame();
     }
-    if (snap.memberGrant) return snap;
+    if (snap.sharedChat) return snap;
     void Promise.all([
-      rpc.routines.list({ botId: id }).catch(() => null),
-      rpc.skills.list({ botId: id }).catch(() => null),
-      refreshComputerScreen(id, isCurrent, explicitScreen).catch(() => null),
+      rpc.routines.list({ botId: id, memberGrant: snap.memberGrant }).catch(() => null),
+      rpc.skills.list({ botId: id, memberGrant: snap.memberGrant }).catch(() => null),
+      snap.memberGrant && !privateGrant
+        ? null
+        : refreshComputerScreen(id, isCurrent, explicitScreen).catch(() => null),
     ]).then(([routines, skills]) => {
       if (
         isCurrent?.() === false ||
@@ -2222,6 +2343,7 @@ export function ShellPage() {
         (selectedSpaceId() ?? groupSettingsActor.current.spaceId) !== spaceId ||
         activeBotId.current !== id ||
         epoch !== historyEpoch.current ||
+        snapshotRef.current?.memberGrant !== snap.memberGrant ||
         request !== threadRefreshEpoch.current
       ) {
         return;
@@ -2237,6 +2359,75 @@ export function ShellPage() {
     });
     return snap;
   }
+
+  const [grantToRecheck, setGrantToRecheck] = useState<string>();
+  const dismissPrivateTools = useCallback(
+    (grant: string, mayBeMissingItem = false) => {
+      if (snapshotRef.current?.memberGrant !== grant || snapshotRef.current.sharedChat)
+        return false;
+      threadRefreshEpoch.current += 1;
+      jumpGeneration.current += 1;
+      commitSnapshot(null);
+      setPanel(null);
+      if (mayBeMissingItem) setGrantToRecheck(grant);
+      void refreshBots().catch(() => undefined);
+      return true;
+    },
+    [refreshBots, setPanel],
+  );
+
+  useLayoutEffect(() => {
+    if (isMemberChat && !sharedChat) return subscribeMemberToolDenial(dismissPrivateTools);
+  }, [isMemberChat, sharedChat, dismissPrivateTools]);
+
+  // A deleted routine or skill also returns 404. Once its panels have unmounted,
+  // revalidate the chat alone, without replaying the denied tool request.
+  useEffect(() => {
+    if (!grantToRecheck) return;
+    if (!active || memberGrant !== grantToRecheck || sharedChat) {
+      setGrantToRecheck(undefined);
+      return;
+    }
+    const abort = new AbortController();
+    const owner = clearReceiptOwnerKey();
+    const request = threadRefreshEpoch.current;
+    void readThreadSnapshot(abort.signal, (signal) =>
+      rpc.threads.get({ botId: active.id, includeRunActivity: true }, { signal }),
+    )
+      .then((fresh) => {
+        if (
+          !abort.signal.aborted &&
+          owner === clearReceiptOwnerKey() &&
+          request === threadRefreshEpoch.current &&
+          !snapshotRef.current &&
+          fresh.botId === activeBotId.current &&
+          fresh.memberGrant === grantToRecheck &&
+          !fresh.sharedChat
+        )
+          commitSnapshot(fresh);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!abort.signal.aborted) setGrantToRecheck(undefined);
+      });
+    return () => abort.abort();
+  }, [active?.id, grantToRecheck, memberGrant, sharedChat]);
+
+  function dismissDeniedPrivateComputer(error: unknown) {
+    return !!privateGrant && memberAccessDenied(error) && dismissPrivateTools(privateGrant);
+  }
+
+  const handleTeachingInputError = useCallback(
+    (error: unknown) => {
+      // A plain 403 on input can mean only the write lease expired.
+      if (
+        memberComputerAccessDenied(error) ||
+        (error as { status?: number } | null)?.status === 404
+      )
+        dismissDeniedPrivateComputer(error);
+    },
+    [privateGrant, refreshBots],
+  );
 
   async function refreshComputerScreen(id: string, isCurrent?: () => boolean, explicit = false) {
     if (!computerVisible.current || document.visibilityState !== "visible") return null;
@@ -2278,7 +2469,16 @@ export function ShellPage() {
     const client = createSpaceRpc(spaceId, current);
     try {
       return await loadComputerScreen({
-        load: () => client.computer.screenUrl({ botId: id }, { signal: abort.signal }),
+        load: () =>
+          client.computer
+            .screenUrl(
+              { ...(privateGrant && { memberGrant: privateGrant }), botId: id },
+              { signal: abort.signal },
+            )
+            .catch((error) => {
+              if (current()) dismissDeniedPrivateComputer(error);
+              throw error;
+            }),
         isCurrent: current,
         commit: (screen) => {
           setScreenUrl(screen.url);
@@ -2414,10 +2614,45 @@ export function ShellPage() {
       const requestedSpaceId = selectedSpaceId();
       const requestedSessionGeneration = currentRpcSessionGeneration();
       const requestedSelectionGeneration = currentSpaceSelectionGeneration();
+      let retryAfterFinish = false;
       try {
-        const bootstrap = await takeInitialBootstrap(requestedBotId);
+        const bootstrap = await takeInitialBootstrap(requestedBotId, requestedGroupId);
         if (cancelled || selectedSpaceId() !== requestedSpaceId) return;
         if (bootstrap.me.userId !== userId) throw new Error(t`Could not load this chat.`);
+        const routeTargetChanged =
+          routeBotId.current !== requestedBotId || routeGroupId.current !== requestedGroupId;
+        if (routeTargetChanged) {
+          retryAfterFinish = true;
+          return;
+        }
+        const switchedSpace =
+          requestedSpaceId !== null &&
+          bootstrap.me.spaceId !== requestedSpaceId &&
+          Boolean(requestedBotId || requestedGroupId) &&
+          hasThreadRoute(bootstrap.bots, bootstrap.groups, requestedBotId, requestedGroupId);
+        const spaceHandoff = switchedSpace || (requestedSpaceId === null && fallbackRequested);
+        if (switchedSpace) {
+          if (!selectSpace(bootstrap.me.spaceId)) {
+            bootstrapBlocked = true;
+            setBootstrapLoad({
+              pending: false,
+              error: new Error(t`Could not load this chat.`),
+            });
+            return;
+          }
+          setVoiceStatus(null);
+        } else if (requestedSpaceId !== null && bootstrap.me.spaceId !== requestedSpaceId) {
+          bootstrapBlocked = true;
+          setBootstrapLoad({
+            pending: false,
+            error: new Error(t`Could not load this chat.`),
+          });
+          return;
+        }
+        if (spaceHandoff) {
+          botsRefreshEpoch.current += 1;
+          archivedBotsRefreshEpoch.current += 1;
+        }
         bootstrapReady = true;
         bootstrapBlocked = false;
         poll?.reschedule();
@@ -2430,7 +2665,7 @@ export function ShellPage() {
         setBootstrapMe(bootstrap.me);
         setBootstrapLoad({ pending: false, error: null });
         // List refreshes and saves own newer roster data. Context can still recover.
-        if (appliedAtStart !== botsRefreshApplied.current) return;
+        if (!spaceHandoff && appliedAtStart !== botsRefreshApplied.current) return;
         const groupList = bootstrap.groups;
         setBots(bootstrap.bots);
         setBotSections(bootstrap.botSections);
@@ -2440,19 +2675,15 @@ export function ShellPage() {
         setSpaces(bootstrap.spaces);
         setInitialBotsLoaded(true);
         void refreshHoldingSummaries();
-        // A user can navigate while initialization is pending; never restore the old target.
-        if (
-          routeBotId.current !== requestedBotId ||
-          routeGroupId.current !== requestedGroupId ||
-          inNewChatRef.current
-        )
-          return;
+        // A user can enter new-chat mode while initialization is pending; keep that mode intact.
+        if (inNewChatRef.current) return;
         if (!requestedGroupId && bootstrap.thread) {
           bootstrappedThread.current = bootstrap.thread;
           commitSnapshot(bootstrap.thread);
           commitComputer(bootstrap.thread.computer ?? null);
           setRoutines(bootstrap.routines);
-          setRoutinesBotId(bootstrap.thread.botId ?? null);
+          // Member bootstrap omits routines until the private grant is available.
+          setRoutinesBotId(bootstrap.thread.memberGrant ? null : (bootstrap.thread.botId ?? null));
           markOnce("rk:renderer:bots-response");
           markOnce("rk:renderer:thread-response");
         }
@@ -2476,9 +2707,11 @@ export function ShellPage() {
           return;
         }
         const selectedBotId = bootstrap.thread?.botId ?? bootstrap.bots[0]?.id;
-        if (selectedBotId && selectedBotId !== requestedBotId) {
-          navigate(`/app/${selectedBotId}${pageSearch}`, { replace: true });
-        } else if (requestedBotId && !selectedBotId) {
+        if (selectedBotId) {
+          if (selectedBotId !== requestedBotId) {
+            navigate(`/app/${selectedBotId}${pageSearch}`, { replace: true });
+          }
+        } else if (requestedBotId || groupList.length > 0) {
           navigate(firstThreadRoute(bootstrap.bots, groupList) + pageSearch, { replace: true });
         }
       } catch (error) {
@@ -2491,6 +2724,7 @@ export function ShellPage() {
         }
       } finally {
         bootstrapInFlight = false;
+        if (retryAfterFinish && !cancelled) void initialize();
       }
     };
     retryBootstrap.current = () => void initialize();
@@ -2550,10 +2784,10 @@ export function ShellPage() {
   }, []);
 
   useEffect(() => {
-    void rpc.voice
-      .status()
-      .then(setVoiceStatus)
-      .catch(() => undefined);
+    void refreshSettingsVoiceStatus();
+  }, [refreshSettingsVoiceStatus]);
+
+  useEffect(() => {
     const unsubSpeech = speaker.subscribe((state) => {
       setSpeakingMessageId(state.status === "idle" ? null : (state.messageId ?? null));
     });
@@ -2666,7 +2900,7 @@ export function ShellPage() {
     setComputerError(null);
     setComputerErrorFromScreen(false);
     setFailedComputerRelease(null);
-    const cached = computerCacheRef.current.get(active.id);
+    const cached = isMemberChat ? undefined : computerCacheRef.current.get(active.id);
     if (cached) {
       // Paint the last-known computer instantly; refreshThread/refreshComputerScreen
       // below still run and reconcile with fresh data in the background.
@@ -2709,7 +2943,9 @@ export function ShellPage() {
               ? readThreadSnapshot(abort.signal, (signal) =>
                   rpc.threads.get({ botId: active.id, includeRunActivity: true }, { signal }),
                 )
-              : readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal)),
+              : readThreadSnapshot(abort.signal, (signal) =>
+                  refreshThreadRef.current(active.id, signal),
+                ),
         );
         // A mode change between the roster and the first read must also switch the draft.
         if (reader.ownsReader() && Boolean(initial.sharedChat) !== sharedChat) {
@@ -2749,7 +2985,9 @@ export function ShellPage() {
           rpc.threads.head({ botId: active.id }, { signal }),
         ),
       refresh: () =>
-        reader.read(readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal))),
+        reader.read(
+          readThreadSnapshot(abort.signal, (signal) => refreshThreadRef.current(active.id, signal)),
+        ),
       currentSnapshot: () => snapshotRef.current,
       subscribe: (cursor) =>
         rpc.threads.subscribe(
@@ -2775,6 +3013,7 @@ export function ShellPage() {
         if (!reader.ownsReader()) return;
         replyEventObserver.current(event);
         if (event.type === "thread.message.updated") refreshDelegatedApprovals.current();
+        observePageSave(event);
         if (event.type === "run.failed") refreshHoldingTimeline((revision) => revision + 1);
         if (
           event.type === "run.queued" ||
@@ -2842,9 +3081,9 @@ export function ShellPage() {
           event.type === "skill.teaching.stopped"
         ) {
           // waiting_input: reconcile ask cards if a stale post-send refresh raced SSE.
-          void refreshThread(active.id).catch(() => undefined);
+          void refreshThreadRef.current(active.id).catch(() => undefined);
         } else if (isComputerStatusEvent(event) && screenReadiness.current?.confirmed === true) {
-          void refreshComputerScreen(active.id).catch(() => undefined);
+          void refreshComputerScreenRef.current(active.id).catch(() => undefined);
         }
       },
     });
@@ -2983,13 +3222,13 @@ export function ShellPage() {
   ]);
 
   useLayoutEffect(() => {
-    if (peerConversation || !peerReadingPosition.current) return;
+    if (peerConversation || selectedHelper || !peerReadingPosition.current) return;
     const { viewport, top, scope, restore } = peerReadingPosition.current;
     peerReadingPosition.current = null;
     if (restore && viewport === messageScroll.current && scope === draftScopeKey) {
       viewport.scrollTop = top;
     }
-  }, [peerConversation, draftScopeKey]);
+  }, [peerConversation, selectedHelper, draftScopeKey]);
 
   useEffect(() => {
     const closed = hadPeerFullPage.current && !peerFullPage;
@@ -3060,6 +3299,11 @@ export function ShellPage() {
         pendingBotOrderRef.current = null;
         const settleAnnouncement = pendingBotOrderAnnouncement.current;
         pendingBotOrderAnnouncement.current = null;
+        if (botIds.length < 2) {
+          settleAnnouncement?.(false);
+          setBotOrderStatus(null);
+          continue;
+        }
         try {
           await rpc.bots.reorder({ botIds });
           settleAnnouncement?.(true);
@@ -3099,9 +3343,7 @@ export function ShellPage() {
       sidebarAnnouncements.start(current.find((bot) => bot.id === sourceId)?.name ?? sourceId);
       sidebarAnnouncements.target(current.find((bot) => bot.id === targetId)?.name ?? targetId);
       pendingBotOrderAnnouncement.current = sidebarAnnouncements.accept();
-      pendingBotOrderRef.current = next
-        .filter((bot) => bot.chatAccess?.kind !== "member")
-        .map((bot) => bot.id);
+      pendingBotOrderRef.current = reorderableBotIds(next);
       void flushBotOrder();
     },
     [
@@ -3576,14 +3818,19 @@ export function ShellPage() {
       messages: targetInPage && page ? page.messages : reconciled.snapshot.messages,
       olderCursor: targetInPage && page ? page.olderCursor : reconciled.snapshot.olderCursor,
     });
-    if (threadTarget.botId && !reconciled.snapshot.memberGrant) {
-      commitComputer(reconciled.computer);
+    const grant = reconciled.snapshot.memberGrant;
+    if (threadTarget.botId && !reconciled.snapshot.sharedChat) {
+      if (!grant) commitComputer(reconciled.computer);
       // Don't block parent-scroll on routines metadata; a list failure must not abort the jump.
       void rpc.routines
-        .list({ botId: threadTarget.botId })
+        .list({ botId: threadTarget.botId, ...(grant && { memberGrant: grant }) })
         .then((routines) => {
           if (epoch !== historyEpoch.current || jumpId !== jumpGeneration.current) return;
-          if (activeBotId.current !== threadTarget.botId) return;
+          if (
+            activeBotId.current !== threadTarget.botId ||
+            snapshotRef.current?.memberGrant !== grant
+          )
+            return;
           setRoutines(routines);
           setRoutinesBotId(threadTarget.botId);
         })
@@ -3623,7 +3870,22 @@ export function ShellPage() {
   const attentionDeepLink = searchParams.get("attention") === "1";
 
   useEffect(() => {
-    if (inGroup || !active || !routineDeepLink || routinesBotId !== active.id) return;
+    if (inGroup || !active || !routineDeepLink || (isMemberChat && !privateGrant)) return;
+    if (routinesBotId !== active.id) {
+      if (!privateGrant) return;
+      const abort = new AbortController();
+      const botId = active.id;
+      void rpc.routines
+        .list({ botId, memberGrant: privateGrant }, { signal: abort.signal })
+        .then((rows) => {
+          if (abort.signal.aborted || snapshotRef.current?.memberGrant !== privateGrant) return;
+          setRoutines(rows);
+          setRoutinesBotId(botId);
+        })
+        .catch(() => undefined);
+      return () => abort.abort();
+    }
+    setPrivatePanel(privateGrant);
     const routine = routines.find((item) => item.id === routineDeepLink);
     if (routine) {
       resetRoutineEditor(routine);
@@ -3634,7 +3896,16 @@ export function ShellPage() {
     const next = new URLSearchParams(searchParamsRef.current);
     next.delete("routine");
     panelSearch.current.setSearchParams(next, { replace: true });
-  }, [active?.id, inGroup, resetRoutineEditor, routines, routinesBotId, routineDeepLink]);
+  }, [
+    active?.id,
+    inGroup,
+    isMemberChat,
+    privateGrant,
+    resetRoutineEditor,
+    routines,
+    routinesBotId,
+    routineDeepLink,
+  ]);
 
   // Routine metadata refreshes must not restart a pending message-page read.
   useEffect(() => {
@@ -3777,8 +4048,9 @@ export function ShellPage() {
   const activeReplyTarget = replyTarget;
   const activeReplyQuote = replyTarget ? replyQuote : null;
   const clearReply = useCallback(() => {
+    if (replyTarget?.id.startsWith("subagent:")) setSendError(null);
     updateComposerDraft({ replyTarget: null, replyQuote: null });
-  }, [updateComposerDraft]);
+  }, [replyTarget, updateComposerDraft]);
   const currentRuns = activeThreadRuns(activeSnapshot);
   const answerableAskMessageId = latestAnswerableAskMessageId(activeSnapshot);
   const answerableApprovalMessageIds = useMemo(
@@ -3980,12 +4252,127 @@ export function ShellPage() {
     transcriptMessages,
     readDelegatedApprovals,
   );
+  const readReplyChain = useCallback(
+    (messageId: string, before: number | undefined, signal: AbortSignal) =>
+      rpc.threads.replyChain(
+        { ...(groupId ? { groupId } : { botId: transcriptBotId! }), messageId, before },
+        { signal },
+      ),
+    [groupId, transcriptBotId],
+  );
+  const chainScope =
+    draftScopeKey && activeSnapshot && session.data?.session.id
+      ? JSON.stringify([
+          draftScopeKey,
+          session.data.session.id,
+          currentSpaceSelectionGeneration(),
+          activeSnapshot.threadId,
+          activeSnapshot.clearGeneration,
+          activeSnapshot.memberGrant,
+        ])
+      : undefined;
+  const chain = useReplyChain(
+    chainScope,
+    activeSnapshot?.threadId,
+    activeSnapshot?.messages,
+    readReplyChain,
+  );
+  const chainReturn = useRef<{ scope: string; top: number } | undefined>(undefined);
+  const openReplyChain = useCallback(
+    (id: string) => {
+      if (!chainScope) return;
+      chainReturn.current = { scope: chainScope, top: messageScroll.current?.scrollTop ?? 0 };
+      chain.open(id);
+    },
+    [chainScope, chain.open],
+  );
+  useLayoutEffect(() => {
+    if (!chain.active) chainReturn.current = undefined;
+  }, [chain.active]);
   const displayMessages = useMemo(
     () =>
-      inGroup || showBotMessages
-        ? transcriptMessages
-        : withoutPeerReceipts(transcriptMessages, new Set(delegatedApprovals.keys())),
-    [delegatedApprovals, inGroup, showBotMessages, transcriptMessages],
+      chain.active
+        ? conversationMessages(chain.messages)
+        : inGroup || showBotMessages
+          ? transcriptMessages
+          : withoutPeerReceipts(transcriptMessages, new Set(delegatedApprovals.keys())),
+    [
+      chain.active,
+      chain.messages,
+      delegatedApprovals,
+      inGroup,
+      showBotMessages,
+      transcriptMessages,
+    ],
+  );
+  useLayoutEffect(() => {
+    if (
+      chain.active &&
+      scrollRequest &&
+      !chain.messages.some((m) => m.id === scrollRequest.messageId)
+    )
+      chain.close();
+  }, [chain.active, chain.messages, chain.close, scrollRequest]);
+  const activeHelper = selectedHelper ? findSubagent(displayMessages, selectedHelper) : undefined;
+  useLayoutEffect(() => {
+    if (helperSelection && !activeHelper) setHelperSelection(null);
+  }, [helperSelection, activeHelper]);
+  const prepareConversationPanel = useCallback(
+    (rememberScroll: boolean) => {
+      const viewport = messageScroll.current;
+      if (!selectedHelper && !peerConversation && viewport && draftScopeKey && rememberScroll) {
+        peerReadingPosition.current = {
+          viewport,
+          top: viewport.scrollTop,
+          scope: draftScopeKey,
+          restore: true,
+        };
+      }
+      revealChatPanel();
+      setPanel(null);
+    },
+    [selectedHelper, peerConversation, draftScopeKey, revealChatPanel, setPanel],
+  );
+  const subagentDetails = useMemo<SubagentDetails>(
+    () => ({
+      active: activeHelper,
+      inline: !panelVisible,
+      stop: async (target) => {
+        const current = () =>
+          (target.groupId
+            ? activeGroupId.current === target.groupId
+            : !activeGroupId.current && activeBotId.current === target.botId) &&
+          snapshotRef.current?.threadId === target.threadId &&
+          !snapshotRef.current.memberGrant;
+        if (!current()) return;
+        try {
+          await rpc.threads.stopSubagent(target);
+        } catch (error) {
+          if (current()) setSendError(errorText(error, t`Failed to stop`));
+        }
+      },
+      // The final message replaces the transient card and its DOM node.
+      trackTrigger: (button) => {
+        if (button) peerTrigger.current = button;
+      },
+      toggle: (selection) => {
+        if (!selection) {
+          closeConversationPanel();
+          return;
+        }
+        prepareConversationPanel(isDesktop);
+        setHelperSelection({ ...selection, activation: botActivation });
+      },
+    }),
+    [
+      activeHelper,
+      panelVisible,
+      t,
+      closeConversationPanel,
+      prepareConversationPanel,
+      isDesktop,
+      botActivation,
+    ],
   );
   useLayoutEffect(() => {
     refreshDelegatedApprovals.current = refreshDelegated;
@@ -4337,11 +4724,13 @@ export function ShellPage() {
     (botId: string | undefined) => memberName(transcriptMembers, botId),
     [transcriptMembers],
   );
-  const replyTargetName = activeReplyTarget
-    ? activeReplyTarget.role === "user"
-      ? (activeReplyTarget.teammate ?? t`You`)
-      : (resolveTranscriptMemberName(activeReplyTarget.botId) ?? active?.name ?? t`Bot`)
-    : undefined;
+  const replyTargetName =
+    replyableSubagent(activeReplyTarget)?.name ??
+    (activeReplyTarget
+      ? activeReplyTarget.role === "user"
+        ? (activeReplyTarget.teammate ?? t`You`)
+        : (resolveTranscriptMemberName(activeReplyTarget.botId) ?? active?.name ?? t`Bot`)
+      : undefined);
   const composerMentionTargets = useMemo(
     () =>
       buildComposerMentionOptions({
@@ -4381,6 +4770,8 @@ export function ShellPage() {
         : bots.length === 0 || Boolean(active && activeSnapshot)));
   const refreshThreadRef = useRef(refreshThread);
   refreshThreadRef.current = refreshThread;
+  const refreshComputerScreenRef = useRef(refreshComputerScreen);
+  refreshComputerScreenRef.current = refreshComputerScreen;
   const refreshGroupThreadRef = useRef(refreshGroupThread);
   refreshGroupThreadRef.current = refreshGroupThread;
   const loadOlderMessagesRef = useRef(loadOlderMessages);
@@ -4703,8 +5094,21 @@ export function ShellPage() {
       )
         return false;
       const submitted = readComposerDraft(originThreadKey);
-      if (submitted.version !== submittedVersion) return false;
+      if (submitted.version !== submittedVersion || (chain.active && !chain.target)) return false;
       const attachments = submitted.attachments;
+      const replyIssue = subagentReplyIssue(submitted.replyTarget, {
+        attachments: attachments.length,
+        mentions: mentions.length,
+        skill: Boolean(submitted.selectedSkill),
+      });
+      if (replyIssue) {
+        setSendError(
+          replyIssue === "subagent_text_only"
+            ? t`Reply to a subtask with plain text only.`
+            : t`This subtask is no longer accepting replies.`,
+        );
+        return false;
+      }
       const plan = resolveComposerSendPlan({
         text,
         mentions,
@@ -4733,10 +5137,13 @@ export function ShellPage() {
           ? pages.session.send(plan.trimmed, targetMessages, submitted.replyTarget?.id)
           : { text: plan.trimmed };
       const replyQuote = reroutedToGroup ? undefined : submitted.replyQuote;
+      const fromSkill =
+        submitted.selectedSkill && plan.trimmed === USAGE_COMMAND ? (true as const) : undefined;
       const attempt = composerSendAttempts.acquire(
         originThreadKey,
         composerSendSignature({
           text: plan.trimmed,
+          fromSkill,
           imageHandling: submitted.imageHandling,
           target:
             newChat && newChat.botIds.length > 1 && !reroutedToGroup
@@ -4746,12 +5153,15 @@ export function ShellPage() {
           routineIds: plan.routineIds,
           attachments,
           replyToMessageId: reroutedToGroup ? undefined : submitted.replyTarget?.id,
+          replyChainId: reroutedToGroup || submitted.replyTarget ? undefined : chain.anchor,
           replyQuote,
         }),
         {
           replyToMessageId: reroutedToGroup
             ? undefined
-            : (pageReply.replyToMessageId ?? submitted.replyTarget?.id),
+            : (pageReply.replyToMessageId ??
+              submitted.replyTarget?.id ??
+              (plan.trimmed === USAGE_COMMAND ? undefined : chain.target?.id)),
           fromPage: pageReply.replyToMessageId && !submitted.replyTarget?.id ? true : undefined,
           pageContext: pageReply.pageContext,
         },
@@ -4766,6 +5176,7 @@ export function ShellPage() {
         activeBotId.current === initialBotTarget;
       if (
         plan.shouldSend &&
+        (plan.trimmed !== USAGE_COMMAND || fromSkill || attachments.length || replyToMessageId) &&
         (groupTarget || botsRef.current.find((bot) => bot.id === botTarget)?.notifyOnFinish)
       ) {
         const permissionRequest = requestBrowserNotificationPermission();
@@ -4817,7 +5228,11 @@ export function ShellPage() {
               if (!isCurrentAttempt()) return;
               if (attempt.completedRoutineIds.has(routineId)) return;
               await rpc.routines.testRun(
-                { routineId, clientNonce: `routine-mention:${attempt.clientNonce}:${routineId}` },
+                {
+                  routineId,
+                  memberGrant: attempt.memberGrant,
+                  clientNonce: `routine-mention:${attempt.clientNonce}:${routineId}`,
+                },
                 context,
               );
               attempt.completedRoutineIds.add(routineId);
@@ -4858,6 +5273,7 @@ export function ShellPage() {
             ...target,
             clientNonce: attempt.clientNonce,
             text: plan.trimmed || undefined,
+            fromSkill,
             mentions: plan.mentionPayload.length ? plan.mentionPayload : undefined,
             artifactIds: artifactIds.length ? artifactIds : undefined,
             imageHandling: submitted.imageHandling ?? "confirm",
@@ -4899,6 +5315,7 @@ export function ShellPage() {
             !Number.isSafeInteger(sent.seq) ||
             sent.seq < 0 ||
             (!("modelRequired" in sent && sent.modelRequired === true) &&
+              !("usageChecked" in sent && sent.usageChecked === true) &&
               !("runId" in sent && sent.runId && sent.taskId))
           ) {
             throw new Error(t`Send not confirmed. Your draft is kept.`);
@@ -4970,9 +5387,12 @@ export function ShellPage() {
       } catch (error) {
         if (isCurrentAttempt() && stillHere())
           setSendError(
-            isServerUnreachable(error)
-              ? t`Send not confirmed. Your draft is kept.`
-              : errorText(error, t`Failed to send message`),
+            (error as { data?: { reason?: unknown } } | null)?.data?.reason ===
+              "subagent_unavailable"
+              ? t`This subtask is no longer accepting replies.`
+              : isServerUnreachable(error)
+                ? t`Send not confirmed. Your draft is kept.`
+                : errorText(error, t`Failed to send message`),
           );
         return false;
       } finally {
@@ -4984,6 +5404,9 @@ export function ShellPage() {
     },
     [
       draftScopeKey,
+      chain.anchor,
+      chain.target,
+      chain.active,
       memberGrant,
       sharedChat,
       bootstrapMe?.spaceId,
@@ -5068,15 +5491,20 @@ export function ShellPage() {
       (skill) => skill.status === "recording" && taughtSkillsBotId === id,
     );
     if (!recording) return;
+    const current = () =>
+      activeBotId.current === id && snapshotRef.current?.memberGrant === privateGrant;
     setTeachBusy(true);
     try {
-      await rpc.skills.stop({ skillId: recording.id });
+      await rpc.skills.stop({ skillId: recording.id, memberGrant: privateGrant });
+      if (!current()) return;
       await refreshThreadRef.current(id);
-      setComputerOpen(false);
+      if (current()) setComputerOpen(false);
+    } catch (error) {
+      if (current()) setComputerError(errorText(error));
     } finally {
       setTeachBusy(false);
     }
-  }, [teachBusy, taughtSkills, taughtSkillsBotId]);
+  }, [teachBusy, taughtSkills, taughtSkillsBotId, privateGrant]);
   // Transcript and MessageView are memoized; these must stay referentially stable or every
   // Shell state change re-renders the whole transcript.
   const refreshActiveThread = useCallback(async () => {
@@ -5089,6 +5517,14 @@ export function ShellPage() {
     if (!id) return;
     await refreshThreadRef.current(id);
   }, []);
+  const imageMessageSent = useCallback(
+    (seq: number) => {
+      if (!draftScopeKey || draftScopeKeyRef.current !== draftScopeKey) return;
+      setSentMessageScroll({ scope: draftScopeKey, seq });
+      void refreshActiveThread().catch(() => undefined);
+    },
+    [draftScopeKey, refreshActiveThread],
+  );
   // Teach chrome needs skills applied before this resolves — refreshThread only
   // kicks skills.list off in the background, so Stop teaching would never mount
   // if that background call failed or lagged behind local recovery.
@@ -5096,14 +5532,22 @@ export function ShellPage() {
     const id = activeBotId.current;
     if (!id) return;
     await refreshThreadRef.current(id);
-    const skills = await rpc.skills.list({ botId: id });
+    const skills = await rpc.skills.list({ botId: id, memberGrant: privateGrant });
+    if (privateGrant && snapshotRef.current?.memberGrant !== privateGrant) return;
     if (activeBotId.current !== id) return;
     setTaughtSkills(skills);
     setTaughtSkillsBotId(id);
-  }, []);
-  const addSkillRoutine = useCallback(
-    (name: string, prompt: string) => {
-      resetRoutineEditor(null, { ...emptyRoutineDraft(), name, prompt });
+  }, [privateGrant]);
+  const addChatRoutine = useCallback<AddRoutine>(
+    (name, prompt, offer) => {
+      if (routineSavePending.current) return;
+      setPrivatePanel(snapshotRef.current?.memberGrant);
+      resetRoutineEditor(null, {
+        ...emptyRoutineDraft(),
+        name,
+        prompt,
+        ...(offer && { schedules: [offer.schedule], offerMessageId: offer.messageId }),
+      });
       setPanel("routine");
     },
     [resetRoutineEditor, setPanel],
@@ -5121,6 +5565,7 @@ export function ShellPage() {
   }, []);
 
   function openChatSettings(target: { botId: string } | { groupId: string }) {
+    revealChatPanel();
     const isBot = "botId" in target;
     const id = isBot ? target.botId : target.groupId;
     const destKey =
@@ -5146,6 +5591,13 @@ export function ShellPage() {
   function closeNewChat() {
     const params = new URLSearchParams(searchParams);
     params.delete("new-chat");
+    if (initialBotsLoaded && !hasThreadRoute(bots, groups, botId, groupId)) {
+      navigate(
+        { pathname: firstThreadRoute(bots, groups), search: params.toString() },
+        { replace: true },
+      );
+      return;
+    }
     setSearchParams(params);
   }
 
@@ -5243,7 +5695,7 @@ export function ShellPage() {
     force?: boolean;
     onlyIfRunning?: boolean;
   }) {
-    const cached = computerCacheRef.current.get(targetBotId);
+    const cached = privateGrant ? undefined : computerCacheRef.current.get(targetBotId);
     const targetComputer = computer?.botId === targetBotId ? computer : (cached?.computer ?? null);
     if (
       computerStateRequiresRecovery(targetComputer?.state) ||
@@ -5285,6 +5737,7 @@ export function ShellPage() {
         const promise = Promise.resolve().then(async () => {
           const passive = !intent.allowWake;
           const status = await client.computer.boot({
+            ...(privateGrant && { memberGrant: privateGrant }),
             botId: targetBotId,
             ...(passive ? { onlyIfRunning: true } : {}),
           });
@@ -5298,7 +5751,10 @@ export function ShellPage() {
             status.state !== "stopping" &&
             !computerStateRequiresRecovery(status.state)
           ) {
-            return client.computer.boot({ botId: targetBotId });
+            return client.computer.boot({
+              ...(privateGrant && { memberGrant: privateGrant }),
+              botId: targetBotId,
+            });
           }
           return status;
         });
@@ -5327,7 +5783,10 @@ export function ShellPage() {
         await createSpaceRpc(
           selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null,
           stillThisBoot,
-        ).computer.takeover({ botId: targetBotId });
+        ).computer.takeover({
+          ...(privateGrant && { memberGrant: privateGrant }),
+          botId: targetBotId,
+        });
         if (!stillThisBoot()) return;
       }
       await refreshComputerFor(targetBotId, stillThisBoot, true);
@@ -5354,7 +5813,7 @@ export function ShellPage() {
         });
       }
     } catch (error) {
-      if (!stillThisBoot()) return;
+      if (!stillThisBoot() || dismissDeniedPrivateComputer(error)) return;
       setComputerError(errorText(error, t`Could not take control`));
       setComputerErrorFromScreen(false);
       throw error;
@@ -5369,18 +5828,38 @@ export function ShellPage() {
     explicitScreen = false,
   ) {
     if (isCurrent?.() === false) return;
-    if (activeBotId.current === targetBotId) {
+    const activeTarget = activeBotId.current === targetBotId;
+    // Member snapshots can advance past a control event without carrying computer state.
+    if (privateGrant || !activeTarget) {
+      if (computerBotIdRef.current !== targetBotId) return;
+      const client = isCurrent
+        ? createSpaceRpc(selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null, isCurrent)
+        : rpc;
+      // An earlier heartbeat may still report the holder from before takeover or release.
+      const controlRead = privateGrant ? ++memberControlRead.current : undefined;
+      const before = computerRef.current;
+      const status = await client.computer.status({
+        ...(privateGrant && { memberGrant: privateGrant }),
+        botId: targetBotId,
+      });
+      if (
+        isCurrent?.() === false ||
+        computerBotIdRef.current !== targetBotId ||
+        (privateGrant && snapshotRef.current?.memberGrant !== privateGrant)
+      )
+        return;
+      if (
+        !privateGrant ||
+        (controlRead === memberControlRead.current && computerRef.current === before)
+      ) {
+        commitComputer(status);
+        cacheComputerFor(targetBotId, { computer: status });
+      }
+    }
+    if (activeTarget) {
       await refreshThread(targetBotId, undefined, isCurrent, explicitScreen);
       return;
     }
-    if (computerBotIdRef.current !== targetBotId) return;
-    const client = isCurrent
-      ? createSpaceRpc(selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null, isCurrent)
-      : rpc;
-    const status = await client.computer.status({ botId: targetBotId });
-    if (isCurrent?.() === false || computerBotIdRef.current !== targetBotId) return;
-    commitComputer(status);
-    cacheComputerFor(targetBotId, { computer: status });
     await refreshComputerScreen(targetBotId, isCurrent, explicitScreen);
   }
 
@@ -5603,6 +6082,7 @@ export function ShellPage() {
       intervalMs: () => (computerRef.current?.state === "stopping" ? 2000 : 60_000),
       ping: async (signal) => {
         const requestEpoch = visibilityEpoch;
+        const controlRead = memberControlRead.current;
         const current = () => !signal.aborted && requestEpoch === visibilityEpoch && presented();
         if (!current()) return;
         const observation =
@@ -5614,14 +6094,24 @@ export function ShellPage() {
         let status: ComputerStatus;
         try {
           status = currentComputerStatus(
-            await client.computer.status({ botId: heartbeatBotId }, { signal }),
+            await client.computer.status(
+              { ...(privateGrant && { memberGrant: privateGrant }), botId: heartbeatBotId },
+              { signal },
+            ),
           );
         } catch (error) {
           observation?.settle(false);
-          if (current()) recheckQueued = false;
+          if (current()) {
+            recheckQueued = false;
+            dismissDeniedPrivateComputer(error);
+          }
           throw error;
         }
-        if (!current() || status.botId !== heartbeatBotId) {
+        if (
+          !current() ||
+          status.botId !== heartbeatBotId ||
+          controlRead !== memberControlRead.current
+        ) {
           observation?.settle(false);
           return;
         }
@@ -5653,7 +6143,15 @@ export function ShellPage() {
           refreshScreen = false;
           void refreshComputerScreen(heartbeatBotId, current).catch(() => undefined);
         }
-        await client.computer.heartbeat({ botId: heartbeatBotId }, { signal });
+        await client.computer
+          .heartbeat(
+            { ...(privateGrant && { memberGrant: privateGrant }), botId: heartbeatBotId },
+            { signal },
+          )
+          .catch((error) => {
+            if (current()) dismissDeniedPrivateComputer(error);
+            throw error;
+          });
       },
     });
     const restartObservation = () => {
@@ -5699,6 +6197,7 @@ export function ShellPage() {
     };
   }, [
     watchingComputer,
+    privateGrant,
     computerBot?.id,
     active?.id,
     userId,
@@ -5713,6 +6212,10 @@ export function ShellPage() {
     if (!id) return false;
     const bot = botsRef.current.find((candidate) => candidate.id === id);
     if (!bot) return false;
+    if (privateGrant) {
+      if (id !== active?.id) return false;
+      setPrivatePanel(privateGrant);
+    }
     if (computerBotIdRef.current !== id) {
       invalidateComputerBoot();
       setComputerError(null);
@@ -5721,7 +6224,7 @@ export function ShellPage() {
     }
     computerBotIdRef.current = id;
     setComputerBotId(id);
-    const cached = computerCacheRef.current.get(id);
+    const cached = privateGrant ? undefined : computerCacheRef.current.get(id);
     const targetComputer = computer?.botId === id ? computer : (cached?.computer ?? null);
     const targetScreen = computer?.botId === id ? screenUrl : (cached?.screenUrl ?? null);
     if (computer?.botId !== id) {
@@ -5781,7 +6284,11 @@ export function ShellPage() {
       let released = releaseCompleted;
       try {
         if (!released) {
-          await rpc.computer.release({ botId, reason });
+          await rpc.computer.release({
+            ...(privateGrant && { memberGrant: privateGrant }),
+            botId,
+            reason,
+          });
           released = true;
         }
         if (!current()) return;
@@ -5793,14 +6300,14 @@ export function ShellPage() {
         if (groupId) {
           await refreshGroupThreadRef.current(groupId).catch(() => undefined);
         }
-      } catch {
-        if (!current()) return;
+      } catch (error) {
+        if (!current() || dismissDeniedPrivateComputer(error)) return;
         setComputerError(t`Could not continue`);
         setComputerErrorFromScreen(false);
         setFailedComputerRelease({ botId, reason, ...(released ? { released: true } : {}) });
       }
     },
-    [t],
+    [t, privateGrant],
   );
 
   function dismissComposerError() {
@@ -5842,16 +6349,24 @@ export function ShellPage() {
     if (!desktopMode) setImmersive(false);
     if (!computerOpen) return;
     function onKey(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (besideComputer && chatColumn.current && event.composedPath().includes(chatColumn.current))
+        return;
       if (fullDesktop) setImmersive(false);
       else setComputerOpen(false);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [computerOpen, fullDesktop, desktopMode]);
+  }, [computerOpen, fullDesktop, desktopMode, besideComputer]);
   const hideScreenLoadError = computerErrorFromScreen && Boolean(embeddedScreenUrl);
   const computerScreenError =
-    computerError && !hideScreenLoadError ? (
+    privateGrant && computer?.privateUnavailable ? (
+      computer.privateUnavailable === "limit" ? (
+        t`Computer limit reached.`
+      ) : (
+        t`Private computer unavailable.`
+      )
+    ) : computerError && !hideScreenLoadError ? (
       <div role="alert" className="flex flex-col items-center gap-3 px-6 text-center text-sm">
         <p className="text-destructive">{computerError}</p>
         <Button
@@ -5892,6 +6407,7 @@ export function ShellPage() {
 
   const compactSidebar = isDesktop && layout.sidebarCollapsed;
   const desktop = desktopBridge();
+  const reserveWindowButtons = windowChromeKind(desktop) === "darwin";
   const currentSpace = spaces.find((space) => space.id === bootstrapMe?.spaceId);
   const currentSpaceName = currentSpace?.name ?? t`My space`;
   const groupMembers = activeSnapshot?.members ?? activeGroup?.members ?? [];
@@ -5993,6 +6509,7 @@ export function ShellPage() {
       ) : null}
       <aside
         data-testid="bots-sidebar"
+        inert={computerOpen}
         data-collapsed={compactSidebar ? "true" : "false"}
         data-sidebar-compact={compactSidebar ? "true" : "false"}
         style={{ "--sidebar-width": `${layout.sidebarWidth}px` } as CSSProperties}
@@ -6596,7 +7113,11 @@ export function ShellPage() {
                               : null;
                           const memberChat =
                             item.kind === "bot" && item.chat.chatAccess?.kind === "member";
-                          const rosterLine = holdingLine ?? item.chat.preview ?? "";
+                          const rosterLine =
+                            holdingLine ??
+                            (item.kind === "bot" && item.chat.preview === USAGE_COMMAND
+                              ? t`Usage and performance`
+                              : (item.chat.preview ?? ""));
                           const summary =
                             item.kind === "bot" ? holdingSummaries[item.chat.id] : undefined;
                           return (
@@ -7140,12 +7661,19 @@ export function ShellPage() {
 
       {/* Keep the composer's z-index inside the chat so phone overlays like the side panel cover it. */}
       <main
-        aria-hidden={mobileSidebarOpen || peerFullPage || undefined}
-        inert={mobileSidebarOpen || peerFullPage}
-        style={peerFullPage ? { width: layout.panelWidth } : undefined}
+        ref={chatColumn}
+        data-beside-computer={besideComputer || undefined}
+        aria-hidden={chatCovered || undefined}
+        inert={chatCovered}
+        style={{
+          width: peerFullPage ? layout.panelWidth : undefined,
+          // The sidebar and panel can finish their width transitions on different frames.
+          minWidth: isDesktop && !peerFullPage ? MIN_CHAT_WIDTH : undefined,
+        }}
         className={cn(
           "@container/conversation isolate flex min-w-0 flex-1 flex-col bg-background",
           peerFullPage ? "pointer-events-none invisible absolute inset-y-0 end-0" : "relative",
+          besideComputer && "fixed inset-y-0 start-0 z-40 w-96 flex-none border-e border-border",
         )}
       >
         {slackEntryUnavailable ? (
@@ -7178,6 +7706,8 @@ export function ShellPage() {
             className={cn(
               "app-drag workspace-header flex items-center justify-between gap-3 px-3 md:ps-[22px] md:pe-4",
               inNewChat && "h-auto min-h-14 items-start py-3",
+              besideComputer && "border-b border-sidebar-border",
+              besideComputer && reserveWindowButtons && "md:ps-24",
             )}
           >
             {inNewChat ? (
@@ -7228,7 +7758,7 @@ export function ShellPage() {
                           !inGroup && active?.title ? "workspace-bot-title" : undefined
                         }
                         onClick={() => setPanel(inGroup ? "group-settings" : "settings")}
-                        className="app-no-drag flex min-w-0 items-center gap-3"
+                        className="app-no-drag flex min-w-7 items-center gap-3"
                       >
                         {inGroup ? (
                           <GroupAvatar members={groupMembers} size={28} />
@@ -7281,7 +7811,13 @@ export function ShellPage() {
                     ) : null}
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
+                <div
+                  className={
+                    besideComputer
+                      ? "hidden"
+                      : "flex shrink-0 items-center gap-1 @max-xl/conversation:gap-0.5 @max-xl/conversation:*:min-w-8 @max-xl/conversation:*:px-1.5"
+                  }
+                >
                   {active?.chatAccess?.kind === "member" ? (
                     <Button
                       className="app-no-drag"
@@ -7300,15 +7836,19 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-pressed:bg-accent aria-pressed:text-foreground"
                           variant="ghost"
                           size="sm"
+                          title={t`Bot messages`}
                           aria-pressed={showBotMessages}
                           onClick={() => {
                             const enabled = !showBotMessages;
-                            if (!enabled && peerConversation) closePeerConversation();
+                            if (!enabled && peerConversation) closeConversationPanel();
                             setShowBotMessages(enabled);
                             writeBotMessagesPreference(enabled);
                           }}
                         >
-                          <Trans>Bot messages</Trans>
+                          <MessagesSquare className="size-4 @xl/conversation:hidden" />
+                          <span className="@max-xl/conversation:sr-only">
+                            <Trans>Bot messages</Trans>
+                          </span>
                         </Button>
                       ) : null}
                       {!inGroup && active ? (
@@ -7316,13 +7856,17 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                           variant="ghost"
                           size="sm"
+                          title={t`On hand`}
                           aria-expanded={panel === "on-hand" && panelVisible}
                           onClick={() => {
                             setOnHandSelection(undefined);
                             setPanel(panel === "on-hand" && panelVisible ? null : "on-hand");
                           }}
                         >
-                          <Trans>On hand</Trans>
+                          <ListTodo className="size-4 @xl/conversation:hidden" />
+                          <span className="@max-xl/conversation:sr-only">
+                            <Trans>On hand</Trans>
+                          </span>
                           {onHandCount > 0 ? (
                             <span className="text-xs tabular-nums text-muted-foreground">
                               {onHandCount}
@@ -7335,38 +7879,41 @@ export function ShellPage() {
                           className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
                           variant="ghost"
                           size="sm"
-                          aria-label={t`Pages`}
+                          title={t`Pages`}
                           aria-expanded={panel === "pages"}
                           onClick={() => setPanel(panel === "pages" ? null : "pages")}
                         >
                           <Layers className="size-4" />
-                          <Trans>Pages</Trans>
-                        </Button>
-                      ) : null}
-                      {!inGroup && active ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          title={t`Agent computer`}
-                          aria-expanded={panel === "computer"}
-                          onClick={() => {
-                            const next = panel === "computer" ? null : "computer";
-                            setPanel(next);
-                            if (next === "computer" && active) {
-                              // Refresh run/computer so Take control isn't stuck on a stale busyBotName.
-                              void refreshThread(active.id).catch(() => undefined);
-                            }
-                          }}
-                          className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
-                        >
-                          <Monitor className="size-4" strokeWidth={1.6} />
-                          <span className="hidden md:inline">
-                            <Trans>Computer</Trans>
+                          <span className="@max-xl/conversation:sr-only">
+                            <Trans>Pages</Trans>
                           </span>
                         </Button>
                       ) : null}
                     </>
                   )}
+                  {!inGroup && active && (!isMemberChat || privateGrant) ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      title={t`Agent computer`}
+                      aria-expanded={panel === "computer"}
+                      onClick={() => {
+                        const next = panel === "computer" ? null : "computer";
+                        setPrivatePanel(privateGrant);
+                        setPanel(next);
+                        if (next === "computer" && active) {
+                          // Refresh run/computer so Take control isn't stuck on a stale busyBotName.
+                          void refreshThread(active.id).catch(() => undefined);
+                        }
+                      }}
+                      className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
+                    >
+                      <Monitor className="size-4" strokeWidth={1.6} />
+                      <span className="hidden md:@xl/conversation:inline">
+                        <Trans>Computer</Trans>
+                      </span>
+                    </Button>
+                  ) : null}
                 </div>
               </>
             )}
@@ -7442,7 +7989,8 @@ export function ShellPage() {
               </Button>
             </div>
           ) : !inNewChat &&
-            (threadDisconnected || (!active && currentThreadConnection?.status === "loading")) ? (
+            (threadDisconnected ||
+              (!active && !activeSnapshot && currentThreadConnection?.status === "loading")) ? (
             <div
               role="status"
               data-testid="connection-status"
@@ -7464,6 +8012,32 @@ export function ShellPage() {
               <Button variant="ghost" size="sm" onClick={retryCurrentThread}>
                 <Trans>Retry now</Trans>
               </Button>
+            </div>
+          ) : null}
+          {chain.active ? (
+            <div className="conversation-gutter flex h-10 shrink-0 items-center gap-2 border-b border-border text-sm">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t`Back to chat`}
+                title={t`Back to chat`}
+                onClick={chain.close}
+              >
+                <ArrowLeft className="size-4 rtl:rotate-180" />
+              </Button>
+              <span className="font-medium">
+                <Trans>Replies</Trans>
+              </span>
+              {chain.loading ? (
+                <span role="status" className="text-xs text-muted-foreground">
+                  <Trans>Loading…</Trans>
+                </span>
+              ) : null}
+              {chain.failed ? (
+                <Button size="sm" variant="outline" onClick={chain.retry}>
+                  <Trans>Retry now</Trans>
+                </Button>
+              ) : null}
             </div>
           ) : null}
           {inNewChat ? (
@@ -7488,11 +8062,19 @@ export function ShellPage() {
             </div>
           ) : (
             <Transcript
-              key={activeSnapshot?.threadId ?? cachedTranscript?.threadId}
+              key={chain.anchor ?? activeSnapshot?.threadId ?? cachedTranscript?.threadId}
+              initialScrollTop={
+                !chain.active && chainScope && chainReturn.current?.scope === chainScope
+                  ? chainReturn.current.top
+                  : undefined
+              }
               scrollRef={messageScroll}
-              paused={peerFullPage}
+              paused={peerFullPage || (computerOpen && !besideComputer)}
+              preserveFollowingOnPause={computerOpen && !peerFullPage}
               onScrollIntent={
-                peerConversation && !peerFullPage ? invalidatePeerReadingPosition : undefined
+                (peerConversation || selectedHelper) && !peerFullPage
+                  ? invalidatePeerReadingPosition
+                  : undefined
               }
               readOnly={Boolean(cachedTranscript)}
               loading={Boolean(
@@ -7507,27 +8089,33 @@ export function ShellPage() {
               }
               onSentMessageScrolled={clearSentMessageScroll}
               artifactTarget={transcriptArtifactTarget}
+              memberGrant={activeSnapshot?.memberGrant}
               messages={displayMessages}
               peerReplyTimes={peerReplyTimes}
               groupReplyTimes={inGroup ? groupReplyTimes : undefined}
               pageProjection={pageProjection}
               showToolActivity={showToolActivity}
               hasOlder={
-                activeSnapshot?.olderCursor != null ||
-                currentHoldingTimeline?.olderRunCursor != null
+                chain.active
+                  ? chain.hasOlder
+                  : activeSnapshot?.olderCursor != null ||
+                    currentHoldingTimeline?.olderRunCursor != null
               }
               loadingOlder={
-                loadingOlder ||
-                (loadingHoldingScope !== null && loadingHoldingScope === panelStorageKey)
+                chain.active
+                  ? chain.loadingOlder
+                  : loadingOlder ||
+                    (loadingHoldingScope !== null && loadingHoldingScope === panelStorageKey)
               }
               holdingItems={currentOnHand?.items}
-              holdingActivity={holdingActivity}
+              holdingActivity={chain.active ? undefined : holdingActivity}
               onOpenHolding={requestOnHand}
               answerableAskMessageId={answerableAskMessageId}
               answerableApprovalMessageIds={answerableApprovalMessageIds}
-              workingStatus={workingStatus}
+              workingStatus={chain.active ? undefined : workingStatus}
               quotaWaits={quotaWaits}
               onLoadOlder={async () => {
+                if (chain.active) return chain.loadOlder();
                 const [messages, runs] = await Promise.all([loadOlder(), loadOlderHoldingRuns()]);
                 return Boolean(messages || runs);
               }}
@@ -7537,6 +8125,7 @@ export function ShellPage() {
               delegatedApprovals={delegatedApprovals}
               onAnswerDelegated={answerDelegated}
               onReply={(message) => {
+                if (replyTarget?.id.startsWith("subagent:")) setSendError(null);
                 setReplyTarget(message);
                 setReplyQuote(null);
               }}
@@ -7546,31 +8135,25 @@ export function ShellPage() {
               }}
               onReact={reactToMessage}
               onJumpToMessage={jumpToReplyMessage}
+              onOpenReplyChain={chain.active || !chainScope ? undefined : openReplyChain}
+              subagentDetails={subagentDetails}
               selectedPeerReceiptId={peerConversation?.receiptId}
               onOpenPeerMessages={(peer, trigger) => {
                 const originBotId = peer.botId ?? active?.id;
                 if (!originBotId || !draftScopeKey) return;
                 if (peerConversation?.receiptId === peer.receiptId) {
-                  closePeerConversation();
+                  closeConversationPanel();
                   return;
                 }
-                const viewport = messageScroll.current;
-                if (!peerConversation && viewport) {
-                  peerReadingPosition.current = {
-                    viewport,
-                    top: viewport.scrollTop,
-                    scope: draftScopeKey,
-                    restore: true,
-                  };
-                }
                 peerTrigger.current = trigger;
-                setPanel(null);
+                prepareConversationPanel(true);
                 setPeerConversation({ ...peer, botId: originBotId, scope: draftScopeKey });
               }}
               memberName={resolveTranscriptMemberName}
               peerBot={resolveTranscriptBot}
               mentionTargets={composerMentionTargets}
               onRefresh={refreshActiveThread}
+              onImageEditSent={imageMessageSent}
               onBotChanged={refreshBots}
               onConnectionsChanged={connectionsChanged}
               modelConnected={
@@ -7578,7 +8161,12 @@ export function ShellPage() {
               }
               onConnectModel={() => openSettings("models")}
               onReviewMcp={(serverId) => openSettings("integrations", "sources", serverId)}
-              onAddRoutine={addSkillRoutine}
+              onManageWebsiteAccess={
+                currentSpace?.canManageCollaboration
+                  ? () => openSettings("confirmations")
+                  : undefined
+              }
+              onAddRoutine={addChatRoutine}
               canSpeakBot={canSpeakBot}
               speakingMessageId={speakingMessageId}
               onSpeak={speakMessage}
@@ -7623,8 +8211,24 @@ export function ShellPage() {
               }
               running={composerRunning}
               disconnected={threadDisconnected}
+              privateChatTarget={
+                !inNewChat &&
+                !inGroup &&
+                !peerFullPage &&
+                !cachedTranscript &&
+                active &&
+                active.chatAccess?.kind !== "member" &&
+                activeSnapshot?.botId === active.id &&
+                activeSnapshot.threadId &&
+                !activeSnapshot.memberGrant &&
+                !activeSnapshot.sharedChat
+                  ? { botId: active.id, threadId: activeSnapshot.threadId, name: active.name }
+                  : undefined
+              }
+              onScreenQuestionSent={imageMessageSent}
               disabled={
                 !draftScopeKey ||
+                (chain.active && !chain.target) ||
                 Boolean(recordingSkill) ||
                 (inNewChat && pendingChat.botIds.length === 0)
               }
@@ -7653,6 +8257,7 @@ export function ShellPage() {
               runErrorId={displayedRunErrorId}
               onAddKey={() => openSettings("models")}
               imageAdmissionMessages={activeSnapshot?.messages}
+              chainTargetId={chain.target?.id}
               imageSendRefusal={
                 imageSendRefusal?.draftKey === draftScopeKey &&
                 imageSendRefusal?.version === composerDraft.version
@@ -7696,7 +8301,7 @@ export function ShellPage() {
               replyTargetName={replyTargetName}
               onClearReply={clearReply}
               mentionTargets={active?.chatAccess?.kind === "member" ? [] : composerMentionTargets}
-              agentSkills={active?.chatAccess?.kind === "member" ? [] : agentSkills}
+              agentSkills={selectBotSkills(agentSkills, composerSkillIds)}
               onSlashOpen={refreshAgentSkills}
               onSlashAction={(action) => {
                 if (action === "chat-settings") {
@@ -7724,10 +8329,32 @@ export function ShellPage() {
         layout={layout}
         onWidthChange={resizePanel}
         open={panelVisible}
-        animateWidth={!responsiveOnHand && !peerConversation && !peerReadingPosition.current}
+        covered={computerOpen}
+        animateWidth={
+          !responsiveOnHand && !peerConversation && !selectedHelper && !peerReadingPosition.current
+        }
         fullPage={peerFullPage}
-        panel={peerConversation ? "peer-messages" : panelVisible ? (panel ?? "closed") : "closed"}
+        panel={
+          peerConversation
+            ? "peer-messages"
+            : activeHelper && panelVisible
+              ? "subagent"
+              : panelVisible
+                ? (panel ?? "closed")
+                : "closed"
+        }
       >
+        {activeHelper && panelVisible && (
+          <SubagentPanel
+            key={JSON.stringify([
+              selectedHelper?.runId,
+              selectedHelper?.messageId,
+              activeHelper.agentId,
+            ])}
+            block={activeHelper}
+            onClose={closeConversationPanel}
+          />
+        )}
         {peerConversation ? (
           <PeerMessagesPanel
             botId={peerConversation.botId}
@@ -7751,7 +8378,7 @@ export function ShellPage() {
                   }
                 : undefined
             }
-            onClose={closePeerConversation}
+            onClose={closeConversationPanel}
           />
         ) : null}
         {panel === "t3-session" && t3Session?.scope === panelStorageKey && bootstrapMe ? (
@@ -7759,6 +8386,14 @@ export function ShellPage() {
             key={t3Session.openCount}
             session={t3Session.session}
             spaceId={bootstrapMe.spaceId}
+            botId={onHandBotId}
+            sessions={currentOnHand?.items?.flatMap((item) =>
+              item.t3Session ? [item.t3Session] : [],
+            )}
+            onSelectSession={(nextSession) => {
+              setT3Session((current) => (current ? { ...current, session: nextSession } : current));
+            }}
+            onOpenComputer={openComputer}
             onClose={() => setPanel(null)}
           />
         ) : null}
@@ -7931,13 +8566,20 @@ export function ShellPage() {
                   {active &&
                   panel === "computer" &&
                   !computerOpen &&
-                  computerPanelNeedsMaintenance(computer?.state, booting) ? (
+                  computerPanelNeedsMaintenance(
+                    computer?.state,
+                    booting,
+                    Boolean(computerScreenError),
+                  ) ? (
                     <ComputerMaintenanceActions
+                      key={privateGrant ?? active.id}
                       botId={active.id}
+                      memberGrant={privateGrant}
                       computer={computer}
                       onChanging={invalidateComputerBoot}
                       onChanged={async () => {
-                        await refreshThread(active.id);
+                        if (privateGrant) recheckComputerStatus.current?.(active.id);
+                        else await refreshThread(active.id);
                       }}
                     />
                   ) : null}
@@ -8059,7 +8701,7 @@ export function ShellPage() {
                   <p className="min-w-0 truncate text-[13.5px] text-muted-foreground" dir="auto">
                     {t`${active.name}'s screen`}
                   </p>
-                  <ComputerStorageButton botId={active.id} />
+                  {!isMemberChat && <ComputerStorageButton botId={active.id} />}
                 </div>
                 {computer?.state === "running" && computer.activeLimitAt ? (
                   <p className="mt-2 text-xs text-muted-foreground">
@@ -8198,6 +8840,7 @@ export function ShellPage() {
                     : `/api/v1/bots/${active.id}/github`
                 }
                 messageProviders={messagingProviders}
+                linkedMessagingProviders={linkedMessagingProviders}
                 installedSlack={routineSlackStatus}
                 onRetrySlack={() => {
                   setRoutineSlackResult(null);
@@ -8209,17 +8852,22 @@ export function ShellPage() {
                 onAddKey={() => openSettings("models")}
                 saving={savingRoutine}
                 running={runningRoutine}
-                error={routineError}
+                error={
+                  routineError && typeof routineError === "object"
+                    ? errorText(routineError.saveError, t`Could not save routine`)
+                    : routineError
+                }
                 onBack={() => setPanel("computer")}
                 onClose={() => setPanel(null)}
                 onEnsureWebhook={async () => {
                   if (!routineSavePending.current) await ensureWebhookSecret(active.id);
                 }}
-                onSave={async () => {
+                onSave={async (watchUrl, webhookFilter) => {
                   if (routineSavePending.current) return;
                   const targetBotId = active.id;
                   const targetRoutine = editingRoutine;
                   if (targetRoutine && targetRoutine.botId !== targetBotId) return;
+                  const crons = routineDraft.schedules.map(cronFromPreset);
                   if (
                     !routineDraft.schedules.length &&
                     !routineDraft.webhookEnabled &&
@@ -8251,7 +8899,6 @@ export function ShellPage() {
                     ) {
                       await ensureWebhookSecret(targetBotId);
                     }
-                    const crons = routineDraft.schedules.map(cronFromPreset);
                     const intervalBased =
                       crons.length === 1 && routineDraft.schedules[0]?.freq === "Interval";
                     const timezone =
@@ -8295,7 +8942,8 @@ export function ShellPage() {
                         );
                       const intervalChanged =
                         targetRoutine.intervalBased !== undefined &&
-                        targetRoutine.intervalBased !== intervalBased;
+                        (previousSchedules.length === 1 &&
+                          previousSchedules[0]?.freq === "Interval") !== intervalBased;
                       let runAt: string | undefined;
                       if (armOneShot) {
                         const runTime = routineDraft.runAt;
@@ -8311,6 +8959,7 @@ export function ShellPage() {
                         runAt = parsed.toISOString();
                       }
                       saved = await rpc.routines.update({
+                        ...(privateGrant && { memberGrant: privateGrant }),
                         routineId: targetRoutine.id,
                         ...modelPatch,
                         ...(nativeResult?.success ? { nativeTriggers: nativeResult.data } : {}),
@@ -8323,6 +8972,8 @@ export function ShellPage() {
                             ? undefined
                             : routineDraft.prompt || t`Check in.`,
                         crons: scheduleChanged ? crons : undefined,
+                        watchUrl:
+                          watchUrl === (targetRoutine.watchUrl ?? null) ? undefined : watchUrl,
                         intervalBased:
                           scheduleChanged || intervalChanged ? intervalBased : undefined,
                         active: armOneShot
@@ -8330,6 +8981,7 @@ export function ShellPage() {
                           : routineDraft.activeDirty && routineDraft.active !== latestRoutine.active
                             ? routineDraft.active
                             : undefined,
+                        webhookFilter,
                         webhookEnabled:
                           routineDraft.webhookEnabled === targetRoutine.webhookEnabled
                             ? undefined
@@ -8342,26 +8994,39 @@ export function ShellPage() {
                           routineDraft.messageProvider === targetRoutine.messageProvider
                             ? undefined
                             : routineDraft.messageProvider,
+                        deliverToMessaging:
+                          routineDraft.deliverToMessaging ===
+                          Boolean(targetRoutine.deliverToMessaging)
+                            ? undefined
+                            : routineDraft.deliverToMessaging,
                         startAt,
                         ...(runAt ? { runAt } : {}),
                       });
                     } else {
-                      saved = await rpc.routines.create({
+                      const createInput = {
+                        ...(privateGrant && { memberGrant: privateGrant }),
                         botId: targetBotId,
                         ...modelPatch,
                         ...(nativeResult?.success ? { nativeTriggers: nativeResult.data } : {}),
                         name: routineDraft.name || t`Routine`,
                         prompt: routineDraft.prompt || t`Check in.`,
                         crons,
+                        watchUrl: watchUrl ?? undefined,
                         intervalBased,
                         timezone,
                         startAt: startAt ?? undefined,
                         active: routineDraft.active,
                         notify: true,
+                        deliverToMessaging: routineDraft.deliverToMessaging,
                         webhookEnabled: routineDraft.webhookEnabled,
+                        webhookFilter,
                         githubEnabled: routineDraft.githubEnabled,
                         messageProvider: routineDraft.messageProvider,
-                      });
+                      };
+                      const { offerMessageId } = routineDraft;
+                      saved = offerMessageId
+                        ? await rpc.routines.createFromOffer({ ...createInput, offerMessageId })
+                        : await rpc.routines.create(createInput);
                     }
                     if (
                       routineSaveRequest.current === saveRequest &&
@@ -8380,7 +9045,7 @@ export function ShellPage() {
                     ) {
                       return;
                     }
-                    setRoutineError(errorText(error, t`Could not save routine`));
+                    setRoutineError({ saveError: error });
                     return;
                   } finally {
                     routineSavePending.current = false;
@@ -8403,10 +9068,17 @@ export function ShellPage() {
                   setRunningRoutine(true);
                   setRoutineError(null);
                   try {
-                    await rpc.routines.testRun({ routineId: targetRoutine.id });
+                    await rpc.routines.testRun({
+                      ...(privateGrant && { memberGrant: privateGrant }),
+                      routineId: targetRoutine.id,
+                    });
+                    if (privateGrant && snapshotRef.current?.memberGrant !== privateGrant) return;
                     await refreshThread(targetBotId);
                   } catch (error) {
-                    if (activeBotId.current === targetBotId) {
+                    if (
+                      activeBotId.current === targetBotId &&
+                      snapshotRef.current?.memberGrant === privateGrant
+                    ) {
                       setRoutineError(errorText(error, t`Could not run routine`));
                     }
                   } finally {
@@ -8415,11 +9087,7 @@ export function ShellPage() {
                   }
                 }}
                 onDelete={() => {
-                  if (editingRoutine) {
-                    setDeleteRoutineTarget(editingRoutine);
-                    return;
-                  }
-                  setPanel("computer");
+                  if (editingRoutine) setDeleteRoutineTarget(editingRoutine);
                 }}
               />
             ) : null}
@@ -8602,7 +9270,14 @@ export function ShellPage() {
             noun="group"
             onCancel={() => setDeleteGroupTarget(null)}
             onConfirm={async () => {
-              await rpc.groups.remove({ groupId: deleteGroupTarget.id });
+              if (deleteGroupTarget.archivedAt) {
+                await rpc.groups.removeArchived({
+                  groupId: deleteGroupTarget.id,
+                  expectedArchivedAt: deleteGroupTarget.archivedAt,
+                });
+              } else {
+                await rpc.groups.remove({ groupId: deleteGroupTarget.id });
+              }
               releaseDeletedPendingGroup(deleteGroupTarget.id);
               setDeleteGroupTarget(null);
               setPanel(null);
@@ -8941,12 +9616,20 @@ export function ShellPage() {
             onCancel={() => setDeleteRoutineTarget(null)}
             onConfirm={async () => {
               const target = deleteRoutineTarget;
-              await rpc.routines.remove({ routineId: target.id });
+              await rpc.routines.remove({
+                ...(privateGrant && { memberGrant: privateGrant }),
+                routineId: target.id,
+              });
+              if (privateGrant && snapshotRef.current?.memberGrant !== privateGrant) return;
               setDeleteRoutineTarget(null);
               setEditingRoutine((current) => (current?.id === target.id ? null : current));
               if (activeBotId.current !== target.botId) return;
               await refreshThread(target.botId);
-              if (activeBotId.current === target.botId) setPanel("computer");
+              if (
+                activeBotId.current === target.botId &&
+                snapshotRef.current?.memberGrant === privateGrant
+              )
+                setPanel("computer");
             }}
           />
         ) : null}
@@ -8973,7 +9656,11 @@ export function ShellPage() {
             onSandboxProviderChange={(sandboxProvider) =>
               setBootstrapMe((prev) => (prev ? { ...prev, sandboxProvider } : prev))
             }
-            messagingEnabled={messagingSurfaceEnabled || Boolean(slackOutcome)}
+            messagingEnabled={
+              messagingSurfaceEnabled ||
+              Boolean(slackOutcome) ||
+              bootstrapMe?.isDeploymentOwner === true
+            }
             slackOutcome={slackOutcome}
             integrationView={integrationView}
             integrationEntry={integrationEntry}
@@ -8994,6 +9681,18 @@ export function ShellPage() {
               setSettingsOpen(false);
               setSettingsSection("general");
               void refreshModelConnection().catch(() => undefined);
+              void rpc.messaging
+                .status()
+                .then((status) => {
+                  setMessagingSurfaceEnabled(status.enabled);
+                  setMessagingProviders(status.providers);
+                  setLinkedMessagingProviders(
+                    Array.from(
+                      new Set((status.identities ?? []).map((identity) => identity.provider)),
+                    ),
+                  );
+                })
+                .catch(() => undefined);
             }}
           />
         ) : null}
@@ -9008,11 +9707,18 @@ export function ShellPage() {
             <div className="h-full w-2/3 rounded-full bg-primary" />
           </div>
         </div>
-      ) : computerOpen && computerBot ? (
+      ) : computerOpen &&
+        computerBot &&
+        (!isMemberChat || privatePanelOpen) &&
+        (computerBot.chatAccess?.kind !== "member" ||
+          (privatePanelOpen && computerBot.id === active?.id)) ? (
         <div className="fixed inset-0 z-30 bg-background">
           <div
             data-testid="computer-viewport"
-            className="fixed inset-x-0 top-0 flex flex-col bg-background"
+            className={cn(
+              "fixed end-0 top-0 flex flex-col bg-background",
+              besideComputer ? "start-96" : "start-0",
+            )}
             style={{
               height: computerViewport ? `${computerViewport.height}px` : "100dvh",
               top: computerViewport ? `${computerViewport.offsetTop}px` : undefined,
@@ -9034,9 +9740,24 @@ export function ShellPage() {
                 "flex items-center justify-between gap-1 border-b border-sidebar-border bg-background/95 px-2 py-2 backdrop-blur-xl sm:gap-3 sm:px-4 sm:py-2.5",
                 fullDesktop &&
                   "absolute inset-x-0 top-0 z-50 -translate-y-full shadow-xl transition-transform hover:translate-y-0 peer-hover:translate-y-0 has-[:focus-visible]:translate-y-0 has-[[aria-expanded=true]]:translate-y-0 motion-reduce:transition-none",
+                !besideComputer && reserveWindowButtons && "ps-24",
               )}
             >
               <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-3">
+                {canShowComputerChat ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    title={computerChatLabel}
+                    aria-label={computerChatLabel}
+                    aria-pressed={besideComputer}
+                    className="text-fg2 aria-pressed:bg-accent aria-pressed:text-foreground"
+                    onClick={() => setShowComputerChat((shown) => !shown)}
+                  >
+                    <MessageSquare className="size-4" />
+                  </Button>
+                ) : null}
                 <BotAvatar
                   color={computerBot.color}
                   identity={computerBot.id}
@@ -9049,6 +9770,7 @@ export function ShellPage() {
                     botId={computerBot.id}
                     busy={teachBusy}
                     onStop={stopTeaching}
+                    onInputError={handleTeachingInputError}
                     variant="overlay"
                   />
                 ) : (
@@ -9075,7 +9797,10 @@ export function ShellPage() {
                   </span>
                 ) : null}
               </div>
-              <div className="flex items-center gap-0.5 sm:gap-2">
+              <div
+                key={privateGrant ?? computerBot.id}
+                className="flex items-center gap-0.5 sm:gap-2"
+              >
                 {desktopMode ? (
                   <>
                     <Button
@@ -9159,7 +9884,6 @@ export function ShellPage() {
                 ) : null}
                 {computerBot && !recordingSkill ? (
                   <TeachComputerOverlayControl
-                    key={computerBot.id}
                     botId={computerBot.id}
                     computer={computer}
                     busy={teachBusy}
@@ -9169,9 +9893,11 @@ export function ShellPage() {
                       <ComputerMaintenanceActions
                         botId={computerBot.id}
                         computer={computer}
+                        memberGrant={privateGrant}
                         onChanging={invalidateComputerBoot}
                         onChanged={async () => {
-                          await refreshComputerFor(computerBot.id);
+                          if (privateGrant) recheckComputerStatus.current?.(computerBot.id);
+                          else await refreshComputerFor(computerBot.id);
                         }}
                       >
                         {desktopMode ? (
@@ -9210,7 +9936,7 @@ export function ShellPage() {
             <div className="relative min-h-0 flex-1 bg-background">
               <ComputerWorkspace
                 ref={workspace}
-                key={computerBot.id}
+                key={privateGrant ?? computerBot.id}
                 botId={computerBot.id}
                 computer={computer}
                 hasControl={hasControl}
@@ -9259,6 +9985,7 @@ export function ShellPage() {
                         botId={computerBot.id}
                         skill={recordingSkill}
                         enabled={Boolean(recordingSkill)}
+                        onInputError={handleTeachingInputError}
                         screenWidth={computer?.screenWidth}
                         screenHeight={computer?.screenHeight}
                       />
@@ -9282,12 +10009,31 @@ export function ShellPage() {
     </div>
   );
 
-  return <PagesProvider value={pages}>{shell}</PagesProvider>;
+  return (
+    <MemberToolGrant.Provider value={privateGrant}>
+      <PagesProvider value={pages}>{shell}</PagesProvider>
+    </MemberToolGrant.Provider>
+  );
 }
 
 function privatePageSearch(params: URLSearchParams): string {
   const page = params.get(PAGE_PARAM);
   return page ? `?${new URLSearchParams({ [PAGE_PARAM]: page })}` : "";
+}
+
+function reorderableBotIds(bots: readonly Bot[]) {
+  return bots.filter((bot) => bot.chatAccess?.kind !== "member").map((bot) => bot.id);
+}
+
+function hasThreadRoute(
+  bots: readonly Pick<Bot, "id">[],
+  groups: readonly Pick<Group, "id">[],
+  botId: string | undefined,
+  groupId: string | undefined,
+): boolean {
+  return groupId
+    ? groups.some((group) => group.id === groupId)
+    : bots.some((bot) => bot.id === botId);
 }
 
 function firstThreadRoute(

@@ -17,7 +17,7 @@ const openRouterMessagesInput = { ...openRouterInput, modelId: "anthropic/claude
 const groqInput = { provider: "groq", modelId: "openai/gpt-oss-120b", apiKey: "fixture-groq-key" };
 const togetherInput = {
   provider: "together",
-  modelId: "openai/gpt-oss-120b",
+  modelId: "zai-org/GLM-5.3",
   apiKey: "fixture-together-key",
 };
 const cerebrasInput = {
@@ -42,7 +42,7 @@ const miniMaxInput = {
 };
 const fireworksInput = {
   provider: "fireworks",
-  modelId: "accounts/fireworks/models/gpt-oss-120b",
+  modelId: "accounts/fireworks/models/ember-1",
   apiKey: "fixture-fireworks-key",
 };
 const fireworksChatInput = {
@@ -72,7 +72,6 @@ const vercelGatewayMessagesInputs = [
   "google/gemini-3.7-flash",
   "google/gemini-3.8-flash",
   "google/gemini-4-argon",
-  "openai/gpt-4-turbo",
   "openai/gpt-4.1",
   "openai/gpt-4.1-mini",
   "openai/gpt-4.1-nano",
@@ -93,10 +92,7 @@ const vercelGatewayMessagesInputs = [
   "openai/gpt-6.1-sol",
   "openai/gpt-6.2-astra",
   "openai/gpt-6.2-sol",
-  "openai/o1",
-  "openai/o3",
   "openai/o3-mini",
-  "openai/o4-mini",
 ].map((modelId) => ({ ...vercelGatewayInput, modelId }));
 const groqDirectoryInput = {
   ...groqInput,
@@ -209,7 +205,15 @@ describe("model inference check", () => {
       model: codexInput.modelId,
       stream: true,
       store: false,
-      instructions: "Reply with OK.",
+      input: [
+        {
+          role: "developer",
+          type: "additional_tools",
+          tools: [{ name: "noop", type: "function" }],
+        },
+        { role: "developer", content: "Reply with OK." },
+        { role: "user", content: [{ type: "input_text", text: "OK?" }] },
+      ],
       max_output_tokens: 1024,
       reasoning: { effort: "low" },
       tool_choice: "none",
@@ -1893,6 +1897,10 @@ describe("model inference check", () => {
     ["vercel-ai-gateway", "openai/gpt-6.1-sol-batch"],
     ["vercel-ai-gateway", "openai/gpt-6.1-sol-fast"],
     ["vercel-ai-gateway", "openai/gpt-6.2-sol-fast"],
+    ["vercel-ai-gateway", "openai/gpt-4-turbo"],
+    ["vercel-ai-gateway", "openai/o1"],
+    ["vercel-ai-gateway", "openai/o3"],
+    ["vercel-ai-gateway", "openai/o4-mini"],
     ["vercel-ai-gateway", "openai/o3-fast"],
     ["vercel-ai-gateway", "openai/o4-mini-fast"],
     ["vercel-ai-gateway", "openai/o3-pro"],
@@ -1936,8 +1944,8 @@ describe("model inference check", () => {
     ["openai/gpt-5.5", "gpt-5.5"],
     ["openai/gpt-6.1-sol", "openai/gpt-6-sol"],
     ["openai/gpt-6.1-sol", "gpt-6.1-sol"],
-    ["openai/o4-mini", "openai/o3-mini"],
-    ["openai/o4-mini", "o4-mini"],
+    ["openai/o3-mini", "openai/o4-mini"],
+    ["openai/o3-mini", "o3-mini"],
   ])(
     "does not accept %s from Vercel AI Gateway when it reports %s",
     async (modelId, returnedId) => {

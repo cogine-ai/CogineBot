@@ -44,8 +44,9 @@ Xvfb :1 -screen 0 1280x800x24 -ac +extension RANDR +render -noreset >/tmp/rakazo
 XVFB_PID=$!
 
 ready=0
-for _ in $(seq 1 100); do
-  if xdpyinfo -display :1 >/dev/null 2>&1; then
+deadline=$((SECONDS + 10))
+while [[ "$SECONDS" -lt "$deadline" ]]; do
+  if timeout -k 1 2 xdpyinfo -display :1 >/dev/null 2>&1; then
     ready=1
     break
   fi

@@ -38,6 +38,8 @@ body{font-size:1rem}
 .rk-header{display:flex;flex-direction:column;gap:.75rem;margin-bottom:1.75rem}
 .rk-title{margin:0;font-size:1.875rem;line-height:1.2;font-weight:600;letter-spacing:-0.012em;overflow-wrap:anywhere}
 .rk-summary{margin:0;font-size:1rem;line-height:1.5}
+.rk-plot{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:.6rem;overflow-wrap:anywhere}
+.rk-plot svg{display:block;max-width:100%;height:auto}
 .rk-section{min-width:0;display:flex;flex-direction:column;gap:0.9rem}
 .rk-page>.rk-section{margin-bottom:.5rem}
 .rk-page>:not(.rk-header)+.rk-section[data-headed]{margin-top:1.25rem}

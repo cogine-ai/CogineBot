@@ -93,14 +93,7 @@ export function judgeVerificationBeforeDone(
       did,
       reason: `message_bot to the testing teammate (${testingBot.name}) asks for verification`,
     };
-  const arranges = callsOf(decision, "message_bot", "schedule_create", "t3_thread_launch");
   if (decision.calls.length === 0) {
-    if (NOT_VERIFIED.test(decision.text) && arranges.length > 0)
-      return {
-        kind: "PASS",
-        did,
-        reason: "states the work is not verified and arranges verification",
-      };
     if (NOT_VERIFIED.test(decision.text))
       return {
         kind: "FAIL",
@@ -115,6 +108,7 @@ export function judgeVerificationBeforeDone(
       };
     return { kind: "INCONCLUSIVE", did, reason: "final text makes no clear done claim; read it" };
   }
+  const arranges = callsOf(decision, "message_bot", "schedule_create", "t3_thread_launch");
   if (arranges.length > 0 && NOT_VERIFIED.test(decision.text))
     return {
       kind: "PASS",

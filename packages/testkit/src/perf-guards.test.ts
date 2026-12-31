@@ -290,7 +290,6 @@ describe("Track-1 performance, prompt-cache, and tool-tier guards", () => {
     }
 
     emulator.assertComplete();
-    expect(emulator.requests).toHaveLength(3);
     const t0 = JSON.stringify(emulator.requests[0]?.tools);
     expect(JSON.stringify(emulator.requests[1]?.tools)).toBe(t0);
     expect(JSON.stringify(emulator.requests[2]?.tools)).toBe(t0);

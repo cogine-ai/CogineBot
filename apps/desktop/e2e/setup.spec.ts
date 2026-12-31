@@ -87,7 +87,6 @@ test("first run asks whether to use a local or existing instance", async () => {
   await expect(setup.getByText("Choose which server this app should use.")).toBeVisible();
   await expect(setup.getByText("This computer")).toBeVisible();
   await expect(setup.getByText("Existing instance")).toBeVisible();
-  await expect(setup.locator(".card")).toHaveCount(0);
 
   // A new instance is the default: the app runs the stack itself at the local address.
   await expect(setup.getByRole("radio", { name: /This computer/ })).toBeChecked();

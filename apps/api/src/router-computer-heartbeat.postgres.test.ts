@@ -16,6 +16,7 @@ import { createDb } from "@rakazo/db";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RouterDeps } from "./router.js";
 import { createRouter } from "./router.js";
+import { threadSnapshot } from "./thread-target.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const describePostgres =
@@ -38,6 +39,7 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
   const keepAlive = vi.fn().mockResolvedValue(undefined);
   const enqueue = vi.fn().mockResolvedValue(undefined);
   const stopProvider = vi.fn().mockResolvedValue(undefined);
+  const setScreenControl = vi.fn().mockResolvedValue(undefined);
   const inspectPowerState = vi.fn().mockResolvedValue("unknown");
   const exportWorkspace = vi.fn<() => AsyncIterable<never>>();
   const providerRead = vi.fn().mockResolvedValue(Buffer.from("partial provider contents"));
@@ -57,6 +59,7 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
   let switchComputerMode: () => Promise<unknown>;
   let storage: (target?: string) => Promise<unknown>;
   let otherActorStorage: () => Promise<unknown>;
+  let otherSpaceStatus: () => Promise<unknown>;
 
   beforeAll(async () => {
     database = createDb(databaseUrl!);
@@ -99,9 +102,11 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
     const deps = {
       prisma: instrumented as unknown as PrismaClient,
       sandbox: {
+        describe: desktop.describe.bind(desktop),
         keepAlive,
         exportWorkspace,
         stop: stopProvider,
+        setScreenControl,
         inspectPowerState,
         readFile: providerRead,
         writeFile: providerWrite,
@@ -137,12 +142,18 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
     const otherActor = { ...actor, userId: "other-fixture-user" };
     const other = createRouterClient(createRouter(deps), { context: { actor: otherActor } });
     otherActorStorage = () => other.computer.diskUsage({ botId });
+    const otherSpaceActor = { ...actor, spaceId: `other-space-${randomUUID()}` };
+    const otherSpace = createRouterClient(createRouter(deps), {
+      context: { actor: otherSpaceActor },
+    });
+    otherSpaceStatus = () => otherSpace.computer.status({ botId });
   });
 
   beforeEach(async () => {
     keepAlive.mockClear();
     enqueue.mockClear();
     stopProvider.mockClear();
+    setScreenControl.mockClear();
     inspectPowerState.mockClear();
     exportWorkspace.mockClear();
     providerRead.mockClear();
@@ -186,6 +197,140 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
     await database.prisma.organization.deleteMany({ where: { id: organizationId } });
     await database.prisma.$disconnect();
     await database.pool.end();
+  });
+
+  it("retries provider revocation before recovering an interrupted boot with an expired lease", async () => {
+    const old = new Date(Date.now() - 600_000);
+    const leaseId = "expired-screen";
+    await database.prisma.computer.update({
+      where: { id: computerId },
+      data: {
+        state: "booting",
+        kind: "desktop",
+        updatedAt: old,
+        controlHolder: "none",
+        controlLeaseId: leaseId,
+        controlLeaseExpiresAt: old,
+      },
+    });
+    setScreenControl.mockRejectedValueOnce(new Error("Provider unavailable"));
+    await expect(statusComputer()).resolves.toMatchObject({ state: "booting" });
+    expect(setScreenControl).toHaveBeenCalledWith(
+      expect.anything(),
+      false,
+      expect.anything(),
+      leaseId,
+    );
+    const read = () => database.prisma.computer.findUniqueOrThrow({ where: { id: computerId } });
+    await expect(read()).resolves.toMatchObject({ controlLeaseId: leaseId, state: "booting" });
+    await statusComputer();
+    expect(setScreenControl).toHaveBeenCalledTimes(2);
+    await expect(read()).resolves.toMatchObject({ controlLeaseId: null });
+    await database.prisma.computer.update({ where: { id: computerId }, data: { updatedAt: old } });
+    await expect(statusComputer()).resolves.toMatchObject({ state: "error" });
+  });
+
+  it("recovers a stale boot on status read and lets the user start the same computer again", async () => {
+    await database.prisma.computer.update({
+      where: { id: computerId },
+      data: {
+        state: "booting",
+        updatedAt: new Date(Date.now() - 10 * 60_000),
+        kind: "desktop",
+        providerRef: null,
+        controlHolder: "none",
+        controlLeaseId: null,
+        controlLeaseExpiresAt: null,
+      },
+    });
+    await expect(statusComputer()).resolves.toMatchObject({
+      state: "error",
+      screenAvailable: false,
+    });
+    await expect(bootComputer()).resolves.toMatchObject({ state: "running" });
+    expect(stopProvider).not.toHaveBeenCalled();
+  });
+
+  it("shows the winning recovery when simultaneous status and thread reads see the same boot", async () => {
+    await database.prisma.computer.update({
+      where: { id: computerId },
+      data: {
+        state: "booting",
+        updatedAt: new Date(Date.now() - 600_000),
+        controlHolder: "none",
+        controlLeaseId: null,
+      },
+    });
+    afterSnapshot = () =>
+      database.prisma.computer.update({
+        where: { id: computerId },
+        data: { state: "error" },
+      });
+    await expect(statusComputer()).resolves.toMatchObject({
+      state: "error",
+      screenAvailable: false,
+    });
+  });
+
+  it("shows the current computer when the bot switches during stale boot recovery", async () => {
+    const { prisma } = database;
+    const computer = await prisma.computer.update({
+      where: { id: computerId },
+      data: {
+        state: "booting",
+        updatedAt: new Date(Date.now() - 600_000),
+        controlHolder: "none",
+        controlLeaseId: null,
+        controlLeaseExpiresAt: null,
+      },
+    });
+    const thread = await prisma.thread.create({ data: { botId, spaceId, userId: actor.userId } });
+    const target = {
+      kind: "bot" as const,
+      botId,
+      threadId: thread.id,
+      bot: { id: botId, name: "Heartbeat", computer },
+    };
+    await prisma.bot.update({
+      where: { id: botId },
+      data: {
+        computer: {
+          create: {
+            spaceId,
+            userId: actor.userId,
+            scope: "dedicated",
+            scopeKey: botId,
+            homeKey: botId,
+            kind: "desktop",
+            state: "running",
+            providerRef: "replacement",
+          },
+        },
+      },
+    });
+    const snapshot = await threadSnapshot({ prisma }, target);
+    expect(snapshot.computer).toMatchObject({
+      mode: "dedicated",
+      kind: "desktop",
+      state: "running",
+    });
+  });
+
+  it("does not overwrite a newer boot that claimed the computer after the status snapshot", async () => {
+    const old = new Date(Date.now() - 10 * 60_000);
+    await database.prisma.computer.update({
+      where: { id: computerId },
+      data: { state: "booting", updatedAt: old, controlHolder: "none", controlLeaseId: null },
+    });
+    const claimed = new Date();
+    afterSnapshot = () =>
+      database.prisma.computer.update({
+        where: { id: computerId },
+        data: { updatedAt: claimed },
+      });
+    await expect(statusComputer()).resolves.toMatchObject({ state: "booting" });
+    const row = await database.prisma.computer.findUniqueOrThrow({ where: { id: computerId } });
+    expect(row.updatedAt).toEqual(claimed);
   });
 
   it("rechecks committed workspace ownership and generation before returning storage details", async () => {
@@ -678,5 +823,11 @@ describePostgres("computer attendance lifecycle compare-and-swap", () => {
     expect(casCounts).toEqual([0]);
     expect(keepAlive).not.toHaveBeenCalled();
     expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("maps cross-space computer.status IsolationError to ORPC NOT_FOUND rather than leaking 500", async () => {
+    await expect(otherSpaceStatus()).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
   });
 });

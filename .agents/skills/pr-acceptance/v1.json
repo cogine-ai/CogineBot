@@ -1,0 +1,30 @@
+{
+  "version": "v1",
+  "highRisk": ["permissions", "data", "agent-write", "recovery", "migration", "release", "gate"],
+  "checks": {
+    "bug": {
+      "before": "Reproduce the original failure at the affected caller.",
+      "after": "Repeat the same case on the fix and check adjacent behavior."
+    },
+    "feature": {
+      "normal": "Exercise the real user path or the closest faithful path. Read back the outcome.",
+      "boundary": "Exercise an error, cancellation or boundary on each affected surface."
+    },
+    "performance": {
+      "comparison": "Repeat the same workload before and after in the same environment. Include units and raw samples.",
+      "resources": "Compare resource use and explain variance and regressions."
+    },
+    "refactor": {
+      "equivalence": "Compare observable behavior on the same inputs including failures.",
+      "improvement": "Demonstrate the intended improvement with a concrete comparison."
+    },
+    "ci": {
+      "coverage": "Compare selected jobs, tests and skips with the baseline.",
+      "failure": "Show that a known failure is still detected.",
+      "timing": "Compare measured elapsed time with equivalent work. Identify queue and environment differences."
+    },
+    "docs": {
+      "validation": "Check applicable lint, build, links and rendered output. Explain omissions."
+    }
+  }
+}

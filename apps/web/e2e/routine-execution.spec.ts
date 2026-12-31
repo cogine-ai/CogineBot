@@ -2,6 +2,49 @@ import { expect, test } from "@playwright/test";
 import type { Me, Routine, ThreadSnapshot } from "@rakazo/contracts";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
+test("a recurring webpage check validates, persists and can be removed", async ({ page }, info) => {
+  await signup(page, `webpage-${Date.now()}@example.test`, "password12", "Webpage check");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const name = "Pricing updates";
+  await page.getByTitle("Agent computer").click();
+  await page.getByRole("button", { name: "Create Routine" }).click();
+  await page.getByPlaceholder("Name this routine").fill(name);
+  await page
+    .getByPlaceholder("What should this routine do each time it runs?")
+    .fill("Compare the monthly prices.");
+  await page.getByRole("button", { name: "Add trigger" }).click();
+  await page.getByRole("menuitem", { name: "Webpage changes", exact: true }).click();
+  const url = page.getByRole("textbox", { name: "Public HTTPS URL" });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await url.fill("http://example.test/pricing");
+  await save.click();
+  await expect(page.getByText("Enter a public HTTPS URL.")).toBeVisible();
+  const target = "https://example.test/pricing";
+  await url.fill(target);
+  await expect(page.getByText("Enter a public HTTPS URL.")).toHaveCount(0);
+  const created = page.waitForResponse((r) => r.url().includes("/rpc/routines/create") && r.ok());
+  await save.click();
+  await created;
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  const row = page.getByRole("button", { name: /Pricing updates/ });
+  await expect(row).toContainText("Webpage changes");
+  await row.click();
+  await expect(url).toHaveValue(target);
+  await url.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, info, "webpage-watch");
+  const list = () => rpc<Routine[]>(page, "routines/list", { botId });
+  const [saved] = await list();
+  expect(saved).toMatchObject({ name, watchUrl: target, crons: ["0 9 * * *"] });
+  expect(saved).not.toHaveProperty("watchText");
+  await page.getByRole("button", { name: "Remove webpage check" }).click();
+  const updated = page.waitForResponse((r) => r.url().includes("/rpc/routines/update") && r.ok());
+  await save.click();
+  await updated;
+  expect((await list())[0]?.watchUrl).toBeFalsy();
+  await expect(url).toHaveCount(0);
+});
+
 test("an automatically paused routine explains recovery in its chat", async ({ page }, info) => {
   expect(process.env.AGENT_RUNTIME).toBe("scripted");
   expect(process.env.SANDBOX_PROVIDER).toBe("fake");
@@ -307,6 +350,106 @@ test("Korean webhook routine keeps technical field labels in English", async ({
   await expect(page.getByText("key", { exact: true })).toBeVisible();
   await expect(page.getByText("header")).toBeVisible();
   await captureScreenshot(page, testInfo, "routine-webhook-ko");
+});
+
+test("webhook conditions filter events before they appear in routine history", async ({
+  page,
+}, testInfo) => {
+  await signup(
+    page,
+    `webhook-conditions-${Date.now()}@example.test`,
+    "password12",
+    "Webhook conditions",
+  );
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const { path, secret } = await rpc<{ path: string; secret: string }>(
+    page,
+    "bots/rotateWebhookSecret",
+    { botId },
+  );
+  // Load the fixture's configured Bot before the editor decides whether to provision a key.
+  await page.reload();
+  await page.getByTitle("Agent computer").click();
+  await page.getByRole("button", { name: "Create Routine" }).click();
+  await page.getByPlaceholder("Name this routine").fill("Paid orders");
+  await page
+    .getByPlaceholder("What should this routine do each time it runs?")
+    .fill("Report paid orders.");
+  await page.getByRole("button", { name: "Add trigger" }).click();
+  await page.getByRole("menuitem", { name: "Webhook", exact: true }).click();
+  await page.getByRole("button", { name: "Add conditions" }).click();
+  await page
+    .getByRole("textbox", { name: "Any keyword, separated by commas" })
+    .fill("paid, received");
+  await page.getByRole("button", { name: "Add field", exact: true }).click();
+  const field = page.getByRole("textbox", { name: "Field path" });
+  await field.fill("order.status");
+  await page.getByRole("textbox", { name: "Equals", exact: true }).fill("confirmed");
+  await field.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, "routine-webhook-conditions");
+  const saved = page.waitForResponse(
+    (response) => response.url().includes("/rpc/routines/create") && response.ok(),
+  );
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await saved;
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByRole("button", { name: "Close panel", exact: true }).click();
+  const deliver = async (status: string) => {
+    const response = await page.request.post(path, {
+      headers: { authorization: `Bearer ${secret}` },
+      data: { event: "order.PAID", order: { status } },
+    });
+    expect(response.status()).toBe(200);
+    return response.json();
+  };
+  expect(await deliver("pending")).toMatchObject({ ignored: true, runId: null });
+  expect(await deliver("confirmed")).toMatchObject({ runId: expect.any(String) });
+  await page.reload();
+  await page.getByTitle("Agent computer").click();
+  await page.getByRole("button", { name: /^Paid orders/ }).click();
+  await expect(field).toHaveValue("order.status");
+  const history = page.getByTestId("routine-run-history");
+  await expect(history.getByText("Done", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await history.getByRole("button", { name: "Run history" }).click();
+  await expect(history.getByTestId("routine-run-row")).toHaveCount(1);
+});
+
+test("a webhook delivery appears in the saved routine history with a chat link", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `webhook-history-${Date.now()}@example.test`, "password12", "Routine history");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const { path, secret } = await rpc<{ path: string; secret: string }>(
+    page,
+    "bots/rotateWebhookSecret",
+    { botId },
+  );
+  await rpc<Routine>(page, "routines/create", {
+    botId,
+    name: "Inbound check",
+    prompt: "Report the received event.",
+    crons: [],
+    active: true,
+    webhookEnabled: true,
+  });
+  const delivery = await page.request.post(path, {
+    headers: { authorization: `Bearer ${secret}` },
+    data: { event: "sample" },
+  });
+  expect(delivery.ok()).toBe(true);
+  await page.reload();
+  await page.getByTitle("Agent computer").click();
+  await page.getByRole("button", { name: /^Inbound check/ }).click();
+  const history = page.getByTestId("routine-run-history");
+  await expect(history.getByText("Done", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await history.getByRole("button", { name: "Run history" }).click();
+  await expect(history.getByTestId("routine-run-row")).toHaveCount(1);
+  const link = history.getByRole("link", { name: "View chat" });
+  await expect(link).toHaveAttribute("href", new RegExp(`/app/${botId}\\?m=.+`));
+  await link.scrollIntoViewIfNeeded();
+  await captureScreenshot(page, testInfo, "routine-webhook-history");
 });
 
 test("routine test-run completes and survives reload", async ({ page }, testInfo) => {

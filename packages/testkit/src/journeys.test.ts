@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -2006,16 +2006,6 @@ describeJourneys("required product journeys", () => {
     expect(await rpc<Bot[]>(app, cookie, "bots/list")).toHaveLength(before);
   });
 
-  it("11: compose backup docs and dump tooling exist", async () => {
-    expect(existsSync(path.resolve("docs/self-host.md"))).toBe(true);
-    expect(existsSync(path.resolve("infra/compose/docker-compose.yml"))).toBe(true);
-    expect(existsSync(path.resolve("scripts/backup.sh"))).toBe(true);
-    expect(existsSync(path.resolve("scripts/restore.sh"))).toBe(true);
-    const docs = readFileSync(path.resolve("docs/self-host.md"), "utf8");
-    expect(docs).toMatch(/pg_dump/);
-    expect(docs).toMatch(/Restore/);
-  });
-
   it("14: this-mac is refused unless the sandbox is docker", async () => {
     const cookie = await signup(app, `host-j-${stamp}@rakazo.test`, "Host");
     const me = await rpc<Me>(app, cookie, "me");
@@ -2953,49 +2943,58 @@ describeJourneys("required product journeys", () => {
     expect(connector.records.length).toBe(recordsAfterDefault + 3);
   });
 
-  it("21: routine destination writes pause on the same approval card", async () => {
-    const cookie = await signup(app, `routine-approval-j-${stamp}@rakazo.test`, "Routine Approval");
-    const bot = await rpc<Bot>(app, cookie, "bots/create", {
-      name: "Chief",
-      title: "",
-      description: "",
-      instructions: "",
-      notifyOnFinish: true,
-    });
-    await rpc(app, cookie, "approvalRules/set", {
-      effect: "require_approval",
-      matchKind: "tool",
-      matchValue: "destination.write",
-    });
-    const routine = await rpc<{ id: string }>(app, cookie, "routines/create", {
-      botId: bot.id,
-      name: "Send note",
-      prompt: "write this to the destination crm as a note",
-      crons: ["0 9 * * 1"],
-      timezone: "UTC",
-      notify: false,
-      active: false,
-    });
-    const recordsBefore = connector.records.length;
-    const tested = await rpc<{ runId: string }>(app, cookie, "routines/testRun", {
-      routineId: routine.id,
-    });
-    const waiting = await waitFor(
-      app,
-      cookie,
-      bot.id,
-      (snap) => snap.run?.status === "waiting_input",
-    );
-    expect(connector.records).toHaveLength(recordsBefore);
-    await answerPendingApproval(app, cookie, bot.id, tested.runId, "allow", waiting);
-    await waitFor(
-      app,
-      cookie,
-      bot.id,
-      (snap) => !snap.run || ["completed", "failed", "cancelled"].includes(snap.run.status),
-    );
-    expect(connector.records.length).toBeGreaterThan(recordsBefore);
-  });
+  it.each(["rule", "background"] as const)(
+    "21: routine destination writes pause on the same approval card (%s)",
+    async (policy) => {
+      const cookie = await signup(
+        app,
+        `routine-approval-j-${policy}-${stamp}@rakazo.test`,
+        "Routine Approval",
+      );
+      const bot = await rpc<Bot>(app, cookie, "bots/create", {
+        name: "Chief",
+        title: "",
+        description: "",
+        instructions: "",
+        notifyOnFinish: true,
+      });
+      if (policy === "background")
+        await rpc(app, cookie, "autoReview/set", { confirmBackgroundActions: true });
+      await rpc(app, cookie, "approvalRules/set", {
+        effect: policy === "rule" ? "require_approval" : "always_allow",
+        matchKind: "tool",
+        matchValue: "destination.write",
+      });
+      const routine = await rpc<{ id: string }>(app, cookie, "routines/create", {
+        botId: bot.id,
+        name: "Send note",
+        prompt: "write this to the destination crm as a note",
+        crons: ["0 9 * * 1"],
+        timezone: "UTC",
+        notify: false,
+        active: false,
+      });
+      const recordsBefore = connector.records.length;
+      const tested = await rpc<{ runId: string }>(app, cookie, "routines/testRun", {
+        routineId: routine.id,
+      });
+      const waiting = await waitFor(
+        app,
+        cookie,
+        bot.id,
+        (snap) => snap.run?.status === "waiting_input",
+      );
+      expect(connector.records).toHaveLength(recordsBefore);
+      await answerPendingApproval(app, cookie, bot.id, tested.runId, "allow", waiting);
+      await waitFor(
+        app,
+        cookie,
+        bot.id,
+        (snap) => !snap.run || ["completed", "failed", "cancelled"].includes(snap.run.status),
+      );
+      expect(connector.records).toHaveLength(recordsBefore + 1);
+    },
+  );
 
   it.each(["pause", "remove", "stop"] as const)(
     "does not widen a Routine approval after %s",

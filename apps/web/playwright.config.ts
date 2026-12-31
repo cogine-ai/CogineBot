@@ -21,7 +21,6 @@ export default defineConfig({
   testDir: "./e2e",
   outputDir: process.env.PLAYWRIGHT_OUTPUT_DIR,
   forbidOnly: Boolean(process.env.CI),
-  fullyParallel: false,
   workers: realSandbox ? 1 : undefined,
   timeout: boxSandbox ? 600_000 : realSandbox ? 300_000 : 120_000,
   expect: { timeout: boxSandbox ? 300_000 : realSandbox ? 90_000 : 20_000 },
@@ -30,11 +29,18 @@ export default defineConfig({
     baseURL,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
-    video: "retain-on-failure",
+    // The failure trace already records screenshots, DOM snapshots and network activity.
+    video:
+      process.env.GITHUB_ACTIONS === "true" && process.env.SANDBOX_PROVIDER === "fake"
+        ? "off"
+        : "retain-on-failure",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
-    command: "pnpm dev",
+    command:
+      process.env.PLAYWRIGHT_USE_PREVIEW === "1"
+        ? "pnpm preview --host 127.0.0.1 --strictPort"
+        : "pnpm dev",
     url: baseURL,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

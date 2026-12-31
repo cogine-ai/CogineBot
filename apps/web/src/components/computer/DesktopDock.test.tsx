@@ -5,8 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DesktopDock } from "./DesktopDock";
 
-const windows = vi.hoisted(() => vi.fn());
-vi.mock("../../lib/rpc", () => ({ rpc: { computer: { windows } } }));
+const windows = vi.fn();
 vi.mock("@lingui/react/macro", () => ({
   useLingui: () => ({ t: (parts: TemplateStringsArray) => parts[0] }),
 }));
@@ -61,6 +60,10 @@ beforeEach(async () => {
     clientHeight: { value: 669 },
   });
   windows.mockReset().mockResolvedValue(state);
+  vi.stubGlobal("fetch", async (request: Request) => {
+    expect(new URL(request.url).pathname).toBe("/rpc/computer/windows");
+    return Response.json({ json: await windows((await request.json()).json) });
+  });
   document.body.append(container);
   root = createRoot(container);
   await render(true);
@@ -75,6 +78,7 @@ afterEach(async () => {
 it("unlocks apps after an interrupted launch even if the request never settles", async () => {
   windows.mockReturnValueOnce(new Promise(() => {}));
   await act(async () => browser().click());
+  expect(windows).toHaveBeenCalledWith({ botId: "bot", action: { kind: "browser" } });
   expect(browser().disabled).toBe(true);
   await render(false);
   await render(true);

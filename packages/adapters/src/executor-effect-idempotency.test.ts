@@ -602,6 +602,49 @@ describe("Page tool execution boundary", () => {
 });
 
 describe("history context capabilities", () => {
+  it.each([
+    ["holding_list", "items", "notes"],
+    ["list_files", "entries", "path"],
+    ["schedule_list", "routines", "prompt"],
+  ] as const)(
+    "pages %s without a connector or message history",
+    async (name, collection, field) => {
+      const f = fixture("list", { contextStrategy: "current", secrets: ["private-value"] });
+      const pages: string[] = [];
+      const rows = Array.from({ length: 25 }, (_, index) => ({
+        [field]: index === 0 ? "private-value" : `Item ${index}: ${"details ".repeat(100)}`,
+      }));
+      const result = { [collection]: rows };
+      const offered: string[] = [];
+      f.runtimeRun.mockImplementationOnce(async function* (request) {
+        offered.push(...request.tools.map((tool) => tool.name));
+        const ref = await request.storeToolResult!({ name, executionId: "list", result });
+        let next: Record<string, unknown> | undefined = ref?.arguments;
+        while (next && pages.length < 16) {
+          const page = (await request.executeTool!(
+            "read_history",
+            next,
+            `page-${pages.length}`,
+          )) as {
+            toolResult: { text: string };
+            nextRead?: Record<string, unknown>;
+          };
+          pages.push(page.toolResult.text);
+          next = page.nextRead;
+        }
+        await request.executeTool!("read_history", { toolResultId: "unrelated" }, "other");
+        yield { type: "done", text: "Done" };
+      });
+      await f.run();
+      expect(offered).toContain("read_history");
+      expect(offered).not.toContain("search_history");
+      expect(pages.length).toBeGreaterThan(1);
+      expect(pages.join("")).not.toContain("private-value");
+      expect(JSON.parse(pages.join(""))[collection].slice(1)).toEqual(rows.slice(1));
+      expect(f.prisma.$queryRaw).not.toHaveBeenCalled();
+    },
+  );
+
   it("rejects current-strategy message reads before querying stored history", async () => {
     const f = fixture("run-current-history", {
       contextStrategy: "current",
@@ -637,8 +680,8 @@ describe("history context capabilities", () => {
     ]);
     await f.run();
     expect(f.results.slice(0, 2)).toEqual([
-      { untrusted: true, error: "Use toolResultId to read a stored connector result." },
-      { untrusted: true, error: "Use toolResultId to read a stored connector result." },
+      { untrusted: true, error: "Use toolResultId to read a stored tool result." },
+      { untrusted: true, error: "Use toolResultId to read a stored tool result." },
     ]);
     for (const result of f.results.slice(2)) {
       expect(result).toHaveProperty("error", expect.stringContaining("Choose one source"));

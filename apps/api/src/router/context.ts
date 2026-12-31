@@ -1,6 +1,10 @@
-import type { Implementer, ImplementerInternalWithMiddlewares } from "@orpc/server";
+import type {
+  Implementer,
+  ImplementerInternalWithMiddlewares,
+  MiddlewareNextFn,
+} from "@orpc/server";
 import { ORPCError } from "@orpc/server";
-import { runJobKey } from "@rakazo/adapter-kit";
+import { runJobKey, SandboxUnavailableError } from "@rakazo/adapter-kit";
 import {
   ApiKeyModelCatalog,
   BotSecretConflictError,
@@ -42,9 +46,11 @@ import {
   usableModelId,
 } from "@rakazo/contracts";
 import {
+  botSkillIds,
   callIdFromClientNonce,
   expandSkillReferencesInPrompt,
   resolveGroupTargetBotIds,
+  selectBotSkills,
 } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import {
@@ -54,8 +60,11 @@ import {
   findBoundModelCredential,
   IsolationError,
   lockActiveRoutineGroup,
+  lockMemberGrant,
   lockPluginInstall,
   PluginInstallInactiveError,
+  privateToolScope,
+  privateToolThread,
   recordCredentialAudit,
   runAsSystem,
 } from "@rakazo/db";
@@ -199,6 +208,20 @@ type ProcedureBuilder<Current extends RouterRequestContext> = ImplementerInterna
 >;
 type AuthenticatedBuilder = ProcedureBuilder<RouterRequestContext & { actor: Actor }>;
 
+// A tool can lose its grant during a request, including after a provider call.
+export function withIsolationNotFound(builder: AuthenticatedBuilder): AuthenticatedBuilder {
+  return builder.use(async ({ context, next }) => {
+    try {
+      return await next({ context });
+    } catch (error) {
+      if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+      if (error instanceof SandboxUnavailableError)
+        throw new ORPCError("SERVICE_UNAVAILABLE", { cause: error });
+      throw error;
+    }
+  });
+}
+
 interface ProcedureBuilders {
   authed: AuthenticatedBuilder;
   boardEnabled: AuthenticatedBuilder;
@@ -208,6 +231,31 @@ interface ProcedureBuilders {
 
 export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) {
   const repos = createRepos(deps.prisma);
+  // Withdrawal takes precedence over a retry, including during a cold boot or teaching handoff.
+  async function memberAccess<T>(
+    { context, next }: { context: { actor: Actor }; next: MiddlewareNextFn<T> },
+    { botId, memberGrant }: { botId: string; memberGrant?: string },
+  ) {
+    if (!memberGrant) return next();
+    const recheck = () => privateToolThread(deps.prisma, context.actor, botId, memberGrant);
+    try {
+      let result: Awaited<ReturnType<typeof next>>;
+      try {
+        result = await next();
+      } catch (error) {
+        if (!(error instanceof SandboxUnavailableError)) throw error;
+        await recheck();
+        throw new ORPCError("SERVICE_UNAVAILABLE", { cause: error });
+      }
+      await recheck();
+      return result;
+    } catch (error) {
+      // A missing file can also return 404 while the grant is still valid.
+      if (error instanceof IsolationError)
+        throw new ORPCError("NOT_FOUND", { data: { memberAccessDenied: true } });
+      throw error;
+    }
+  }
   const computerStorageDeps = { getBot: repos.getBot, sandbox: deps.sandbox, prisma: deps.prisma };
   async function listOwnedBotCredentials(actor: Actor, botId: string) {
     const bot = await repos.getBot(actor, botId);
@@ -486,30 +534,55 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     await deps.billing?.assertAccess(context.actor);
     return next();
   });
-  async function routineTestTarget(actor: Actor, routineId: string) {
+  async function routineTestTarget(actor: Actor, routineId: string, memberGrant?: string) {
     const routine = await deps.prisma.routine.findFirst({
       where: {
         id: routineId,
+        ...privateToolScope(actor, memberGrant),
         spaceId: actor.spaceId,
         userId: actor.userId,
       },
     });
     if (!routine) throw new IsolationError();
+    if (memberGrant) {
+      const thread = await privateToolThread(deps.prisma, actor, routine.botId, memberGrant);
+      if (thread.id !== routine.memberThreadId) throw new IsolationError();
+      return {
+        routineId,
+        botId: routine.botId,
+        threadId: thread.id,
+        groupScoped: false,
+        memberGrant,
+      };
+    }
     const bot = await repos.getBot(actor, routine.botId);
     if (!bot.thread) throw new IsolationError();
     const threadId = routine.groupScoped ? routine.threadId : bot.thread.id;
-    if (!threadId) throw new IsolationError("The original conversation is no longer available.");
+    if (!threadId) {
+      throw new ORPCError("NOT_FOUND", {
+        message: "The original conversation is no longer available.",
+      });
+    }
     return { routineId: routine.id, botId: bot.id, threadId, groupScoped: routine.groupScoped };
   }
   async function createRoutineTestRun(
     tx: Prisma.TransactionClient,
     actor: Actor,
-    { routineId, botId, threadId, groupScoped }: Awaited<ReturnType<typeof routineTestTarget>>,
+    {
+      routineId,
+      botId,
+      threadId,
+      groupScoped,
+      memberGrant,
+    }: Awaited<ReturnType<typeof routineTestTarget>>,
     skillRecords: Awaited<ReturnType<typeof agentSkills.listWithContent>>,
     nonce?: string,
   ) {
+    if (memberGrant) await lockMemberGrant(tx, actor, threadId, memberGrant);
     if (groupScoped && !(await lockActiveRoutineGroup(tx, { ...actor, botId, threadId }))) {
-      throw new IsolationError("The original conversation is no longer available.");
+      throw new ORPCError("NOT_FOUND", {
+        message: "The original conversation is no longer available.",
+      });
     }
     const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM routines
       WHERE id=${routineId} AND "userId"=${actor.userId}
@@ -525,6 +598,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     const current = await tx.routine.findUnique({
       where: { id: routineId },
       select: {
+        bot: { select: { useAllSkills: true, selectedSkillIds: true } },
         prompt: true,
         authorizedInstructions: true,
         authorizedSites: true,
@@ -543,7 +617,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
           AND provider=${current.modelProvider} FOR KEY SHARE`;
       if (credential.length !== 1) throw new IsolationError("Model connection is unavailable.");
     }
-    const nativeTriggers = await listNativeRoutineTriggers(tx, actor, routineId);
+    const nativeTriggers = memberGrant ? [] : await listNativeRoutineTriggers(tx, actor, routineId);
     const connectionIds = [...new Set(nativeTriggers.map((trigger) => trigger.connectionId))];
     const task = await tx.task.create({
       data: {
@@ -551,7 +625,10 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
         botId,
         threadId,
         userId: actor.userId,
-        prompt: expandSkillReferencesInPrompt(current.prompt, skillRecords),
+        prompt: expandSkillReferencesInPrompt(
+          current.prompt,
+          selectBotSkills(skillRecords, botSkillIds(current.bot)),
+        ),
         routineInstructions: current.authorizedInstructions ?? null,
         routineSites: current.authorizedSites,
         status: "queued",
@@ -567,6 +644,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
         userId: actor.userId,
         status: "queued",
         trigger: "routine",
+        memberGrant,
         routineId,
         ...routineRunModelPin(current),
         clientNonce: nonce,
@@ -584,12 +662,19 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     input: Parameters<typeof sendThreadMessage>[3] & Parameters<typeof resolveChatAction>[2],
     prepareRoutines?: Parameters<typeof sendThreadMessage>[0]["prepareRoutines"],
   ) {
+    const regularSend = !prepareRoutines && !input.imageEdit && !input.screenSelection;
     const target = await resolveChatAction(deps.prisma, actor, input, {
-      allowPrivateOpen: !prepareRoutines,
+      allowPrivateOpen: regularSend,
     });
     if (target.kind === "bot" && target.memberGrant && prepareRoutines) throw new IsolationError();
-    if (target.kind === "bot" && !target.memberGrant) {
-      await assertTeachingSendAllowed(deps.prisma, actor.spaceId, target.botId);
+    if (target.kind === "bot" && !target.sharedChat) {
+      await assertTeachingSendAllowed(
+        deps.prisma,
+        actor.spaceId,
+        target.botId,
+        target.memberGrant ? target.threadId : null,
+        actor.userId,
+      );
     }
     return sendThreadMessage(
       {
@@ -602,7 +687,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
             actor,
             target,
             input,
-            !prepareRoutines && !callIdFromClientNonce(input.clientNonce),
+            regularSend && !callIdFromClientNonce(input.clientNonce),
           ),
       },
       actor,
@@ -617,7 +702,12 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     })
     .use(async ({ context, next }) => {
       const actor = authenticatedActor(context);
-      return asTenant(actor, () => next({ context: { ...context, actor } }));
+      try {
+        return await asTenant(actor, () => next({ context: { ...context, actor } }));
+      } catch (error) {
+        if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+        throw error;
+      }
     });
   const ticketDeps = {
     prisma: deps.prisma,
@@ -643,6 +733,7 @@ export function createRouterBindings(deps: RouterDeps, os: ContractImplementer) 
     listOwnedBotCredentials,
     lockActivePluginChild,
     mcpOAuth,
+    memberAccess,
     onboardingDeps,
     openApiImports,
     pluginInstalls,

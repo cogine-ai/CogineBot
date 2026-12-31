@@ -28,8 +28,7 @@ describe("resolveRoutineWhen", () => {
     // ProductDemo clears sourceWhen on trigger edits; an explicit daily 9:00 AM
     // choice must serialize normally, not snap back to "Tue + Thu".
     const daily = [defaultTrigger()];
-    expect(resolveRoutineWhen(daily, undefined)).toBe(whenLabel(daily));
-    expect(resolveRoutineWhen(daily, undefined)).not.toBe("Tue + Thu");
+    expect(resolveRoutineWhen(daily, undefined)).toBe("Every day at 9:00 AM");
   });
 });
 

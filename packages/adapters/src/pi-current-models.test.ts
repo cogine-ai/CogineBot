@@ -21,10 +21,12 @@ describe("current model compatibility", () => {
 
   it.each([
     ["openai", "gpt-6.1-terra", "openai-responses", 272_000],
+    ["openai", "gpt-6.2-sol", "openai-responses", 272_000],
+    ["openai", "gpt-6.2-astra", "openai-responses", 272_000],
     ["openai-codex", "gpt-6.1-terra", "openai-codex-responses", 500_000],
     ["vercel-ai-gateway", "openai/gpt-6.1-terra", "anthropic-messages", 1_050_000],
   ] as const)(
-    "registers the selected %s Terra model for tool-using runs",
+    "registers the selected %s model %s for tool-using runs",
     (provider, id, api, contextWindow) => {
       const model = supplementPiModels(builtinModels()).getModel(provider, id);
       expect(model).toMatchObject({
@@ -37,7 +39,8 @@ describe("current model compatibility", () => {
       expect(listPiCatalog()).toContainEqual(
         expect.objectContaining({ provider, id, inferenceProbe: true }),
       );
-      if (provider === "openai") expect(model?.thinkingLevelMap?.off).toBe("none");
+      if (provider === "openai")
+        expect(model?.thinkingLevelMap?.off).toBe(id === "gpt-6.1-terra" ? "none" : null);
       if (provider === "openai-codex") expect(model?.thinkingLevelMap?.off).toBeNull();
     },
   );

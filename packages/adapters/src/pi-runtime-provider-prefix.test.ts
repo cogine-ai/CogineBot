@@ -143,7 +143,7 @@ describe("Pi outgoing provider prefixes", () => {
           contextStrategy: "retrieval",
           model: {
             provider: "anthropic",
-            id: "claude-sonnet-4-5",
+            id: "claude-opus-4-5",
             apiKey: "fake-fixture-key",
             contextWindow: 16384,
             maxTokens: 12000,

@@ -218,6 +218,116 @@ describe("account preferences", () => {
     expect(transaction).not.toHaveBeenCalled();
   });
 
+  it("atomically replaces or clears non-deny tool rules and refuses to overwrite deny rules", async () => {
+    const { deps, actor } = preferencesDeps("robot");
+    const createdAt = new Date("2026-12-23T00:00:00Z");
+    let rows = [
+      {
+        id: "rule-req",
+        spaceId: actor.spaceId,
+        createdByUserId: actor.userId,
+        effect: "require_approval",
+        matchKind: "tool",
+        matchValue: "mcp__feishu__send",
+        createdAt,
+      },
+      {
+        id: "rule-allow",
+        spaceId: actor.spaceId,
+        createdByUserId: actor.userId,
+        effect: "always_allow",
+        matchKind: "tool",
+        matchValue: "mcp__feishu__send",
+        createdAt,
+      },
+    ];
+    const deleteMany = vi.fn(async ({ where }: { where: { id: { in: string[] } } }) => {
+      rows = rows.filter((row) => !where.id.in.includes(row.id));
+      return { count: where.id.in.length };
+    });
+    const createManyAndReturn = vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      const match = rows.find(
+        (row) => row.effect === data.effect && row.matchValue === data.matchValue,
+      );
+      if (match) return [];
+      const next = { id: "rule-new", ...data, createdAt } as (typeof rows)[number];
+      rows.push(next);
+      return [next];
+    });
+    const findUniqueOrThrow = vi.fn(
+      async ({
+        where,
+      }: {
+        where: {
+          spaceId_createdByUserId_effect_matchKind_matchValue: {
+            effect: string;
+            matchValue: string;
+          };
+        };
+      }) =>
+        rows.find(
+          (row) =>
+            row.effect === where.spaceId_createdByUserId_effect_matchKind_matchValue.effect &&
+            row.matchValue === where.spaceId_createdByUserId_effect_matchKind_matchValue.matchValue,
+        )!,
+    );
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      actionApprovalRule: {
+        findMany: vi.fn(async () => [...rows]),
+        deleteMany,
+        createManyAndReturn,
+        findUniqueOrThrow,
+      },
+      space: { findUniqueOrThrow: vi.fn(async () => ({ organizationId: "organization-1" })) },
+      auditEvent: { createMany: vi.fn(async () => ({ count: 1 })) },
+    };
+    Object.assign(deps.prisma, {
+      $transaction: vi.fn(async (work: (client: typeof tx) => Promise<unknown>) => work(tx)),
+      space: tx.space,
+      auditEvent: tx.auditEvent,
+    });
+    const client = createRouterClient(createRouter(deps), { context: { actor } as never });
+
+    // Replacing both conflicting rules with default clears both in one transaction.
+    const cleared = await client.approvalRules.replace({
+      effect: "default",
+      matchKind: "tool",
+      matchValue: "mcp__feishu__send",
+    });
+    expect(cleared).toEqual({ rule: null, removedIds: ["rule-req", "rule-allow"] });
+    expect(rows).toEqual([]);
+
+    // Setting always_allow creates one rule.
+    const allowed = await client.approvalRules.replace({
+      effect: "always_allow",
+      matchKind: "tool",
+      matchValue: "mcp__feishu__send",
+    });
+    expect(allowed).toMatchObject({
+      rule: { id: "rule-new", effect: "always_allow", matchValue: "mcp__feishu__send" },
+      removedIds: [],
+    });
+
+    // Refuses to touch a tool that has a deny rule.
+    rows.push({
+      id: "rule-deny",
+      spaceId: actor.spaceId,
+      createdByUserId: actor.userId,
+      effect: "deny",
+      matchKind: "tool",
+      matchValue: "mcp__feishu__send",
+      createdAt,
+    });
+    await expect(
+      client.approvalRules.replace({
+        effect: "default",
+        matchKind: "tool",
+        matchValue: "mcp__feishu__send",
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
   it("reports model credential store outages as service unavailable", async () => {
     const { deps, actor } = preferencesDeps("robot");
     Object.assign(deps.prisma, {
@@ -1046,6 +1156,44 @@ describe("platform model target send authorization", () => {
         expect(deps.jobs.enqueue).not.toHaveBeenCalled();
       }
       expect(f.prisma.userModelCredential.findFirst).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["screen question", "image edit"])(
+    "rejects %s requests without a model before accepting the attachment",
+    async (kind) => {
+      const f = targetSendFixture("missing-secret");
+      const deps = {
+        ...f.deps,
+        env: { ...f.deps.env, platformModelAllowlist: [], deploymentModelConfigured: false },
+      };
+      const client = createRouterClient(createRouter(deps), { context: { actor: f.actor } });
+      const send =
+        kind === "screen question"
+          ? client.threads.askAboutScreen({
+              botId: f.bot.id,
+              threadId: f.bot.thread.id,
+              question: "What is this?",
+              contentBase64:
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              clientNonce: "screen-crop",
+            })
+          : client.threads.send({
+              botId: f.bot.id,
+              replyToMessageId: "original",
+              imageHandling: "confirm",
+              imageEdit: {
+                artifactId: "original-image",
+                marks: [{ kind: "pin", points: [{ x: 200, y: 300 }], note: "Make it larger" }],
+              },
+              clientNonce: "marked-image",
+            });
+      await expect(send).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "Connect a model to start a run.",
+      });
+      expect(f.createMessage).not.toHaveBeenCalled();
+      expect(deps.jobs.enqueue).not.toHaveBeenCalled();
     },
   );
 
@@ -2025,6 +2173,84 @@ describe("MCP loopback endpoints", () => {
 
     expect(response.status).toBe(200);
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 409 CONFLICT on duplicate MCP slug unique-constraint collision during create", async () => {
+    const { create, handler } = mcpDeps();
+    create.mockRejectedValueOnce(Object.assign(new Error("unique"), { code: "P2002" }));
+    const { response } = await handler.handle(rpc("mcp/servers/create", createInput), {
+      prefix: "/rpc",
+      context: { actor: actor(true) },
+    });
+
+    expect(response.status).toBe(409);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("discovers unfiltered server tools via mcp.servers.listTools and conflicts on revision change", async () => {
+    const catalog = {
+      revision: 3,
+      health: {
+        status: "ok" as const,
+        message: null,
+        code: null,
+        toolCount: 2,
+        checkedAt: "2026-12-23T00:00:00.000Z",
+      },
+      tools: [
+        { name: "chat_list", description: "List chats", readOnly: true, requiresApproval: false },
+        { name: "message_send", description: "Send", readOnly: false, requiresApproval: true },
+      ],
+    };
+    const findFirst = vi
+      .fn()
+      .mockResolvedValueOnce({
+        id: "server-1",
+        slug: "feishu-a1b2c3",
+        spaceId: "workspace-1",
+        userId: "owner-1",
+        enabled: true,
+        revision: 3,
+      })
+      .mockResolvedValueOnce({ id: "server-1" })
+      .mockResolvedValueOnce({
+        id: "server-1",
+        slug: "feishu-a1b2c3",
+        spaceId: "workspace-1",
+        userId: "owner-1",
+        enabled: true,
+        revision: 3,
+      })
+      .mockResolvedValueOnce(null);
+    const listServerTools = vi.fn().mockResolvedValue(catalog);
+    const prisma = { mcpServer: { findFirst } } as unknown as PrismaClient;
+    const deps = {
+      prisma,
+      mcpConnector: { check: vi.fn(), listServerTools },
+      env: {
+        defaultProvider: "fake",
+        defaultModel: "fake-model",
+        webOrigin: "http://127.0.0.1:5173",
+        screenProxySecret: "fake-test-secret",
+        sandboxProvider: "fake",
+      },
+      dataDir: "/tmp/rakazo-router-test",
+    } as unknown as RouterDeps;
+    const handler = new RPCHandler(createRouter(deps));
+
+    const ok = await handler.handle(rpc("mcp/servers/listTools", { id: "server-1" }), {
+      prefix: "/rpc",
+      context: { actor: actor(true) },
+    });
+    expect(ok.response.status).toBe(200);
+    await expect(ok.response.json()).resolves.toEqual({ json: catalog });
+    expect(listServerTools).toHaveBeenCalledTimes(1);
+
+    const conflict = await handler.handle(rpc("mcp/servers/listTools", { id: "server-1" }), {
+      prefix: "/rpc",
+      context: { actor: actor(true) },
+    });
+    expect(conflict.response.status).toBe(409);
   });
 
   it("refuses to start OAuth against a stored loopback endpoint for a non-owner", async () => {
@@ -3217,6 +3443,13 @@ describe("computer terminal and file transfer", () => {
     expect(prisma.computer.updateMany).not.toHaveBeenCalled();
   });
 
+  it("does not reveal a desktop outside the caller's scope", async () => {
+    const { call, prisma, sandbox } = setup(controlled);
+    vi.mocked(prisma.bot.findFirst).mockResolvedValueOnce(null);
+    expect((await call("windows", { action: { kind: "list" } })).status).toBe(404);
+    expect(sandbox.desktopWindows).not.toHaveBeenCalled();
+  });
+
   it("scopes desktop windows to a live control lease and a matching owner", async () => {
     for (const computer of [
       {},
@@ -3371,7 +3604,7 @@ describe("computer terminal and file transfer", () => {
   it("does not grant or reuse a takeover if a restore became pending after reading the computer", async () => {
     const { prisma, call } = setup({ restorePending: false });
     vi.mocked(prisma.computer.updateMany).mockResolvedValueOnce({ count: 0 });
-    prisma.computer.findUniqueOrThrow = vi.fn().mockResolvedValue({
+    prisma.computer.findUnique = vi.fn().mockResolvedValue({
       ...controlled,
       restorePending: true,
     });
@@ -4020,10 +4253,10 @@ describe("model credential persistence", () => {
     },
     {
       provider: "together",
-      modelId: "openai/gpt-oss-120b",
+      modelId: "zai-org/GLM-5.3",
       endpoint: "https://api.together.ai/v1/chat/completions",
       acceptedFrame:
-        'data: {"id":"gen-fixture","object":"chat.completion.chunk","model":"openai/gpt-oss-120b","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}]}\n\ndata: [DONE]\n\n',
+        'data: {"id":"gen-fixture","object":"chat.completion.chunk","model":"zai-org/GLM-5.3","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}]}\n\ndata: [DONE]\n\n',
       rejection: { code: 403, message: "Requested model is not available for this account" },
       distinctFailure: "model",
       transient: { code: 429 },
@@ -4085,10 +4318,10 @@ describe("model credential persistence", () => {
     },
     {
       provider: "fireworks",
-      modelId: "accounts/fireworks/models/gpt-oss-120b",
+      modelId: "accounts/fireworks/models/ember-1",
       endpoint: "https://api.fireworks.ai/inference/v1/messages",
       acceptedFrame:
-        'event: message_start\ndata: {"type":"message_start","message":{"id":"msg-fixture","type":"message","role":"assistant","model":"accounts/fireworks/models/gpt-oss-120b"}}\n\n',
+        'event: message_start\ndata: {"type":"message_start","message":{"id":"msg-fixture","type":"message","role":"assistant","model":"accounts/fireworks/models/ember-1"}}\n\n',
       rejection: {
         code: "NOT_FOUND",
         message: "Model not found, inaccessible, and/or not deployed",
@@ -4198,11 +4431,11 @@ describe("model credential persistence", () => {
     },
     {
       provider: "vercel-ai-gateway",
-      modelId: "openai/o4-mini",
+      modelId: "openai/o3-mini",
       endpoint: "https://ai-gateway.vercel.sh/v1/messages",
       keyHeader: "x-api-key",
       acceptedFrame:
-        'event: message_start\ndata: {"type":"message_start","message":{"id":"msg-fixture","type":"message","role":"assistant","model":"openai/o4-mini"}}\n\n',
+        'event: message_start\ndata: {"type":"message_start","message":{"id":"msg-fixture","type":"message","role":"assistant","model":"openai/o3-mini"}}\n\n',
       rejection: {
         type: "forbidden",
         message: "Select a model approved for your team.",
@@ -4296,8 +4529,8 @@ describe("model credential persistence", () => {
   );
 
   it.each([
-    ["together", "openai/gpt-oss-120b", "first connection"],
-    ["together", "openai/gpt-oss-120b", "key replacement"],
+    ["together", "zai-org/GLM-5.3", "first connection"],
+    ["together", "zai-org/GLM-5.3", "key replacement"],
     ["cerebras", "qwen-3.8-27b", "first connection"],
     ["cerebras", "qwen-3.8-27b", "key replacement"],
     ["moonshotai", "kimi-k3", "first connection"],
@@ -4829,8 +5062,10 @@ describe("model credential persistence", () => {
 
   it.each([
     ["github-copilot", "GitHub Copilot"],
-    ["openai-codex", "OpenAI Codex (legacy)"],
+    ["openai-codex", "OpenAI Codex"],
     ["anthropic", "Anthropic"],
+    ["opencode-go", "OpenCode Go"],
+    ["opencode", "OpenCode Zen"],
   ])("labels a %s subscription sign-in with its own provider name", async (provider, label) => {
     const { begin, deps, handler, claim } = persistDeps();
     begin.mockImplementation(async (input, persist) => {
@@ -4859,6 +5094,134 @@ describe("model credential persistence", () => {
         data: expect.objectContaining({ provider, label }),
       }),
     );
+  });
+
+  it.each([
+    {
+      name: "revokes an OpenCode Go OAuth refresh token best-effort on disconnect",
+      plaintext: JSON.stringify({
+        type: "oauth",
+        access: "fake-oc-access",
+        refresh: "fake-oc-refresh",
+        expires: Date.now() + 60_000,
+        serverUrl: "https://console.opencode.ai",
+      }),
+      revokeFails: false,
+      expectRevoke: true,
+    },
+    {
+      name: "still succeeds locally when OpenCode remote revocation fails",
+      plaintext: JSON.stringify({
+        type: "oauth",
+        access: "fake-oc-access",
+        refresh: "fake-oc-refresh",
+        expires: Date.now() + 60_000,
+      }),
+      revokeFails: true,
+      expectRevoke: true,
+    },
+    {
+      name: "does not call remote OAuth revocation when disconnecting an OpenCode API key",
+      plaintext: "oc_sk_fake_key_9999",
+      revokeFails: false,
+      expectRevoke: false,
+    },
+  ])("$name", async ({ plaintext, revokeFails, expectRevoke }) => {
+    const opencodeOAuthFetch = vi.fn<typeof globalThis.fetch>(async () => {
+      if (revokeFails) throw new Error("network unreachable");
+      return new Response(null, { status: 200 });
+    });
+    const credentialRow = {
+      id: "cred-oc",
+      userId: actor.userId,
+      provider: "opencode-go",
+      secretId: "sec-oc",
+      connectionRevision: 1,
+    };
+    const emptyMany = vi.fn().mockResolvedValue([]);
+    const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(0),
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      userModelCredential: {
+        findMany: vi.fn().mockResolvedValue([credentialRow]),
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+        count: vi.fn().mockResolvedValue(0),
+      },
+      userVoiceCredential: {
+        count: vi.fn().mockResolvedValue(0),
+      },
+      spaceModelPreference: {
+        findMany: emptyMany,
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+      spaceMember: {
+        findMany: emptyMany,
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+      bot: { findMany: emptyMany },
+      routine: { findMany: emptyMany },
+      run: { findMany: emptyMany },
+      steeringMessage: { findMany: emptyMany },
+      spaceBackupModel: { findMany: emptyMany },
+      secret: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      integrationConnection: { count: vi.fn().mockResolvedValue(0) },
+      botSecret: { count: vi.fn().mockResolvedValue(0) },
+      connectorInstallation: { count: vi.fn().mockResolvedValue(0) },
+      auditEvent: { createMany: vi.fn(async () => ({ count: 1 })) },
+      [Symbol.for("prisma.client.transaction.scope_context")]: { txId: "tx-disconnect" },
+    };
+    const rawPrisma = {
+      userModelCredential: {
+        findMany: vi.fn().mockResolvedValue([credentialRow]),
+      },
+      secret: {
+        findMany: vi.fn().mockResolvedValue([{ id: "sec-oc", ciphertext: "cipher-oc" }]),
+      },
+      auditEvent: tx.auditEvent,
+      $extends: () => rawPrisma,
+      $transaction: vi.fn(async (fn: (client: typeof tx) => unknown) => fn(tx)),
+    };
+    const deps = {
+      prisma: withTransactionContext(rawPrisma as unknown as PrismaClient),
+      secrets: {
+        load: vi.fn().mockResolvedValue(plaintext),
+      },
+      oauthLogins: {
+        sessions: { cancelBeforeSave: vi.fn().mockResolvedValue(undefined) },
+      },
+      opencodeOAuthFetch,
+      env: {
+        defaultProvider: "openrouter",
+        defaultModel: "openai/gpt-5.6-luna",
+        webOrigin: "http://127.0.0.1:5173",
+        screenProxySecret: "fake-test-secret",
+        sandboxProvider: "fake",
+        agentRuntime: "pi",
+      },
+    } as unknown as RouterDeps;
+    const handler = new RPCHandler(createRouter(deps));
+
+    const response = await call(handler, "models/disconnect", {
+      provider: "opencode-go",
+      credentialId: "cred-oc",
+      expectedRevision: 1,
+    });
+
+    expect(response.status).toBe(200);
+    if (expectRevoke) {
+      expect(opencodeOAuthFetch).toHaveBeenCalledOnce();
+      const [url, init] = opencodeOAuthFetch.mock.calls[0]!;
+      expect(String(url)).toBe("https://opencode.ai/console/auth/oauth/revoke");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        token: "fake-oc-refresh",
+        token_type_hint: "refresh_token",
+        client_id: "opencode-cli",
+      });
+    } else {
+      expect(opencodeOAuthFetch).not.toHaveBeenCalled();
+    }
   });
 });
 
@@ -5227,6 +5590,7 @@ describe("codex live catalog", () => {
     oauthAccountId?: string | null;
     apiKeyOnly?: boolean;
     disconnected?: boolean;
+    releases?: { dataDir: string; enabled: boolean };
   }) {
     const oauthPlaintext = oauth(
       opts.oauthAccountId === null ? undefined : (opts.oauthAccountId ?? "acct-live-test"),
@@ -5277,7 +5641,10 @@ describe("codex live catalog", () => {
     const deps = {
       prisma,
       secrets: { load },
+      dataDir: opts.releases?.dataDir,
       env: {
+        agentRuntime: opts.releases ? "pi" : undefined,
+        modelLiveCatalogEnabled: opts.releases?.enabled,
         defaultProvider: "fake",
         defaultModel: "fake-model",
         webOrigin: "http://127.0.0.1:5173",
@@ -5288,6 +5655,40 @@ describe("codex live catalog", () => {
     } as unknown as RouterDeps;
     return { handler: new RPCHandler(createRouter(deps)) };
   }
+
+  it("adds release dates only to the authorized list and honors the live catalog switch", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "model-list-"));
+    const read = vi.fn().mockResolvedValue([liveModel(luna)]);
+    const fetch = vi.fn(async () =>
+      Response.json({
+        models: Object.fromEntries(
+          [luna, sol].map((id) => [
+            `openai/${id}`,
+            { id: `openai/${id}`, release_date: "2025-01-01" },
+          ]),
+        ),
+        providers: {},
+      }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    try {
+      for (const enabled of [false, true]) {
+        const { handler } = catalogDeps({ read, releases: { dataDir, enabled } });
+        const response = await call(handler, "models/list", null);
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as {
+          json: Array<{ provider: string; id: string; releaseDate?: string }>;
+        };
+        const rows = body.json.filter((entry) => entry.provider === "openai-codex");
+        expect(rows.map((row) => row.id)).toEqual([luna]);
+        expect(rows[0]?.releaseDate).toBe(enabled ? "2025-01-01" : undefined);
+        expect(fetch).toHaveBeenCalledTimes(enabled ? 1 : 0);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
 
   it("unlocks Spark and bounds the codex list to the live account catalog", async () => {
     const read = vi.fn().mockResolvedValue([liveModel(spark), liveModel(luna)]);
@@ -6649,6 +7050,7 @@ describe("routines.update", () => {
     billing?: Pick<NonNullable<RouterDeps["billing"]>, "assertAccess">,
   ) {
     const savedRoutine = { ...routine, ...model };
+    const notify = vi.fn(async () => undefined);
     const update = vi.fn(
       async (args: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
         if (archivedBeforeWrite) throw Object.assign(new Error("not found"), { code: "P2025" });
@@ -6678,11 +7080,15 @@ describe("routines.update", () => {
         if (query.sql.includes("/*native-event:has-any-trigger*/")) return [{ allowed: true }];
         throw new Error("Unexpected native event SQL in Routine update fixture");
       }),
-      // The ordinary write and final trigger check now commit in the same transaction.
+      // The routine, trigger check and thread event commit together.
       $transaction: vi.fn(
         async <T>(work: (tx: PrismaClient) => Promise<T>): Promise<T> =>
           work(prisma as unknown as PrismaClient),
       ),
+      thread: { update: vi.fn(async () => ({ nextEventSeq: 2 })) },
+      event: {
+        create: vi.fn(async ({ data }: { data: { threadId: string; seq: number } }) => data),
+      },
       spaceModelPreference: {
         findMany: vi.fn(async () => []),
         findFirst: vi.fn(async () => ({ id: "preference-1" })),
@@ -6699,10 +7105,14 @@ describe("routines.update", () => {
       },
       routine: {
         findMany: vi.fn(async () => []),
+        count: vi.fn(async () => 0),
         findFirst: vi.fn(async (args: { where: { bot?: { archivedAt: null } } }) =>
           botArchived && args.where.bot?.archivedAt === null ? null : savedRoutine,
         ),
         update,
+      },
+      run: {
+        updateMany: vi.fn(async () => ({ count: 0 })),
       },
       bot: {
         findFirst: vi.fn(async () =>
@@ -6715,7 +7125,7 @@ describe("routines.update", () => {
         prisma,
         billing,
         env: { sandboxProvider: "fake" },
-        events: { append: vi.fn(async () => undefined) },
+        events: { notify },
         jobs: { enqueue, cancel: vi.fn(async () => undefined) },
       } as unknown as RouterDeps),
     );
@@ -6735,7 +7145,7 @@ describe("routines.update", () => {
         }),
         { prefix: "/rpc", context: { actor } },
       );
-    return { update, enqueue, call, findFirst: prisma.routine.findFirst };
+    return { update, enqueue, notify, call, findFirst: prisma.routine.findFirst, prisma };
   }
 
   it("refuses to re-arm a routine on an archived bot without writing", async () => {
@@ -6770,7 +7180,7 @@ describe("routines.update", () => {
   });
 
   it("re-arms a routine on an active bot", async () => {
-    const { update, enqueue, call } = fixture(false);
+    const { update, enqueue, notify, call } = fixture(false);
     const { response } = await call();
     expect(response.status).toBe(200);
     expect(update).toHaveBeenCalledWith(
@@ -6779,13 +7189,27 @@ describe("routines.update", () => {
         data: expect.objectContaining({ active: true }),
       }),
     );
+    expect(notify).toHaveBeenCalledExactlyOnceWith("thread-1", 1);
     expect(enqueue).toHaveBeenCalledOnce();
   });
 
+  it("refuses to re-arm a routine when other members have filled the bot's quota", async () => {
+    const { call, prisma, update, enqueue } = fixture(false);
+    prisma.routine.count.mockResolvedValue(50);
+
+    const { response } = await call();
+
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain("50 active routines");
+    expect(update).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
   it("does not re-arm when the bot is archived between the read and the write", async () => {
-    const { enqueue, call } = fixture(false, true);
+    const { enqueue, notify, call } = fixture(false, true);
     const { response } = await call();
     expect(response.status).toBe(404);
+    expect(notify).not.toHaveBeenCalled();
     expect(enqueue).not.toHaveBeenCalled();
   });
 
@@ -6818,6 +7242,35 @@ describe("routines.update", () => {
     const { response } = await call({ active: false, runAt: undefined, webhookEnabled: true });
     expect(response.status).toBe(400);
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it("rejects enabling messaging delivery on a group-scoped routine", async () => {
+    const { call, update } = fixture(false, false, {
+      groupScoped: true,
+      deliverToMessaging: false,
+    });
+    const { response } = await call({
+      active: false,
+      runAt: undefined,
+      deliverToMessaging: true,
+    });
+    expect(response.status).toBe(400);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("stamps already-finished routine runs as mirrored when deliverToMessaging is enabled", async () => {
+    const { call, prisma } = fixture(false, false, { deliverToMessaging: false });
+    const { response } = await call({ deliverToMessaging: true });
+    expect(response.status).toBe(200);
+    expect(prisma.run.updateMany).toHaveBeenCalledExactlyOnceWith({
+      where: {
+        routineId: "routine-1",
+        trigger: "routine",
+        status: { in: ["completed", "failed"] },
+        messagingMirroredAt: null,
+      },
+      data: { messagingMirroredAt: expect.any(Date) },
+    });
   });
 
   it("leaves model columns out of unrelated updates", async () => {
@@ -6979,6 +7432,52 @@ describe("threads.endCall", () => {
     expect(events).toEqual([]);
     expect(tx.run.create).not.toHaveBeenCalled();
     expect(enqueue).not.toHaveBeenCalled();
+  });
+});
+
+describe("groups.removeArchived", () => {
+  it("requires the exact archive timestamp and returns a conflict after restoration", async () => {
+    const tx = {
+      $queryRaw: vi.fn(async () => [{ id: "group-1" }]),
+      chatGroup: {
+        findUnique: vi.fn(async () => ({
+          archivedAt: null,
+          members: [{ botId: "bot-1" }],
+          thread: { id: "thread-1" },
+          artifacts: [],
+        })),
+        delete: vi.fn(),
+      },
+    };
+    const deps = {
+      prisma: { $transaction: (work: (client: typeof tx) => unknown) => work(tx) },
+      env: {
+        defaultProvider: "fake",
+        defaultModel: "fake-model",
+        webOrigin: "http://127.0.0.1:5173",
+        sandboxProvider: "fake",
+      },
+      dataDir: "/tmp/rakazo-router-test",
+    } as unknown as RouterDeps;
+    const actor = {
+      spaceId: "workspace-1",
+      userId: "user-1",
+      email: "user@rakazo.test",
+      isDeploymentOwner: false,
+    } satisfies Actor;
+    const client = createRouterClient(createRouter(deps), { context: { actor } });
+    const procedure = appContract.groups.removeArchived["~orpc"].inputSchema!;
+    expect(procedure.safeParse({ groupId: "group-1" }).success).toBe(false);
+    expect(procedure.safeParse({ groupId: "group-1", expectedArchivedAt: null }).success).toBe(
+      false,
+    );
+    await expect(
+      client.groups.removeArchived({
+        groupId: "group-1",
+        expectedArchivedAt: "2026-09-26T00:00:00.000Z",
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(tx.chatGroup.delete).not.toHaveBeenCalled();
   });
 });
 
@@ -7924,7 +8423,7 @@ describe("saved model catalog checks", () => {
     ["xai", "grok-4.7"],
     ["kimi-coding", "k3-256k"],
     ["minimax", "MiniMax-M3"],
-    ["fireworks", "accounts/fireworks/models/gpt-oss-120b"],
+    ["fireworks", "accounts/fireworks/models/ember-1"],
     ["vercel-ai-gateway", "anthropic/claude-haiku-4.5"],
   ])("only probes the saved %s connection when it owns an API key", async (provider, modelId) => {
     const { infer, inference, probe, state } = fixture(false, provider);

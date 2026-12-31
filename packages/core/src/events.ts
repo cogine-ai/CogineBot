@@ -456,8 +456,12 @@ export function workToolLabel(
   label: string,
 ): (typeof workToolLabels)[keyof typeof workToolLabels] | undefined {
   // Older chat blocks contain the output of humanizeToolName, which preserves
-  // the double separators around the MCP server slug as two spaces.
-  const match = /^(?:mcp__t3__|mcp {2}t3 {2})([a-z0-9_]+(?: [a-z0-9]+)*)$/i.exec(label);
+  // the double separators around the MCP server slug as two spaces. Cloud T3
+  // servers use dynamic `cloud-t3-<id>` slugs in addition to the built-in `t3`.
+  const match =
+    /^(?:mcp__(?:t3|cloud-t3-[a-z0-9-]+)__|mcp {2}(?:t3|cloud-t3-[a-z0-9-]+) {2})([a-z0-9_]+(?: [a-z0-9]+)*)$/i.exec(
+      label,
+    );
   if (!match) return undefined;
   const action = match[1]?.toLowerCase().replaceAll(" ", "_") ?? "";
   if (Object.hasOwn(workToolLabels, action)) {
@@ -482,9 +486,16 @@ export function subagentBlockFromPayload(
   return {
     kind: "subagent",
     agentId: String(payload.agentId ?? ""),
+    ...(status === "running" &&
+      Number.isSafeInteger(payload.replyAttempt) && { acceptsReplies: true as const }),
+    ...(status === "running" &&
+      Number.isSafeInteger(payload.stopAttempt) &&
+      typeof payload.stopGroupId === "string" &&
+      payload.stopGroupId && { stopGroupId: payload.stopGroupId }),
     name: String(payload.name ?? "subagent"),
     task: String(payload.task ?? ""),
-    status: status === "completed" || status === "failed" ? status : "running",
+    status:
+      status === "completed" || status === "failed" || status === "stopped" ? status : "running",
     progress: payload.progress ? String(payload.progress) : undefined,
     result: payload.result ? String(payload.result) : undefined,
   };
@@ -547,13 +558,23 @@ function endsWithHighSurrogate(value: string): boolean {
 }
 
 /**
- * Replace unpaired UTF-16 surrogates so the string is safe for JSON (Postgres rejects them).
+ * Replace unpaired UTF-16 surrogates and NUL code units so the string is safe for JSONB
+ * (Postgres rejects both with SQLSTATE 22P05).
  */
 export function sanitizeUtf16ForJson(value: string): string {
+  // Avoid rebuilding large tool results one code unit at a time on ES2024 runtimes.
+  const text = value as string & { toWellFormed?: () => string };
+  if (typeof text.toWellFormed === "function") {
+    const wellFormed = text.toWellFormed();
+    return wellFormed.includes("\u0000") ? wellFormed.replaceAll("\u0000", "\uFFFD") : wellFormed;
+  }
+
   let result = "";
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if (isHighSurrogate(code)) {
+    if (code === 0) {
+      result += "\uFFFD";
+    } else if (isHighSurrogate(code)) {
       const next = i + 1 < value.length ? value.charCodeAt(i + 1) : -1;
       if (isLowSurrogate(next)) {
         result += value[i]! + value[i + 1]!;
@@ -570,11 +591,12 @@ export function sanitizeUtf16ForJson(value: string): string {
   return result;
 }
 
-/** Deep-sanitize string leaves so event payloads never carry unpaired surrogates into JSON. */
+/** Deep-sanitize string leaves so event payloads never carry unpaired surrogates or NUL bytes into JSONB. */
 export function sanitizeJsonValue<T>(value: T): T {
   if (typeof value === "string") return sanitizeUtf16ForJson(value) as T;
   if (Array.isArray(value)) return value.map((item) => sanitizeJsonValue(item)) as T;
   if (value && typeof value === "object") {
+    if (value instanceof Date) return value;
     const out: Record<string, unknown> = {};
     const used = new Map<string, number>();
     for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {

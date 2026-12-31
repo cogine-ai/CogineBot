@@ -33,6 +33,8 @@ const identity = {
 
 const messagingRun = {
   id: "run-1",
+  spaceId: "ws-1",
+  userId: "user-1",
   botId: "bot-1",
   trigger: "messaging",
   status: "completed",
@@ -54,6 +56,11 @@ function createFakeSurface(sendError?: Error) {
     }),
     platforms: () => [
       { provider: "sendblue", capabilities: { direct: true, groups: true, typing: true } },
+      { provider: "lark", capabilities: { direct: true, groups: true, typing: false } },
+      {
+        provider: "telegram",
+        capabilities: { direct: true, groups: false, typing: false, files: true },
+      },
     ],
     handleWebhook: () => null,
     onInbound: () => undefined,
@@ -67,6 +74,8 @@ function createFakeSurface(sendError?: Error) {
 function createDeps(overrides: {
   run?: unknown;
   identity?: Record<string, unknown> | null;
+  identities?: Array<Record<string, unknown>>;
+  isSpaceMember?: boolean;
   messages?: unknown[];
   outboundRows?: unknown[];
   existingOutbox?: unknown;
@@ -78,10 +87,14 @@ function createDeps(overrides: {
   // Stateful identity row so a cached dmThreadId is visible to later reads.
   const identityRow =
     overrides.identity === null ? null : { ...identity, ...(overrides.identity ?? {}) };
+  const identityRows = overrides.identities ?? (identityRow ? [identityRow] : []);
   const prisma = {
     run: {
       findUnique: vi.fn(async (): Promise<unknown> => overrides.run ?? messagingRun),
       updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    spaceMember: {
+      findUnique: vi.fn(async () => (overrides.isSpaceMember === false ? null : { id: "sm-1" })),
     },
     message: {
       findUnique: vi.fn(async () => null),
@@ -94,6 +107,7 @@ function createDeps(overrides: {
     },
     messagingIdentity: {
       findUnique: vi.fn(async () => identityRow),
+      findMany: vi.fn(async () => identityRows),
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         if (identityRow && typeof data.dmThreadId === "string") {
           identityRow.dmThreadId = data.dmThreadId;
@@ -147,11 +161,31 @@ describe("messaging mirror settlement", () => {
           trigger: "bot_message",
           parentRunId: "delegate-1",
         }))
-        .mockImplementationOnce(async () => ({ parentRunId: "origin-1" }))
+        .mockImplementationOnce(async () => ({
+          id: "delegate-1",
+          spaceId: "ws-1",
+          userId: "user-1",
+          origin: "bot_peer",
+          trigger: "bot_message",
+          parentRunId: "origin-1",
+          peerRequestRunId: null,
+          sourceMessage: null,
+          thread: null,
+        }))
         .mockImplementationOnce(async () =>
           provider === "deleted origin"
             ? null
-            : { parentRunId: null, thread: { externalConversation: { provider } } },
+            : {
+                id: "origin-1",
+                spaceId: "ws-1",
+                userId: "user-1",
+                origin: "human",
+                trigger: "messaging",
+                parentRunId: null,
+                peerRequestRunId: null,
+                sourceMessage: { blocks: [{ kind: "text", text: "hi" }] },
+                thread: { externalConversation: { provider } },
+              },
         );
       await mirrorMessagingOutbound(deps, "run-1");
       if (provider === "slack")
@@ -160,6 +194,271 @@ describe("messaging mirror settlement", () => {
       expect(deps.prisma.run.findUnique).toHaveBeenCalledTimes(3);
     },
   );
+
+  it.each(["routine", "user", "holding", "work_pool", "webhook", "follow_up"])(
+    "does not mirror delegated bot_message replies originated by %s runs to personal DM",
+    async (rootTrigger) => {
+      const deps = createDeps({});
+      deps.prisma.run.findUnique
+        .mockImplementationOnce(async () => ({
+          ...messagingRun,
+          trigger: "bot_message",
+          parentRunId: "delegate-1",
+        }))
+        .mockImplementationOnce(async () => ({
+          id: "delegate-1",
+          spaceId: "ws-1",
+          userId: "user-1",
+          origin: "bot_peer",
+          trigger: "bot_message",
+          parentRunId: "origin-1",
+          peerRequestRunId: null,
+          sourceMessage: null,
+          thread: null,
+        }))
+        .mockImplementationOnce(async () => ({
+          id: "origin-1",
+          spaceId: "ws-1",
+          userId: "user-1",
+          origin: "human",
+          trigger: rootTrigger,
+          parentRunId: null,
+          peerRequestRunId: null,
+          sourceMessage: { blocks: [{ kind: "text", text: "run soak" }] },
+          thread: null,
+        }));
+      await mirrorMessagingOutbound(deps, "run-1");
+      expect(deps.rows).toEqual([]);
+    },
+  );
+
+  it.each([
+    { trigger: "follow_up", origin: "group_handoff" },
+    { trigger: "spawn", origin: "child_prompt" },
+    { trigger: "work_pool", origin: "work_pool" },
+    { trigger: "bot_message", origin: "external_agent" },
+  ])(
+    "does not traverse intermediate $trigger/$origin ancestors back to a DM messaging root",
+    async ({ trigger, origin }) => {
+      const deps = createDeps({});
+      deps.prisma.run.findUnique
+        .mockImplementationOnce(async () => ({
+          ...messagingRun,
+          trigger: "bot_message",
+          origin: "peer_return",
+          parentRunId: "mid-1",
+        }))
+        .mockImplementationOnce(async () => ({
+          id: "mid-1",
+          spaceId: "ws-1",
+          userId: "user-1",
+          origin,
+          trigger,
+          parentRunId: "dm-origin",
+          peerRequestRunId: null,
+          sourceMessage: null,
+          thread: null,
+        }))
+        .mockImplementationOnce(async () => ({
+          id: "dm-origin",
+          spaceId: "ws-1",
+          userId: "user-1",
+          origin: "human",
+          trigger: "messaging",
+          parentRunId: null,
+          peerRequestRunId: null,
+          sourceMessage: { blocks: [{ kind: "text", text: "hi" }] },
+          thread: null,
+        }));
+      await mirrorMessagingOutbound(deps, "run-1");
+      expect(deps.rows).toEqual([]);
+    },
+  );
+
+  it("does not mirror delegated replies from group channel_message, null root sourceMessage, orphan, cross-space/user, external_agent, or cycles", async () => {
+    const groupDeps = createDeps({});
+    groupDeps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        trigger: "bot_message",
+        parentRunId: "group-origin",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "group-origin",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "human",
+        trigger: "messaging",
+        parentRunId: null,
+        peerRequestRunId: null,
+        sourceMessage: {
+          blocks: [{ kind: "channel_message", channelId: "ch-1", text: "team update" }],
+        },
+        thread: null,
+      }));
+    await mirrorMessagingOutbound(groupDeps, "run-1");
+    expect(groupDeps.rows).toEqual([]);
+
+    const clearedRootDeps = createDeps({});
+    clearedRootDeps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        trigger: "bot_message",
+        parentRunId: "cleared-origin",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "cleared-origin",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "human",
+        trigger: "messaging",
+        parentRunId: null,
+        peerRequestRunId: null,
+        sourceMessage: null,
+        thread: null,
+      }));
+    await mirrorMessagingOutbound(clearedRootDeps, "run-1");
+    expect(clearedRootDeps.rows).toEqual([]);
+
+    const orphanDeps = createDeps({
+      run: { ...messagingRun, trigger: "bot_message", parentRunId: null, peerRequestRunId: null },
+    });
+    await mirrorMessagingOutbound(orphanDeps, "run-1");
+    expect(orphanDeps.rows).toEqual([]);
+
+    const crossSpaceDeps = createDeps({});
+    crossSpaceDeps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        trigger: "bot_message",
+        parentRunId: "other-space-origin",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "other-space-origin",
+        spaceId: "ws-other",
+        userId: "user-1",
+        origin: "human",
+        trigger: "messaging",
+        parentRunId: null,
+        peerRequestRunId: null,
+        sourceMessage: { blocks: [{ kind: "text", text: "hi" }] },
+        thread: null,
+      }));
+    await mirrorMessagingOutbound(crossSpaceDeps, "run-1");
+    expect(crossSpaceDeps.rows).toEqual([]);
+
+    const crossUserDeps = createDeps({});
+    crossUserDeps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        trigger: "bot_message",
+        parentRunId: "other-user-origin",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "other-user-origin",
+        spaceId: "ws-1",
+        userId: "user-other",
+        origin: "human",
+        trigger: "messaging",
+        parentRunId: null,
+        peerRequestRunId: null,
+        sourceMessage: { blocks: [{ kind: "text", text: "hi" }] },
+        thread: null,
+      }));
+    await mirrorMessagingOutbound(crossUserDeps, "run-1");
+    expect(crossUserDeps.rows).toEqual([]);
+
+    const externalAgentDeps = createDeps({
+      run: {
+        ...messagingRun,
+        trigger: "bot_message",
+        origin: "external_agent",
+        parentRunId: "origin-1",
+      },
+    });
+    await mirrorMessagingOutbound(externalAgentDeps, "run-1");
+    expect(externalAgentDeps.rows).toEqual([]);
+
+    const cycleDeps = createDeps({});
+    cycleDeps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        trigger: "bot_message",
+        parentRunId: "node-a",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "node-a",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "bot_peer",
+        trigger: "bot_message",
+        parentRunId: "node-b",
+        peerRequestRunId: null,
+        sourceMessage: null,
+        thread: null,
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "node-b",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "bot_peer",
+        trigger: "bot_message",
+        parentRunId: "node-a",
+        peerRequestRunId: null,
+        sourceMessage: null,
+        thread: null,
+      }));
+    await mirrorMessagingOutbound(cycleDeps, "run-1");
+    expect(cycleDeps.rows).toEqual([]);
+  });
+
+  it("follows peerRequestRunId across deferred cloud_agent wakes back to a DM messaging root", async () => {
+    const deps = createDeps({});
+    deps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        id: "chief-return",
+        trigger: "bot_message",
+        origin: "peer_return",
+        parentRunId: "coder-t3-wake",
+        peerRequestRunId: "coder-request",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "coder-t3-wake",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "human",
+        trigger: "cloud_agent",
+        parentRunId: null,
+        peerRequestRunId: "coder-request",
+        sourceMessage: null,
+        thread: null,
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "coder-request",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "bot_peer",
+        trigger: "bot_message",
+        parentRunId: "dm-origin",
+        peerRequestRunId: null,
+        sourceMessage: null,
+        thread: null,
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "dm-origin",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "human",
+        trigger: "messaging",
+        parentRunId: null,
+        peerRequestRunId: null,
+        sourceMessage: { blocks: [{ kind: "text", text: "deploy this" }] },
+        thread: null,
+      }));
+    await mirrorMessagingOutbound(deps, "chief-return");
+    expect(deps.rows).toEqual([expect.objectContaining({ body: "Hello from your bot" })]);
+  });
   it.each(["queued", "leased", "running", "waiting_input", "waiting_takeover"])(
     "mirrors %s progress without acknowledging a terminal response",
     async (status) => {
@@ -288,7 +587,24 @@ describe("deliverMessagingOutbound", () => {
   });
 
   it("mirrors delegated bot_message replies to the linked DM", async () => {
-    const deps = createDeps({ run: { ...messagingRun, trigger: "bot_message" } });
+    const deps = createDeps({});
+    deps.prisma.run.findUnique
+      .mockImplementationOnce(async () => ({
+        ...messagingRun,
+        trigger: "bot_message",
+        parentRunId: "origin-1",
+      }))
+      .mockImplementationOnce(async () => ({
+        id: "origin-1",
+        spaceId: "ws-1",
+        userId: "user-1",
+        origin: "human",
+        trigger: "messaging",
+        parentRunId: null,
+        peerRequestRunId: null,
+        sourceMessage: { blocks: [{ kind: "text", text: "hi" }] },
+        thread: null,
+      }));
     await deliverMessagingOutbound(deps, { runId: "run-1" }, context);
     expect(deps.sendToThread).toHaveBeenCalledWith(
       expect.objectContaining({ threadId: "sendblue:dm-1", body: "Hello from your bot" }),
@@ -300,7 +616,11 @@ describe("deliverMessagingOutbound", () => {
     "projects Page-only and mixed %s replies without private IDs or repeated titles",
     async (trigger) => {
       const deps = createDeps({
-        run: { ...messagingRun, trigger },
+        run: {
+          ...messagingRun,
+          trigger,
+          ...(trigger === "bot_message" ? { parentRunId: "origin-1" } : {}),
+        },
         messages: [
           { id: "m-page", blocks: [{ kind: "page", pageId: "private-one", title: "Report" }] },
           { id: "m-dupe", blocks: [{ kind: "page", pageId: "private-two", title: "Report" }] },
@@ -318,6 +638,25 @@ describe("deliverMessagingOutbound", () => {
           },
         ],
       });
+      if (trigger === "bot_message") {
+        deps.prisma.run.findUnique
+          .mockImplementationOnce(async () => ({
+            ...messagingRun,
+            trigger,
+            parentRunId: "origin-1",
+          }))
+          .mockImplementationOnce(async () => ({
+            id: "origin-1",
+            spaceId: "ws-1",
+            userId: "user-1",
+            origin: "human",
+            trigger: "messaging",
+            parentRunId: null,
+            peerRequestRunId: null,
+            sourceMessage: { blocks: [{ kind: "text", text: "hi" }] },
+            thread: null,
+          }));
+      }
       await deliverMessagingOutbound(deps, { runId: "run-1" }, context);
       expect(deps.rows.map(({ body }) => body)).toEqual([
         "Report",
@@ -648,6 +987,7 @@ function createChannelDeps(
     sourceHop?: number;
     transport?: string;
     peerBotName?: string | null;
+    peerInSpace?: boolean;
     messages?: unknown[];
   } = {},
 ) {
@@ -757,6 +1097,9 @@ function createChannelDeps(
     },
     messagingOutbound: messagingOutboxFixture(rows),
     $queryRaw: vi.fn(async () => []),
+    spaceMember: {
+      findUnique: vi.fn(async () => (overrides.peerInSpace === false ? null : { id: "sm-2" })),
+    },
     user: { findUnique: vi.fn(async () => ({ id: "user-1", name: "Alice Owner" })) },
     bot: {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
@@ -940,6 +1283,18 @@ describe("deliverMessagingOutbound channel runs", () => {
     expect(deps.contextMessages).toHaveLength(0);
   });
 
+  it.each([
+    ["小助手", "请 @小助手，跟进", 1],
+    ["Zoë", "Hi @Zoe\u0308!", 1],
+    ["Helper", "@Helper-2 ping", 0],
+    ["小助手", "@小助手机器人", 0],
+  ] as const)("targets only the complete name %s in %s", async (peerBotName, text, count) => {
+    const deps = createChannelDeps({ text, peerBotName });
+    await deliverMessagingOutbound(deps, { runId: "run-1" }, context);
+    expect(deps.sendUserMessage).toHaveBeenCalledTimes(count);
+    expect(deps.contextMessages).toHaveLength(1 - count);
+  });
+
   it("wakes an @-mentioned peer even when the casing differs", async () => {
     const deps = createChannelDeps({ text: "@helper ping" });
     await deliverMessagingOutbound(deps, { runId: "run-1" }, context);
@@ -959,6 +1314,15 @@ describe("deliverMessagingOutbound channel runs", () => {
     expect(deps.contextMessages[0]).toEqual(
       expect.objectContaining({ clientNonce: "messaging-peer:m-1:bot-2" }),
     );
+  });
+
+  it("skips peer wake and fan-out when the peer user was removed from the Space", async () => {
+    const deps = createChannelDeps({ text: "@Helper ping", peerInSpace: false });
+    await deliverMessagingOutbound(deps, { runId: "run-1" }, context);
+
+    expect(deps.sendUserMessage).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.contextMessages).toHaveLength(0);
   });
 });
 
@@ -1018,5 +1382,531 @@ describe("deliverMessagingOutbound retry enqueue failure", () => {
     expect(deps.rows).toEqual([
       expect.objectContaining({ kind: "dm", status: "sent", providerHandle: "handle-out-1" }),
     ]);
+  });
+});
+
+describe("mirrorMessagingOutbound waiting_input notices", () => {
+  it("mirrors concise DM notices for pending ask and mcp_approval cards without leaking details", async () => {
+    const deps = createDeps({
+      run: {
+        ...messagingRun,
+        status: "waiting_input",
+      },
+      messages: [
+        {
+          id: "m-ask-1",
+          blocks: [
+            {
+              kind: "ask",
+              status: "pending",
+              text: "Review before web_fetch",
+              site: "dotfizz.design",
+              detail: "url: https://dotfizz.design/?token=secret",
+            },
+          ],
+        },
+        {
+          id: "m-ask-secret",
+          blocks: [
+            {
+              kind: "ask",
+              status: "pending",
+              reviewMode: "screen",
+              text: "Review before secret_request",
+              site: "secret.internal",
+              detail: "credential: prod_api_key body: sensitive",
+            },
+          ],
+        },
+        {
+          id: "m-ask-mcp",
+          blocks: [
+            {
+              kind: "mcp_approval",
+              status: "pending",
+              name: "DeepWiki",
+            },
+          ],
+        },
+      ],
+    });
+
+    await mirrorMessagingOutbound(deps, "run-1");
+    // Re-running mirror is idempotent via ask:<messageId>.
+    await mirrorMessagingOutbound(deps, "run-1");
+
+    expect(deps.rows).toHaveLength(3);
+    expect(deps.rows[0]).toMatchObject({
+      kind: "dm",
+      idempotencyKey: "ask:m-ask-1",
+      body: expect.stringContaining("Review before web_fetch (dotfizz.design)"),
+    });
+    expect(String(deps.rows[0]!.body)).not.toContain("token=secret");
+    expect(deps.rows[0]!.body).toContain("CANCEL");
+    expect(deps.rows[1]).toMatchObject({
+      kind: "dm",
+      idempotencyKey: "ask:m-ask-secret",
+      body: expect.stringContaining("Review before secret_request"),
+    });
+    expect(String(deps.rows[1]!.body)).not.toContain("prod_api_key");
+    expect(String(deps.rows[1]!.body)).not.toContain("secret.internal");
+    expect(deps.rows[2]).toMatchObject({
+      kind: "dm",
+      idempotencyKey: "ask:m-ask-mcp",
+      body: expect.stringContaining("DeepWiki"),
+    });
+  });
+
+  it("mirrors pending mcp_approval notices on completed messaging runs and ignores answered asks", async () => {
+    const deps = createDeps({
+      run: { ...messagingRun, status: "completed" },
+      messages: [
+        {
+          id: "m-answered",
+          blocks: [{ kind: "ask", status: "answered", text: "Old prompt" }],
+        },
+        {
+          id: "m-mcp-complete",
+          blocks: [{ kind: "mcp_approval", name: "Linear" }],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-1");
+    expect(deps.rows).toHaveLength(1);
+    expect(deps.rows[0]).toMatchObject({
+      kind: "dm",
+      idempotencyKey: "ask:m-mcp-complete",
+      body: expect.stringContaining("approve Linear MCP access"),
+    });
+    expect(String(deps.rows[0]!.body)).not.toContain("CANCEL");
+  });
+
+  it("formats ordinary DM ask_user questions and numbered choices as directly replyable while keeping grouped and group-channel asks in-app only", async () => {
+    const deps = createDeps({
+      run: { ...messagingRun, status: "waiting_input" },
+      messages: [
+        {
+          id: "m-free",
+          blocks: [
+            {
+              kind: "ask",
+              status: "pending",
+              text: "What repo branch should I target?",
+              detail: "internal detail must never leak",
+            },
+          ],
+        },
+        {
+          id: "m-choice",
+          blocks: [
+            {
+              kind: "ask",
+              status: "pending",
+              text: "Pick a rollout mode",
+              actions: [
+                { id: "choice-1", label: "Canary\n10%" },
+                { id: "choice-2", label: "Full rollout" },
+              ],
+            },
+          ],
+        },
+        {
+          id: "m-batch",
+          blocks: [
+            {
+              kind: "ask",
+              status: "pending",
+              text: "Question 1",
+              actions: [
+                { id: "ask-batch-1-choice-1", label: "A" },
+                { id: "ask-batch-1-choice-2", label: "B" },
+              ],
+            },
+            {
+              kind: "ask",
+              status: "pending",
+              text: "Question 2",
+              actions: [
+                { id: "ask-batch-2-choice-1", label: "C" },
+                { id: "ask-batch-2-choice-2", label: "D" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-1");
+    expect(deps.rows).toHaveLength(3);
+    expect(String(deps.rows[0]!.body)).toContain("Reply directly here to answer");
+    expect(String(deps.rows[0]!.body)).not.toContain("internal detail");
+    expect(String(deps.rows[1]!.body)).toContain("1. Canary 10%");
+    expect(String(deps.rows[1]!.body)).toContain("2. Full rollout");
+    expect(String(deps.rows[1]!.body)).toContain("Reply with an option number");
+    expect(String(deps.rows[2]!.body)).toContain("Open CogineBot to review");
+
+    const groupDeps = createDeps({
+      run: {
+        ...messagingRun,
+        status: "waiting_input",
+        sourceMessage: {
+          blocks: [
+            {
+              kind: "channel_message",
+              channelId: "ch-1",
+              provider: "sendblue",
+              groupThreadId: "sendblue:group-1",
+              sender: "+1555",
+              text: "@bot help",
+            },
+          ],
+        },
+      },
+      messages: [
+        {
+          id: "m-group-ask",
+          blocks: [{ kind: "ask", status: "pending", text: "Which environment?" }],
+        },
+      ],
+    });
+    (groupDeps.prisma as unknown as Record<string, unknown>).messagingChannel = {
+      findUnique: vi.fn(async () => null),
+    };
+    await mirrorMessagingOutbound(groupDeps, "run-1");
+    const dmNotice = groupDeps.rows.find((row) => row.idempotencyKey === "ask:m-group-ask");
+    expect(String(dmNotice?.body)).toContain("Open CogineBot to review");
+    expect(String(dmNotice?.body)).not.toContain("Reply directly here");
+  });
+});
+
+describe("routine messaging delivery", () => {
+  const larkIdentity = {
+    id: "mi-lark",
+    provider: "lark",
+    address: "ou_owner",
+    dmThreadId: "lark:oc_dm",
+    userId: "user-1",
+    spaceId: "ws-personal",
+    botId: "bot-chief",
+    outboundSinceInbound: 0,
+    lastInboundAt: new Date("2026-12-28T01:00:00Z"),
+    createdAt: new Date("2026-12-20T00:00:00Z"),
+  };
+
+  function routineRun(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "run-routine-1",
+      spaceId: "ws-markets",
+      userId: "user-1",
+      botId: "bot-markets",
+      routineId: "rt-1",
+      trigger: "routine",
+      status: "completed",
+      sourceMessage: null,
+      thread: null,
+      bot: { name: "全球市场研究哨", archivedAt: null },
+      routine: {
+        id: "rt-1",
+        spaceId: "ws-markets",
+        botId: "bot-markets",
+        userId: "user-1",
+        deliverToMessaging: true,
+        groupScoped: false,
+      },
+      ...overrides,
+    };
+  }
+
+  it("mirrors opted-in cross-Space routine replies to the owner's linked Feishu DM with bot prefix", async () => {
+    const deps = createDeps({
+      run: routineRun(),
+      identities: [larkIdentity],
+      messages: [
+        {
+          id: "m-brief",
+          blocks: [{ kind: "text", text: "## 盘前简报\n标普 500 收涨 0.4%" }],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        kind: "dm",
+        identityId: "mi-lark",
+        threadId: "lark:oc_dm",
+        provider: "lark",
+        idempotencyKey: "msg:m-brief",
+        body: "[全球市场研究哨]\n## 盘前简报\n标普 500 收涨 0.4%",
+      }),
+    ]);
+    expect(deps.prisma.run.updateMany).toHaveBeenCalledExactlyOnceWith({
+      where: { id: "run-routine-1", trigger: "routine" },
+      data: { messagingMirroredAt: expect.any(Date) },
+    });
+  });
+
+  it("omits redundant prefix when the routine belongs to the identity's own bot", async () => {
+    const deps = createDeps({
+      run: routineRun({
+        spaceId: "ws-personal",
+        botId: "bot-chief",
+        bot: { name: "Chief", archivedAt: null },
+        routine: {
+          id: "rt-chief",
+          spaceId: "ws-personal",
+          botId: "bot-chief",
+          userId: "user-1",
+          deliverToMessaging: true,
+          groupScoped: false,
+        },
+      }),
+      identities: [larkIdentity],
+      messages: [{ id: "m-chief", blocks: [{ kind: "text", text: "All checks green." }] }],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        identityId: "mi-lark",
+        body: "All checks green.",
+      }),
+    ]);
+  });
+
+  it("skips routine runs when deliverToMessaging is false, groupScoped is true, or owner left Space", async () => {
+    const disabled = createDeps({
+      run: routineRun({
+        routine: {
+          id: "rt-1",
+          spaceId: "ws-markets",
+          botId: "bot-markets",
+          userId: "user-1",
+          deliverToMessaging: false,
+          groupScoped: false,
+        },
+      }),
+      identities: [larkIdentity],
+    });
+    await mirrorMessagingOutbound(disabled, "run-routine-1");
+    expect(disabled.rows).toEqual([]);
+    expect(disabled.prisma.run.updateMany).not.toHaveBeenCalled();
+
+    const groupScoped = createDeps({
+      run: routineRun({
+        routine: {
+          id: "rt-1",
+          spaceId: "ws-markets",
+          botId: "bot-markets",
+          userId: "user-1",
+          deliverToMessaging: true,
+          groupScoped: true,
+        },
+      }),
+      identities: [larkIdentity],
+    });
+    await mirrorMessagingOutbound(groupScoped, "run-routine-1");
+    expect(groupScoped.rows).toEqual([]);
+    expect(groupScoped.prisma.run.updateMany).not.toHaveBeenCalled();
+
+    const removedMember = createDeps({
+      run: routineRun(),
+      identities: [larkIdentity],
+      isSpaceMember: false,
+    });
+    await mirrorMessagingOutbound(removedMember, "run-routine-1");
+    expect(removedMember.rows).toEqual([]);
+  });
+
+  it("never mirrors confidential blocks from a routine run", async () => {
+    const deps = createDeps({
+      run: routineRun(),
+      identities: [larkIdentity],
+      messages: [
+        {
+          id: "m-secret",
+          blocks: [{ kind: "text", text: "Private peer secret", confidential: true }],
+        },
+        {
+          id: "m-public",
+          blocks: [{ kind: "text", text: "Public summary" }],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        idempotencyKey: "msg:m-public",
+        body: "[全球市场研究哨]\nPublic summary",
+      }),
+    ]);
+  });
+
+  it("sends cross-bot waiting_input confirmation notices without misleading direct-reply or CANCEL instructions", async () => {
+    const deps = createDeps({
+      run: routineRun({ status: "waiting_input" }),
+      identities: [larkIdentity],
+      messages: [
+        {
+          id: "m-ask",
+          blocks: [{ kind: "ask", status: "pending", text: "Allow web_fetch to example.com?" }],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        idempotencyKey: "ask:m-ask",
+        body: "[全球市场研究哨] Waiting for your confirmation in CogineBot: Allow web_fetch to example.com?. Open CogineBot to review.",
+      }),
+    ]);
+    expect(deps.prisma.run.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("prefers an established dmThreadId over an uninitialized identity when resolving owner DM", async () => {
+    const uninitialized = {
+      ...larkIdentity,
+      id: "mi-empty",
+      provider: "telegram",
+      dmThreadId: null,
+      createdAt: new Date("2026-12-01T00:00:00Z"),
+    };
+    const deps = createDeps({
+      run: routineRun(),
+      identities: [uninitialized, larkIdentity],
+      messages: [{ id: "m-1", blocks: [{ kind: "text", text: "Ping" }] }],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows[0]?.identityId).toBe("mi-lark");
+  });
+
+  it("skips a routine run already stamped with messagingMirroredAt so stale queued jobs never replay pre-opt-in history", async () => {
+    const deps = createDeps({
+      run: routineRun({ messagingMirroredAt: new Date("2026-12-28T02:00:00Z") }),
+      identities: [larkIdentity],
+      messages: [{ id: "m-old", blocks: [{ kind: "text", text: "Old report" }] }],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([]);
+  });
+
+  it("omits CANCEL instructions even for same-bot routine waiting_input notices", async () => {
+    const deps = createDeps({
+      run: routineRun({
+        spaceId: "ws-personal",
+        botId: "bot-chief",
+        status: "waiting_input",
+        bot: { name: "Chief", archivedAt: null },
+        routine: {
+          id: "rt-chief",
+          spaceId: "ws-personal",
+          botId: "bot-chief",
+          userId: "user-1",
+          deliverToMessaging: true,
+          groupScoped: false,
+        },
+      }),
+      identities: [larkIdentity],
+      messages: [
+        {
+          id: "m-chief-ask",
+          blocks: [{ kind: "ask", status: "pending", text: "Approve external fetch?" }],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        idempotencyKey: "ask:m-chief-ask",
+        body: "Waiting for your confirmation in CogineBot: Approve external fetch?. Open CogineBot to review.",
+      }),
+    ]);
+  });
+
+  it("carries the cross-bot label on attachment-only routine replies for file-capable providers", async () => {
+    const telegramIdentity = {
+      ...larkIdentity,
+      id: "mi-tg",
+      provider: "telegram",
+      dmThreadId: "telegram:dm-1",
+    };
+    const deps = createDeps({
+      run: routineRun(),
+      identities: [telegramIdentity],
+      messages: [
+        {
+          id: "m-img",
+          blocks: [{ kind: "image", artifactId: "art-1" }],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        idempotencyKey: "msg:m-img",
+        artifactId: "art-1",
+        status: "file_pending",
+        body: "[全球市场研究哨]",
+      }),
+    ]);
+  });
+
+  it("skips attachment outbox rows on providers without file capability so Feishu is not spammed with failure notices", async () => {
+    const deps = createDeps({
+      run: routineRun(),
+      identities: [larkIdentity],
+      messages: [
+        {
+          id: "m-screenshot",
+          blocks: [{ kind: "image", artifactId: "art-mofcom" }],
+        },
+        {
+          id: "m-report",
+          blocks: [
+            { kind: "text", text: "## 盘面简报" },
+            { kind: "file", artifactId: "art-csv" },
+          ],
+        },
+      ],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows).toEqual([
+      expect.objectContaining({
+        idempotencyKey: "msg:m-report",
+        body: "[全球市场研究哨]\n## 盘面简报",
+      }),
+    ]);
+  });
+
+  it("prefixes cross-bot attachment failure notices when a file-capable provider rejects an attachment", async () => {
+    const telegramIdentity = {
+      ...larkIdentity,
+      id: "mi-tg",
+      provider: "telegram",
+      dmThreadId: "telegram:dm-1",
+    };
+    const deps = createDeps({
+      run: routineRun(),
+      identity: telegramIdentity,
+      identities: [telegramIdentity],
+      messages: [
+        {
+          id: "m-img-fail",
+          blocks: [{ kind: "image", artifactId: "art-missing" }],
+        },
+      ],
+    });
+    await deliverMessagingOutbound(deps, { runId: "run-routine-1" }, context);
+    const notice = deps.rows.find((row) => row.kind === "attachment_notice");
+    expect(notice?.body).toBe("[全球市场研究哨] An attachment could not be sent.");
+  });
+
+  it("breaks equal-timestamp identity ties deterministically by id", async () => {
+    const second = { ...larkIdentity, id: "mi-b", provider: "telegram", dmThreadId: "telegram:dm" };
+    const first = { ...larkIdentity, id: "mi-a", provider: "lark", dmThreadId: "lark:oc_dm" };
+    const deps = createDeps({
+      run: routineRun(),
+      identities: [second, first],
+      messages: [{ id: "m-tie", blocks: [{ kind: "text", text: "Tie check" }] }],
+    });
+    await mirrorMessagingOutbound(deps, "run-routine-1");
+    expect(deps.rows[0]?.identityId).toBe("mi-a");
   });
 });

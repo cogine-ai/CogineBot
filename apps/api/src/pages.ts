@@ -1,6 +1,22 @@
+import { randomUUID } from "node:crypto";
 import { ORPCError } from "@orpc/server";
-import type { Actor, PageDetail, PageSummary } from "@rakazo/contracts";
-import { PageInputIdSchema } from "@rakazo/contracts";
+import type {
+  Actor,
+  PageComment,
+  PageCommentInput,
+  PageCommentState,
+  PageCommentTarget,
+  PageDetail,
+  PageHistory,
+  PageRestoreInput,
+  PageSummary,
+} from "@rakazo/contracts";
+import {
+  PAGE_COMMENT_LIMIT,
+  PageCommentsSchema,
+  PageInputIdSchema,
+  PageVersionSchema,
+} from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { PAGE_SHARE_SECRET_KIND, Prisma } from "@rakazo/db";
 
@@ -176,6 +192,138 @@ export async function getPage(
     code: stored.code,
     owner: { name: owner?.name ?? "", image: owner?.image ?? null },
   };
+}
+
+/** Annotations belong only to the owner and the viewed snapshot, never the public document. */
+export async function listPageComments(
+  prisma: PrismaClient,
+  actor: Actor,
+  { pageId, version }: PageCommentTarget,
+): Promise<PageComment[]> {
+  const row = await prisma.pageVersion.findUnique({
+    where: { pageId_version: { pageId, version }, page: ownerScope(actor) },
+    select: { privateComments: true },
+  });
+  if (!row) throw pageUnavailable();
+  return PageCommentsSchema.parse(row.privateComments);
+}
+
+async function changePageComments(
+  prisma: PrismaClient,
+  actor: Actor,
+  { pageId, version }: PageCommentTarget,
+  change: (items: PageComment[]) => PageComment[],
+) {
+  // Reapply an independent change if another tab just saved on this version.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const items = await listPageComments(prisma, actor, { pageId, version });
+    const next = change(items);
+    if (next === items) return items;
+    const updated = await prisma.pageVersion.updateMany({
+      where: { pageId, version, page: ownerScope(actor), privateComments: { equals: items } },
+      data: { privateComments: next },
+    });
+    if (updated.count === 1) return next;
+  }
+  throw new ORPCError("CONFLICT");
+}
+
+export function addPageComment(prisma: PrismaClient, actor: Actor, input: PageCommentInput) {
+  const { section, text, comment } = input;
+  return changePageComments(prisma, actor, input, (items) => {
+    if (
+      items.some(
+        (item) =>
+          !item.resolved &&
+          item.section === section &&
+          item.text === text &&
+          item.comment === comment,
+      )
+    )
+      return items;
+    if (items.length >= PAGE_COMMENT_LIMIT) throw new ORPCError("PRECONDITION_FAILED");
+    return [{ id: randomUUID(), section, text, comment, resolved: false }, ...items];
+  });
+}
+
+export function setPageCommentResolved(
+  prisma: PrismaClient,
+  actor: Actor,
+  input: PageCommentState,
+) {
+  return changePageComments(prisma, actor, input, (items) => {
+    const target = items.find((item) => item.id === input.id);
+    if (!target) throw pageUnavailable();
+    if (target.resolved === input.resolved) return items;
+    return items.map((item) => (item === target ? { ...item, resolved: input.resolved } : item));
+  });
+}
+
+const VERSION_LIMIT = 50;
+
+export async function listPageVersions(
+  prisma: PrismaClient,
+  actor: Actor,
+  { pageId, before }: { pageId: string; before?: number },
+): Promise<PageHistory> {
+  const page = await prisma.page.findFirst({
+    where: { id: pageId, ...ownerScope(actor) },
+    select: { currentVersion: true, title: true, visibility: true, shareRevision: true },
+  });
+  if (!page) throw pageUnavailable();
+  const rows = await prisma.pageVersion.findMany({
+    where: {
+      pageId,
+      page: ownerScope(actor),
+      version: { lt: Math.min(before ?? page.currentVersion, page.currentVersion) },
+    },
+    select: { version: true, title: true, createdAt: true },
+    orderBy: { version: "desc" },
+    take: VERSION_LIMIT + 1,
+  });
+  const items = rows
+    .slice(0, VERSION_LIMIT)
+    .map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
+  const { visibility, ...head } = page;
+  return {
+    head: { ...head, sharedByLink: visibility === "link" },
+    items,
+    nextCursor: rows.length > VERSION_LIMIT ? items.at(-1)!.version : null,
+  };
+}
+
+/** Copy an immutable snapshot. The owner's preview must still describe the live page and link. */
+export async function restorePageVersion(
+  prisma: PrismaClient,
+  actor: Actor,
+  { pageId, version, expected }: PageRestoreInput,
+): Promise<PageSummary> {
+  const next = expected.currentVersion + 1;
+  if (version >= expected.currentVersion || !PageVersionSchema.safeParse(next).success)
+    throw new ORPCError("BAD_REQUEST", { message: "Choose an earlier page version." });
+  return prisma.$transaction(async (tx) => {
+    const saved = await tx.pageVersion.findUnique({
+      where: { pageId_version: { pageId, version }, page: ownerScope(actor) },
+      select: { title: true, source: true, code: true },
+    });
+    if (!saved) throw pageUnavailable();
+    const [updated] = await tx.page.updateManyAndReturn({
+      where: {
+        id: pageId,
+        ...ownerScope(actor),
+        currentVersion: expected.currentVersion,
+        title: expected.title,
+        shareRevision: expected.shareRevision,
+        visibility: expected.sharedByLink ? "link" : "private",
+      },
+      data: { currentVersion: next, title: saved.title, updatedAt: new Date() },
+      select: summarySelect,
+    });
+    if (!updated)
+      throw new ORPCError("CONFLICT", { message: "The page changed. Reopen version history." });
+    await tx.pageVersion.create({ data: { pageId, version: next, ...saved } });
+    return pageSummary(updated);
+  });
 }
 
 export async function renamePage(

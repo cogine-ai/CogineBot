@@ -256,14 +256,17 @@ for (const theme of ["light", "dark"] as const) {
     await page.evaluate(() => window.dispatchEvent(new Event("test-disconnect-thread")));
     try {
       await expect(connection).toContainText("Reconnecting");
+      await expect(
+        connection.getByRole("button", { name: "Retry now", exact: true }),
+      ).toBeVisible();
       await expect(composer.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
       await expect(message).toHaveValue("Keep this draft");
       await image("workspace-disconnected");
     } finally {
       await page.evaluate(() => window.dispatchEvent(new Event("test-reconnect-thread")));
     }
-    await connection.getByRole("button", { name: "Retry now", exact: true }).click();
-    // An idle thread confirms reachability with the server's first heartbeat.
+    // Reconnecting now clears automatically once snapshot refresh and resubscribe succeed
+    // (no longer waiting a full 20s heartbeat), so Retry now may already be detached.
     await expect(connection).toHaveCount(0, { timeout: 35_000 });
     await expect(message).toHaveValue("Keep this draft");
 

@@ -54,6 +54,7 @@ function fakePrisma(
     computerExecutionLease: { findMany: vi.fn(async () => []) },
     run: { findMany: vi.fn(async () => runs) },
     routine: { findMany: vi.fn(async () => routines) },
+    taughtSkill: { findMany: vi.fn(async () => []) },
     computer: { findMany: vi.fn(async () => controls) },
     messagingOutbound: { findFirst: vi.fn(async () => null) },
   } as unknown as PrismaClient;
@@ -219,20 +220,30 @@ describe("createJobReconciler", () => {
     expect(leadership.tryAcquire).toHaveBeenCalledTimes(2);
   });
 
-  it("continues recovering queued Runs while one group teardown pass is in flight", async () => {
+  it.each([
+    "reconcileGroupRunTeardowns",
+    "reconcileComputerUpdates",
+    "reconcileMemberComputers",
+  ] as const)("continues recovering queued runs during a slow %s pass", async (operation) => {
     const pending = deferred();
-    const reconcileGroupRunTeardowns = vi.fn(() => pending.promise);
+    const cleanup = vi.fn(() => pending.promise);
+    const other = vi.fn(async () => {});
     const { jobs, enqueue } = publisher();
     const reconciler = createJobReconciler({
       prisma: fakePrisma([{ id: "run-waiting", status: "queued", updatedAt: new Date() }]),
       jobs,
-      reconcileGroupRunTeardowns,
+      [operation === "reconcileComputerUpdates"
+        ? "reconcileMemberComputers"
+        : "reconcileComputerUpdates"]: other,
+      [operation]: cleanup,
     });
 
     try {
       await reconciler.reconcileOnce();
+      enqueue.mockClear();
       await reconciler.reconcileOnce();
-      expect(reconcileGroupRunTeardowns).toHaveBeenCalledTimes(1);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(other).toHaveBeenCalledTimes(2);
       expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ name: "run.continue" }));
     } finally {
       pending.resolve();
@@ -604,16 +615,21 @@ describe("createJobReconciler", () => {
     const reconcileComputerUpdates = vi.fn(() => {
       throw new Error("queue unavailable");
     });
+    const reconcileMemberComputers = vi.fn(async () => {
+      throw new Error("cannot load withdrawn computers");
+    });
     const reconcileNativeEvents = vi.fn(async () => undefined);
     await createJobReconciler({
       prisma,
       jobs,
       reconcileCloudAgents,
       reconcileComputerUpdates,
+      reconcileMemberComputers,
       reconcileNativeEvents,
     }).reconcileOnce();
     expect(reconcileCloudAgents).toHaveBeenCalledOnce();
     expect(reconcileComputerUpdates).toHaveBeenCalledOnce();
+    expect(reconcileMemberComputers).toHaveBeenCalledOnce();
     expect(reconcileNativeEvents).toHaveBeenCalledOnce();
     expect(prisma.run.findMany).toHaveBeenCalled();
     expect(prisma.routine.findMany).toHaveBeenCalled();
@@ -657,7 +673,7 @@ describe("createJobReconciler", () => {
     vi.mocked(prisma.run.findMany).mockImplementation((async ({
       where,
     }: Prisma.RunFindManyArgs = {}) =>
-      where?.trigger === "messaging"
+      where?.messagingMirroredAt === null
         ? [{ id: "run-unmirrored" }]
         : []) as typeof prisma.run.findMany);
     const { jobs, enqueue } = publisher();
@@ -666,7 +682,13 @@ describe("createJobReconciler", () => {
 
     expect(prisma.run.findMany).toHaveBeenCalledWith({
       where: {
-        trigger: "messaging",
+        OR: [
+          { trigger: "messaging" },
+          {
+            trigger: "routine",
+            routine: { deliverToMessaging: true, groupScoped: false },
+          },
+        ],
         status: { in: ["completed", "failed"] },
         messagingMirroredAt: null,
       },
@@ -1384,6 +1406,7 @@ function messagingRecoveryFixture(
         }: {
           where: {
             trigger?: string;
+            OR?: Array<{ trigger?: string; routine?: { deliverToMessaging?: boolean } }>;
             status?: string | { in: string[] };
             messagingMirroredAt?: null;
           };
@@ -1392,9 +1415,18 @@ function messagingRecoveryFixture(
           if (where.messagingMirroredAt !== null) return [];
           const statuses =
             typeof where.status === "string" ? [where.status] : (where.status?.in ?? []);
-          return run.trigger === where.trigger &&
-            statuses.includes(run.status) &&
-            run.messagingMirroredAt === null
+          const matchesTrigger =
+            where.trigger !== undefined
+              ? run.trigger === where.trigger
+              : (where.OR?.some((branch) => {
+                  if (branch.trigger !== run.trigger) return false;
+                  if (!branch.routine) return true;
+                  const routine = (
+                    run as { routine?: { deliverToMessaging?: boolean; groupScoped?: boolean } }
+                  ).routine;
+                  return Boolean(routine?.deliverToMessaging) && !routine?.groupScoped;
+                }) ?? false);
+          return matchesTrigger && statuses.includes(run.status) && run.messagingMirroredAt === null
             ? [run]
             : [];
         },

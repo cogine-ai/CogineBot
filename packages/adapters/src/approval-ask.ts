@@ -2,6 +2,7 @@ import type { ConnectedConnector, ConnectorTool, ToolBatch } from "@rakazo/adapt
 import type { MessageBlock } from "@rakazo/contracts";
 import { sharedPageUpdateApprovalTitle } from "@rakazo/contracts";
 import {
+  ALLOW_RUN_WEB_READ_ACTION,
   type ConnectorBatchActionNames,
   containsSecret,
   displayedBatchApprovalRuleNames,
@@ -13,12 +14,15 @@ import {
   redactSecrets,
   SITE_SENDING_TOOLS,
   sanitizeMessagingLabel,
+  workToolLabel,
 } from "@rakazo/core";
 import { normalizedHttpUrl, urlSite } from "@rakazo/core/egress";
 import { redactApprovalUrl, redactToolArgsForApproval } from "./auto-review.js";
 import { normalizedBatchActionName } from "./composio-batch.js";
+import { outgoingDraftForApproval } from "./outgoing-draft.js";
 
 const MAX_APPROVAL_SUMMARY_LENGTH = 500;
+export const RULE_APPROVAL_REASON = "A rule requires confirmation for this action.";
 export const MAX_FETCH_URL_LENGTH = 2_048;
 
 export type SharedPageApprovalSummary = { title: string; detail: string };
@@ -141,11 +145,14 @@ export function buildApprovalAskBlock(
     reviewReason?: string;
     allowSiteAlways?: boolean;
     allowToolAlways?: boolean;
+    allowRunWebRead?: boolean;
     routineSiteDetail?: string;
     batch?: ConnectorBatchActionNames;
     allowBatchAlways?: boolean;
     sharedPageUpdate?: SharedPageApprovalSummary;
     resolvedScope?: ResolvedApprovalScope;
+    draftRequest?: unknown;
+    externalT3Target?: { threadId: string; title: string };
   },
 ): Extract<MessageBlock, { kind: "ask" }> {
   if (toolName === "save_page" && options?.sharedPageUpdate) {
@@ -212,6 +219,42 @@ export function buildApprovalAskBlock(
     };
   }
   const reviewArgs = options?.resolvedScope ? redactToolArgsForApproval(args, secrets) : undefined;
+  const externalT3Target = options?.externalT3Target;
+  if (
+    !externalT3Target &&
+    options?.draftRequest &&
+    options.resolvedScope &&
+    reviewArgs &&
+    options.batch?.complete !== false
+  ) {
+    const outgoing = outgoingDraftForApproval(
+      effectId,
+      options.draftRequest,
+      reviewArgs,
+      options.resolvedScope,
+      secrets,
+    );
+    if (outgoing)
+      return {
+        kind: "ask",
+        approvalEffectId: effectId,
+        reviewMode: "screen",
+        text: outgoing.service,
+        outgoingDraft: outgoing.draft,
+        ...(options.reviewReason &&
+          options.reviewReason !== RULE_APPROVAL_REASON && {
+            detail: truncate(
+              escapeApprovalBidi(redactSecrets(options.reviewReason, secrets)),
+              MAX_APPROVAL_DETAIL_LENGTH,
+            ),
+          }),
+        status: "pending",
+        actions: [
+          { id: "allow", label: "Approve" },
+          { id: "deny", label: "Deny" },
+        ],
+      };
+  }
   const approvalDetails =
     options?.resolvedScope && reviewArgs
       ? expandedApprovalDetail(reviewArgs, secrets, options.resolvedScope)
@@ -225,38 +268,59 @@ export function buildApprovalAskBlock(
   const batch = options?.batch;
   const batchSummary = batch?.actions.join(", ");
   const summaryArgs = options?.resolvedScope ? (reviewArgs ?? {}) : args;
-  const summary = describeApprovalAction(toolName, summaryArgs);
-  const detail = batch
+  const workAction = humanizedWorkToolAction(toolName);
+  const summary = externalT3Target
+    ? `${workAction ?? toolName} “${externalT3Target.title}” (${externalT3Target.threadId})`
+    : describeApprovalAction(toolName, summaryArgs);
+  const externalT3Detail = externalT3Target
     ? [
-        batchSummary,
-        batch.complete ? undefined : "Some batch actions could not be identified.",
-        options?.reviewReason,
+        "First interaction with unbound external T3 session. Confirm target before continuing.",
+        `threadId: ${externalT3Target.threadId}`,
+        `title: ${externalT3Target.title}`,
+        options?.reviewReason?.trim(),
       ]
         .filter(Boolean)
         .join("\n")
-    : formatApprovalDetail(
-        toolName,
-        summaryArgs,
-        options?.reviewReason,
-        fetchSite ? (typeof summaryArgs.url === "string" ? summaryArgs.url : undefined) : undefined,
-      );
+    : undefined;
+  const detail = externalT3Detail
+    ? externalT3Detail
+    : batch
+      ? [
+          batchSummary,
+          batch.complete ? undefined : "Some batch actions could not be identified.",
+          options?.reviewReason,
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : formatApprovalDetail(
+          toolName,
+          summaryArgs,
+          options?.reviewReason,
+          fetchSite
+            ? typeof summaryArgs.url === "string"
+              ? summaryArgs.url
+              : undefined
+            : undefined,
+        );
   const safeDetail =
     options?.routineSiteDetail ?? (detail ? redactSecrets(detail, secrets) : undefined);
   const displayedDetail = safeDetail
     ? truncate(escapeApprovalBidi(safeDetail), MAX_APPROVAL_DETAIL_LENGTH)
     : undefined;
   const batchRules = batch && displayedBatchApprovalRuleNames(batch, displayedDetail);
-  const alwaysLabel = siteSending
-    ? fetchSite && SITE_SENDING_TOOLS.has(toolName) && options?.allowSiteAlways !== false
-      ? `Always allow ${fetchSite}`
-      : undefined
-    : batch
-      ? options?.allowBatchAlways !== false && batchRules && !containsSecret(batchRules, secrets)
-        ? "Always allow these actions"
+  const alwaysLabel = externalT3Target
+    ? undefined
+    : siteSending
+      ? fetchSite && SITE_SENDING_TOOLS.has(toolName) && options?.allowSiteAlways !== false
+        ? `Always allow ${fetchSite}`
         : undefined
-      : options?.allowToolAlways !== false
-        ? "Always allow this tool"
-        : undefined;
+      : batch
+        ? options?.allowBatchAlways !== false && batchRules && !containsSecret(batchRules, secrets)
+          ? "Always allow these actions"
+          : undefined
+        : options?.allowToolAlways !== false
+          ? "Always allow this tool"
+          : undefined;
   const text = routineSiteApproval
     ? "Allow this Routine to use these sites each time it runs?"
     : toolName === "create_space" || toolName === "spawn_bot"
@@ -279,6 +343,14 @@ export function buildApprovalAskBlock(
           ]
         : [
             { id: "allow", label: "Allow once" },
+            ...(options?.allowRunWebRead
+              ? [
+                  {
+                    id: ALLOW_RUN_WEB_READ_ACTION,
+                    label: "Allow web lookups for this run",
+                  },
+                ]
+              : []),
             // Each new Bot is the owner's decision, so no standing allowance is offered.
             ...(alwaysLabel && !routineSiteApproval && toolName !== "spawn_bot"
               ? [{ id: "always", label: alwaysLabel }]
@@ -290,6 +362,7 @@ export function buildApprovalAskBlock(
 
 function describeApprovalAction(toolName: string, args: Record<string, unknown>): string {
   if (toolName === "generate_secret") return "saving a new credential";
+  if (toolName === "generate_image") return "generating an image";
   if (toolName === "destination.write") {
     const collection = args.collection ? String(args.collection) : "records";
     const title = args.title ? ` "${String(args.title)}"` : "";
@@ -308,7 +381,14 @@ function describeApprovalAction(toolName: string, args: Record<string, unknown>)
     return `Create bot “${name}”`;
   }
   const target = pickScopeLabel(args);
-  return target ? `${toolName} → ${target}` : toolName;
+  const displayName = humanizedWorkToolAction(toolName) ?? toolName;
+  return target ? `${displayName} → ${target}` : displayName;
+}
+
+function humanizedWorkToolAction(toolName: string): string | undefined {
+  const label = workToolLabel(toolName);
+  if (!label) return undefined;
+  return label.charAt(0).toLowerCase() + label.slice(1);
 }
 
 function formatApprovalDetail(

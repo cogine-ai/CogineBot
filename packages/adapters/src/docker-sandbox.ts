@@ -4,22 +4,30 @@ import type {
   CommandRequest,
   ComputerActionRequest,
   ComputerFileEntry,
+  ComputerHealthSnapshot,
   ComputerInput,
   ComputerObservation,
   ComputerRef,
+  ComputerResourceExhaustionKind,
   ControlLeaseRef,
   PageBrowserCommand,
   PageBrowserResult,
   PortableFile,
   ProcessEvent,
   ProjectCommandRequest,
+  ReclaimComputerResult,
+  ReclaimComputerScope,
   SandboxPowerState,
   SandboxProvider,
   ScreenRequest,
   ScreenSession,
   TerminalRequest,
 } from "@rakazo/adapter-kit";
-import { ComputerStorageFullError, SandboxUnresponsiveError } from "@rakazo/adapter-kit";
+import {
+  ComputerResourceError,
+  ComputerStorageFullError,
+  SandboxUnresponsiveError,
+} from "@rakazo/adapter-kit";
 import type {
   ComputerDiskProbeOutcome,
   DesktopWindowAction,
@@ -33,12 +41,15 @@ import {
   ManagedWorkspaceFullSchema,
 } from "@rakazo/contracts";
 import { boundedSandboxCommandTimeoutMs, resolveSupervisorToken } from "@rakazo/core";
+import { containerNameFor } from "@rakazo/core/node/desktop-runtime";
 import { outgoingCorrelationHeaders } from "@rakazo/logging";
 import { Agent, fetch as gitFetch } from "undici";
+import { ComputerScreenUnavailableError } from "./computer-screens.js";
 import {
   boundedComputerActions,
   clampRounded,
   computerObservation,
+  normalizeProjectWorkspacePath,
   normalizeWorkspacePath,
 } from "./computer-support.js";
 import { sandboxCommandArgv } from "./sandbox-command-environment.js";
@@ -129,9 +140,64 @@ function sandboxGoneError(computer: ComputerRef): Error {
   });
 }
 
+const RESOURCE_EXHAUSTION_KINDS = new Set<ComputerResourceExhaustionKind>([
+  "threads_exhausted",
+  "memory_exhausted",
+  "disk_full",
+  "exec_unresponsive",
+]);
+
+function isExhaustionKind(value: unknown): value is ComputerResourceExhaustionKind {
+  return (
+    typeof value === "string" &&
+    RESOURCE_EXHAUSTION_KINDS.has(value as ComputerResourceExhaustionKind)
+  );
+}
+
+async function readErrorOrThrowResource(res: Response, signal?: AbortSignal): Promise<string> {
+  if (res.status !== 503 && res.status !== 507) {
+    return safeBody(res, signal);
+  }
+  const declared = Number(res.headers.get("content-length") ?? 0);
+  if (Number.isFinite(declared) && declared > MAX_SANDBOX_ERROR_RESPONSE_BYTES) {
+    cancelResponseBody(res);
+    return "";
+  }
+  try {
+    const readSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(SANDBOX_ERROR_RESPONSE_TIMEOUT_MS)])
+      : AbortSignal.timeout(SANDBOX_ERROR_RESPONSE_TIMEOUT_MS);
+    const bytes = await readBodyCapped(res, MAX_SANDBOX_ERROR_RESPONSE_BYTES, readSignal);
+    const text = new TextDecoder().decode(bytes);
+    try {
+      const parsed = JSON.parse(text) as {
+        error?: unknown;
+        resourceExhausted?: unknown;
+        computerHealth?: ComputerHealthSnapshot;
+      };
+      if (isExhaustionKind(parsed?.resourceExhausted)) {
+        throw new ComputerResourceError(
+          parsed.resourceExhausted,
+          typeof parsed.error === "string" && parsed.error
+            ? parsed.error
+            : "Computer resource limit exhausted.",
+          { health: parsed.computerHealth },
+        );
+      }
+    } catch (inner) {
+      if (inner instanceof ComputerResourceError) throw inner;
+    }
+    return text.slice(0, 200);
+  } catch (error) {
+    if (error instanceof ComputerResourceError) throw error;
+    return "";
+  }
+}
+
 export class DockerSandboxProvider implements SandboxProvider {
   private readonly supervisorToken: string;
   private gitAgent?: Agent;
+  private readonly pressureWarnings = new Map<string, string>();
 
   private gitTransport() {
     const { protocol, hostname } = new URL(this.supervisorUrl);
@@ -204,10 +270,94 @@ export class DockerSandboxProvider implements SandboxProvider {
     };
   }
 
+  private pressureKey(computer: ComputerRef, context: AdapterContext): string {
+    return `${computer.id}\0${context.botId ?? ""}`;
+  }
+
+  private recordPressureHeader(computer: ComputerRef, context: AdapterContext, res: Response) {
+    const key = this.pressureKey(computer, context);
+    const warning = res.headers.get("x-rakazo-computer-pressure")?.trim();
+    if (!warning) {
+      this.pressureWarnings.delete(key);
+      return;
+    }
+    if (!this.pressureWarnings.has(key) && this.pressureWarnings.size >= 256) {
+      const oldest = this.pressureWarnings.keys().next().value;
+      if (oldest !== undefined) this.pressureWarnings.delete(oldest);
+    }
+    this.pressureWarnings.set(key, warning);
+  }
+
+  consumePressureWarning(computer: ComputerRef, context: AdapterContext): string | undefined {
+    const key = this.pressureKey(computer, context);
+    const warning = this.pressureWarnings.get(key);
+    if (warning !== undefined) this.pressureWarnings.delete(key);
+    return warning;
+  }
+
+  async inspectComputerHealth(
+    computer: ComputerRef,
+    context: AdapterContext,
+  ): Promise<ComputerHealthSnapshot> {
+    if (computer.kind !== "docker") return {};
+    const res = await fetch(this.url(`/computers/${computer.id}/health`), {
+      method: "GET",
+      headers: this.headers(context, computer.botId),
+      signal: AbortSignal.any([context.signal, AbortSignal.timeout(5_000)]),
+    });
+    if (!res.ok) {
+      const detail = await safeBody(res, context.signal);
+      throw new Error(`sandbox health check failed: ${res.status} ${detail}`.trim());
+    }
+    const body = await readSandboxJson<{ health?: ComputerHealthSnapshot }>(
+      res,
+      context.signal,
+      64 * 1024,
+    );
+    return body.health ?? {};
+  }
+
+  async reclaimBotResources(
+    computer: ComputerRef,
+    request: { scope?: ReclaimComputerScope },
+    context: AdapterContext,
+  ): Promise<ReclaimComputerResult> {
+    if (computer.kind !== "docker") {
+      return {
+        ok: false,
+        scope: request.scope ?? "own_screen",
+        reclaimed: false,
+        reason: "unsupported_provider",
+      };
+    }
+    const res = await fetch(this.url(`/computers/${computer.id}/reclaim`), {
+      method: "POST",
+      headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
+      body: JSON.stringify({ scope: request.scope ?? "own_screen" }),
+      signal: AbortSignal.any([context.signal, AbortSignal.timeout(10_000)]),
+    });
+    if (!res.ok) {
+      const detail = await safeBody(res, context.signal);
+      throw new Error(`sandbox resource reclaim failed: ${res.status} ${detail}`.trim());
+    }
+    return readSandboxJson<ReclaimComputerResult>(res, context.signal, 64 * 1024);
+  }
+
   async provision(
-    request: { botId: string; homePath: string },
+    request: Parameters<SandboxProvider["provision"]>[0],
     context: AdapterContext,
   ): Promise<ComputerRef> {
+    // Even a resume can replace the container. The name still resolves if the new ID is lost.
+    if (request.isolatedOnly && request.beforeWorkspaceReplacement) {
+      const name = containerNameFor(request.botId);
+      await request.beforeWorkspaceReplacement({
+        id: name,
+        botId: request.botId,
+        kind: "docker",
+        providerRef: name,
+      });
+      context.signal.throwIfAborted();
+    }
     const res = await fetch(this.url("/computers"), {
       method: "POST",
       headers: { ...this.headers(context, request.botId), "content-type": "application/json" },
@@ -215,6 +365,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         botId: request.botId,
         homePath: request.homePath,
         spaceId: context.spaceId,
+        ...(request.scope ? { scope: request.scope } : {}),
       }),
       signal: context.signal,
     }).catch((cause: unknown) => {
@@ -317,8 +468,9 @@ export class DockerSandboxProvider implements SandboxProvider {
     }
     if (!res.ok)
       throw new Error(
-        `Isolated project execution unavailable (${res.status}): ${await safeBody(res, signal)}`,
+        `Isolated project execution unavailable (${res.status}): ${await readErrorOrThrowResource(res, signal)}`,
       );
+    this.recordPressureHeader(computer, context, res);
     const body = await readSandboxJson<{
       stdout: string;
       stderr: string;
@@ -352,10 +504,12 @@ export class DockerSandboxProvider implements SandboxProvider {
       signal: context.signal,
     });
     if (!res.ok) {
+      await readErrorOrThrowResource(res, context.signal);
       yield { type: "stderr", data: `exec failed: ${res.status}` };
       yield { type: "exit", code: 1 };
       return;
     }
+    this.recordPressureHeader(computer, context, res);
     const contentType = res.headers.get("content-type") ?? "";
     if (contentType.includes("ndjson")) {
       // The command may keep running after the first bytes (device-code logins).
@@ -388,7 +542,11 @@ export class DockerSandboxProvider implements SandboxProvider {
       redirect: "error",
       signal: context.signal,
     });
-    if (!res.ok) throw new Error(`page browser failed: ${res.status}`);
+    if (!res.ok) {
+      const detail = await readErrorOrThrowResource(res, context.signal);
+      throw new Error(`page browser failed: ${res.status} ${detail}`.trim());
+    }
+    this.recordPressureHeader(computer, context, res);
     return readSandboxJson<PageBrowserResult>(res, context.signal, 512 * 1024);
   }
 
@@ -403,6 +561,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       body: JSON.stringify({
         interactive: request.interactive === true,
         controlToken: request.controlToken,
+        controlGeneration: computer.controlGeneration,
         revokeControl: false,
         fixedGeometry: request.fixedGeometry,
       }),
@@ -441,7 +600,8 @@ export class DockerSandboxProvider implements SandboxProvider {
     const res = await fetch(this.url(`/computers/${computer.id}/windows`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
-      body: JSON.stringify(request),
+      body: JSON.stringify({ ...request, controlGeneration: computer.controlGeneration }),
+      redirect: "error",
       signal: context.signal,
     });
     if (!res.ok) {
@@ -475,7 +635,11 @@ export class DockerSandboxProvider implements SandboxProvider {
     const res = await fetch(this.url(`/computers/${computer.id}/screen-mode`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
-      body: JSON.stringify({ interactive, controlToken }),
+      body: JSON.stringify({
+        interactive,
+        controlToken,
+        controlGeneration: computer.controlGeneration,
+      }),
       signal: context.signal,
     });
     if (!res.ok) {
@@ -500,14 +664,20 @@ export class DockerSandboxProvider implements SandboxProvider {
     lease: ControlLeaseRef,
     context: AdapterContext,
   ): Promise<void> {
+    await context.assertScreenInput?.();
     const res = await fetch(this.url(`/computers/${computer.id}/input`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
-      body: JSON.stringify({ input, leaseId: lease.leaseId }),
+      body: JSON.stringify({
+        input,
+        leaseId: lease.leaseId,
+        controlGeneration: computer.controlGeneration,
+      }),
       signal: context.signal,
     });
     if (!res.ok) {
       const detail = await safeBody(res, context.signal);
+      if (res.status === 409) throw new ComputerScreenUnavailableError();
       throw new Error(`sandbox input failed: ${res.status} ${detail}`.trim());
     }
   }
@@ -520,7 +690,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     });
     if (!res.ok)
       throw new Error(
-        `sandbox observation failed: ${res.status} ${await safeBody(res, context.signal)}`.trim(),
+        `sandbox observation failed: ${res.status} ${await readErrorOrThrowResource(res, context.signal)}`.trim(),
       );
     const body = await readSandboxJson<{
       image: string;
@@ -541,6 +711,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   async act(computer: ComputerRef, request: ComputerActionRequest, context: AdapterContext) {
     const actions = boundedComputerActions(request.actions);
+    await context.assertScreenInput?.();
     const res = await fetch(this.url(`/computers/${computer.id}/actions`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
@@ -553,7 +724,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     });
     if (!res.ok)
       throw new Error(
-        `sandbox action failed: ${res.status} ${await safeBody(res, context.signal)}`.trim(),
+        `sandbox action failed: ${res.status} ${await readErrorOrThrowResource(res, context.signal)}`.trim(),
       );
     const body = await readSandboxJson<{
       completed: number;
@@ -589,7 +760,10 @@ export class DockerSandboxProvider implements SandboxProvider {
       this.url(`/computers/${computer.id}/${route}?path=${encodeURIComponent(path)}&mode=list`),
       { headers: this.headers(context, computer.botId), signal: context.signal },
     );
-    if (!res.ok) throw new Error(`sandbox file listing failed: ${res.status}`);
+    if (!res.ok) {
+      const detail = await readErrorOrThrowResource(res, context.signal);
+      throw new Error(`sandbox file listing failed: ${res.status} ${detail}`.trim());
+    }
     const entries = await readSandboxJson<ComputerFileEntry[]>(res, context.signal);
     return route === "project-files"
       ? entries.map((entry) => ({ ...entry, path: `project://${entry.path}` }))
@@ -637,7 +811,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       { headers: this.headers(context, computer.botId), signal: context.signal },
     );
     if (!res.ok) {
-      const detail = await safeBody(res, context.signal);
+      const detail = await readErrorOrThrowResource(res, context.signal);
       throw new Error(`sandbox file read failed: ${res.status} ${detail}`.trim());
     }
     const body = await readSandboxJson<{ content: string }>(
@@ -673,6 +847,24 @@ export class DockerSandboxProvider implements SandboxProvider {
         ).catch(() => undefined);
         if (ManagedWorkspaceFullSchema.safeParse(data).success)
           throw new ComputerStorageFullError(computer);
+        if (
+          data &&
+          typeof data === "object" &&
+          isExhaustionKind((data as { resourceExhausted?: unknown }).resourceExhausted)
+        ) {
+          const typed = data as {
+            resourceExhausted: ComputerResourceExhaustionKind;
+            error?: unknown;
+            computerHealth?: ComputerHealthSnapshot;
+          };
+          throw new ComputerResourceError(
+            typed.resourceExhausted,
+            typeof typed.error === "string" ? typed.error : "Computer storage is full.",
+            { health: typed.computerHealth },
+          );
+        }
+      } else if (res.status === 503) {
+        await readErrorOrThrowResource(res, context.signal);
       } else {
         cancelResponseBody(res);
       }
@@ -823,6 +1015,10 @@ async function* readNdjsonProcessEvents(
       const parsed = takeProcessLines(buffer);
       buffer = parsed.rest;
       for (const event of parsed.events) {
+        if (event.type === "resource_error") {
+          await reader.cancel().catch(() => undefined);
+          throw event.error;
+        }
         if (event.type === "exit") sawExit = true;
         yield event;
       }
@@ -831,6 +1027,9 @@ async function* readNdjsonProcessEvents(
     if (!sawExit && buffer.trim()) {
       const parsed = takeProcessLines(`${buffer}\n`);
       for (const event of parsed.events) {
+        if (event.type === "resource_error") {
+          throw event.error;
+        }
         if (event.type === "exit") sawExit = true;
         yield event;
       }
@@ -841,10 +1040,12 @@ async function* readNdjsonProcessEvents(
   }
 }
 
-function takeProcessLines(buffer: string): { events: ProcessEvent[]; rest: string } {
+type ParsedProcessLine = ProcessEvent | { type: "resource_error"; error: ComputerResourceError };
+
+function takeProcessLines(buffer: string): { events: ParsedProcessLine[]; rest: string } {
   const lines = buffer.split("\n");
   const rest = lines.pop() ?? "";
-  const events: ProcessEvent[] = [];
+  const events: ParsedProcessLine[] = [];
   for (const line of lines) {
     const event = parseProcessLine(line);
     if (event) events.push(event);
@@ -852,7 +1053,7 @@ function takeProcessLines(buffer: string): { events: ProcessEvent[]; rest: strin
   return { events, rest };
 }
 
-function parseProcessLine(line: string): ProcessEvent | undefined {
+function parseProcessLine(line: string): ParsedProcessLine | undefined {
   const trimmed = line.trim();
   if (!trimmed) return undefined;
   let parsed: unknown;
@@ -867,7 +1068,22 @@ function parseProcessLine(line: string): ProcessEvent | undefined {
     data?: unknown;
     code?: unknown;
     terminalStateVerified?: unknown;
+    kind?: unknown;
+    error?: unknown;
+    computerHealth?: ComputerHealthSnapshot;
   };
+  if (record.type === "resource_error" && isExhaustionKind(record.kind)) {
+    return {
+      type: "resource_error",
+      error: new ComputerResourceError(
+        record.kind,
+        typeof record.error === "string" && record.error
+          ? record.error
+          : "Computer resource limit exhausted.",
+        { health: record.computerHealth },
+      ),
+    };
+  }
   if (record.type === "stdout" && typeof record.data === "string") {
     return { type: "stdout", data: record.data };
   }
@@ -896,11 +1112,9 @@ function requestDeadline(timeoutMs: number, message: string) {
 }
 
 function dockerFileLocation(value: string) {
-  if (value.startsWith("project://")) {
-    return {
-      route: "project-files",
-      path: normalizeWorkspacePath(value.slice("project://".length)),
-    };
+  const projectPath = normalizeProjectWorkspacePath(value);
+  if (projectPath !== null) {
+    return { route: "project-files", path: projectPath };
   }
   return { route: "files", path: normalizeWorkspacePath(value) };
 }

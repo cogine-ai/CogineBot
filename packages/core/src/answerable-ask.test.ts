@@ -1,6 +1,8 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { isOrdinaryTextAnswerableAsk } from "./action-approval.js";
 import {
+  answerableAskMessageIds,
   askUserActions,
   askUserBatchQuestions,
   customAskChoiceAnswer,
@@ -9,6 +11,7 @@ import {
   resolveAskChoice,
   resolveAskUserBatchAnswer,
   resolveAskUserCardAnswer,
+  resolveMessagingAskReply,
   selectedAskActionLabel,
   WebsiteLoginAnswerUnconfirmed,
 } from "./answerable-ask.js";
@@ -114,7 +117,7 @@ it("checks the same card again without resubmitting when the first read fails", 
   ).resolves.toBe(false);
 });
 
-describe("latestAnswerableAskMessageId", () => {
+describe("answerable questions", () => {
   it("finds a waiting prompt even when a newer group run is active", () => {
     expect(
       latestAnswerableAskMessageId({
@@ -132,6 +135,69 @@ describe("latestAnswerableAskMessageId", () => {
         ],
       }),
     ).toBe("ask-1");
+  });
+
+  it("keeps the requested question independent of transcript order and page boundaries", () => {
+    const primary = { id: "newer", status: "waiting_input" };
+    const older = { id: "older", status: "waiting_input" };
+    const blocks = [{ kind: "ask", status: "pending" }];
+    const messages = [
+      { id: "primary-ask", runId: primary.id, blocks },
+      { id: "later-ask", runId: older.id, blocks },
+    ];
+    const direct = { botId: "bot", run: primary, activeRuns: [primary, older], messages };
+    expect(latestAnswerableAskMessageId({ ...direct, activeRuns: undefined })).toBe("primary-ask");
+    expect(latestAnswerableAskMessageId(direct, primary.id)).toBe("primary-ask");
+    expect(latestAnswerableAskMessageId(direct, older.id)).toBe("later-ask");
+    const otherPage = { ...direct, messages: messages.slice(1) };
+    expect(latestAnswerableAskMessageId(otherPage)).toBe("later-ask");
+    expect(latestAnswerableAskMessageId(otherPage, primary.id)).toBeNull();
+  });
+
+  function concurrentQuestions() {
+    const ask = (id: string, runId: string, status = "pending") => ({
+      id,
+      runId,
+      blocks: [{ kind: "ask", status }],
+    });
+    const run = { id: "first", status: "waiting_input" };
+    return {
+      run,
+      activeRuns: [
+        run,
+        { id: "second", status: "waiting_input" },
+        { id: "finished", status: "completed" },
+      ],
+      messages: [
+        ask("outdated", "first"),
+        ask("target", "first"),
+        ask("answered", "first", "answered"),
+        ask("latest", "second"),
+        ask("stale", "finished"),
+      ],
+    };
+  }
+
+  it("offers one answer per waiting run in a Bot chat but only one in a group", () => {
+    const snapshot = concurrentQuestions();
+    expect(answerableAskMessageIds({ ...snapshot, botId: "bot" })).toEqual(
+      new Set(["target", "latest"]),
+    );
+    expect(answerableAskMessageIds({ ...snapshot, groupId: "group" })).toEqual(new Set(["latest"]));
+    expect(answerableAskMessageIds({ ...snapshot, botId: "bot", activeRuns: [] }).size).toBe(0);
+    expect(answerableAskMessageIds(null).size).toBe(0);
+  });
+
+  it("selects only the newest open question of a requested waiting run", () => {
+    const snapshot = concurrentQuestions();
+    expect(latestAnswerableAskMessageId(snapshot)).toBe("latest");
+    expect(latestAnswerableAskMessageId(snapshot, "first")).toBe("target");
+    expect(latestAnswerableAskMessageId(snapshot, "finished")).toBeNull();
+    expect(latestAnswerableAskMessageId(snapshot, "missing")).toBeNull();
+    expect(latestAnswerableAskMessageId({ ...snapshot, activeRuns: [] }, "first")).toBeNull();
+    expect(
+      latestAnswerableAskMessageId({ run: snapshot.run, messages: snapshot.messages }, "first"),
+    ).toBe("target");
   });
 
   it("ignores answered prompts and prompts from non-waiting runs", () => {
@@ -178,5 +244,100 @@ describe("resolveAskChoice", () => {
 
   it("leaves unmatched free-text as a custom answer", () => {
     expect(resolveAskChoice("Toronto", actions)).toBeUndefined();
+  });
+});
+
+describe("isOrdinaryTextAnswerableAsk", () => {
+  it("allows ordinary pending free-text and single/multi choice ask cards", () => {
+    expect(isOrdinaryTextAnswerableAsk({ kind: "ask", status: "pending" })).toBe(true);
+    expect(
+      isOrdinaryTextAnswerableAsk({
+        kind: "ask",
+        status: "pending",
+        actions: askUserActions(["Option A", "Option B"], false),
+      }),
+    ).toBe(true);
+    expect(
+      isOrdinaryTextAnswerableAsk({
+        kind: "ask",
+        status: "pending",
+        actions: askUserActions(["Option A", "Option B"], true),
+      }),
+    ).toBe(true);
+  });
+
+  it("fails closed on approval, secret, login, site, settings, outgoingDraft, reviewMode, answered, and multi-question cards", () => {
+    const blocked = [
+      { kind: "ask", status: "answered" },
+      { kind: "text" },
+      { kind: "ask", status: "pending", approvalEffectId: "eff-1" },
+      {
+        kind: "ask",
+        status: "pending",
+        approvalEffectId: "eff-1",
+        actions: [
+          { id: "allow", label: "Allow" },
+          { id: "deny", label: "Deny" },
+        ],
+      },
+      { kind: "ask", status: "pending", input: "secret" },
+      { kind: "ask", status: "pending", reviewMode: "screen" },
+      { kind: "ask", status: "pending", botSettings: { kind: "identity" } },
+      { kind: "ask", status: "pending", loginFields: [{ name: "username" }] },
+      { kind: "ask", status: "pending", loginRequestEffectId: "eff-login" },
+      { kind: "ask", status: "pending", credential: { auth: { type: "api_key" } } },
+      { kind: "ask", status: "pending", purpose: "connect" },
+      { kind: "ask", status: "pending", outgoingDraft: { body: "hi" } },
+      { kind: "ask", status: "pending", site: "example.com" },
+    ];
+    for (const card of blocked) {
+      expect(isOrdinaryTextAnswerableAsk(card)).toBe(false);
+    }
+    const grouped: MessageBlock[] = [
+      { kind: "ask", text: "Q1?", actions: askUserActions(["A", "B"], false, 0) },
+      { kind: "ask", text: "Q2?", actions: askUserActions(["C", "D"], false, 1) },
+    ];
+    expect(isOrdinaryTextAnswerableAsk(grouped[0]!, grouped, { singlePendingAsk: true })).toBe(
+      false,
+    );
+    const mixed: MessageBlock[] = [
+      { kind: "ask", text: "Ordinary?", status: "pending" },
+      { kind: "ask", text: "Secret?", status: "pending", input: "secret" },
+    ];
+    expect(isOrdinaryTextAnswerableAsk(mixed[0]!, mixed, { singlePendingAsk: true })).toBe(false);
+    expect(isOrdinaryTextAnswerableAsk(mixed[0]!, mixed)).toBe(true);
+  });
+});
+
+describe("resolveMessagingAskReply", () => {
+  it("maps 1-based numbers and labels on single-select choices to choiceAnswer ids", () => {
+    const actions = askUserActions(["Plan A", "Plan B"], false);
+    expect(resolveMessagingAskReply("2", actions)).toEqual({
+      answer: "Plan B",
+      choiceAnswer: "choice-2",
+    });
+    expect(resolveMessagingAskReply("plan a", actions)).toEqual({
+      answer: "Plan A",
+      choiceAnswer: "choice-1",
+    });
+    expect(resolveMessagingAskReply("custom idea", actions)).toEqual({
+      answer: "custom idea",
+      choiceAnswer: "custom idea",
+    });
+  });
+
+  it("expands 1-based option numbers for multi-select cards into canonical choice IDs and leaves invalid/free text intact", () => {
+    const actions = askUserActions(["Alpha", "Beta", "Gamma"], true);
+    expect(resolveMessagingAskReply("1, 3", actions)).toEqual({
+      answer: "Alpha, Gamma",
+      choiceAnswer: "choice-multiple-1,choice-multiple-3",
+    });
+    expect(resolveMessagingAskReply("2、1", actions)).toEqual({
+      answer: "Beta, Alpha",
+      choiceAnswer: "choice-multiple-1,choice-multiple-2",
+    });
+    expect(resolveMessagingAskReply("1 1", actions)).toEqual({ answer: "1 1" });
+    expect(resolveMessagingAskReply("4", actions)).toEqual({ answer: "4" });
+    expect(resolveMessagingAskReply("All of them", actions)).toEqual({ answer: "All of them" });
   });
 });

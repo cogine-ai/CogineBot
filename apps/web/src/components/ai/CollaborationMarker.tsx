@@ -1,6 +1,6 @@
 import type { GroupAvatarMember } from "@rakazo/ui-web";
 import { BotAvatar, cn, GroupAvatar } from "@rakazo/ui-web";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Lock } from "lucide-react";
 import type { MouseEventHandler } from "react";
 import { LoadingState } from "./primitives";
 
@@ -12,6 +12,8 @@ export function CollaborationMarker({
   label,
   peerName,
   status,
+  confidential = false,
+  confidentialLabel = "Private",
   selected = false,
   onClick,
 }: {
@@ -21,15 +23,20 @@ export function CollaborationMarker({
   label: string;
   peerName: string;
   status?: string;
+  confidential?: boolean;
+  confidentialLabel?: string;
   selected?: boolean;
   onClick: MouseEventHandler<HTMLButtonElement>;
 }) {
+  const fullAriaLabel = [ariaLabel, confidential ? confidentialLabel : undefined, status]
+    .filter(Boolean)
+    .join(". ");
   return (
     <div className="flex justify-start ps-8">
       <button
         type="button"
         data-testid="peer-receipt-chip"
-        aria-label={status ? `${ariaLabel}. ${status}` : ariaLabel}
+        aria-label={fullAriaLabel}
         aria-expanded={selected}
         onClick={onClick}
         className={cn(
@@ -42,6 +49,15 @@ export function CollaborationMarker({
         <span dir="auto" className="truncate font-medium text-foreground">
           {peerName}
         </span>
+        {confidential ? (
+          <span
+            data-testid="peer-confidential-badge"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-background px-1.5 py-0.5 text-[11px] font-medium leading-none text-muted-foreground"
+          >
+            <Lock size={10} strokeWidth={1.75} aria-hidden="true" />
+            <span>{confidentialLabel}</span>
+          </span>
+        ) : null}
         {status ? <span className="truncate">· {status}</span> : null}
         <ChevronRight
           size={12}

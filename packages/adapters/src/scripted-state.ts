@@ -239,7 +239,7 @@ export function composeScriptedTurns(turns: ScriptedTurn[]): ScriptedTurn[] {
   );
 }
 
-export interface ScriptedOutputState {
+export interface RunOutputState {
   assembled: string;
   currentTextSegment: string;
   messageSegments: MessageBlock[];
@@ -257,7 +257,7 @@ export interface StoredScriptedState {
   attemptId: string;
   fence: number;
   state: ScriptedRuntimeState;
-  output: ScriptedOutputState;
+  output: RunOutputState;
   effectOccurrences: Array<[string, number]>;
   consumedEffectIds: string[];
   pendingEffect?: {
@@ -297,6 +297,59 @@ export function scriptedStateJson(value: StoredScriptedState): Prisma.InputJsonO
   return JSON.parse(JSON.stringify(value));
 }
 
+/** Shared display state. Only scripted calls have a fixed cursor and unique execution IDs. */
+export function validateRunOutput(
+  output: unknown,
+  scriptedMaxOrdinal?: number,
+): asserts output is RunOutputState {
+  if (
+    !object(output) ||
+    !fields(output, [
+      "assembled",
+      "currentTextSegment",
+      "messageSegments",
+      "pendingToolNames",
+      "publishedTerminalSubagent",
+      "lastToolOrdinal",
+      "toolCalls",
+    ]) ||
+    typeof output.assembled !== "string" ||
+    typeof output.currentTextSegment !== "string" ||
+    typeof output.publishedTerminalSubagent !== "boolean" ||
+    !Array.isArray(output.messageSegments) ||
+    !output.messageSegments.every(
+      (block) => object(block) && (block.kind === "text" || block.kind === "steps"),
+    ) ||
+    !MessageBlockSchema.array().safeParse(output.messageSegments).success ||
+    !Array.isArray(output.pendingToolNames) ||
+    !output.pendingToolNames.every((name) => typeof name === "string" && name.length > 0) ||
+    !Number.isSafeInteger(output.lastToolOrdinal) ||
+    Number(output.lastToolOrdinal) < -1 ||
+    (scriptedMaxOrdinal !== undefined && Number(output.lastToolOrdinal) > scriptedMaxOrdinal)
+  )
+    throw new Error();
+  if (output.toolCalls !== undefined) {
+    if (
+      !Array.isArray(output.toolCalls) ||
+      output.toolCalls.length !== Number(output.lastToolOrdinal) + 1 ||
+      !output.toolCalls.every(
+        (call) =>
+          object(call) &&
+          fields(call, ["label", "executionId", "outcome"]) &&
+          typeof call.label === "string" &&
+          call.label.length > 0 &&
+          typeof call.executionId === "string" &&
+          call.executionId.length > 0 &&
+          (call.outcome === undefined ||
+            ["succeeded", "failed", "stopped"].includes(String(call.outcome))),
+      ) ||
+      (scriptedMaxOrdinal !== undefined &&
+        new Set(output.toolCalls.map((call) => call.executionId)).size !== output.toolCalls.length)
+    )
+      throw new Error();
+  }
+}
+
 function stored(value: unknown, runId: string): value is StoredScriptedState {
   try {
     if (
@@ -328,53 +381,10 @@ function stored(value: unknown, runId: string): value is StoredScriptedState {
     )
       throw new Error();
     const runtime = parseScriptedState(value.state, runId);
-    const output = value.output;
-    if (
-      !object(output) ||
-      !fields(output, [
-        "assembled",
-        "currentTextSegment",
-        "messageSegments",
-        "pendingToolNames",
-        "publishedTerminalSubagent",
-        "lastToolOrdinal",
-        "toolCalls",
-      ]) ||
-      typeof output.assembled !== "string" ||
-      typeof output.currentTextSegment !== "string" ||
-      typeof output.publishedTerminalSubagent !== "boolean" ||
-      !Array.isArray(output.messageSegments) ||
-      !output.messageSegments.every(
-        (block) => object(block) && (block.kind === "text" || block.kind === "steps"),
-      ) ||
-      !MessageBlockSchema.array().safeParse(output.messageSegments).success ||
-      !Array.isArray(output.pendingToolNames) ||
-      !output.pendingToolNames.every((name) => typeof name === "string" && name.length > 0) ||
-      !Number.isSafeInteger(output.lastToolOrdinal) ||
-      Number(output.lastToolOrdinal) < -1 ||
-      Number(output.lastToolOrdinal) >
-        runtime.cursor.ordinal - (runtime.cursor.phase === "tool" ? 0 : 1)
-    )
-      throw new Error();
-    if (output.toolCalls !== undefined) {
-      if (
-        !Array.isArray(output.toolCalls) ||
-        output.toolCalls.length !== Number(output.lastToolOrdinal) + 1 ||
-        !output.toolCalls.every(
-          (call) =>
-            object(call) &&
-            fields(call, ["label", "executionId", "outcome"]) &&
-            typeof call.label === "string" &&
-            call.label.length > 0 &&
-            typeof call.executionId === "string" &&
-            call.executionId.length > 0 &&
-            (call.outcome === undefined ||
-              ["succeeded", "failed", "stopped"].includes(String(call.outcome))),
-        ) ||
-        new Set(output.toolCalls.map((call) => call.executionId)).size !== output.toolCalls.length
-      )
-        throw new Error();
-    }
+    validateRunOutput(
+      value.output,
+      runtime.cursor.ordinal - (runtime.cursor.phase === "tool" ? 0 : 1),
+    );
     if (
       !Array.isArray(value.effectOccurrences) ||
       !value.effectOccurrences.every(

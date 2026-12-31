@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createPageSession, loadPageRuntime } from "./pages";
+import { createPageSession, createPageStore, loadPageRuntime } from "./pages";
 
 vi.mock("@lingui/react/macro", () => ({ useLingui: () => ({ t: String.raw }) }));
 
@@ -9,6 +9,32 @@ const card = {
 };
 
 describe("page session", () => {
+  it("revalidates a silent page save after the confirmation closes, including a slow save", () => {
+    let current = true;
+    const store = createPageStore({} as Parameters<typeof createPageStore>[0], () => current);
+    const event = {
+      type: "agent.tool.completed",
+      payload: { name: "save_page", outcome: "succeeded" },
+    };
+    const changed = vi.fn();
+    store.subscribe(changed);
+    const release = store.deferPageSaves("p1");
+    store.onPageSave("p1", event);
+    store.onPageSave("p1", event);
+    expect(changed).not.toHaveBeenCalled();
+    release();
+    expect(changed).toHaveBeenCalledTimes(1);
+    store.onPageSave("p1", event);
+    expect(changed).toHaveBeenCalledTimes(2);
+    store.onPageSave("p1", { ...event, payload: { ...event.payload, outcome: "error" } });
+    store.onPageSave("p1", { ...event, payload: { ...event.payload, name: "list_files" } });
+    const stale = store.deferPageSaves("p1");
+    store.onPageSave("p1", event);
+    current = false;
+    stale();
+    store.onPageSave("p1", event);
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
   it("replies to the open page's card unless the user picked a reply themselves", () => {
     const session = createPageSession();
     session.dock.set({ page: { id: "p1", title: "Plan" } });

@@ -3,24 +3,30 @@ import path from "node:path";
 import vm from "node:vm";
 import type { RakazoDesktop, RakazoSetup } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { desktopBridgeKeys } from "../test-fixtures/preload.js";
 
-function runPreload(file: string, ipc: { invoke?: unknown; on?: unknown; off?: unknown } = {}) {
+function runPreload(
+  file: string,
+  ipc: { invoke?: unknown; on?: unknown; off?: unknown; active?: boolean } = {},
+) {
   const invoke =
     (ipc.invoke as ReturnType<typeof vi.fn>) ?? vi.fn(async (channel: string) => ({ channel }));
   const on = (ipc.on as ReturnType<typeof vi.fn>) ?? vi.fn();
   const off = (ipc.off as ReturnType<typeof vi.fn>) ?? vi.fn();
+  const send = vi.fn();
   const exposeInMainWorld = vi.fn();
   const source = readFileSync(path.join(import.meta.dirname, file), "utf8");
 
   vm.runInNewContext(source, {
     process: { platform: "linux" },
+    navigator: { userActivation: { isActive: ipc.active === true } },
     require(moduleName: string) {
       if (moduleName !== "electron") throw new Error(`Unexpected preload import: ${moduleName}`);
-      return { contextBridge: { exposeInMainWorld }, ipcRenderer: { invoke, on, off } };
+      return { contextBridge: { exposeInMainWorld }, ipcRenderer: { invoke, on, off, send } };
     },
   });
 
-  return { invoke, on, off, exposeInMainWorld };
+  return { invoke, on, off, send, exposeInMainWorld };
 }
 
 describe("desktop preload bridge", () => {
@@ -31,20 +37,10 @@ describe("desktop preload bridge", () => {
     const [globalName, bridge] = exposeInMainWorld.mock.calls[0] as [string, RakazoDesktop];
     expect(globalName).toBe("rakazoDesktop");
     expect(bridge.platform).toBe("linux");
-    expect(Object.keys(bridge).sort()).toEqual([
-      "localSettings",
-      "oauth",
-      "platform",
-      "update",
-      "window",
-    ]);
-    expect(Object.keys(bridge.window).sort()).toEqual([
-      "close",
-      "minimize",
-      "state",
-      "toggleMaximize",
-    ]);
-    expect(Object.keys(bridge.update).sort()).toEqual(["check", "download", "install", "state"]);
+    expect(Object.keys(bridge).sort()).toEqual(desktopBridgeKeys.root);
+    expect(Object.keys(bridge.window).sort()).toEqual(desktopBridgeKeys.window);
+    expect(Object.keys(bridge.update).sort()).toEqual(desktopBridgeKeys.update);
+    expect(Object.keys(bridge.pointAndAsk!).sort()).toEqual(desktopBridgeKeys.pointAndAsk);
 
     await bridge.oauth.open?.("https://provider.example.com/authorize");
     await bridge.oauth.cancel?.("https://provider.example.com/authorize");
@@ -70,16 +66,24 @@ describe("desktop preload bridge", () => {
     ]);
   });
 
-  it("keeps setup off the app bridge so a connected server cannot re-point the app", () => {
-    const { exposeInMainWorld } = runPreload("preload.cjs");
-    const [, bridge] = exposeInMainWorld.mock.calls[0] as [string, Record<string, unknown>];
-    expect(Object.keys(bridge).sort()).toEqual([
-      "localSettings",
-      "oauth",
-      "platform",
-      "update",
-      "window",
-    ]);
+  it("requires a user gesture to request the picker and never forwards shortcut event data", async () => {
+    const idle = runPreload("preload.cjs");
+    const idleDesktop = idle.exposeInMainWorld.mock.calls[0]![1] as RakazoDesktop;
+    expect(await idleDesktop.pointAndAsk!.pick()).toEqual({ status: "cancelled" });
+    expect(idle.invoke).not.toHaveBeenCalled();
+    const active = runPreload("preload.cjs", { active: true });
+    const desktop = active.exposeInMainWorld.mock.calls[0]![1] as RakazoDesktop;
+    const listener = vi.fn();
+    const unsubscribe = desktop.pointAndAsk!.onRequest(listener);
+    const [channel, handler] = active.on.mock.calls[0]!;
+    expect(active.send).toHaveBeenCalledWith("desktop.screen.available", true);
+    handler({ sender: "privileged" }, { status: "unavailable" });
+    expect(listener).toHaveBeenCalledWith({ status: "unavailable" });
+    unsubscribe();
+    expect(active.send).toHaveBeenCalledWith("desktop.screen.available", false);
+    expect(active.off).toHaveBeenCalledWith(channel, handler);
+    await desktop.pointAndAsk!.pick();
+    expect(active.invoke).toHaveBeenCalledWith("desktop.screen.pick");
   });
 
   it("forwards captured codes without leaking the IPC event to the renderer", () => {

@@ -1,10 +1,20 @@
 import { useLingui } from "@lingui/react/macro";
 import type { DesktopWindowAction, DesktopWindowState } from "@rakazo/contracts";
 import { Button, cn, Popover, PopoverContent, PopoverTrigger } from "@rakazo/ui-web";
-import { House, LoaderCircle, Monitor } from "lucide-react";
+import {
+  AppWindow,
+  Folder,
+  Globe,
+  House,
+  LoaderCircle,
+  Monitor,
+  PanelsTopLeft,
+  SquareTerminal,
+} from "lucide-react";
 import type { RefObject } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { observeDesktopSize } from "../../lib/computer-screen";
+import { useMemberToolGrant } from "../../lib/member-tools";
 import { rpc } from "../../lib/rpc";
 
 export type WorkspaceApp = "terminal" | "files";
@@ -40,7 +50,7 @@ function DockHandle({ height, onChange }: { height: number; onChange: (height: n
       aria-valuemin={MIN_HEIGHT}
       aria-valuemax={MAX_HEIGHT}
       aria-valuenow={height}
-      className="absolute top-0 z-10 m-0 grid h-2.5 w-24 touch-none cursor-row-resize place-items-center border-0 text-white/40 outline-none after:h-[3px] after:w-8 after:rounded-full after:bg-current hover:text-white focus-visible:text-white active:text-white"
+      className="absolute top-0 z-10 m-0 grid h-2.5 w-24 touch-none cursor-row-resize place-items-center border-0 text-background/50 outline-none after:h-[3px] after:w-8 after:rounded-full after:bg-current hover:text-background focus-visible:text-background active:text-background"
       onPointerDown={(event) => {
         if (event.button !== 0 || !event.isPrimary) return;
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -72,22 +82,20 @@ function DockHandle({ height, onChange }: { height: number; onChange: (height: n
   );
 }
 
-const images = {
-  terminal: "/desktop/term.svg",
-  files: "/desktop/files.svg",
-  browser: "/desktop/web.svg",
-  t3: "/t3-code.png",
-  windows: "/desktop/windows.svg",
+const icons = {
+  terminal: SquareTerminal,
+  files: Folder,
+  browser: Globe,
+  t3: PanelsTopLeft,
+  windows: AppWindow,
 };
 
-function AppIcon({ app }: { app: keyof typeof images }) {
+function AppIcon({ app }: { app: keyof typeof icons }) {
+  const Icon = icons[app];
   return (
-    <img
-      src={images[app]}
-      alt=""
-      draggable={false}
-      className={cn("size-full rounded-[24%] object-cover", app === "t3" && "scale-110")}
-    />
+    <span className="grid size-full place-items-center rounded-[24%] bg-card text-foreground">
+      <Icon className="size-2/3" />
+    </span>
   );
 }
 
@@ -115,7 +123,7 @@ export function DesktopHome({ onScreen }: { onScreen: () => void }) {
       </time>
       <Button
         variant="ghost"
-        className="mt-5 rounded-full bg-black/30 px-5 text-white backdrop-blur hover:bg-black/45 hover:text-white"
+        className="mt-5 rounded-full bg-black/30 px-5 text-white backdrop-blur hover:bg-foreground/80 hover:text-white"
         onClick={onScreen}
       >
         <Monitor />
@@ -151,6 +159,7 @@ export function DesktopDock({
   onScreen: () => void;
 }) {
   const { t } = useLingui();
+  const memberGrant = useMemberToolGrant();
   const [height, setHeight] = useState(readDockHeight);
   useEffect(() => {
     try {
@@ -175,7 +184,10 @@ export function DesktopDock({
       setFailed(false);
       setBusy(action.kind);
       try {
-        const result = await rpc.computer.windows({ botId, action }, { signal: controller.signal });
+        const result = await rpc.computer.windows(
+          { botId, memberGrant, action },
+          { signal: controller.signal },
+        );
         if (controller.signal.aborted) return;
         setState(result);
         if (action.kind !== "list") {
@@ -190,7 +202,7 @@ export function DesktopDock({
         }
       }
     },
-    [botId, onScreen],
+    [botId, memberGrant, onScreen],
   );
 
   useEffect(() => {
@@ -213,7 +225,7 @@ export function DesktopDock({
       const pending = !!request.current;
       try {
         const result = await rpc.computer.windows(
-          { botId, action: { kind: "resize", width, height } },
+          { botId, memberGrant, action: { kind: "resize", width, height } },
           { signal: controller.signal },
         );
         if (!pending && canApply()) setState(result);
@@ -232,7 +244,7 @@ export function DesktopDock({
       request.current?.abort();
       request.current = null;
     };
-  }, [botId, controlReady, surface, run]);
+  }, [botId, memberGrant, controlReady, surface, run]);
   useEffect(() => {
     if (!failed) return;
     const timer = setTimeout(() => setFailed(false), 4000);
@@ -287,7 +299,7 @@ export function DesktopDock({
         style={{ height }}
         className={cn(
           "relative @container z-40 flex shrink-0 items-center justify-center pt-1.5 select-none",
-          !home && "bg-neutral-800",
+          !home && "bg-foreground",
         )}
       >
         <DockHandle height={height} onChange={setHeight} />
@@ -299,7 +311,7 @@ export function DesktopDock({
             paddingTop: Math.round(height * 0.07),
             paddingBottom: Math.round(height * 0.13),
           }}
-          className="flex items-center bg-black/45 shadow-xl ring-1 ring-white/30 backdrop-blur-2xl"
+          className="flex items-center bg-foreground/80 shadow-xl ring-1 ring-background/30 backdrop-blur-2xl"
         >
           {apps.map((app) => {
             const running =
@@ -327,14 +339,14 @@ export function DesktopDock({
                   <span
                     className={cn(
                       "absolute -bottom-[18%] h-[10%] rounded-full",
-                      active ? "w-1/4 bg-white" : "w-[10%] bg-white/70",
+                      active ? "w-1/4 bg-background" : "w-[10%] bg-background/70",
                     )}
                   />
                 ) : null}
               </Button>
             );
           })}
-          <span className="w-px bg-white/30" style={{ height: Math.round(height * 0.36) }} />
+          <span className="w-px bg-background/30" style={{ height: Math.round(height * 0.36) }} />
           <Popover
             open={switching}
             onOpenChange={(next) => {

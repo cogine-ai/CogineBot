@@ -14,8 +14,8 @@ import { acceptedReasoningEfforts, applyPiModelCompatibility } from "./pi-model-
 it.each([
   ["groq", "openai/gpt-oss-20b"],
   ["groq", "openai/gpt-oss-120b"],
-  ["groq", "qwen/qwen3.6-27b"],
-  ["xiaomi", "mimo-v2.5"],
+  ["groq", "qwen/qwen3.8-27b"],
+  ["xiaomi", "mimo-v2.6-pro"],
 ])("sends system instructions to the %s %s chat template", async (provider, id) => {
   const models = applyPiModelCompatibility(builtinModels());
   const model = models.getModel(provider, id);
@@ -160,7 +160,6 @@ it("resolves the legacy Azure alias through the sole shared canonical provider i
   const models = applyPiModelCompatibility(builtinModels());
   expect(models.getProvider("azure-openai-responses")).toBe(models.getProvider("azure"));
   const model = models.getProvider("azure")?.getModels()[0];
-  expect(model).toBeDefined();
   if (!model) throw new Error("Expected built-in Azure catalog");
   expect(models.getModel("azure-openai-responses", model.id)).toBe(
     models.getModel("azure", model.id),

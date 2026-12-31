@@ -1,10 +1,15 @@
 import { isOneShotRoutineCrons } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "./client.js";
 import { lockOwnedGroup } from "./groups.js";
+import { lockMemberGrant } from "./member-chats.js";
 import { lockBotCreationIntro } from "./repos.js";
 import { hasPriorRunWork } from "./run-prior-work.js";
 import { IsolationError } from "./scope.js";
 import { withTransactionRetry } from "./transaction-retry.js";
+import {
+  hasActiveWorkPoolObservationGrant,
+  isWorkPoolItemTerminalInTransaction,
+} from "./work-pool-item-state.js";
 
 const RETRY_DELAY_MS = 12 * 60_000;
 const NEXT_RUN_WINDOW_MS = 30 * 60_000;
@@ -18,12 +23,17 @@ type RetrySource = {
   routineId: string | null;
 };
 
-const retryTarget = {
+const retryIdentity = {
   spaceId: true,
   userId: true,
   botId: true,
   threadId: true,
   routineId: true,
+  memberGrant: true,
+} satisfies Prisma.RunSelect;
+
+const retryTarget = {
+  ...retryIdentity,
   thread: { select: { groupId: true } },
 } satisfies Prisma.RunSelect;
 
@@ -72,7 +82,10 @@ export async function revokePendingRoutineRetries(
   });
 }
 
-async function readRetryRoutine(tx: Prisma.TransactionClient, source: RetrySource) {
+async function readRetryRoutine(
+  tx: Prisma.TransactionClient,
+  source: Prisma.RunGetPayload<{ select: typeof retryIdentity }>,
+) {
   if (!source.routineId) return null;
   return tx.routine.findFirst({
     where: {
@@ -80,7 +93,14 @@ async function readRetryRoutine(tx: Prisma.TransactionClient, source: RetrySourc
       spaceId: source.spaceId,
       userId: source.userId,
       botId: source.botId,
-      bot: { spaceId: source.spaceId, userId: source.userId, archivedAt: null },
+      memberThreadId: source.memberGrant ? source.threadId : null,
+      bot: {
+        spaceId: source.spaceId,
+        archivedAt: null,
+        ...(source.memberGrant
+          ? { sharedChat: false, teamAccessKey: { not: null } }
+          : { userId: source.userId }),
+      },
     },
     select: {
       active: true,
@@ -88,6 +108,9 @@ async function readRetryRoutine(tx: Prisma.TransactionClient, source: RetrySourc
       nextRunAt: true,
       latestRunId: true,
       autoCompletedRunId: true,
+      workPoolPoolId: true,
+      workPoolItemId: true,
+      workPoolObservationGrant: true,
     },
   });
 }
@@ -125,13 +148,15 @@ async function lockRetryTarget(tx: Prisma.TransactionClient, candidate: RetryTar
   await lockBotCreationIntro(tx, candidate.botId);
   await lockRoutineRetryThread(tx, candidate.threadId);
   const groupId = candidate.thread.groupId;
-  if (groupId) {
-    try {
+  try {
+    if (candidate.memberGrant) {
+      await lockMemberGrant(tx, candidate, candidate.threadId, candidate.memberGrant);
+    } else if (groupId) {
       await lockOwnedGroup(tx, candidate, groupId);
-    } catch (error) {
-      if (!(error instanceof IsolationError)) throw error;
-      return false;
     }
+  } catch (error) {
+    if (!(error instanceof IsolationError)) throw error;
+    return false;
   }
   if (!candidate.routineId) return false;
   const locked = await tx.$queryRaw<Array<{ id: string }>>`
@@ -154,12 +179,14 @@ async function retryThreadIsCurrent(
     where: {
       id: threadId,
       ...scope,
-      ...(groupId
-        ? {
-            groupId,
-            group: { ...scope, archivedAt: null, members: { some: { botId, bot: activeBot } } },
-          }
-        : { botId, groupId: null, bot: activeBot }),
+      ...(target.memberGrant
+        ? { memberBotId: botId, memberGrant: target.memberGrant }
+        : groupId
+          ? {
+              groupId,
+              group: { ...scope, archivedAt: null, members: { some: { botId, bot: activeBot } } },
+            }
+          : { botId, groupId: null, bot: activeBot }),
     },
     select: { id: true },
   });
@@ -223,18 +250,44 @@ async function retryDisposition(
   now?: Date,
   verifyNativeSource?: VerifyRoutineRetryNativeSource,
 ): Promise<"attempt" | "settle" | "discard"> {
-  const routine = await readRetryRoutine(tx, source);
+  const routine = await readRetryRoutine(tx, target);
+  const effectiveNow = now ?? new Date();
+  if (
+    routine?.workPoolPoolId &&
+    routine.workPoolItemId &&
+    !hasActiveWorkPoolObservationGrant(routine.workPoolObservationGrant, effectiveNow) &&
+    (await isWorkPoolItemTerminalInTransaction(tx, {
+      spaceId: source.spaceId,
+      poolId: routine.workPoolPoolId,
+      itemId: routine.workPoolItemId,
+    }))
+  ) {
+    if (routine.active && source.routineId) {
+      await tx.routine.updateMany({
+        where: { id: source.routineId, active: true },
+        data: {
+          active: false,
+          nextRunAt: null,
+          latestRunId: null,
+          autoCompletedRunId: null,
+          workPoolAutoPausedAt: effectiveNow,
+        },
+      });
+    }
+    return "discard";
+  }
   const ownsRetry = routineOwnsRetry(routine, source.id, latestRunId);
   const mayRecheckStreak = Boolean(routine?.active && source.routineFailureCause);
   if (
     !routine ||
-    (!mayRecheckStreak && (!ownsRetry || !retryWindowOpen(routine, now ?? new Date()))) ||
+    (!mayRecheckStreak && (!ownsRetry || !retryWindowOpen(routine, effectiveNow))) ||
     !(await retryAuthorizationIsCurrent(tx, target, source, verifyNativeSource))
   )
     return "discard";
   // Authorization can wait on locks long enough to close the window. A newer
   // Run can supersede the retry without changing the completed timer result.
-  if (ownsRetry && retryWindowOpen(routine, now ?? new Date())) return "attempt";
+  const postAuthNow = now ?? new Date();
+  if (ownsRetry && retryWindowOpen(routine, postAuthNow)) return "attempt";
   return mayRecheckStreak ? "settle" : "discard";
 }
 
@@ -246,7 +299,7 @@ export async function planRoutineRetryInTransaction(
 ): Promise<Date | undefined> {
   const source = await tx.run.findFirst({
     where: { id: runId, trigger: "routine", status: "failed", retryOfRunId: null },
-    select: { id: true, spaceId: true, userId: true, botId: true, threadId: true, routineId: true },
+    select: { id: true, ...retryIdentity },
   });
   if (!source?.routineId) return;
   const at = new Date(completedAt.getTime() + RETRY_DELAY_MS);
@@ -266,7 +319,14 @@ export async function claimRoutineRetry(
   verifyNativeSource?: VerifyRoutineRetryNativeSource,
 ): Promise<
   | { runId: string; settledSource?: never }
-  | { runId?: never; settledSource: RetrySource & { routineId: string; retryOfRunId: null } }
+  | {
+      runId?: never;
+      settledSource: RetrySource & {
+        routineId: string;
+        retryOfRunId: null;
+        memberGrant: string | null;
+      };
+    }
   | null
 > {
   return withTransactionRetry(() =>
@@ -286,7 +346,11 @@ export async function claimRoutineRetry(
 
       // Consume the due intent and read its payload after acquiring the target locks.
       const [source] = await tx.run.updateManyAndReturn({
-        where: { ...intent, routineRetryAt: { lte: now ?? new Date() } },
+        where: {
+          ...intent,
+          memberGrant: candidate.memberGrant,
+          routineRetryAt: { lte: now ?? new Date() },
+        },
         data: { routineRetryAt: null },
         select: {
           id: true,
@@ -302,6 +366,8 @@ export async function claimRoutineRetry(
           modelId: true,
           modelCredentialId: true,
           thinkingLevel: true,
+          workPoolPoolId: true,
+          workPoolItemId: true,
           task: {
             select: {
               prompt: true,
@@ -328,6 +394,7 @@ export async function claimRoutineRetry(
         return {
           settledSource: {
             ...scope,
+            memberGrant: candidate.memberGrant,
             id: source.id,
             botId: source.botId,
             threadId: source.threadId,
@@ -351,6 +418,13 @@ export async function claimRoutineRetry(
           trigger: "routine",
           routineId: source.routineId,
           retryOfRunId: source.id,
+          memberGrant: candidate.memberGrant,
+          ...(source.workPoolPoolId && source.workPoolItemId
+            ? {
+                workPoolPoolId: source.workPoolPoolId,
+                workPoolItemId: source.workPoolItemId,
+              }
+            : {}),
           ...(source.modelPinned
             ? {
                 modelPinned: true,
@@ -409,6 +483,7 @@ export async function lockRoutineRetryExecution(
       botId: child.botId,
       threadId: child.threadId,
       routineId: child.routineId,
+      memberGrant: child.memberGrant,
     },
     select: {
       id: true,

@@ -73,6 +73,7 @@ const active = readdirSync(path.join(root, ".github/workflows"))
   .filter((file) => /\.ya?ml$/.test(file))
   .sort();
 const reviewedWorkflows = [
+  "main-ci.yml",
   "publish-server-image.yml",
   "release-android-apk.yml",
   "release-desktop.yml",
@@ -98,8 +99,7 @@ for (const file of ["README.md", "README.zh-CN.md", "SECURITY.md"]) {
 if (!readFileSync(path.join(root, "LICENSE"), "utf8").includes("Apache License")) {
   failures.push("Root Apache license is missing");
 }
-// These source contracts also appear in the database journey suite. Keep them
-// active on documentation/deployment-only PRs without starting a database.
+// Check the backup and restore documentation without starting a database.
 for (const file of [
   "docs/self-host.md",
   "infra/compose/docker-compose.yml",

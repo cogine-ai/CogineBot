@@ -34,6 +34,7 @@ function fixture(interactive = true) {
       screenGeneration: 3,
       kind: "e2b",
       scope: "team",
+      memberThreadId: null,
       state: "running",
       providerRef: "provider",
       homeKey: "home",
@@ -62,7 +63,10 @@ function fixture(interactive = true) {
   });
   const findFirst = vi.fn(async () => structuredClone(live));
   const prisma = {
+    $transaction: async (work: (tx: PrismaClient) => Promise<unknown>) => work(prisma),
+    $executeRaw: vi.fn().mockResolvedValue(1),
     bot: { findFirst },
+    taughtSkill: { findFirst: vi.fn().mockResolvedValue(null) },
     computer: { updateMany: vi.fn() },
     computerExecutionLease: { findUnique: vi.fn().mockResolvedValue(null) },
   } as unknown as PrismaClient;
@@ -172,7 +176,9 @@ describe("screen grant authority after provider recovery", () => {
     const f = fixture();
     const pending = f.call();
     await f.entered.promise;
+    vi.mocked(f.prisma.computer.updateMany).mockResolvedValueOnce({ count: 1 });
     expect((await f.call("release")).status).toBe(200);
+    expect(f.live.computer.controlLeaseId).toBeNull();
     f.complete.resolve();
     const response = await pending;
     expect(response.status).toBe(409);

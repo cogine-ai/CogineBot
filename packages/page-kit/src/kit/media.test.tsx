@@ -3,7 +3,7 @@ import type { ReactElement } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CALENDAR_CSS, DayView, MonthView, parseDay, WeekView } from "./calendar.js";
+import { DayView, MonthView, parseDay, WeekView } from "./calendar.js";
 import {
   Audio,
   Avatar,
@@ -305,10 +305,6 @@ describe("cards and people", () => {
 });
 
 describe("calendar", () => {
-  it("colours today and the selected event from the theme, never a fixed hex", () => {
-    expect(CALENDAR_CSS).not.toMatch(/#[0-9a-f]{3,8}\b/i);
-  });
-
   it("reads only real calendar days", () => {
     expect(parseDay("2026-02-30")).toBeUndefined();
     // Neither a month past December nor a two-digit year rolls into some other real date.

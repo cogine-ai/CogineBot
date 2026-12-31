@@ -12,7 +12,7 @@ import { endTakeoverWaits, isTooManyDatabaseConnections, runAsSystem } from "@ra
 import { getLogger, runCorrelatedJob } from "@rakazo/logging";
 import type { Pool } from "pg";
 import { RunExecutionHost } from "./run-execution.js";
-import { findRunRecoveryBlockers } from "./run-recovery.js";
+import { findQueuedThreadBlockers, findRunRecoveryBlockers } from "./run-recovery.js";
 
 const RUN_READY_TOPIC = "runs:ready";
 const INTERACTIVE_QUEUE_WARNING_MS = 30_000;
@@ -311,6 +311,18 @@ export class RunWorkerHost implements JobWorkerHost {
             WHERE lease."botId" = runs."botId" AND lease."computerId" = bot."computerId"
               AND lease."runId" <> runs.id AND lease."expiresAt" > ${new Date(now)}
           )
+          AND NOT (
+            (runs.trigger = 'holding' OR runs."holdingId" IS NOT NULL
+              OR (runs.trigger = 'bot_message' AND runs.origin = 'peer_return'))
+            AND EXISTS (
+              SELECT 1 FROM runs peer
+              WHERE peer."threadId" = runs."threadId"
+                AND peer."botId" = runs."botId"
+                AND peer.id <> runs.id
+                AND peer.status IN ('leased', 'running')
+                AND (peer."leaseExpiresAt" IS NULL OR peer."leaseExpiresAt" > ${new Date(now)})
+            )
+          )
       `;
       if (this.stopping) return;
       if (delayed?.delayedRuns && delayed.oldestDueAt) {
@@ -409,7 +421,11 @@ export class RunWorkerHost implements JobWorkerHost {
         id: true,
         createdAt: true,
         botId: true,
+        threadId: true,
         status: true,
+        trigger: true,
+        origin: true,
+        holdingId: true,
         quotaWait: true,
         startedAt: true,
         leaseFence: true,
@@ -417,8 +433,11 @@ export class RunWorkerHost implements JobWorkerHost {
       },
     });
     // The executor still acquires the lease atomically to handle races here.
-    const blockers = await findRunRecoveryBlockers(this.prisma, rows, now);
-    const runnable = rows.filter((row) => !blockers.has(row.id));
+    const [blockers, threadBlockers] = await Promise.all([
+      findRunRecoveryBlockers(this.prisma, rows, now),
+      findQueuedThreadBlockers(this.prisma, rows, now),
+    ]);
+    const runnable = rows.filter((row) => !blockers.has(row.id) && !threadBlockers.has(row.id));
     // A takeover request holds its bot's computer. Chat work must not wait behind one the user
     // has not acted on, so end it; the freed rows start on the next scan.
     if (lane === "interactive") {

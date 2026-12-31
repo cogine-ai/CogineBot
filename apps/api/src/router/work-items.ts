@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { ORPCError } from "@orpc/server";
 import { routineJobKey, runContinueJob } from "@rakazo/adapter-kit";
 import {
@@ -5,6 +7,7 @@ import {
   commentTicket,
   compatibleThinkingLevels,
   createTicket,
+  InvalidRoutineCronError,
   isCatalogModelChoice,
   listNativeRoutineTriggers,
   listPiCatalog,
@@ -17,21 +20,36 @@ import {
   routineAdmissionError,
   routineIntervalMode,
   routineNextRepeat,
+  routineWatchPatch,
   syncRoutineWakeup,
   updateTicket,
+  withRoutineCreationRetry,
 } from "@rakazo/adapters";
-import type { Actor, BoardEvent } from "@rakazo/contracts";
+import type {
+  Actor,
+  BoardEvent,
+  CreateRoutineInput,
+  PageRoutinePreview,
+  PageRoutineRef,
+  PageRoutineRun,
+} from "@rakazo/contracts";
 import { OPENAI_COMPATIBLE_PROVIDER_ID, parseTicketRef } from "@rakazo/contracts";
 import { hasMixedOneShotSchedule, intervalUsesAnchor, isOneShotRoutineCrons } from "@rakazo/core";
 import type { Board as BoardRow, PrismaClient } from "@rakazo/db";
 import {
+  appendEventInTransaction,
   ensureBoard,
   findTicket,
   IsolationError,
+  isRetryableTransactionConflict,
   listBoards,
   listTicketComments,
   lockActiveRoutineGroup,
+  lockMemberGrant,
   Prisma,
+  privateOwnerThread,
+  privateToolScope,
+  privateToolThread,
   toBoardDto,
   toTicketCommentDto,
   toTicketDto,
@@ -39,9 +57,10 @@ import {
 import { getLogger } from "@rakazo/logging";
 import { validateModelBinding } from "../model-bindings.js";
 import { rethrowNativeRoutineError } from "../native-routine-errors.js";
+import { readRoutineOffer, resolveRoutineOffer } from "../routine-offer.js";
 import { listRoutineRuns } from "../routine-runs.js";
 import { withSerializableRetry } from "../serializable-retry.js";
-import type { RouterBindings } from "./context.js";
+import { type RouterBindings, withIsolationNotFound } from "./context.js";
 import type { RouterDeps } from "./shared.js";
 import {
   assertPreparedModelAuth,
@@ -99,7 +118,11 @@ function validateRoutineTiming<T>(compute: () => T): T {
     return compute();
   } catch (error) {
     if (error instanceof RoutineTimingError) {
-      throw new ORPCError("BAD_REQUEST", { message: error.message });
+      throw new ORPCError("BAD_REQUEST", {
+        message: error.message,
+        data:
+          error instanceof InvalidRoutineCronError ? { reason: "invalid_routine_cron" } : undefined,
+      });
     }
     throw error;
   }
@@ -119,6 +142,37 @@ async function prepareNativeRoutineInputs(
     .catch(rethrowNativeRoutineError);
 }
 
+function checkPrivateSchedule(input: {
+  memberGrant?: string;
+  watchUrl?: string | null;
+  deliverToMessaging?: boolean;
+  offerMessageId?: string;
+  nativeTriggers?: unknown[];
+  webhookEnabled?: boolean;
+  githubEnabled?: boolean;
+  messageProvider?: string | null;
+  modelProvider?: string | null;
+  modelId?: string | null;
+  modelCredentialId?: string | null;
+  thinkingLevel?: string | null;
+}) {
+  if (
+    input.memberGrant &&
+    (input.watchUrl ||
+      input.deliverToMessaging ||
+      input.offerMessageId ||
+      input.nativeTriggers?.length ||
+      input.webhookEnabled ||
+      input.githubEnabled ||
+      input.messageProvider ||
+      input.modelProvider ||
+      input.modelCredentialId ||
+      input.modelId ||
+      input.thinkingLevel)
+  )
+    throw new ORPCError("FORBIDDEN");
+}
+
 export function createRoutineRoutes({
   agentSkills,
   codexCatalog,
@@ -127,144 +181,369 @@ export function createRoutineRoutes({
   refreshExpiredCredential,
   repos,
   routineTestTarget,
-  procedures: { authed, newWork },
+  procedures,
 }: RouterBindings) {
+  const authed = withIsolationNotFound(procedures.authed);
+  const newWork = withIsolationNotFound(procedures.newWork);
+
+  async function pagePreview(
+    db: Prisma.TransactionClient,
+    actor: Actor,
+    { pageId, version, routineId }: PageRoutineRef,
+    { botId, threadId }: Awaited<ReturnType<typeof routineTestTarget>>,
+  ): Promise<PageRoutinePreview> {
+    const owner = { spaceId: actor.spaceId, userId: actor.userId };
+    const row = await db.routine.findFirst({
+      where: {
+        ...owner,
+        id: routineId,
+        botId,
+        active: true,
+        groupScoped: false,
+        t3ThreadId: null,
+        OR: [{ threadId: null }, { threadId }],
+        bot: {
+          ...owner,
+          archivedAt: null,
+          deletionPending: false,
+          thread: { id: threadId, ...owner },
+          pages: { some: { id: pageId, ...owner, groupId: null, currentVersion: version } },
+        },
+      },
+      select: {
+        name: true,
+        prompt: true,
+        bot: { select: { name: true } },
+        updatedAt: true,
+        latestRunId: true,
+      },
+    });
+    if (!row) throw new IsolationError();
+    const { name, prompt, bot } = row;
+    // Two confirmations of the same snapshot are a retry. A new run advances latestRunId.
+    const revision = createHash("sha256")
+      .update(
+        JSON.stringify([
+          pageId,
+          version,
+          routineId,
+          botId,
+          threadId,
+          name,
+          prompt,
+          bot.name,
+          row.updatedAt,
+          row.latestRunId,
+        ]),
+      )
+      .digest("hex");
+    return { name, prompt, botName: bot.name, revision };
+  }
+
+  async function queueManualRun(
+    actor: Actor,
+    routineId: string,
+    nonce?: string,
+    page?: PageRoutineRun,
+    memberGrant?: string,
+  ) {
+    const target = await routineTestTarget(actor, routineId, memberGrant);
+    const { threadId } = target;
+    const existing = () =>
+      nonce
+        ? deps.prisma.run.findFirst({
+            where: { threadId, clientNonce: nonce },
+            select: { id: true },
+          })
+        : null;
+    const prior = await existing();
+    if (prior) return { runId: prior.id };
+    const skillRecords = await agentSkills.listWithContent(actor);
+    const create = (tx: Prisma.TransactionClient) =>
+      createRoutineTestRun(tx, actor, target, skillRecords, nonce);
+    let run: { id: string };
+    try {
+      run = page
+        ? await withSerializableRetry(() =>
+            deps.prisma.$transaction(
+              async (tx) => {
+                const current = await pagePreview(tx, actor, page, target);
+                if (current.revision !== page.revision) throw new ORPCError("CONFLICT");
+                return create(tx);
+              },
+              { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+            ),
+          )
+        : await deps.prisma.$transaction(create);
+    } catch (error) {
+      const concurrent = await existing();
+      if (concurrent) return { runId: concurrent.id };
+      throw error;
+    }
+    // The run is durable; the reconciler repairs a missed wake.
+    await deps.jobs.enqueue(runContinueJob(run.id)).catch((error) => {
+      getLogger().error("manual routine enqueue", error);
+    });
+    return { runId: run.id };
+  }
+
+  async function createRoutine({
+    context,
+    input,
+  }: {
+    context: { actor: Actor; signal?: AbortSignal };
+    input: CreateRoutineInput & { offerMessageId?: string };
+  }) {
+    if (input.active) await deps.billing?.assertAccess(context.actor);
+    if (hasMixedOneShotSchedule(input.crons)) {
+      throw new ORPCError("BAD_REQUEST", {
+        message: "A one-time schedule can't be combined with other schedules.",
+      });
+    }
+    if (input.active && isOneShotRoutineCrons(input.crons)) {
+      throw new ORPCError("BAD_REQUEST", {
+        message: "One-shot schedules must be created from chat.",
+      });
+    }
+    checkPrivateSchedule(input);
+    const bot = input.memberGrant
+      ? {
+          id: input.botId,
+          thread: await privateToolThread(
+            deps.prisma,
+            context.actor,
+            input.botId,
+            input.memberGrant,
+          ),
+        }
+      : await repos.getBot(context.actor, input.botId);
+    // A retry is scoped to the original owner, thread, offer and complete reviewed input.
+    // Omit default/false deliverToMessaging so pre-upgrade offer retries preserve their key.
+    const { deliverToMessaging, ...offerBaseInput } = input;
+    const offerHashInput = deliverToMessaging ? input : offerBaseInput;
+    const id = input.offerMessageId
+      ? "offer_" +
+        createHash("sha256")
+          .update(
+            JSON.stringify([
+              context.actor.spaceId,
+              context.actor.userId,
+              bot.thread?.id,
+              offerHashInput,
+            ]),
+          )
+          .digest("hex")
+      : undefined;
+    async function savedOffer() {
+      if (!id || !bot.thread) return;
+      const row = await deps.prisma.routine.findFirst({
+        where: {
+          id,
+          botId: bot.id,
+          spaceId: context.actor.spaceId,
+          userId: context.actor.userId,
+          bot: {
+            thread: privateOwnerThread({
+              ...context.actor,
+              botId: bot.id,
+              threadId: bot.thread.id,
+            }),
+          },
+        },
+      });
+      if (row)
+        return mapRoutine(row, await listNativeRoutineTriggers(deps.prisma, context.actor, row.id));
+    }
+    const prior = await savedOffer();
+    if (prior) return prior;
+    const now = deps.routineClock?.() ?? new Date();
+    const repeating = input.crons.length > 0 && !isOneShotRoutineCrons(input.crons);
+    const watch = validateRoutineTiming(() => routineWatchPatch(null, input.watchUrl, input.crons));
+    if (input.startAt && !repeating) {
+      throw new ORPCError("BAD_REQUEST", {
+        message: "Start time is only for repeating schedules.",
+      });
+    }
+    const { startAt, nextRunAt, intervalBased, intervalAnchorAt } = validateRoutineTiming(() => {
+      const startAt = input.startAt ? repeatStartAt(input.startAt, input.timezone, now) : null;
+      const next = repeating ? routineNextRepeat(input.crons, input.timezone, now, startAt) : null;
+      const intervalBased = routineIntervalMode(input.crons, input.intervalBased);
+      return {
+        startAt,
+        nextRunAt: input.active ? next : null,
+        intervalBased,
+        intervalAnchorAt: intervalUsesAnchor(input.crons, intervalBased) ? next : null,
+      };
+    });
+    const preparedNative = await prepareNativeRoutineInputs(
+      deps,
+      context.actor,
+      input.nativeTriggers,
+      context.signal ?? new AbortController().signal,
+    );
+    const preparedAuth = await prepareBoundModelAuth(
+      deps,
+      context.actor,
+      input,
+      codexCatalog,
+      (secretId, provider) => refreshExpiredCredential(context.actor, secretId, provider),
+    );
+    const result = await withRoutineCreationRetry(() =>
+      deps.prisma.$transaction(
+        async (tx) => {
+          if (input.memberGrant && bot.thread)
+            await lockMemberGrant(tx, context.actor, bot.thread.id, input.memberGrant);
+          const checked = await validateModelBinding(
+            tx,
+            deps.secrets,
+            context.actor,
+            input,
+            preparedAuth,
+          );
+          assertPreparedModelAuth(checked, preparedAuth);
+          assertBoundThinkingLevel(checked, input.thinkingLevel, preparedAuth);
+          if (input.active) {
+            const error = await routineAdmissionError(tx, {
+              ...context.actor,
+              botId: input.botId,
+              threadId: null,
+              directThreadId: bot.thread?.id,
+              name: input.name,
+            });
+            if (error) throw new ORPCError("CONFLICT", { message: error });
+          }
+          if (input.offerMessageId)
+            await resolveRoutineOffer(
+              tx,
+              {
+                actor: context.actor,
+                botId: bot.id,
+                threadId: bot.thread?.id,
+                messageId: input.offerMessageId,
+              },
+              "created",
+            );
+          const row = await tx.routine.create({
+            data: {
+              id,
+              spaceId: context.actor.spaceId,
+              botId: input.botId,
+              memberThreadId: input.memberGrant ? bot.thread?.id : null,
+              userId: context.actor.userId,
+              name: input.name,
+              prompt: input.prompt,
+              authorizedInstructions: input.prompt,
+              ...watch,
+              crons: input.crons,
+              timezone: input.timezone,
+              notify: input.notify,
+              deliverToMessaging: input.deliverToMessaging ?? false,
+              active: input.active,
+              webhookEnabled: input.webhookEnabled,
+              webhookFilter: input.webhookFilter ?? undefined,
+              githubEnabled: input.githubEnabled,
+              messageProvider: input.messageProvider,
+              modelProvider: input.modelProvider ?? null,
+              modelId: input.modelId ?? null,
+              modelCredentialId: input.modelCredentialId ?? null,
+              thinkingLevel: input.thinkingLevel ?? null,
+              nextRunAt,
+              startAt,
+              intervalBased,
+              intervalAnchorAt,
+            },
+          });
+          const nativeTriggers = input.memberGrant
+            ? []
+            : await replaceNativeRoutineTriggersTx(tx, context.actor, row.id, preparedNative ?? []);
+          const event =
+            bot.thread &&
+            (await appendEventInTransaction(tx, {
+              spaceId: context.actor.spaceId,
+              threadId: bot.thread.id,
+              botId: bot.id,
+              type: "routine.created",
+              payload: { name: row.name },
+            }));
+          return { row, nativeTriggers, event };
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      ),
+    ).catch(async (error) => {
+      const concurrent = await savedOffer();
+      if (concurrent) return { replay: concurrent };
+      if (isRetryableTransactionConflict(error)) {
+        throw new ORPCError("CONFLICT", { message: "Could not save routine. Try again." });
+      }
+      return rethrowNativeRoutineError(error);
+    });
+    if ("replay" in result) return result.replay;
+    const { row, nativeTriggers, event } = result;
+    // The last sequence also wakes readers for any preceding offer event.
+    if (event) await deps.events.notify(event.threadId, event.seq).catch(() => undefined);
+    if (row.active && row.nextRunAt) await syncRoutineWakeup(deps.jobs, row);
+    if (row.active)
+      for (const trigger of nativeTriggers)
+        await deps.jobs
+          .enqueue(nativeSourceJob(trigger.id, trigger.version))
+          .catch(() => undefined);
+    if (input.memberGrant)
+      await privateToolThread(deps.prisma, context.actor, bot.id, input.memberGrant);
+    return mapRoutine(row, nativeTriggers);
+  }
+
   return {
     history: authed.routines.history.handler(async ({ context, input }) =>
-      listRoutineRuns(deps.prisma, context.actor, input.routineId, input.before),
+      listRoutineRuns(deps.prisma, context.actor, input.routineId, input.before, input.memberGrant),
     ),
+    offer: authed.routines.offer.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      const { draft } = await readRoutineOffer(deps.prisma, {
+        ...input,
+        actor: context.actor,
+        threadId: bot.thread?.id,
+      });
+      return draft;
+    }),
+    dismissOffer: authed.routines.dismissOffer.handler(async ({ context, input }) => {
+      const bot = await repos.getBot(context.actor, input.botId);
+      const event = await deps.prisma.$transaction((tx) =>
+        resolveRoutineOffer(
+          tx,
+          { ...input, actor: context.actor, threadId: bot.thread?.id },
+          "dismissed",
+        ),
+      );
+      await deps.events.notify(event.threadId, event.seq);
+      return { ok: true as const };
+    }),
     list: authed.routines.list.handler(async ({ context, input }) => {
+      if (input.memberGrant) {
+        const thread = await privateToolThread(
+          deps.prisma,
+          context.actor,
+          input.botId,
+          input.memberGrant,
+        );
+        const routines = await listRoutinesDto(deps, context.actor, input.botId, {
+          memberThreadId: thread.id,
+          memberGrant: input.memberGrant,
+        });
+        // A revoked grant can also produce an empty list. Don't report it as an authorized read.
+        await privateToolThread(deps.prisma, context.actor, input.botId, input.memberGrant);
+        return routines;
+      }
       await repos.getBot(context.actor, input.botId, { includeArchived: true });
       return listRoutinesDto(deps, context.actor, input.botId, { includeArchived: true });
     }),
-    create: authed.routines.create.handler(async ({ context, input }) => {
-      if (input.active) await deps.billing?.assertAccess(context.actor);
-      if (hasMixedOneShotSchedule(input.crons)) {
-        throw new ORPCError("BAD_REQUEST", {
-          message: "A one-time schedule can't be combined with other schedules.",
-        });
-      }
-      if (input.active && isOneShotRoutineCrons(input.crons)) {
-        throw new ORPCError("BAD_REQUEST", {
-          message: "One-shot schedules must be created from chat.",
-        });
-      }
-      const bot = await repos.getBot(context.actor, input.botId);
-      const now = deps.routineClock?.() ?? new Date();
-      const repeating = input.crons.length > 0 && !isOneShotRoutineCrons(input.crons);
-      if (input.startAt && !repeating) {
-        throw new ORPCError("BAD_REQUEST", {
-          message: "Start time is only for repeating schedules.",
-        });
-      }
-      const { startAt, nextRunAt, intervalBased, intervalAnchorAt } = validateRoutineTiming(() => {
-        const startAt = input.startAt ? repeatStartAt(input.startAt, input.timezone, now) : null;
-        const next = repeating
-          ? routineNextRepeat(input.crons, input.timezone, now, startAt)
-          : null;
-        const intervalBased = routineIntervalMode(input.crons, input.intervalBased);
-        return {
-          startAt,
-          nextRunAt: input.active ? next : null,
-          intervalBased,
-          intervalAnchorAt: intervalUsesAnchor(input.crons, intervalBased) ? next : null,
-        };
-      });
-      const preparedNative = await prepareNativeRoutineInputs(
-        deps,
-        context.actor,
-        input.nativeTriggers,
-        context.signal ?? new AbortController().signal,
-      );
-      const preparedAuth = await prepareBoundModelAuth(
-        deps,
-        context.actor,
-        input,
-        codexCatalog,
-        (secretId, provider) => refreshExpiredCredential(context.actor, secretId, provider),
-      );
-      const { row, nativeTriggers } = await withSerializableRetry(() =>
-        deps.prisma.$transaction(
-          async (tx) => {
-            const checked = await validateModelBinding(
-              tx,
-              deps.secrets,
-              context.actor,
-              input,
-              preparedAuth,
-            );
-            assertPreparedModelAuth(checked, preparedAuth);
-            assertBoundThinkingLevel(checked, input.thinkingLevel, preparedAuth);
-            if (input.active) {
-              const error = await routineAdmissionError(tx, {
-                ...context.actor,
-                botId: input.botId,
-                threadId: null,
-                directThreadId: bot.thread?.id,
-                name: input.name,
-              });
-              if (error) throw new ORPCError("CONFLICT", { message: error });
-            }
-            const row = await tx.routine.create({
-              data: {
-                spaceId: context.actor.spaceId,
-                botId: input.botId,
-                userId: context.actor.userId,
-                name: input.name,
-                prompt: input.prompt,
-                authorizedInstructions: input.prompt,
-                crons: input.crons,
-                timezone: input.timezone,
-                notify: input.notify,
-                active: input.active,
-                webhookEnabled: input.webhookEnabled,
-                githubEnabled: input.githubEnabled,
-                messageProvider: input.messageProvider,
-                modelProvider: input.modelProvider ?? null,
-                modelId: input.modelId ?? null,
-                modelCredentialId: input.modelCredentialId ?? null,
-                thinkingLevel: input.thinkingLevel ?? null,
-                nextRunAt,
-                startAt,
-                intervalBased,
-                intervalAnchorAt,
-              },
-            });
-            const nativeTriggers = await replaceNativeRoutineTriggersTx(
-              tx,
-              context.actor,
-              row.id,
-              preparedNative ?? [],
-            );
-            return { row, nativeTriggers };
-          },
-          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-        ),
-      ).catch(rethrowNativeRoutineError);
-      if (bot.thread) {
-        await deps.events
-          .append({
-            spaceId: context.actor.spaceId,
-            threadId: bot.thread.id,
-            botId: bot.id,
-            type: "routine.created",
-            payload: { name: row.name },
-          })
-          .catch(() => undefined);
-      }
-      if (row.active && row.nextRunAt) await syncRoutineWakeup(deps.jobs, row);
-      if (row.active)
-        for (const trigger of nativeTriggers)
-          await deps.jobs
-            .enqueue(nativeSourceJob(trigger.id, trigger.version))
-            .catch(() => undefined);
-      return mapRoutine(row, nativeTriggers);
-    }),
+    create: authed.routines.create.handler(createRoutine),
+    createFromOffer: authed.routines.createFromOffer.handler(createRoutine),
     update: authed.routines.update.handler(async ({ context, input }) => {
       // Archived bots keep their routines paused, so resolve an active parent before any write.
       const existing = await deps.prisma.routine.findFirst({
         where: {
           id: input.routineId,
+          ...privateToolScope(context.actor, input.memberGrant),
           spaceId: context.actor.spaceId,
           userId: context.actor.userId,
           bot: { archivedAt: null },
@@ -273,7 +552,18 @@ export function createRoutineRoutes({
       if (!existing) throw new ORPCError("NOT_FOUND");
       const needsBillingAdmission = input.active ?? existing.active;
       if (needsBillingAdmission) await deps.billing?.assertAccess(context.actor);
-      const bot = await repos.getBot(context.actor, existing.botId);
+      checkPrivateSchedule(input);
+      const bot = input.memberGrant
+        ? {
+            id: existing.botId,
+            thread: await privateToolThread(
+              deps.prisma,
+              context.actor,
+              existing.botId,
+              input.memberGrant,
+            ),
+          }
+        : await repos.getBot(context.actor, existing.botId);
       const crons = input.crons ?? existing.crons;
       const webhookEnabled = input.webhookEnabled ?? existing.webhookEnabled;
       const githubEnabled = input.githubEnabled ?? existing.githubEnabled;
@@ -285,11 +575,11 @@ export function createRoutineRoutes({
         input.nativeTriggers,
         context.signal ?? new AbortController().signal,
       );
-      const existingNative = await listNativeRoutineTriggers(
-        deps.prisma,
-        context.actor,
-        existing.id,
-      ).catch(rethrowNativeRoutineError);
+      const existingNative = input.memberGrant
+        ? []
+        : await listNativeRoutineTriggers(deps.prisma, context.actor, existing.id).catch(
+            rethrowNativeRoutineError,
+          );
       const hasNative =
         preparedNative === undefined ? existingNative.length > 0 : preparedNative.length > 0;
       if (
@@ -324,9 +614,11 @@ export function createRoutineRoutes({
           ? await prepareExistingModelAuth(deps, context.actor, existing, codexCatalog)
           : undefined;
       // Re-check the parent in the write itself so an archive that lands after the read wins.
-      const { row, previous, scheduleChanged } = await withSerializableRetry(() =>
+      const { row, previous, scheduleChanged, event } = await withSerializableRetry(() =>
         deps.prisma.$transaction(
           async (tx) => {
+            if (input.memberGrant && bot.thread)
+              await lockMemberGrant(tx, context.actor, bot.thread.id, input.memberGrant);
             const checkModel = settingModel || Boolean(input.thinkingLevel);
             const current = await tx.routine.findFirst({
               where: {
@@ -337,6 +629,12 @@ export function createRoutineRoutes({
             });
             if (!current) throw new ORPCError("NOT_FOUND");
             const active = input.active ?? current.active;
+            if (input.webhookFilter && !(input.webhookEnabled ?? current.webhookEnabled)) {
+              throw new ORPCError("BAD_REQUEST", {
+                message: "Webhook conditions require a webhook trigger.",
+              });
+            }
+            const webhookFilter = input.webhookEnabled === false ? null : input.webhookFilter;
             if (active && current.groupScoped && !(await lockActiveRoutineGroup(tx, current))) {
               throw new ORPCError("BAD_REQUEST", {
                 message: "The original conversation is no longer available.",
@@ -347,10 +645,14 @@ export function createRoutineRoutes({
               ((input.webhookEnabled === true && !current.webhookEnabled) ||
                 (input.githubEnabled === true && !current.githubEnabled) ||
                 (input.messageProvider != null &&
-                  input.messageProvider !== current.messageProvider))
+                  input.messageProvider !== current.messageProvider) ||
+                (input.deliverToMessaging === true && !current.deliverToMessaging))
             ) {
               throw new ORPCError("BAD_REQUEST", {
-                message: "This trigger requires a routine in the Bot's direct conversation.",
+                message:
+                  input.deliverToMessaging === true && !current.deliverToMessaging
+                    ? "Messaging delivery requires a routine in the Bot's direct conversation."
+                    : "This trigger requires a routine in the Bot's direct conversation.",
               });
             }
             if (deps.billing && active && !needsBillingAdmission) {
@@ -359,6 +661,9 @@ export function createRoutineRoutes({
               });
             }
             const oneShot = isOneShotRoutineCrons(input.crons ?? current.crons);
+            const watch = validateRoutineTiming(() =>
+              routineWatchPatch(current.watchUrl, input.watchUrl, input.crons ?? current.crons),
+            );
             const armingOneShot = active && oneShot && !current.nextRunAt && !current.lastRunAt;
             if (active && oneShot && !isOneShotRoutineCrons(current.crons)) {
               throw new ORPCError("BAD_REQUEST", {
@@ -430,8 +735,11 @@ export function createRoutineRoutes({
             }
             const promptChanged = input.prompt !== undefined && input.prompt !== current.prompt;
             const authorizationChanged =
+              watch.watchUrl !== undefined ||
               promptChanged ||
               (input.webhookEnabled ?? current.webhookEnabled) !== current.webhookEnabled ||
+              (webhookFilter !== undefined &&
+                !isDeepStrictEqual(webhookFilter, current.webhookFilter)) ||
               (input.githubEnabled ?? current.githubEnabled) !== current.githubEnabled ||
               (input.messageProvider !== undefined &&
                 input.messageProvider !== current.messageProvider) ||
@@ -453,8 +761,12 @@ export function createRoutineRoutes({
                     ? { authorizedInstructions: input.prompt, authorizedSites: [] }
                     : {}),
                   ...(timing.changed ? timing.data : {}),
+                  ...watch,
+                  ...(input.active !== undefined ? { workPoolAutoPausedAt: null } : {}),
                   notify: input.notify,
+                  deliverToMessaging: input.deliverToMessaging,
                   webhookEnabled: input.webhookEnabled,
+                  webhookFilter: webhookFilter === null ? Prisma.DbNull : webhookFilter,
                   githubEnabled: input.githubEnabled,
                   messageProvider: input.messageProvider,
                   ...(settingModel
@@ -477,80 +789,86 @@ export function createRoutineRoutes({
                 if (isRecordNotFound(error)) throw new ORPCError("NOT_FOUND");
                 throw error;
               });
-            if (preparedNative !== undefined)
+            if (!current.deliverToMessaging && input.deliverToMessaging === true) {
+              // Mark already-finished runs before opt-in as mirrored so recovery never replays history.
+              await tx.run.updateMany({
+                where: {
+                  routineId: row.id,
+                  trigger: "routine",
+                  status: { in: ["completed", "failed"] },
+                  messagingMirroredAt: null,
+                },
+                data: { messagingMirroredAt: new Date() },
+              });
+            }
+            if (preparedNative !== undefined && !input.memberGrant)
               await replaceNativeRoutineTriggersTx(tx, context.actor, row.id, preparedNative);
             else await requireRoutineTrigger(tx, context.actor, row.id);
-            return { row, previous: current, scheduleChanged: timing.changed };
+            const event =
+              bot.thread &&
+              (await appendEventInTransaction(tx, {
+                spaceId: context.actor.spaceId,
+                threadId: bot.thread.id,
+                botId: bot.id,
+                type: "routine.updated",
+                payload: { routineId: row.id, active: row.active },
+              }));
+            return { row, previous: current, scheduleChanged: timing.changed, event };
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         ),
       ).catch(rethrowNativeRoutineError);
-      const savedNative = await listNativeRoutineTriggers(deps.prisma, context.actor, row.id).catch(
-        rethrowNativeRoutineError,
-      );
-      if (bot.thread) {
-        await deps.events
-          .append({
-            spaceId: context.actor.spaceId,
-            threadId: bot.thread.id,
-            botId: bot.id,
-            type: "routine.updated",
-            payload: { routineId: row.id, active: row.active },
-          })
-          .catch(() => undefined);
-      }
+      const savedNative = input.memberGrant
+        ? []
+        : await listNativeRoutineTriggers(deps.prisma, context.actor, row.id).catch(
+            rethrowNativeRoutineError,
+          );
+      if (event) await deps.events.notify(event.threadId, event.seq).catch(() => undefined);
       if (scheduleChanged) await syncRoutineWakeup(deps.jobs, row);
       if (row.active && (preparedNative !== undefined || !previous.active))
         for (const trigger of savedNative)
           await deps.jobs
             .enqueue(nativeSourceJob(trigger.id, trigger.version))
             .catch(() => undefined);
+      if (input.memberGrant)
+        await privateToolThread(deps.prisma, context.actor, bot.id, input.memberGrant);
       return mapRoutine(row, savedNative);
     }),
     remove: authed.routines.remove.handler(async ({ context, input }) => {
-      const existing = await deps.prisma.routine.findFirst({
-        where: { id: input.routineId, spaceId: context.actor.spaceId },
+      const removed = await deps.prisma.routine.deleteMany({
+        where: {
+          id: input.routineId,
+          spaceId: context.actor.spaceId,
+          userId: context.actor.userId,
+          ...privateToolScope(context.actor, input.memberGrant),
+        },
       });
-      if (!existing) throw new IsolationError();
-      await deps.prisma.routine.delete({ where: { id: existing.id } });
-      await deps.jobs.cancel(routineJobKey(existing.id));
+      if (!removed.count) throw new IsolationError();
+      await deps.jobs.cancel(routineJobKey(input.routineId));
       return { ok: true as const };
     }),
-    testRun: newWork.routines.testRun.handler(async ({ context, input }) => {
-      const { actor } = context;
-      const target = await routineTestTarget(actor, input.routineId);
-      const { threadId } = target;
-      const nonce = input.clientNonce ? `routine-test:${input.clientNonce}` : undefined;
-      if (nonce) {
-        const existing = await deps.prisma.run.findFirst({
-          where: { threadId, clientNonce: nonce },
-          select: { id: true },
-        });
-        if (existing) return { runId: existing.id };
-      }
-      const skillRecords = await agentSkills.listWithContent(actor);
-      let run: { id: string };
-      try {
-        // The task and run commit together; an existing nonce cannot leave an orphan task.
-        run = await deps.prisma.$transaction((tx) =>
-          createRoutineTestRun(tx, actor, target, skillRecords, nonce),
-        );
-      } catch (error) {
-        if (nonce) {
-          const existing = await deps.prisma.run.findFirst({
-            where: { threadId, clientNonce: nonce },
-            select: { id: true },
-          });
-          if (existing) return { runId: existing.id };
-        }
-        throw error;
-      }
-      // The run is durable; the reconciler repairs a missed wake.
-      await deps.jobs.enqueue(runContinueJob(run.id)).catch((error) => {
-        getLogger().error("routine testRun enqueue", error);
-      });
-      return { runId: run.id };
-    }),
+    previewPageRun: authed.routines.previewPageRun.handler(({ context, input }) =>
+      routineTestTarget(context.actor, input.routineId).then((target) =>
+        pagePreview(deps.prisma, context.actor, input, target),
+      ),
+    ),
+    runFromPage: newWork.routines.runFromPage.handler(({ context, input }) =>
+      queueManualRun(
+        context.actor,
+        input.routineId,
+        `page-routine:${input.pageId}:${input.version}:${input.routineId}:${input.revision}`,
+        input,
+      ),
+    ),
+    testRun: newWork.routines.testRun.handler(({ context, input }) =>
+      queueManualRun(
+        context.actor,
+        input.routineId,
+        input.clientNonce ? `routine-test:${input.clientNonce}` : undefined,
+        undefined,
+        input.memberGrant,
+      ),
+    ),
   };
 }
 

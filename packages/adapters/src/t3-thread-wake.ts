@@ -299,7 +299,7 @@ export function decideT3Wake(binding: T3BindingState, observation: T3Observation
 export type T3MessageCursor = {
   /**
    * Timeline position of the newest executor message the Bot has been given. Null when unknown:
-   * the next read places it at the message named by `messageId`, or else at the newest message.
+   * running reads wait for the named message, or start at the newest when no ID is known.
    */
   messagePosition: number | null;
   /** The message at that position: the newest one delivered, or the Bot's own message it sent. */
@@ -376,6 +376,9 @@ export function decideT3Messages(
     const anchor = cursor.messageId
       ? messages.find((message) => message.id === cursor.messageId)
       : undefined;
+    // A status-only or partial read cannot place a send in the timeline. Keep its
+    // ID so a later full read can exclude messages that preceded it.
+    if (cursor.messageId && !anchor && !terminal && !context.wake) return { patch: cursor };
     baseline = !anchor;
     position = anchor?.position ?? Math.max(-1, ...messages.map((message) => message.position));
   }

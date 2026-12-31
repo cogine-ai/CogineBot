@@ -1,10 +1,20 @@
+import { isBillingExhaustedError } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
+
+export { isBillingExhaustedError };
 
 /** Maximum outbound peer dispatches from a single autonomous (non-user) run. */
 export const BOT_MESSAGE_MAX_PER_AUTONOMOUS_RUN = 2;
 
-/** Maximum bot_message runs across a Space since the latest human-triggered run. */
+/** Maximum bot_message runs across a Space within an unattended 60-minute window. */
 export const BOT_MESSAGE_SPACE_UNATTENDED_BUDGET = 30;
+
+/** Sliding horizon for the unattended bot-to-bot budget so 24/7 routines never permanently deadlock. */
+export const BOT_MESSAGE_SPACE_UNATTENDED_WINDOW_MS = 60 * 60_000;
+
+/** 24-hour unattended safety ceiling across a Space to bound broken multi-day loops. */
+export const BOT_MESSAGE_SPACE_DAILY_UNATTENDED_BUDGET = 180;
+export const BOT_MESSAGE_SPACE_DAILY_UNATTENDED_WINDOW_MS = 24 * 60 * 60_000;
 
 /** Rolling safety ceiling across a Space even if multiple user turns arrive rapidly. */
 export const BOT_MESSAGE_SPACE_ROLLING_LIMIT = 60;
@@ -12,6 +22,9 @@ export const BOT_MESSAGE_SPACE_ROLLING_WINDOW_MS = 15 * 60_000;
 
 /** Window during which a billing/credit exhaustion failure trips the Space circuit breaker. */
 export const BILLING_BREAKER_WINDOW_MS = 30 * 60_000;
+
+/** Owner-initiated web/voice triggers that reset the unattended Space budget. */
+export const HUMAN_BOT_MESSAGE_TRIGGERS = ["user", "follow_up", "call_end"] as const;
 
 const AUTONOMOUS_BOT_MESSAGE_TRIGGERS = new Set([
   "bot_message",
@@ -21,28 +34,6 @@ const AUTONOMOUS_BOT_MESSAGE_TRIGGERS = new Set([
 ]);
 
 export const BILLING_PAUSE_NOTICE_MARKER = "model provider reported insufficient balance";
-
-/**
- * Classify unrecoverable provider credit/balance exhaustion errors (such as HTTP 402
- * `insufficient_balance_error` or `insufficient_quota`) that must trip the Space breaker
- * instead of retrying autonomously.
- */
-export function isBillingExhaustedError(error: string | null | undefined): boolean {
-  if (!error) return false;
-  const text = error.toLowerCase();
-  if (
-    text.includes("insufficient_balance_error") ||
-    text.includes("insufficient balance") ||
-    text.includes("insufficient_quota") ||
-    text.includes("exceeded your current quota") ||
-    text.includes("credit balance is too low") ||
-    text.includes("credits depleted") ||
-    text.includes("out of credits")
-  ) {
-    return true;
-  }
-  return /\b402\b/.test(text) && /(balance|credit|quota|payment|billing|insufficient)/.test(text);
-}
 
 export function isAutonomousBotMessageTrigger(trigger: string | null | undefined): boolean {
   return Boolean(trigger && AUTONOMOUS_BOT_MESSAGE_TRIGGERS.has(trigger));
@@ -65,6 +56,7 @@ export async function hasRecentSpaceBillingExhaustion(
   db: GuardrailDb,
   spaceId: string,
   now: Date = new Date(),
+  options?: { activeCallerStartedAt?: Date | null; userId?: string },
 ): Promise<boolean> {
   const runModel = db.run as
     | {
@@ -77,23 +69,50 @@ export async function hasRecentSpaceBillingExhaustion(
   }
 
   const windowStart = new Date(now.getTime() - BILLING_BREAKER_WINDOW_MS);
-  const recentFailures = await runModel.findMany({
-    where: {
-      spaceId,
-      status: "failed",
-      updatedAt: { gte: windowStart },
-    },
-    orderBy: [{ updatedAt: "desc" }],
-    take: 10,
-    select: { error: true, updatedAt: true },
-  });
+  // Walk the status/updatedAt/id index newest first. Page size bounds memory, not
+  // the breaker window. A failed timestamp can be shared by many runs.
+  const pageSize = 64;
+  let before: { id: string; updatedAt: Date } | undefined;
+  let latestBillingFailure: { updatedAt: Date } | undefined;
+  while (!latestBillingFailure) {
+    const failures: { id: string; error: string | null; updatedAt: Date }[] =
+      await runModel.findMany({
+        where: {
+          spaceId,
+          ...(options?.userId ? { userId: options.userId } : {}),
+          status: "failed",
+          error: { not: null },
+          // Keep an explicit index upper bound. Postgres can apply the tie-break OR as a filter.
+          updatedAt: { gte: windowStart, lte: before?.updatedAt },
+          ...(before && {
+            OR: [
+              { updatedAt: { lt: before.updatedAt } },
+              { updatedAt: before.updatedAt, id: { lt: before.id } },
+            ],
+          }),
+        },
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        take: pageSize,
+        select: { id: true, error: true, updatedAt: true },
+      });
+    latestBillingFailure = failures.find((row) => isBillingExhaustedError(row.error));
+    if (!latestBillingFailure && failures.length < pageSize) return false;
+    before = failures.at(-1);
+  }
 
-  const latestBillingFailure = recentFailures.find((row) => isBillingExhaustedError(row.error));
-  if (!latestBillingFailure) return false;
+  // A live run that started after the billing failure and already produced a model tool call
+  // proves credits or model configuration recovered without waiting for that run to finish.
+  if (
+    options?.activeCallerStartedAt &&
+    options.activeCallerStartedAt > latestBillingFailure.updatedAt
+  ) {
+    return false;
+  }
 
   const recovery = await runModel.findFirst({
     where: {
       spaceId,
+      ...(options?.userId ? { userId: options.userId } : {}),
       status: "completed",
       updatedAt: { gt: latestBillingFailure.updatedAt },
     },
@@ -125,13 +144,18 @@ export async function checkBotMessageGuardrails(
     runId: string;
     trigger?: string | null;
     returnsToSender: boolean;
+    activeCallerStartedAt?: Date | null;
     now?: Date;
   },
 ): Promise<BotMessageGuardrailResult> {
   const now = input.now ?? new Date();
 
   // 1. Billing circuit breaker stops all peer dispatches (even replies) from hammering a 402 wall.
-  if (await hasRecentSpaceBillingExhaustion(tx, input.spaceId, now)) {
+  if (
+    await hasRecentSpaceBillingExhaustion(tx, input.spaceId, now, {
+      activeCallerStartedAt: input.activeCallerStartedAt,
+    })
+  ) {
     return {
       allowed: false,
       reason: "billing_exhausted",
@@ -189,31 +213,73 @@ export async function checkBotMessageGuardrails(
       };
     }
 
-    const latestUserRun = await runModel.findFirst({
+    // Direct owner IM messages ("messaging" with no ExternalMessage from team-chat-bridge)
+    // and owner web/voice turns (origin: "human", excluding autonomous group_handoff follow-ups)
+    // reset the unattended budget; third-party bots and external senders cannot reset it.
+    const latestHumanRun = await runModel.findFirst({
       where: {
         spaceId: input.spaceId,
-        trigger: "user",
+        origin: "human",
+        OR: [
+          { trigger: { in: [...HUMAN_BOT_MESSAGE_TRIGGERS] } },
+          { trigger: "messaging", externalMessage: { is: null } },
+        ],
       },
       orderBy: [{ createdAt: "desc" }],
       select: { createdAt: true },
     });
 
-    const unattendedCount = latestUserRun
-      ? await runModel.count({
-          where: {
-            spaceId: input.spaceId,
-            trigger: "bot_message",
-            createdAt: { gte: latestUserRun.createdAt },
-          },
-        })
-      : rollingCount;
+    // Clamp future timestamps (clock skew) so a skewed row cannot zero out counts.
+    const latestHumanMs = latestHumanRun
+      ? Math.min(latestHumanRun.createdAt.getTime(), now.getTime())
+      : null;
+
+    const unattendedWindowFloorMs = now.getTime() - BOT_MESSAGE_SPACE_UNATTENDED_WINDOW_MS;
+    const boundedByHumanRun = latestHumanMs !== null && latestHumanMs > unattendedWindowFloorMs;
+    const unattendedSince = new Date(boundedByHumanRun ? latestHumanMs : unattendedWindowFloorMs);
+
+    const unattendedCount = await runModel.count({
+      where: {
+        spaceId: input.spaceId,
+        trigger: "bot_message",
+        createdAt: { gte: unattendedSince },
+      },
+    });
 
     if (unattendedCount >= BOT_MESSAGE_SPACE_UNATTENDED_BUDGET) {
+      const windowLabel = boundedByHumanRun
+        ? "since the last user message"
+        : `in the last ${Math.round(BOT_MESSAGE_SPACE_UNATTENDED_WINDOW_MS / 60_000)} minutes`;
       return {
         allowed: false,
         reason: "space_budget",
-        error: `space unattended bot-to-bot budget reached (${BOT_MESSAGE_SPACE_UNATTENDED_BUDGET} messages since the last user message); stop messaging other bots and summarize status to the user`,
+        error: `space unattended bot-to-bot budget reached (${BOT_MESSAGE_SPACE_UNATTENDED_BUDGET} messages ${windowLabel}); stop messaging other bots and summarize status to the user`,
       };
+    }
+
+    // When unattended longer than 1 hour, enforce a 24-hour ceiling so broken multi-day loops
+    // cannot burn tokens indefinitely while healthy 24/7 routines still run comfortably.
+    if (!boundedByHumanRun) {
+      const dailyWindowFloorMs = now.getTime() - BOT_MESSAGE_SPACE_DAILY_UNATTENDED_WINDOW_MS;
+      const dailySince = new Date(
+        latestHumanMs !== null && latestHumanMs > dailyWindowFloorMs
+          ? latestHumanMs
+          : dailyWindowFloorMs,
+      );
+      const dailyUnattendedCount = await runModel.count({
+        where: {
+          spaceId: input.spaceId,
+          trigger: "bot_message",
+          createdAt: { gte: dailySince },
+        },
+      });
+      if (dailyUnattendedCount >= BOT_MESSAGE_SPACE_DAILY_UNATTENDED_BUDGET) {
+        return {
+          allowed: false,
+          reason: "space_budget",
+          error: `space 24-hour unattended bot-to-bot budget reached (${BOT_MESSAGE_SPACE_DAILY_UNATTENDED_BUDGET} messages); stop messaging other bots and summarize status to the user`,
+        };
+      }
     }
   }
 

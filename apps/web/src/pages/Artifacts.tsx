@@ -2,6 +2,8 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import { ChatMarkdown } from "@rakazo/chat-ui/web";
 import type { Artifact, ArtifactVersion, Bot } from "@rakazo/contracts";
 import { isAttachmentImageMimeType } from "@rakazo/contracts";
+import type { ArtifactDateFilter as DateFilter } from "@rakazo/core";
+import { matchesArtifactDate } from "@rakazo/core";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -43,7 +45,6 @@ import { errorText } from "../lib/user-error";
 import { WindowChrome } from "./WindowChrome";
 
 type ViewMode = "grid" | "list";
-type DateFilter = "all" | "today" | "week" | "month";
 const VIEW_MODE_STORAGE_KEY = "rakazo:artifacts-view-mode";
 const LIST_PAGE_SIZE = 60;
 
@@ -172,19 +173,6 @@ function writeViewMode(mode: ViewMode): void {
   }
 }
 
-function matchesCalendarDateFilter(iso: string, filter: DateFilter, now: Date): boolean {
-  if (filter === "all") return true;
-  const date = new Date(iso);
-  if (filter === "today") return date.toDateString() === now.toDateString();
-  if (filter === "week") {
-    const startOfWeek = new Date(now);
-    startOfWeek.setHours(0, 0, 0, 0);
-    startOfWeek.setDate(startOfWeek.getDate() - startOfWeek.getDay());
-    return date >= startOfWeek;
-  }
-  return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth();
-}
-
 export function ArtifactsPage() {
   const { artifactId } = useParams<{ artifactId?: string }>();
   const navigate = useNavigate();
@@ -290,7 +278,7 @@ export function ArtifactsPage() {
     const query = searchQuery.trim().toLowerCase();
     return items
       .filter((item) => {
-        if (!matchesCalendarDateFilter(item.createdAt, dateFilter, now)) return false;
+        if (!matchesArtifactDate(item.createdAt, dateFilter, now)) return false;
         if (!query) return true;
         return (
           item.name.toLowerCase().includes(query) ||

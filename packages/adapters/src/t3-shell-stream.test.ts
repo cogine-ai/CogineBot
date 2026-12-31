@@ -4,9 +4,10 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { PrismaClient } from "@rakazo/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { T3ShellStreamDeps } from "./t3-shell-stream.js";
-import { startT3ShellStream, type T3ShellTarget } from "./t3-shell-stream.js";
+import type { T3ExternalThreadMeta, T3ShellStreamDeps, T3ShellTarget } from "./t3-shell-stream.js";
+import { listT3ShellTargets, startT3ShellStream } from "./t3-shell-stream.js";
 import type { T3Observation } from "./t3-thread-wake.js";
 
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -85,7 +86,7 @@ describe("T3 push stream", () => {
 
   async function setup(
     script: (send: (items: unknown[]) => void, request: Record<string, unknown>, n: number) => void,
-    options: Pick<T3ShellStreamDeps, "readModelContext"> & {
+    options: Pick<T3ShellStreamDeps, "readModelContext" | "onExternalThread"> & {
       mode?: number;
       catalogOnly?: boolean;
       catalogOrigin?: string | null;
@@ -150,6 +151,7 @@ describe("T3 push stream", () => {
             },
           }),
       ...(options.readModelContext ? { readModelContext: options.readModelContext } : {}),
+      ...(options.onExternalThread ? { onExternalThread: options.onExternalThread } : {}),
     });
     return { seen, upgrades, requests, origin };
   }
@@ -354,5 +356,234 @@ describe("T3 push stream", () => {
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(t.upgrades).toHaveLength(0);
     expect(stream?.healthy()).toBe(false);
+  });
+
+  it("delivers unbound threads strictly to onExternalThread with snapshot metadata while keeping watched threads on onThread", async () => {
+    const externalSeen: Array<{
+      serverIds: string[];
+      threadId: string;
+      status: string;
+      meta: T3ExternalThreadMeta;
+    }> = [];
+    const t = await setup(
+      (send) => {
+        send([
+          {
+            kind: "snapshot",
+            snapshot: {
+              snapshotSequence: 10,
+              threads: [
+                thread("t-a"),
+                thread("t-ext-snap", {
+                  status: "completed",
+                  activeRunId: null,
+                  updatedAt: "2026-12-30T10:05:00.000Z",
+                }),
+              ],
+            },
+          },
+          { kind: "synchronized" },
+          {
+            kind: "thread.updated",
+            sequence: 11,
+            location: "active",
+            thread: thread("t-ext-live", {
+              status: "completed",
+              activeRunId: null,
+              latestCommitTitle: "fix: demo commit",
+            }),
+          },
+        ]);
+      },
+      {
+        onExternalThread: async (target, threadId, observation, meta) => {
+          externalSeen.push({
+            serverIds: target.serverIds,
+            threadId,
+            status: observation.status,
+            meta,
+          });
+        },
+      },
+    );
+    await vi.waitFor(() => {
+      expect(t.seen).toHaveLength(1);
+      expect(externalSeen).toHaveLength(2);
+    });
+    expect(t.seen.map((entry) => entry.threadId)).toEqual(["t-a"]);
+    expect(externalSeen[0]).toMatchObject({
+      serverIds: ["s1"],
+      threadId: "t-ext-snap",
+      status: "completed",
+      meta: { isSnapshot: true },
+    });
+    expect(externalSeen[1]).toMatchObject({
+      serverIds: ["s1"],
+      threadId: "t-ext-live",
+      status: "completed",
+      meta: { isSnapshot: false, latestCommitTitle: "fix: demo commit" },
+    });
+  });
+
+  it("includes enabled trusted-origin MCP servers case-insensitively in listT3ShellTargets even without bot bindings", async () => {
+    const findMany = vi.fn(async () => [
+      { id: "srv-trusted", endpoint: "https://t3.example.test/mcp" },
+      { id: "srv-upper", endpoint: "https://T3.EXAMPLE.TEST/mcp" },
+      { id: "srv-other", endpoint: "https://other.example.test/mcp" },
+    ]);
+    const prisma = {
+      t3ThreadBinding: { findMany: vi.fn(async () => []) },
+      mcpServer: { findMany },
+    } as unknown as PrismaClient;
+    const targets = await listT3ShellTargets(prisma, "https://t3.example.test");
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: expect.arrayContaining([
+            { endpoint: { startsWith: "https://t3.example.test", mode: "insensitive" } },
+          ]),
+        }),
+      }),
+    );
+    expect(targets).toEqual([
+      {
+        origin: "https://t3.example.test",
+        serverIds: ["srv-trusted", "srv-upper"],
+        threadIds: [],
+      },
+    ]);
+  });
+
+  it("does not let a snapshot without updatedAt suppress a subsequent live update for the same external thread", async () => {
+    const externalSeen: Array<{ threadId: string; isSnapshot: boolean; updatedAt: Date | null }> =
+      [];
+    await setup(
+      (send) => {
+        send([
+          {
+            kind: "snapshot",
+            snapshot: {
+              snapshotSequence: 20,
+              threads: [
+                thread("t-ext-retry", {
+                  status: "completed",
+                  activeRunId: null,
+                  latestRunId: "r-same",
+                }),
+              ],
+            },
+          },
+          { kind: "synchronized" },
+          {
+            kind: "thread.updated",
+            sequence: 21,
+            location: "active",
+            thread: thread("t-ext-retry", {
+              status: "completed",
+              activeRunId: null,
+              latestRunId: "r-same",
+              updatedAt: "2026-12-30T10:15:00.000Z",
+            }),
+          },
+        ]);
+      },
+      {
+        onExternalThread: async (_target, threadId, _obs, meta) => {
+          externalSeen.push({
+            threadId,
+            isSnapshot: meta.isSnapshot,
+            updatedAt: meta.updatedAt,
+          });
+        },
+      },
+    );
+    await vi.waitFor(() => expect(externalSeen).toHaveLength(2));
+    expect(externalSeen[0]).toEqual({
+      threadId: "t-ext-retry",
+      isSnapshot: true,
+      updatedAt: null,
+    });
+    expect(externalSeen[1]?.isSnapshot).toBe(false);
+    expect(externalSeen[1]?.updatedAt?.toISOString()).toBe("2026-12-30T10:15:00.000Z");
+  });
+
+  it("retries an identical external push event after a transient retryable read failure and dedupes once settled", async () => {
+    let attempts = 0;
+    let settledSignals = 0;
+    let pushFrame: ((values: unknown[]) => void) | undefined;
+    const sameEvent = {
+      kind: "thread.updated",
+      sequence: 30,
+      location: "active",
+      thread: thread("t-ext-transient", {
+        status: "completed",
+        activeRunId: null,
+        latestRunId: "r-transient",
+        updatedAt: "2026-12-30T10:30:01.000Z",
+      }),
+    };
+    await setup(
+      (send) => {
+        pushFrame = send;
+        send([{ kind: "synchronized" }, sameEvent]);
+      },
+      {
+        onExternalThread: async () => {
+          attempts += 1;
+          if (attempts === 1) return "retryable";
+          settledSignals += 1;
+          return "settled";
+        },
+      },
+    );
+
+    await vi.waitFor(() => expect(attempts).toBe(1));
+    expect(settledSignals).toBe(0);
+
+    // Network recovers and T3 redelivers the EXACT SAME event (same updatedAt, status, runId).
+    pushFrame!([sameEvent]);
+    await vi.waitFor(() => expect(attempts).toBe(2));
+    expect(settledSignals).toBe(1);
+
+    // A third identical delivery after settlement is deduplicated cleanly.
+    pushFrame!([sameEvent]);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(attempts).toBe(2);
+    expect(settledSignals).toBe(1);
+  });
+
+  it("bounds repeated retryable external push failures so a broken server cannot loop forever", async () => {
+    let attempts = 0;
+    let pushFrame: ((values: unknown[]) => void) | undefined;
+    const sameEvent = {
+      kind: "thread.updated",
+      sequence: 40,
+      location: "active",
+      thread: thread("t-ext-cap", {
+        status: "completed",
+        activeRunId: null,
+        latestRunId: "r-cap",
+        updatedAt: "2026-12-30T10:40:00.000Z",
+      }),
+    };
+    await setup(
+      (send) => {
+        pushFrame = send;
+        send([{ kind: "synchronized" }, sameEvent]);
+      },
+      {
+        onExternalThread: async () => {
+          attempts += 1;
+          return "retryable";
+        },
+      },
+    );
+
+    for (let expected = 1; expected <= 5; expected += 1) {
+      await vi.waitFor(() => expect(attempts).toBe(expected));
+      pushFrame!([sameEvent]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(attempts).toBe(5);
   });
 });

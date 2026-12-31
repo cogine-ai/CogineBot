@@ -13,6 +13,50 @@ msgstr ""
 "Language-Team: \n"
 "Plural-Forms: \n"
 
+#: src/pages/shell/PageCitations.tsx
+msgid "Save annotation"
+msgstr "保存批注"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Annotation limit reached"
+msgstr "批注已达上限"
+
+#: src/components/pages/PageComments.tsx
+msgid "Saved annotations"
+msgstr "已保存的批注"
+
+#: src/components/pages/PageComments.tsx
+msgid "No saved annotations"
+msgstr "暂无已保存的批注"
+
+#: src/components/pages/PageComments.tsx
+msgid "Resolve"
+msgstr "解决"
+
+#: src/pages/Shell.tsx
+msgid "Replies"
+msgstr "回复串"
+
+#: src/pages/shell/chat-context.tsx
+msgid "View replies"
+msgstr "查看回复串"
+
+#: src/lib/pages.ts
+msgid "Annotate"
+msgstr "批注"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Remove annotation"
+msgstr "移除批注"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Add a comment"
+msgstr "写下修改意见"
+
+#: src/pages/shell/PageCitations.tsx
+msgid "Up to 8 passages per message."
+msgstr "每条消息最多批注 8 处。"
+
 #: src/pages/shell/holding-progress.tsx
 msgid "{botName} running"
 msgstr "{botName} 正在运行"
@@ -218,6 +262,10 @@ msgstr "无法安全发送此参数。"
 #: src/lib/openapi-diagnostic.ts
 msgid "Use one JSON or YAML OpenAPI document."
 msgstr "请使用单个 JSON 或 YAML OpenAPI 文档。"
+
+#: src/pages/shell/MessageView.tsx
+msgid "{from} messaged {to}"
+msgstr "{from} 已向 {to} 发消息"
 
 #: src/pages/shell/MessageView.tsx
 msgid "Waiting for reply"
@@ -738,6 +786,10 @@ msgstr "允许邮件操作，无需询问"
 msgid "Allow once"
 msgstr "允许一次"
 
+#: src/components/AskCard.tsx
+msgid "Allow web lookups for this run"
+msgstr "本次运行允许网页查询"
+
 #: src/components/ApprovalRulesSettings.tsx
 msgid "Allow purchase actions without asking"
 msgstr "允许购买操作，无需询问"
@@ -753,6 +805,10 @@ msgstr "允许访问的知识库 ID"
 #: src/components/AskCard.tsx
 msgid "Allowed once"
 msgstr "已允许一次"
+
+#: src/components/AskCard.tsx
+msgid "Allowed web lookups for this run"
+msgstr "本次运行已允许网页查询"
 
 #: src/pages/Auth.tsx
 msgid "Already have an account?"
@@ -872,6 +928,14 @@ msgstr "应用配置已变更"
 #: src/components/teach/SkillDraftCard.tsx
 msgid "Approval boundaries"
 msgstr "审批边界"
+
+#: src/components/ApprovalRulesSettings.tsx
+msgid "Confirm important background actions"
+msgstr "后台重要操作需确认"
+
+#: src/components/AskCard.tsx
+msgid "This background action needs your confirmation."
+msgstr "这项后台操作需要你确认。"
 
 #: src/pages/MessagingSettingsOverlay.tsx
 msgid "Approve"
@@ -1910,6 +1974,10 @@ msgid "Could not delete routine"
 msgstr "无法删除例行任务"
 
 #: src/pages/KnowledgeSection.tsx
+msgid "This skill changed. Copy your edits before reopening it."
+msgstr "技能已更新。请先复制修改内容，再重新打开。"
+
+#: src/pages/KnowledgeSection.tsx
 msgid "Could not delete skill"
 msgstr "无法删除技能"
 
@@ -2505,6 +2573,22 @@ msgid "Denied"
 msgstr "已拒绝"
 
 #: src/components/AskCard.tsx
+msgid "Send to"
+msgstr "发给"
+
+#: src/components/AskCard.tsx
+msgid "Subject"
+msgstr "主题"
+
+#: src/components/AskCard.tsx
+msgid "Approve and send"
+msgstr "批准并发送"
+
+#: src/components/AskCard.tsx
+msgid "Approved"
+msgstr "已批准"
+
+#: src/components/AskCard.tsx
 msgid "Deny"
 msgstr "拒绝"
 
@@ -2632,6 +2716,42 @@ msgstr "Docker 限制对你电脑的访问，以提高安全性。使用{hostLab
 msgid "Don’t have an account?"
 msgstr "还没有账户？"
 
+#: src/pages/RoutineEditor.tsx
+msgid "Webpage changes"
+msgstr "网页变化"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Public HTTPS URL"
+msgstr "公开网页的 HTTPS 地址"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove webpage check"
+msgstr "移除网页检查"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Last check failed"
+msgstr "上次检查失败"
+
+#: src/pages/RoutineEditor.tsx
+msgid "The first check saves a baseline. Later checks run the Bot only if the text changes."
+msgstr "首次检查只记录正文，之后正文变化时才运行 Bot。"
+
+#: src/pages/RoutineEditor.tsx
+msgid "First check"
+msgstr "首次检查"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Next check: {nextRun}"
+msgstr "下次检查：{nextRun}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Enter a public HTTPS URL."
+msgstr "请输入公开网页的 HTTPS 地址。"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add a repeating schedule for webpage checks."
+msgstr "请添加重复时间计划来检查网页。"
+
 #: src/lib/ticket-status.ts
 #: src/pages/ActivityList.tsx
 msgid "Done"
@@ -2757,6 +2877,10 @@ msgstr "请输入用户名和密码"
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Enter a valid credential"
 msgstr "请输入有效凭据"
+
+#: src/lib/user-error.ts
+msgid "Enter a valid cron expression."
+msgstr "请输入有效的 Cron 表达式。"
 
 #: src/lib/user-error.ts
 msgid "Enter a valid email"
@@ -3916,9 +4040,46 @@ msgstr "没有仍在运行的任务"
 msgid "Nothing remembered yet"
 msgstr "暂无记忆"
 
+#: src/pages/shell/bot-settings.tsx
+msgid "Primary Bot"
+msgstr "主 Bot"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Switching turns off reminders for your previous primary Bot."
+msgstr "切换后，原主 Bot 的主动提醒会关闭。"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Proactive reminders"
+msgstr "主动提醒"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Remind me about items idle for a day in this chat. Up to four checks a day."
+msgstr "提醒我本对话中一天没进展的待办。每天最多检查 4 次。"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Urgent email"
+msgstr "紧急邮件"
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Schedule changes"
+msgstr "日程改期"
+
 #: src/pages/shell/bot-panel.tsx
 msgid "Notifications"
 msgstr "通知"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in this browser"
+msgstr "隐藏此浏览器的通知详情"
+
+#: src/pages/AccountSettingsOverlay.tsx
+msgid "Hide notification details in the desktop app"
+msgstr "隐藏桌面应用的通知详情"
+
+#. js-lingui-explicit-id
+#: src/lib/browser-notifications.ts
+msgid "New notification"
+msgstr "有新通知"
 
 #: src/pages/RoutineNativeEvents.tsx
 msgid "Notion comments changed"
@@ -3999,6 +4160,14 @@ msgstr ""
 #: src/components/integrations/NativeAccountConnect.tsx
 msgid "Only pages shared with this integration are available."
 msgstr "仅可访问已共享给此集成的页面。"
+
+#: src/pages/bots/Toolbar.tsx
+msgid "All caught up"
+msgstr "已全部处理"
+
+#: src/pages/bots/Detail.tsx
+msgid "Open chat"
+msgstr "打开聊天"
 
 #: src/components/pages/PagesList.tsx
 #: src/components/markdown-link-prompt.tsx
@@ -5029,6 +5198,7 @@ msgid "Show list"
 msgstr "显示列表"
 
 #: src/components/pages/PagesList.tsx
+#: src/pages/ModelSettingsOverlay.tsx
 #: src/pages/PluginsOverlay.tsx
 msgid "Show more"
 msgstr "显示更多"
@@ -5816,6 +5986,14 @@ msgid "Waiting…"
 msgstr "等待中…"
 
 #: src/pages/Shell.tsx
+msgid "Show chat"
+msgstr "显示聊天"
+
+#: src/pages/Shell.tsx
+msgid "Hide chat"
+msgstr "隐藏聊天"
+
+#: src/pages/Shell.tsx
 msgid "Watching"
 msgstr "查看中"
 
@@ -5879,6 +6057,30 @@ msgstr "这个 Bot 是做什么的"
 #: src/components/teach/SkillDraftCard.tsx
 msgid "What to return"
 msgstr "返回什么"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Add conditions"
+msgstr "添加条件"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Remove conditions"
+msgstr "移除条件"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Any keyword, separated by commas"
+msgstr "任一关键词，用逗号分隔"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Field path"
+msgstr "字段路径"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Equals"
+msgstr "等于"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Check the webhook conditions."
+msgstr "请检查 Webhook 触发条件。"
 
 #: src/pages/RoutineEditor.tsx
 msgid "When a webhook fires"
@@ -6410,10 +6612,25 @@ msgstr "请在 10 分钟内从聊天应用向该线路发送 <0>{0}</0>。关联
 msgid "Showing saved chats."
 msgstr "正在显示已保存的聊天。"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "The computer is unavailable."
 msgstr "电脑暂时不可用。"
+
+#: src/lib/run-error.ts
+msgid "This image is too large. Send a smaller version."
+msgstr "图片过大。请压缩后再发送。"
+
+#: src/lib/run-error.ts
+msgid "Too many images for this model. Send fewer images or switch models."
+msgstr "图片数量超出模型限制。请减少图片或切换模型。"
+
+#: src/lib/run-error.ts
+msgid "This model cannot read images. Choose a model that supports images."
+msgstr "这个模型无法读取图片。请选择支持图片的模型。"
+
+#: src/lib/run-error.ts
+msgid "Image input is not configured for this model."
+msgstr "这个模型尚未配置图片输入。"
 
 msgid "The model provider returned an error."
 msgstr "模型提供商返回了错误。"
@@ -6504,12 +6721,10 @@ msgstr "无法加载 ChatGPT 账号"
 msgid "Disconnected locally. Remote revocation was not confirmed; disconnect the app in ChatGPT settings."
 msgstr "已在本地断开连接。尚未确认远程授权撤销；请在 ChatGPT 设置中断开此应用。"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "Your ChatGPT plan usage limit was reached. Review your usage settings."
 msgstr "已达到 ChatGPT 套餐用量上限。请查看用量设置。"
 
-#. js-lingui-explicit-id
 #: src/lib/run-error.ts
 msgid "ChatGPT plan usage is unavailable. Review your usage settings or reconnect ChatGPT."
 msgstr "ChatGPT 套餐用量暂不可用。请查看用量设置或重新连接 ChatGPT。"
@@ -7471,6 +7686,30 @@ msgstr "页面操作"
 msgid "Page link"
 msgstr "页面链接"
 
+#: src/pages/shell/MessageView.tsx:248
+msgid "Share as page"
+msgstr "分享为页面"
+
+#: src/components/pages/ReplyPageDialog.tsx:64
+msgid "Create a private page?"
+msgstr "创建私有页面？"
+
+#: src/components/pages/ReplyPageDialog.tsx:68
+msgid "Only this reply’s text will be copied. Files and other messages stay in the chat."
+msgstr "只复制这条回复的文字。文件和其他消息会留在聊天中。"
+
+#: src/components/pages/ReplyPageDialog.tsx:67
+msgid "The page will include this reply’s text and charts. Anyone you share it with can inspect all chart data, including hidden columns."
+msgstr "页面会包含这条回复的文字和图表。分享后，读者可以查看图表的全部数据，包括隐藏列。"
+
+#: src/components/pages/ReplyPageDialog.tsx:84
+msgid "Create page"
+msgstr "创建页面"
+
+#: src/components/pages/ReplyPageDialog.tsx:71
+msgid "Could not create page"
+msgstr "无法创建页面"
+
 #: src/components/pages/PageShareControl.tsx
 #: src/components/pages/PagesList.tsx
 msgid "Share"
@@ -7756,6 +7995,9 @@ msgstr "Slack 授权已过期，请重试。"
 
 msgid "Reconnect required"
 msgstr "需要重新连接"
+
+msgid "Resume"
+msgstr "恢复"
 
 msgid "Bot unavailable"
 msgstr "Bot 不可用"
@@ -8158,6 +8400,114 @@ msgid "Thinking"
 msgstr "正在思考"
 
 #: src/lib/run-status-label.ts
+msgid "Searching memory"
+msgstr "正在查找记忆"
+
+#: src/lib/run-status-label.ts
+msgid "Saving a memory"
+msgstr "正在保存记忆"
+
+#: src/lib/run-status-label.ts
+msgid "Removing a memory"
+msgstr "正在删除记忆"
+
+#: src/lib/run-status-label.ts
+msgid "Drafting a routine"
+msgstr "正在拟定定时任务"
+
+#: src/lib/run-status-label.ts
+msgid "Checking routines"
+msgstr "正在查看定时任务"
+
+#: src/lib/run-status-label.ts
+msgid "Updating routines"
+msgstr "正在更新定时任务"
+
+#: src/lib/run-status-label.ts
+msgid "Checking usage"
+msgstr "正在查看用量"
+
+#: src/lib/run-status-label.ts
+msgid "Checking tasks"
+msgstr "正在查看任务"
+
+#: src/lib/run-status-label.ts
+msgid "Updating tasks"
+msgstr "正在更新任务"
+
+#: src/lib/run-status-label.ts
+msgid "Setting up a connection"
+msgstr "正在配置连接"
+
+#: src/lib/run-status-label.ts
+msgid "Managing secrets"
+msgstr "正在管理密钥"
+
+#: src/lib/run-status-label.ts
+msgid "Generating an image"
+msgstr "正在生成图片"
+
+#: src/lib/run-status-label.ts
+msgid "Editing an image"
+msgstr "正在编辑图片"
+
+#: src/lib/run-status-label.ts
+msgid "Rendering a chart"
+msgstr "正在绘制图表"
+
+#: src/lib/run-status-label.ts
+msgid "Working on a page"
+msgstr "正在处理页面"
+
+#: src/lib/run-status-label.ts
+msgid "Taking a screenshot"
+msgstr "正在截图"
+
+#: src/lib/run-status-label.ts
+msgid "Reading a skill"
+msgstr "正在查看技能"
+
+#: src/lib/run-status-label.ts
+msgid "Updating skills"
+msgstr "正在更新技能"
+
+#: src/lib/run-status-label.ts
+msgid "Coordinating with teammates"
+msgstr "正在与队友协作"
+
+#: src/lib/run-status-label.ts
+msgid "Managing bots"
+msgstr "正在管理机器人"
+
+#: src/lib/run-status-label.ts
+msgid "Updating preferences"
+msgstr "正在更新偏好设置"
+
+#: src/lib/run-status-label.ts
+msgid "Creating a space"
+msgstr "正在创建空间"
+
+#: src/lib/run-status-label.ts
+msgid "Sending a message"
+msgstr "正在发送消息"
+
+#: src/lib/run-status-label.ts
+msgid "Requesting input"
+msgstr "正在请求输入"
+
+#: src/lib/run-status-label.ts
+msgid "Ending the call"
+msgstr "正在结束通话"
+
+#: src/lib/run-status-label.ts
+msgid "Managing a cloud task"
+msgstr "正在管理云端任务"
+
+#: src/lib/run-status-label.ts
+msgid "Opening an app"
+msgstr "正在打开应用"
+
+#: src/lib/run-status-label.ts
 msgid "Using a tool"
 msgstr "正在使用工具"
 
@@ -8314,8 +8664,12 @@ msgid "Disconnect connection"
 msgstr "断开连接"
 
 #: src/pages/ModelSettingsOverlay.tsx
-msgid "{hiddenChoices} more. Search by name."
-msgstr "还有 {hiddenChoices} 个，输入名称搜索"
+msgid "Release date unknown"
+msgstr "发布日期未知"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Show less"
+msgstr "收起"
 
 #: src/pages/ModelSettingsOverlay.tsx
 msgid "Connected. Pick a model to set as default."
@@ -9294,6 +9648,1828 @@ msgstr "我的聊天"
 #: src/pages/shell/bot-settings.tsx
 msgid "Review"
 msgstr "核对"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "App Secret"
+msgstr "App Secret"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Confirm disconnect"
+msgstr "确认断开"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Saved Feishu / Lark long connection configuration."
+msgstr "已保存飞书 / Lark 长连接配置。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Connection mode"
+msgstr "接入方式"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Could not connect Feishu / Lark."
+msgstr "连接飞书 / Lark 失败。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Could not disconnect Feishu / Lark."
+msgstr "断开飞书 / Lark 失败。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Couldn't load Feishu / Lark settings."
+msgstr "无法加载飞书 / Lark 配置。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Create a custom app in Feishu / Lark Open Platform, enable Bot capability, and copy its App ID and App Secret."
+msgstr "在飞书 / Lark 开放平台创建企业自建应用并开启机器人能力，复制 App ID 和 App Secret。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Disconnected Feishu / Lark."
+msgstr "已断开飞书 / Lark 连接。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Encrypt Key (optional)"
+msgstr "Encrypt Key（可选）"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Enter your Feishu / Lark App ID."
+msgstr "请填写飞书 / Lark 的 App ID。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Enter your Feishu / Lark App Secret."
+msgstr "请填写飞书 / Lark 的 App Secret。"
+
+#: src/pages/Shell.tsx
+msgid "Reply to a subtask with plain text only."
+msgstr "回复子任务时只能发送纯文本。"
+
+#: src/pages/Shell.tsx
+msgid "This subtask is no longer accepting replies."
+msgstr "该子任务已停止接收回复。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Feishu"
+msgstr "飞书"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Feishu (China)"
+msgstr "飞书（中国大陆）"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Feishu / Lark"
+msgstr "飞书 / Lark"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Lark (International)"
+msgstr "Lark（海外版）"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Leave blank to keep saved App Secret"
+msgstr "留空保持已保存的 App Secret"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Leave blank to keep saved Encrypt Key"
+msgstr "留空保持已保存的 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Leave blank to keep saved Verification Token"
+msgstr "留空保持已保存的 Verification Token"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Loaded from environment variables. Save here to manage credentials in the app UI."
+msgstr "当前由环境变量加载；在此保存后即可直接在页面管理凭证。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Not configured"
+msgstr "未配置"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Region"
+msgstr "平台区域"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Required for Webhook mode"
+msgstr "Webhook 模式必填"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Save & connect"
+msgstr "保存并连接"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Save below, then link a bot under Chat apps and send the pairing code in a DM."
+msgstr "保存连接后，在下方「聊天应用」选择 Bot 关联，并在飞书私聊发送配对码即可在群里 @ 使用。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Saved Feishu / Lark Webhook configuration."
+msgstr "已保存飞书 / Lark Webhook 配置。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Under Events & Callbacks, choose persistent long connection (recommended), add <0>im.message.receive_v1</0>, and publish a version."
+msgstr "在「事件与回调」选择使用长连接接收事件（推荐），添加 <0>im.message.receive_v1</0> 并发布版本。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Verification Token"
+msgstr "Verification Token"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Verification Token is required for Webhook mode."
+msgstr "Webhook 模式必须填写 Verification Token。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Verifying & connecting…"
+msgstr "正在校验并连接…"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "Send this code in a direct message to the bot <0>{larkBotName}</0> within 10 minutes. You'll get a confirmation reply once linked."
+msgstr "请在 10 分钟内私聊机器人「<0>{larkBotName}</0>」发送以下配对码，关联成功后会收到确认回复："
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Configured"
+msgstr "已配置"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Long connection"
+msgstr "长连接"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Connect your Feishu / Lark custom app via long connection."
+msgstr "填写飞书 / Lark 自建应用凭证，通过长连接快速接入。"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "Declined"
+msgstr "已拒绝"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "Left"
+msgstr "已退出"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "More collaboration"
+msgstr "更多协作"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "{0} members"
+msgstr "{0} 位成员"
+
+#: src/pages/MessagingSettingsOverlay.tsx
+msgid "Pairing another bot with the same chat account replaces its current link."
+msgstr "同一个聊天账号关联新 Bot 时，会替换该账号当前的绑定。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Removed saved settings. Using environment configuration."
+msgstr "已清除页面配置，当前改用环境变量配置。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Clear Encrypt Key"
+msgstr "清除 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Keep saved Encrypt Key"
+msgstr "保留已保存的 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Encrypt Key will be cleared on save"
+msgstr "保存后将清除 Encrypt Key"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Enter your Encrypt Key again, or clear it."
+msgstr "请重新填写 Encrypt Key，或点击「清除 Encrypt Key」。"
+
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Under Events & Callbacks, enter Request URL <0>{0}</0>, add <1>im.message.receive_v1</1>, and publish a version."
+msgstr "在「事件与回调」填写请求地址 <0>{0}</0>，添加 <1>im.message.receive_v1</1> 并发布版本。"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Image generation"
+msgstr "图片生成"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Use current connection"
+msgstr "使用当前连接"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Selected image connection is unavailable."
+msgstr "所选生图连接当前不可用。"
+
+#: src/pages/ImageModelSettings.tsx
+msgid "Could not save image model"
+msgstr "无法保存生图模型"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Not an image model"
+msgstr "非生图模型"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Images API (/v1/images)"
+msgstr "Images API (/v1/images)"
+
+#: src/pages/model-settings-panel.tsx
+msgid "Chat multimodal (/v1/chat/completions)"
+msgstr "对话多模态 (/v1/chat/completions)"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Could not load tools from server — edit tool names manually."
+msgstr "暂时无法从工具源拉取工具列表，可先手动输入工具名。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Server connected, but it did not offer any tools."
+msgstr "工具源已连接，但当前未提供任何工具。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Server is still installing — refresh once setup completes."
+msgstr "工具源仍在安装中，完成后请点击刷新。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "This server offers more than 500 tools. Turn on “Share all tools with this space” to expose all of them."
+msgstr "该工具源提供超过 500 个工具，如需全部开放请打开「向此空间共享全部工具」。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Select at most {MAX_EXPLICIT_ALLOWED_TOOLS} individual tools, or turn on “Share all tools with this space”."
+msgstr "最多单独勾选 {MAX_EXPLICIT_ALLOWED_TOOLS} 个工具，如需更多请打开「向此空间共享全部工具」。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Could not update approval rule"
+msgstr "无法更新审批规则"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Could not load approval rules — refresh before changing per-tool approvals."
+msgstr "暂时无法加载审批规则，请刷新后再修改按工具审批设置。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Loading tools from server…"
+msgstr "正在从工具源拉取工具列表…"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "{0} tools available"
+msgstr "共 {0} 个可用工具"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "{selectedOfferedCount} of {0} tools selected"
+msgstr "已选 {selectedOfferedCount} / {0} 个工具"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Use checklist"
+msgstr "切换勾选列表"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Edit manually"
+msgstr "手动编辑"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Search tools…"
+msgstr "搜索工具…"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Search tools"
+msgstr "搜索工具"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Select all"
+msgstr "全选"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Read-only only"
+msgstr "仅只读"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Tools set to Always allow can modify external data without asking for confirmation."
+msgstr "设为「总是允许」的写入工具将在不询问的情况下直接修改外部数据。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "No matching tools."
+msgstr "没有匹配的工具。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Write"
+msgstr "写入"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Read-only"
+msgstr "只读"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Approval rule for {0}"
+msgstr "{0} 的审批规则"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Always ask"
+msgstr "每次询问"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Always allow"
+msgstr "总是允许"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Not currently offered"
+msgstr "当前未提供"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Quick fill"
+msgstr "快速填充"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Feishu MCP"
+msgstr "飞书 MCP"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Add this server first, then click Connect OAuth on its card."
+msgstr "先添加此工具源，再在卡片上点击「连接 OAuth」完成授权。"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Run the official Feishu MCP bridge on the API host (for Docker Compose, use a container-reachable address instead of 127.0.0.1):"
+msgstr "请在与 API 同一宿主机运行飞书官方 MCP 桥接服务（Docker Compose 部署请将 127.0.0.1 改为容器可达地址）："
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Public MCP endpoint — no credentials required."
+msgstr "公开 MCP 端点，无需填写凭证。"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Connected · {0} tools"
+msgstr "已连接 · {0} 个工具"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Installing"
+msgstr "安装中"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Check"
+msgstr "检查连接"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Could not check MCP server"
+msgstr "无法检查 MCP 服务器连接"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "Guidance changed · Review"
+msgstr "说明已变更 · 请复核"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Server guidance enabled"
+msgstr "已启用服务端说明与工作流"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Allow server instructions & workflows (Prompts / Resources)"
+msgstr "允许使用服务端说明与工作流（Prompts / Resources）"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Includes usage guide"
+msgstr "含使用说明"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "1 prompt"
+msgstr "1 个工作流"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "{0} prompts"
+msgstr "{0} 个工作流"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "1 resource"
+msgstr "1 个资源"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "{0} resources"
+msgstr "{0} 个资源"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Prompts:"
+msgstr "工作流："
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Resources:"
+msgstr "资源："
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "This server only provides tools."
+msgstr "此工具源仅提供工具，未提供额外说明或工作流。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Refresh and connect to this server before enabling or re-approving server guidance."
+msgstr "请先刷新并连接该工具源，再启用或重新批准服务端说明与工作流。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Server instructions or workflows changed since you approved them. Reading is paused until you review and re-approve the updated version."
+msgstr "该工具源的说明或工作流内容在批准后发生了变化，已自动暂停读取。请核对以下内容并勾选确认后保存以恢复启用。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "I have reviewed the updated instructions and workflows"
+msgstr "我已核对更新后的服务端说明与工作流"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Available to Bots"
+msgstr "可用 Bot 范围"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "All Bots"
+msgstr "全部 Bot"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Selected Bots"
+msgstr "仅指定 Bot"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Loading Bots…"
+msgstr "正在加载 Bot 列表…"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "No active Bots in this space."
+msgstr "当前空间暂无可用 Bot。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "Could not load Bots in this space."
+msgstr "无法加载当前空间的 Bot 列表。"
+
+#: src/components/integrations/McpToolAccess.tsx
+msgid "No Bots selected — this server will not be visible to any Bot."
+msgstr "未选择任何 Bot，保存后此工具源将对所有 Bot 不可见。"
+
+#: src/pages/PluginsOverlay.tsx
+msgid "App bundles · Channel, MCP & Skills"
+msgstr "应用能力中心 · 消息、MCP 工具与技能"
+
+#: src/pages/PluginsOverlay.tsx
+msgid "{0} tools"
+msgstr "{0} 个工具"
+
+#: src/pages/PluginsOverlay.tsx
+msgid "Needs review"
+msgstr "待复核"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Messaging connected"
+msgstr "消息已连接"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "{0} MCP tools"
+msgstr "{0} 个 MCP 工具"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "MCP configured"
+msgstr "已配置 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "1 skill"
+msgstr "1 个技能"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "{0} skills"
+msgstr "{0} 个技能"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Messaging channel"
+msgstr "消息入口（IM 渠道）"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Tools & permissions (MCP)"
+msgstr "操作工具与权限（MCP）"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Connect {0} MCP"
+msgstr "接入 {0} MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "MCP server URL"
+msgstr "MCP 服务地址"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Connect MCP"
+msgstr "一键接入 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Skills & workflows"
+msgstr "技能与工作流（Skills）"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Install GitHub plugin"
+msgstr "安装 GitHub 技能插件"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "No skills installed for this app yet. Install a declarative GitHub plugin or create a skill to add reusable workflows."
+msgstr "暂未安装此应用的专属技能。可通过 GitHub 技能插件安全导入或新建技能来补充可复用工作流。"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "1 Bot only"
+msgstr "仅 1 个 Bot 可用"
+
+#: src/pages/McpServersOverlay.tsx
+msgid "{0} Bots only"
+msgstr "仅 {0} 个 Bot 可用"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Manage Bot links & groups"
+msgstr "管理 Bot 关联与群聊"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Could not enable built-in Feishu MCP"
+msgstr "无法启用内置飞书 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+#: src/pages/McpServersOverlay.tsx
+msgctxt "mcp"
+msgid "Built-in"
+msgstr "内置托管"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Only the deployment owner can enable built-in Feishu MCP. You can still connect a custom MCP bridge URL below."
+msgstr "仅部署管理员可启用内置飞书 MCP。你仍可在下方连接自定义 MCP 桥接地址。"
+
+#: src/components/integrations/AppBundleDetail.tsx
+#: src/pages/McpServersOverlay.tsx
+msgid "Managed by server · Built-in Feishu MCP"
+msgstr "由服务端自动托管 · 内置飞书 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Enabling…"
+msgstr "正在启用…"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Re-enable built-in MCP"
+msgstr "重新启用内置 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Built-in Feishu / Lark MCP"
+msgstr "内置飞书 / Lark MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Reuses your configured Feishu / Lark app credentials and runs automatically on the server — no CLI or external bridge needed."
+msgstr "自动复用上方已配置的飞书 / Lark 应用凭据，由服务端直接启动运行，无需手动执行 CLI 或填写桥接地址。"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Connect Feishu / Lark messaging above first. Once connected, you can enable built-in Feishu MCP in one click without running any local CLI."
+msgstr "请先在上方完成飞书 / Lark 消息配置。连接后即可一键启用内置飞书 MCP，无需在本地或服务器手动启动 CLI。"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Enable built-in Feishu MCP"
+msgstr "一键启用飞书 MCP"
+
+#: src/components/integrations/AppBundleDetail.tsx
+msgid "Or connect a custom MCP bridge URL"
+msgstr "或连接自定义 MCP 桥接地址"
+
+#: src/components/integrations/McpTelemetryBar.tsx
+msgid "24h: {0, plural, one {# call} other {# calls}}"
+msgstr "24 小时：{0} 次调用"
+
+#: src/components/integrations/McpTelemetryBar.tsx
+msgid "{successRate}% ok"
+msgstr "成功率 {successRate}%"
+
+#: src/components/integrations/McpTelemetryBar.tsx
+msgid "{0} failed"
+msgstr "{0} 次失败"
+
+#: src/components/integrations/McpTelemetryBar.tsx
+msgid "avg {latencyLabel}"
+msgstr "平均 {latencyLabel}"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Box"
+msgstr "框选"
+
+#. placeholder {0}: i + 1
+#: src/pages/shell/ImageEditor.tsx
+msgid "Change {0}"
+msgstr "修改 {0}"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Could not send edits. Try again."
+msgstr "发送失败，请重试。"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Draw"
+msgstr "手绘"
+
+#: src/pages/shell/ImageEditor.tsx
+#: src/pages/shell/message-cards.tsx
+msgid "Edit image"
+msgstr "编辑图片"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Edits"
+msgstr "修改要求"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Mark an area"
+msgstr "标记区域"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Mark the image, then describe each change."
+msgstr "在图上标记，再逐项写下修改要求。"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Place pin"
+msgstr "打点"
+
+#. placeholder {0}: i + 1
+#: src/pages/shell/ImageEditor.tsx
+msgid "Remove change {0}"
+msgstr "删除修改 {0}"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Send edits"
+msgstr "发送修改"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "Wait for the current task to finish, then resend your edits."
+msgstr "请等当前任务完成后再发送修改。"
+
+#: src/pages/shell/ImageEditor.tsx
+msgid "What should change?"
+msgstr "这里想怎么改？"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Point and Ask"
+msgstr "圈屏提问"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Capture screen"
+msgstr "截取屏幕"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open screenshot"
+msgstr "打开截图"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "You can also paste a screenshot here."
+msgstr "也可以直接在这里粘贴截图。"
+
+#: src/pages/shell/ScreenRegion.tsx
+msgid "Select a region"
+msgstr "选择区域"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Click or drag to select a region"
+msgstr "点击或拖动，选出想问的区域"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Ask about the selection"
+msgstr "想问选区里的什么？"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Open a PNG, JPEG or WebP screenshot."
+msgstr "请打开 PNG、JPEG 或 WebP 格式的截图。"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Screen capture unavailable. Open a screenshot instead."
+msgstr "无法截取屏幕，请打开已有截图。"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Select a smaller region."
+msgstr "请缩小选区。"
+
+#: src/pages/shell/PointAndAsk.tsx
+msgid "Wait for the current reply to finish."
+msgstr "请等当前回复结束后再提问。"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+#: src/pages/RoutineNativeEvents.tsx
+msgid "DingTalk"
+msgstr "钉钉"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+#: src/pages/RoutineNativeEvents.tsx
+msgid "WeCom"
+msgstr "企业微信"
+
+#: src/components/UsageCheckCard.tsx
+#: src/pages/shell/Composer.tsx
+msgid "Usage and performance"
+msgstr "用量与效率"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 7 days"
+msgstr "近 7 天"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Recorded tokens"
+msgstr "已记录的 Token"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Runs"
+msgstr "运行次数"
+
+#: src/components/UsageCheckCard.tsx
+msgid "No runs or usage recorded in this chat in the last 7 days."
+msgstr "这个对话近 7 天没有运行或用量记录。"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median first reply"
+msgstr "首次回复时间中位数"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Median queue time"
+msgstr "排队时间中位数"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Longest run"
+msgstr "最长运行时间"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Routine tokens"
+msgstr "定时任务用量"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Missing token totals ({count})"
+msgstr "{count} 条记录缺少 Token 总数"
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {failed} of {total} runs failed. Check the latest failure before retrying."
+msgstr "过去 24 小时，我运行了 {total} 次，其中 {failed} 次失败。建议先查看最近一次失败的原因再重试。"
+
+#: src/components/UsageCheckCard.tsx
+msgid "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time."
+msgstr "过去 24 小时，我的 {total} 次首次回复中，有 {slow} 次耗时至少 30 秒。建议先查看排队时间。"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Token usage"
+msgstr "Token 用量"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Last 24 hours"
+msgstr "近 24 小时"
+
+#: src/components/UsageCheckCard.tsx
+msgid "Avg. per active day"
+msgstr "此前活跃日均"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "Run once"
+msgstr "运行一次"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "Routine queued"
+msgstr "已加入运行队列"
+
+#: src/components/pages/PageRoutineDialog.tsx
+msgid "This routine changed or is no longer available."
+msgstr "任务已变更或不可用。"
+
+msgid "Play"
+msgstr "播放"
+
+#: src/live/Live.tsx
+msgid "Waiting for owner"
+msgstr "等负责人回答"
+
+#: src/live/Live.tsx
+msgid "Open tasks"
+msgstr "有待办"
+
+#: src/live/Live.tsx
+msgid "Idle"
+msgstr "空闲"
+
+#: src/live/Live.tsx
+msgid "Conversation"
+msgstr "对话"
+
+#: src/live/Live.tsx
+msgid "Back to conversation"
+msgstr "返回对话"
+
+#: src/live/Live.tsx
+msgid "Collaboration history"
+msgstr "协作记录"
+
+#: src/live/Live.tsx
+msgid "View {botName} conversation"
+msgstr "查看 {botName} 的对话"
+
+#: src/live/Live.tsx
+msgid "Task"
+msgstr "任务"
+
+#: src/live/Live.tsx
+msgid "No related exchanges today"
+msgstr "今天暂无相关往来"
+
+#: src/live/Live.tsx
+msgid "{activeBotName} has no public messages yet"
+msgstr "{activeBotName} 还没有公开消息"
+
+#: src/live/Live.tsx
+msgid "Sensitive content hidden"
+msgstr "已隐藏敏感内容"
+
+#: src/live/Live.tsx
+msgid "Replay"
+msgstr "回放"
+
+#: src/live/Live.tsx
+msgid "Connecting"
+msgstr "连接中"
+
+#: src/live/Live.tsx
+msgid "Viewer connections"
+msgstr "观看连接数"
+
+#: src/live/Live.tsx
+msgid "Workbench"
+msgstr "工作台"
+
+#: src/live/Live.tsx
+msgid "Back to live broadcast"
+msgstr "返回直播"
+
+#: src/live/Live.tsx
+msgid "Live broadcast unavailable"
+msgstr "直播暂不可用"
+
+#: src/live/Live.tsx
+msgid "No public bots yet"
+msgstr "暂无公开 Bot"
+
+#: src/live/Live.tsx
+msgid "Connecting to live broadcast…"
+msgstr "正在连接直播…"
+
+#: src/pages/shell/RoutineOfferCard.tsx:78
+msgid "Set up routine"
+msgstr "设置例行任务"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Version history"
+msgstr "版本历史"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Restore this version?"
+msgstr "恢复此版本？"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Anyone with the link will see this version."
+msgstr "有链接的人都将看到这个版本。"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The current version will stay in history."
+msgstr "当前版本会保留在历史记录中。"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "The page changed. Reopen version history."
+msgstr "页面已变更，请重新打开版本历史。"
+
+#: src/components/pages/PageVersionHistory.tsx
+msgid "Could not restore this version. Try again."
+msgstr "无法恢复此版本，请重试。"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode Go"
+msgstr "使用 OpenCode Go 登录"
+
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "Sign in with OpenCode"
+msgstr "使用 OpenCode 登录"
+
+#: src/pages/PeerMessagesPanel.tsx
+#: src/pages/shell/MessageView.tsx
+msgctxt "peer confidential"
+msgid "Private"
+msgstr "私密"
+
+#: src/components/AskCard.tsx
+msgid "Manage website access"
+msgstr "管理网站访问权限"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to {0}"
+msgstr "将回复推送到 {0}"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Send replies to linked chat"
+msgstr "将回复推送到已连接的聊天"
+
+#: src/pages/SettingsOverlay.tsx
+msgid "Members"
+msgstr "成员"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite"
+msgstr "邀请"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Space owner"
+msgstr "空间拥有者"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Copy invite link"
+msgstr "复制邀请链接"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite by email"
+msgstr "通过邮件邀请"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Team bots"
+msgstr "团队 Bot"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Leave Space"
+msgstr "离开空间"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Cancel open invites"
+msgstr "取消待处理邀请"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Could not load members"
+msgstr "无法加载成员"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invitation sent"
+msgstr "邀请已发送"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invitations canceled"
+msgstr "已取消邀请"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invite link"
+msgstr "邀请链接"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Anyone with the link can join once. It expires in seven days."
+msgstr "持有此链接的任何人可加入一次，链接 7 天内有效。"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "This invitation is unavailable."
+msgstr "此邀请已失效。"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Open Space"
+msgstr "打开空间"
+
+#: src/components/BotPackageImport.tsx
+msgid " · Review tool access in the imported bot"
+msgstr ""
+
+#: src/pages/first-run-demo.tsx
+msgid "· by Milo"
+msgstr ""
+
+#. placeholder {0}: preview.inviter
+#: src/components/SpaceMembersSettings.tsx
+msgid "{0} invited you. You’ll have access to shared content in this Space."
+msgstr "{0} 邀请你加入。你将能访问该空间的共享内容。"
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "A public HTTPS API URL is required."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Acts as"
+msgstr ""
+
+#. placeholder {0}: p.name
+#. placeholder {1}: members.name
+#: src/components/TeamAudience.tsx
+msgid "Add {0} to {1} and this bot? They’ll see shared content in this Space."
+msgstr ""
+
+#. placeholder {0}: p.name
+#. placeholder {1}: members.name
+#: src/components/TeamAudience.tsx
+msgid "Add {0} to {1}? They’ll see shared content. This bot’s shared role will change from Can edit to Can use for everyone."
+msgstr ""
+
+#. placeholder {0}: p.name
+#: src/components/SpaceMembersSettings.tsx
+msgid "Add {0} to {name}? They’ll see shared content in this Space."
+msgstr "将 {0} 加入 {name}？对方将能看到该空间的共享内容。"
+
+#. placeholder {0}: p.name
+#: src/components/TeamAudience.tsx
+msgid "Add {0}?"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Add to Space"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Additional connections exceed the import limit."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Advanced Slack data access"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "After"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "After saving, verify the Request URL and enable these bot events in Slack. Grant the matching bot scopes separately."
+msgstr ""
+
+#. placeholder {0}: members.name
+#: src/components/TeamAudience.tsx
+msgid "Allow everyone in {0} to use this bot?"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Allow legacy search for an eligible Slack app"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Allow user data processing"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Also import this model’s API key"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "App installation"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "app_uninstalled and tokens_revoked update account status. They do not trigger Routines."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Application scopes"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Applies to new playback."
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Applies to new runs."
+msgstr ""
+
+#. placeholder {0}: bot.name
+#: src/components/SpaceMembersSettings.tsx
+msgid "Archive {0}? Active runs will stop and routines will be disabled."
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Ask an administrator to enable access to selected files."
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Before"
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Bot memory"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Bot token"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Can edit"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Can use"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Change messages and labels"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Change undone"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Channel ID"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Check verification"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Checking Slack connection…"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Choose accessible files"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Choose the backup again to resume importing the API key."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Configure the Pub/Sub topic, push subscription and service account in Google Cloud first. Saving these fields does not verify delivery."
+msgstr ""
+
+#: src/components/AskCard.tsx
+msgid "Confirmed"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Connect with access to the files and folders you choose in Google."
+msgstr ""
+
+#. placeholder {0}: providerLabel(selected)
+#: src/pages/Onboarding.tsx
+msgid "Copy a new key from your {0} dashboard and paste it here."
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Could not check Slack connection"
+msgstr ""
+
+#: src/pages/shell/bot-settings.tsx
+msgid "Could not export"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Could not load Slack event subscriptions"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Could not read the API key. Choose the backup again."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Could not save Slack event subscription"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Could not save. Review the current settings and try again."
+msgstr ""
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Could not send steering message to T3."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Could not stop Slack event subscription"
+msgstr ""
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Could not stop the T3 session."
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Could not update settings. Try again."
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Couldn’t update memory."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create and change task lists and tasks"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create and copy app files"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create and edit accessible documents"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create and edit accessible presentations"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create and edit accessible spreadsheets"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create and use app files"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Create drafts and send mail"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Current settings"
+msgstr ""
+
+#: src/pages/PluginsOverlay.tsx
+msgid "Custom connector"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Direct message channel ID"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Direct message to this Slack bot"
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Discard and reload"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Drive event"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Drive file changed"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Drive file moved to trash"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Each person returns to their own chat. Shared history stays separate."
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Edit {label}"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Edit team bot"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Enter a label ID or a thread ID."
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Enter JSON with appId, installationId and privateKeyPem for the configured installation."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Enter the Slack App ID, signing secret and bot subscriptions."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Events"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Everyone gets a private chat. Only you and the Space owner can edit the team bot."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+#: src/pages/shell/bot-panel.tsx
+msgid "Everyone in Space"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "File ID"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Find files and read metadata"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "For workspace connections, runs on direct messages or eligible channel mentions from the linked account."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App ID"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "GitHub App installation"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "GitHub App private key JSON"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Gmail event"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Gmail push notifications"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Gmail thread or labels changed"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Google Cloud project ID"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "I will enable these bot events in Slack"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Import API key"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Installation ID"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Invalid invite link"
+msgstr "邀请链接无效"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Join"
+msgstr "加入"
+
+#. placeholder {0}: preview.name
+#: src/components/SpaceMembersSettings.tsx
+msgid "Join {0}?"
+msgstr "加入 {0}？"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Join by link"
+msgstr "通过链接加入"
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Label IDs (any match, one per line)"
+msgstr ""
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Leave {name}? Your runs will stop and the Space owner will take over your team bots."
+msgstr "退出 {name}？你的运行将停止，空间所有者将接管你的团队机器人。"
+
+#: src/components/TeamAudience.tsx
+msgid "Limit access to the maintainer and Space owner? Other members’ runs will stop."
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Linear API key"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Maintainer"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Manage all accessible Drive files"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Manage labels"
+msgstr ""
+
+#: src/pages/PluginsOverlay.tsx
+msgid "MCP"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Message in a Slack channel"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "New Gmail message"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "New members can see bot memory and shared history, including files, when shared chat is active."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "New members can see bot memory."
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "No connected accounts for application events"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Only you and the Space owner will have access until you add people."
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Personal API key"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Private chats"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Push callback audience"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Push service account email"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Read accessible documents"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Read accessible presentations"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Read accessible spreadsheets"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Read all accessible Drive files"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Read aloud"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Read mail"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Read task lists and tasks"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Refresh settings"
+msgstr ""
+
+#. placeholder {0}: p.name
+#: src/components/SpaceMembersSettings.tsx
+msgid "Remove {0} from {name}? Their runs will stop and you’ll take over their team bots."
+msgstr "将 {0} 移出 {name}？对方的运行将停止，你将接管其团队机器人。"
+
+#. placeholder {0}: p.name
+#: src/components/TeamAudience.tsx
+msgid "Remove {0} from this bot? Their runs will stop."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Remove from groups to limit access."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Replace event credentials"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Replace signing secret"
+msgstr ""
+
+#: src/lib/run-status-label.ts
+msgid "Replying…"
+msgstr "正在回复…"
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Request URL verified"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Requires Slack platform eligibility and approved data handling."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Restore access for the current audience?"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Resume access"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Resume the shared chat?"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Retry Slack connection check"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Review current settings"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Review tool access in the imported bot before using these connections."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Save event subscription"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Save team bot"
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "Select the original backup to resume this model connection."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+#: src/pages/shell/bot-panel.tsx
+msgid "Selected people"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Send mail"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Set up Slack events"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Settings history"
+msgstr ""
+
+#. placeholder {0}: members.name
+#: src/components/TeamAudience.tsx
+msgid "Share with everyone in {0}?"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Share with the Space owner?"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+#: src/pages/shell/bot-settings.tsx
+msgid "Shared chat"
+msgstr ""
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Shared chat · Everyone can edit"
+msgstr ""
+
+#: src/pages/shell/bot-panel.tsx
+msgid "Shared chat · Only you and the Space owner can edit"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Signing secret"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Slack App ID"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Slack bot event"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Slack bot token"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Slack data access"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Slack event subscriptions"
+msgstr ""
+
+#: src/pages/RoutineEditor.tsx
+msgid "Slack message trigger is available."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Slack Request URL"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+msgid "Slack user token"
+msgstr ""
+
+#. js-lingui-explicit-id
+#: src/pages/ModelSettingsOverlay.tsx
+msgid "modelSettings.spaceDefault"
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Space memory"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Start a shared chat?"
+msgstr ""
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Steer or follow up directly in T3…"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Stop Slack events?"
+msgstr ""
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Stop T3 session"
+msgstr ""
+
+#: src/pages/T3SessionPanel.tsx
+msgid "Stopping…"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Subscribe to Slack events"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Subscription resource name"
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Suggestion"
+msgstr ""
+
+#: src/components/TeamMemorySection.tsx
+msgid "Suggestions"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Switch to private chats?"
+msgstr ""
+
+#: src/lib/run-error.ts
+msgid "The connection to the model failed after repeated attempts. Try again."
+msgstr "多次尝试后仍无法连接模型，请重试。"
+
+#: src/lib/run-error.ts
+msgid "The model hit its output limit before finishing its reply."
+msgstr "模型在回复完成前已达到输出上限。"
+
+#: src/lib/run-error.ts
+msgid "The model hit its output limit before writing a response."
+msgstr "模型在开始回复前已达到输出上限。"
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "The previous connection is unavailable."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "The shared chat starts empty. Private chats stay private."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "They’ll see the shared history and files. Private chats stay private."
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "This connection is disabled in the backup."
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "This connection needs a public HTTPS MCP address with a supported path."
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "This connection needs manual setup."
+msgstr ""
+
+#: src/components/BotPackageImport.tsx
+msgid "This connection's tool restrictions cannot be carried over."
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "This Slack bot is mentioned"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "This stops delivery here. Remove the event subscription in Slack separately."
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Thread ID (optional)"
+msgstr ""
+
+#: src/pages/RoutineNativeEvents.tsx
+msgid "Thread timestamp (optional)"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Topic resource name"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Turn off team access? Members’ runs will stop. Private chats are kept."
+msgstr ""
+
+#. placeholder {0}: window.location.origin
+#: src/pages/LarkMessagingSettings.tsx
+msgid "Under Events & Callbacks, enter Request URL <0>{0}/api/v1/messaging/webhook/lark</0>, add <1>im.message.receive_v1</1>, and publish a version."
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Update connection status"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Use a private computer to limit access."
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Use Google Pub/Sub"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "User"
+msgstr ""
+
+#: src/components/integrations/NativeAccountConnect.tsx
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "User token"
+msgstr ""
+
+#: src/components/integrations/NativeSlackEventSetup.tsx
+msgid "Verify the Request URL in Slack"
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "View settings"
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Wait for the computer switch to finish."
+msgstr ""
+
+#: src/components/BotSettingsCardDetails.tsx
+msgid "Web and desktop need a working voice provider. Device voice applies where enabled."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+#: src/pages/shell/bot-panel.tsx
+msgid "Who can use"
+msgstr ""
+
+#: src/components/integrations/NativeApplicationSetup.tsx
+msgid "Without Pub/Sub, enabled Gmail routines use periodic change checks."
+msgstr ""
+
+#: src/components/TeamAudience.tsx
+msgid "Your history, memory, connections and computer stay private."
+msgstr ""
+
+#: src/pages/KnowledgeSection.tsx
+msgid "Your private memory"
+msgstr ""
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "{count} tools"
+msgstr "{count} 个工具"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "1 tool"
+msgstr "1 个工具"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Credential saved"
+msgstr "凭据已保存"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Last check"
+msgstr "上次检测"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "No check recorded"
+msgstr "暂无检测记录"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "OAuth status unavailable"
+msgstr "OAuth 授权状态暂不可用"
+
+#: src/components/integrations/McpServerStatus.tsx
+msgid "Reachable"
+msgstr "服务可达"
+
+#: src/pages/bots/Detail.tsx
+msgid "Stop this run?"
+msgstr "停止本次运行？"
+
+#: src/pages/Shell.tsx
+msgid "Computer limit reached."
+msgstr "电脑数量已达上限。"
+
+#: src/pages/Shell.tsx
+msgid "Private computer unavailable."
+msgstr "私人电脑不可用。"
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost."
+msgstr "将删除 {0} 台私人电脑。仅保存在这些电脑上的文件将丢失。"
+
+#: src/components/TeamAudience.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
+msgstr "将删除 {0} 台私人电脑。仅保存在这些电脑上的文件将丢失。聊天附件会保留。"
+
+#: src/pages/KnowledgeSection.tsx
+msgid "Use all shared skills"
+msgstr "使用全部共享技能"
+
+#: src/pages/RoutineEditor.tsx
+#: src/pages/shell/on-hand.tsx
+msgid "Paused after failures"
+msgstr "因连续失败自动暂停"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume."
+msgstr "因连续失败已自动暂停。请查看运行记录或模型设置，确认无误后重新打开「启用」即可恢复。"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "展开全文"
 
 #: src/pages/Shell.tsx
 msgid "Show controls"

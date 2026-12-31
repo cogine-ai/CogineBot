@@ -20,6 +20,7 @@ const sessionFields = {
   id: true,
   title: true,
   status: true,
+  runId: true,
   t3ThreadId: true,
   environmentId: true,
   createdAt: true,
@@ -72,6 +73,7 @@ function sessionDto(
     id: string;
     title: string;
     status: string;
+    runId: string | null;
     t3ThreadId: string;
     environmentId: string | null;
     createdAt: Date;
@@ -89,6 +91,10 @@ function sessionDto(
   return {
     id: row.id,
     title: row.title,
+    ...(!terminal && !row.pendingKey && row.status === "idle" && !row.runId
+      ? { notStarted: true }
+      : {}),
+    ...(row.stoppedAt || row.status === "interrupted" ? { stopped: true } : {}),
     status: terminal
       ? row.status === "completed"
         ? "completed"
@@ -151,14 +157,14 @@ export function createHoldingRoutes({
       await repos.getBot(actor, input.botId);
       const scope = { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId };
       const rows = await prisma.scratchpadItem.findMany({
-        where: scope,
+        where: input.openOnly ? { ...scope, status: "open", kind: "held" } : scope,
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       });
       const holdingIds = rows.filter((row) => row.status === "open").map((row) => row.id);
       const [waits, bindings] = await Promise.all([
         loadHoldingWaitKinds(prisma, actor, holdingIds),
         prisma.$queryRaw<Array<Parameters<typeof sessionDto>[0] & { holdingId: string }>>`
-          SELECT t.id, i.id AS "holdingId", t.title, t.status, t."t3ThreadId", t."environmentId",
+          SELECT t.id, i.id AS "holdingId", t.title, t.status, t."runId", t."t3ThreadId", t."environmentId",
             t."createdAt", t."updatedAt", t."stoppedAt", t."pendingKey"
           FROM scratchpad_items i
           JOIN LATERAL (
@@ -195,7 +201,7 @@ export function createHoldingRoutes({
       async ({ input, context: { actor } }) => {
         await repos.getBot(actor, input.botId);
         const rows = await prisma.$queryRaw<Array<Parameters<typeof sessionDto>[0]>>`
-        SELECT t.id, t.title, t.status, t."t3ThreadId", t."environmentId",
+        SELECT t.id, t.title, t.status, t."runId", t."t3ThreadId", t."environmentId",
           t."createdAt", t."updatedAt", t."stoppedAt", t."pendingKey"
         FROM t3_thread_bindings t
         WHERE t."spaceId" = ${actor.spaceId} AND t."userId" = ${actor.userId}
@@ -212,7 +218,13 @@ export function createHoldingRoutes({
       },
     ),
     timeline: authed.holdings.timeline.handler(async ({ input, context: { actor } }) => {
-      const bot = await repos.getBot(actor, input.botId);
+      let bot: Awaited<ReturnType<typeof repos.getBot>>;
+      try {
+        bot = await repos.getBot(actor, input.botId);
+      } catch (error) {
+        if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
+        throw error;
+      }
       const scope = { spaceId: actor.spaceId, userId: actor.userId, botId: input.botId };
       if (!input.itemId && input.conversation) {
         const threadId = bot.thread?.id;
@@ -391,7 +403,7 @@ export function createHoldingRoutes({
           lastLookAt: true,
         },
       });
-      if (input.itemId && !rows.length) throw new IsolationError();
+      if (input.itemId && !rows.length) throw new ORPCError("NOT_FOUND");
       const holdingId = { in: rows.map((row) => row.id) };
       const [runs, bindings] = rows.length
         ? await Promise.all([

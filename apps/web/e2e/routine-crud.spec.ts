@@ -2,7 +2,14 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import type { Bot, Routine } from "@rakazo/contracts";
 import { formatRoutineTime, ONCE_ROUTINE_CRON } from "@rakazo/core";
-import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
+import {
+  activeBotId,
+  captureScreenshot,
+  completeOnboarding,
+  openUserSettings,
+  rpc,
+  signup,
+} from "./helpers";
 
 async function addScheduleTrigger(page: Page, freq: string) {
   await page.getByRole("button", { name: "Add trigger" }).click();
@@ -361,6 +368,41 @@ test("keeps the distinction between a literal cron and an interval with the same
   });
 });
 
+test("a saved interval outside the picker range stays intact after a rename", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `large-step-${Date.now()}@example.test`, "password12", "Routine Fixture");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const routine = await rpc<Routine>(page, "routines/create", {
+    botId,
+    name: "Nightly summary",
+    prompt: "Summarize daily orders",
+    crons: ["0 */24 * * *"],
+    intervalBased: true,
+    timezone: "UTC",
+    active: false,
+  });
+  await page.reload();
+  await page.getByTitle("Agent computer").click();
+  await page.getByRole("button", { name: /Nightly summary/ }).click();
+  await expect(page.getByLabel("How often")).toHaveValue("Advanced");
+  await expect(page.getByLabel("Cron expression")).toHaveValue("0 */24 * * *");
+  await captureScreenshot(page, testInfo, "routine-advanced-step");
+  await page.getByLabel("Name").fill("Daily summary");
+  const input = await saveAndReturn(page, "routines/update");
+  expect(input).not.toHaveProperty("crons");
+  expect(input).not.toHaveProperty("intervalBased");
+  expect(await rpc<Routine[]>(page, "routines/list", { botId })).toContainEqual(
+    expect.objectContaining({
+      id: routine.id,
+      name: "Daily summary",
+      crons: ["0 */24 * * *"],
+      intervalBased: true,
+    }),
+  );
+});
+
 test("routine editing inherits the bot model through unrelated edits", async ({
   page,
 }, testInfo) => {
@@ -378,10 +420,10 @@ test("routine editing inherits the bot model through unrelated edits", async ({
   await page.locator("label:has-text('Instruction') textarea").fill("Check the inbox");
   await addScheduleTrigger(page, "Every day");
   await expect(page.getByRole("button", { name: "Advanced", exact: true })).toHaveCount(0);
-  const model = page.locator('select[aria-label="Routine model"]');
+  const model = page.locator('button[aria-label="Routine model"]');
   await expect(model).toHaveCount(1);
   await expect(model).toBeHidden();
-  await expect(model).toHaveValue("");
+  await expect(model).toHaveAttribute("value", "");
   const createdInput = await saveAndReturn(page, "routines/create");
   expect(createdInput).toMatchObject({
     modelProvider: null,
@@ -424,6 +466,52 @@ test("invalid advanced cron is rejected without creating a routine", async ({ pa
   await expect(page.getByRole("alert")).toContainText("Enter a valid cron expression.");
   expect(await rpc<Routine[]>(page, "routines/list", { botId })).toEqual([]);
   await captureScreenshot(page, testInfo, "invalid-cron-rejected");
+
+  const settings = await openUserSettings(page);
+  await settings.getByTestId("ui-locale-select").click();
+  await settings.getByRole("option", { name: "简体中文", exact: true }).click();
+  await settings.getByRole("button", { name: "关闭用户设置" }).click();
+  await expect(page.getByRole("alert")).toHaveText("请输入有效的 Cron 表达式。");
+  await expect(page.getByLabel("Cron 表达式")).toHaveValue("61 25 * * *");
+});
+
+test("a Chinese cron error keeps the draft editable and the last saved schedule intact", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `cron-edit-${Date.now()}@example.test`, "password12", "Routine Fixture");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const routine = await rpc<Routine>(page, "routines/create", {
+    botId,
+    name: "Nightly summary",
+    prompt: "Summarize daily orders",
+    crons: ["0 */24 * * *"],
+    timezone: "UTC",
+    active: false,
+  });
+  await page.evaluate(() => localStorage.setItem("rakazo.uiLocale", "zh-CN"));
+  await page.reload();
+  await page.getByRole("button", { name: "电脑", exact: true }).click();
+  await page.getByRole("button", { name: /Nightly summary/ }).click();
+  const cron = page.getByLabel("Cron 表达式");
+  const save = page.getByRole("button", { name: "保存", exact: true });
+  await cron.fill("70 24 * * *");
+  await save.click();
+  await expect(page.getByRole("alert")).toHaveText("请输入有效的 Cron 表达式。");
+  await expect(cron).toHaveValue("70 24 * * *");
+  await expect(save).toBeEnabled();
+  const read = () => rpc<Routine[]>(page, "routines/list", { botId });
+  expect(await read()).toMatchObject([{ id: routine.id, crons: routine.crons }]);
+  await captureScreenshot(page, testInfo, "invalid-cron-zh-cn");
+
+  await cron.fill("3 */24 * * *");
+  const saved = page.waitForResponse(
+    (response) => response.url().includes("/rpc/routines/update") && response.ok(),
+  );
+  await save.click();
+  await saved;
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(await read()).toMatchObject([{ id: routine.id, crons: ["3 */24 * * *"], active: false }]);
 });
 
 test("a successful routine create is not reported as failed when refresh fails", async ({

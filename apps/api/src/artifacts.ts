@@ -1,5 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { ORPCError } from "@orpc/server";
 import type { ArtifactPut, ArtifactStore } from "@rakazo/adapter-kit";
+import { normalizeScreenSelection } from "@rakazo/adapters";
 import type { Actor, PageTextContext } from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
 import {
@@ -58,6 +60,41 @@ function adapterContext(
     userId: actor.userId,
     botId,
     signal: new AbortController().signal,
+  };
+}
+
+// Unlike a draft attachment, a selection must never appear in Files without its message.
+export async function stageScreenSelection(
+  store: ArtifactStore,
+  actor: Actor,
+  botId: string,
+  contentBase64: string,
+) {
+  let bytes: Uint8Array;
+  try {
+    bytes = await normalizeScreenSelection(decodeAttachmentBase64(contentBase64));
+  } catch {
+    throw new ORPCError("BAD_REQUEST", { message: "Invalid screen selection." });
+  }
+  const id = randomUUID();
+  const name = `Screen-${id}.png`;
+  const mimeType = "image/png";
+  const context = adapterContext(actor, botId, `screen-selection:${id}`);
+  const stored = await store.put({ name, mimeType, bytes }, context);
+  const scope = { spaceId: actor.spaceId, userId: actor.userId, botId, storageKey: stored.id };
+  return {
+    data: {
+      ...scope,
+      name,
+      mimeType,
+      size: bytes.byteLength,
+      hash: createHash("sha256").update(bytes).digest("hex"),
+    },
+    async discardIfUncommitted(prisma: PrismaClient) {
+      // The database may have committed even if its acknowledgement was lost.
+      const saved = await prisma.artifact.findFirst({ where: scope, select: { id: true } });
+      if (!saved) await store.remove(stored.id, context);
+    },
   };
 }
 
@@ -425,21 +462,22 @@ export async function listArtifactVersions(
 
 type ArtifactMember = { id: string; storageKey: string; botId: string | null };
 
+export async function beginMemberChatErasure(prisma: PrismaClient, userId: string) {
+  // Retire the thread to queue its computer in the same commit as revocation.
+  // Keep the chat and file records until cleanup can proceed.
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: userId }, data: { memberChatErasurePending: true } });
+    await tx.$executeRaw`UPDATE threads
+      SET "memberGrant" = NULL, "retiredMemberBotId" = "memberBotId", "memberBotId" = NULL
+      WHERE "userId" = ${userId} AND "memberBotId" IS NOT NULL`;
+    await tx.teamReader.deleteMany({ where: { userId } });
+  });
+}
+
 export async function eraseMemberChats(
   { prisma, artifacts }: { prisma: PrismaClient; artifacts: ArtifactStore },
   userId: string,
 ) {
-  const where = {
-    userId,
-    OR: [{ memberBotId: { not: null } }, { retiredMemberBotId: { not: null } }],
-  };
-  // Commit revocation before touching storage. A failed erasure can be retried
-  // without allowing new grants or showing references to already removed files.
-  await prisma.$transaction(async (tx) => {
-    await tx.user.update({ where: { id: userId }, data: { memberChatErasurePending: true } });
-    await tx.thread.updateMany({ where, data: { memberGrant: null } });
-    await tx.teamReader.deleteMany({ where: { userId } });
-  });
   const files = await prisma.artifact.findMany({
     where: { userId, memberThreadId: { not: null } },
     select: { id: true, spaceId: true, storageKey: true, botId: true },
@@ -452,7 +490,7 @@ export async function eraseMemberChats(
   }
   // A process can exit after writing private bytes but before committing their file row.
   await artifacts.removeMemberUploads(userId);
-  await prisma.thread.deleteMany({ where });
+  await prisma.thread.deleteMany({ where: { userId, retiredMemberBotId: { not: null } } });
 }
 
 // Delete each blob before its row, and the root only while it has no versions.

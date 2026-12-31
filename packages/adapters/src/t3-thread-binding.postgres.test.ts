@@ -1,16 +1,22 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJob, JobPublisher } from "@rakazo/adapter-kit";
-import { createDb, type PrismaClient } from "@rakazo/db";
+import { WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import type { Prisma, PrismaClient } from "@rakazo/db";
+import { createDb, requiresT3ControlRecovery } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { peerRequestWorkInFlight } from "./bot-messages.js";
 import { createScheduleFromTool } from "./schedule-tools.js";
 import {
   applyT3Observation,
   applyT3PushObservation,
+  beginT3Control,
+  finishT3Control,
   loadT3ContinuationContext,
   recordT3ThreadBinding,
   recordT3ThreadStop,
   runIsT3Check,
 } from "./t3-thread-binding.js";
+import { pollT3Thread } from "./t3-thread-poll.js";
 import {
   T3_POLL_MS,
   type T3Observation,
@@ -106,7 +112,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           structuredContent: { threadId: t3ThreadId, runId: "run-1", status: "running" },
           content: [],
         },
-      });
+      }).then((binding) => binding?.id);
     const wakes = () =>
       prisma.run.findMany({
         where: { spaceId: id, trigger: "cloud_agent" },
@@ -157,6 +163,954 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         watching: true,
       });
       expect(t.enqueued.map((job) => job.name)).toContain("t3.thread.watch");
+    });
+
+    it("watches a thread-only receipt unless the provider explicitly reports idle", async () => {
+      const t = await setup();
+      const legacyId = await t.bind("legacy", { structuredContent: { threadId: "legacy" } });
+      expect(await t.state(legacyId!)).toMatchObject({
+        watching: true,
+        nextCheckAt: expect.any(Date),
+      });
+      const idleId = await t.bind("empty", {
+        structuredContent: { threadId: "empty", status: "idle" },
+      });
+      expect(await t.state(idleId!)).toMatchObject({
+        status: "idle",
+        watching: false,
+        nextCheckAt: null,
+      });
+      const activeId = await t.bind("active", {
+        structuredContent: { threadId: "active", status: "idle", runId: "first" },
+      });
+      expect(await t.state(activeId!)).toMatchObject({ watching: true, runId: "first" });
+      expect(
+        await recordT3ThreadBinding(t.deps, {
+          spaceId: t.id,
+          userId: t.id,
+          botId: t.bot.id,
+          threadId: t.thread.id,
+          serverId: t.serverId,
+          requestRunId: "delegated",
+          toolName: "t3_thread_launch",
+          args: {},
+          result: { structuredContent: { threadId: "peer", status: "idle" } },
+        }),
+      ).toBeUndefined();
+      expect(t.enqueued).toHaveLength(2);
+      expect(await prisma.t3ThreadBinding.count({ where: { spaceId: t.id } })).toBe(3);
+    });
+
+    it("requires compatible rollback writers until T3 recovery and empty dispatches settle", async () => {
+      const t = await setup();
+      // Other tests may have their own prepared sessions on the same database.
+      const scoped = prisma.$extends({
+        query: {
+          t3ThreadBinding: {
+            findFirst({ args, query }) {
+              return query({ ...args, where: { ...args.where, spaceId: t.id } });
+            },
+          },
+          run: {
+            findFirst({ args, query }) {
+              return query({ ...args, where: { ...args.where, spaceId: t.id } });
+            },
+          },
+        },
+      });
+      const needsRecovery = () => requiresT3ControlRecovery(scoped as unknown as PrismaClient);
+      expect(await needsRecovery()).toBe(false);
+      const id = await t.bind("prepared", { threadId: "prepared", status: "idle" });
+      const change = (data: Prisma.T3ThreadBindingUpdateInput) =>
+        prisma.t3ThreadBinding.update({ where: { id: id! }, data });
+      expect(await needsRecovery()).toBe(true);
+      await change({ status: "unverified" });
+      expect(await needsRecovery()).toBe(true);
+      await change({ status: "interrupted", stoppedAt: new Date() });
+      expect(await needsRecovery()).toBe(false);
+      await change({
+        status: "running",
+        runId: "started",
+        stoppedAt: null,
+        controlLeaseUntil: new Date(Date.now() + 120_000),
+      });
+      expect(await needsRecovery()).toBe(true);
+      await change({ controlLeaseUntil: new Date(0) });
+      expect(await needsRecovery()).toBe(false);
+
+      const scope = { spaceId: t.id, userId: t.id, botId: t.bot.id, threadId: t.thread.id };
+      const task = await prisma.task.create({
+        data: { ...scope, prompt: "Dispatch", status: "running" },
+      });
+      const request = await prisma.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          trigger: "bot_message",
+          origin: "bot_peer",
+          status: "completed",
+          collaborationStatus: "waiting_peer",
+          botOutcomeReturnedAt: new Date(),
+        },
+      });
+      expect(await needsRecovery()).toBe(false);
+      const updateRequest = (data: Prisma.RunUpdateInput) =>
+        prisma.run.update({ where: { id: request.id }, data });
+      await updateRequest({ peerOutcomeText: "" });
+      expect(await needsRecovery()).toBe(true);
+      await updateRequest({ botOutcomeReturnedAt: null });
+      expect(await needsRecovery()).toBe(true);
+      await updateRequest({ collaborationStatus: "completed" });
+      expect(await needsRecovery()).toBe(false);
+      const run = await prisma.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          trigger: WORK_POOL_TRIGGER,
+          origin: WORK_POOL_TRIGGER,
+          status: "running",
+          workPoolItemUrl: "https://github.com/example-org/example-repo/issues/1",
+        },
+      });
+      expect(await needsRecovery()).toBe(false);
+      await recordT3ThreadBinding(t.deps, {
+        ...scope,
+        serverId: t.serverId,
+        workPoolRunId: run.id,
+        toolName: "t3_thread_launch",
+        args: {},
+        result: { threadId: "empty-pool", status: "idle" },
+      });
+      expect(await needsRecovery()).toBe(true);
+      await prisma.run.update({
+        where: { id: run.id },
+        data: { status: "completed", workPoolDeliveryOutcome: "failed" },
+      });
+      expect(await needsRecovery()).toBe(false);
+    });
+
+    it("keeps a launch receipt before the first message starts a run", async () => {
+      const t = await setup();
+      const bindingId = await t.bind("idle-thread", {
+        structuredContent: { threadId: "idle-thread", runId: null, status: null },
+      });
+      expect(bindingId).toBeDefined();
+      expect(await t.state(bindingId!)).toMatchObject({
+        t3ThreadId: "idle-thread",
+        runId: null,
+        status: "idle",
+        watching: false,
+        nextCheckAt: null,
+      });
+      expect(t.enqueued).toHaveLength(0);
+      const started = await recordT3ThreadBinding(t.deps, {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        toolName: "t3_thread_send",
+        args: { threadId: "idle-thread" },
+        result: { runId: "first", status: "running" },
+      });
+      expect(started).toEqual({ id: bindingId, status: "registered" });
+      expect(await t.state(bindingId!)).toMatchObject({ watching: true, runId: "first" });
+      expect(t.enqueued).toHaveLength(1);
+    });
+
+    it.each(["t3_thread_send", "t3_thread_interrupt"] as const)(
+      "rejects %s from a different chat before sending a control",
+      async (tool) => {
+        const t = await setup();
+        const id = (await t.bind())!;
+        const binding = await t.state(id);
+        await expect(
+          beginT3Control(prisma, { ...binding, threadId: "different-chat" }, tool),
+        ).rejects.toThrow("original chat");
+        expect(await t.state(id)).toEqual(binding);
+      },
+    );
+
+    it("serializes requests through the connector and releases a refused first send", async () => {
+      const t = await setup();
+      const id = (await t.bind("prepared", {
+        structuredContent: { threadId: "prepared", runId: null, status: null },
+      }))!;
+      const binding = await t.state(id);
+      const attempts = await Promise.allSettled([
+        beginT3Control(prisma, binding, "t3_thread_send"),
+        beginT3Control(prisma, binding, "t3_thread_send"),
+      ]);
+      const accepted = attempts.filter((a) => a.status === "fulfilled");
+      expect(accepted).toHaveLength(1);
+      await expect(beginT3Control(prisma, binding, "t3_thread_interrupt")).rejects.toThrow(
+        "in progress",
+      );
+      await finishT3Control(prisma, accepted[0]!.value!, true);
+      const retry = await beginT3Control(prisma, binding, "t3_thread_send");
+      await finishT3Control(prisma, retry!, true);
+      expect(await t.state(id)).toMatchObject({
+        watching: false,
+        nextCheckAt: null,
+        controlSequence: 2,
+      });
+    });
+
+    it("does not skip recovery if the first send is refused between reservation attempts", async () => {
+      const t = await setup();
+      const id = (await t.bind("prepared", {
+        structuredContent: { threadId: "prepared", runId: null, status: null },
+      }))!;
+      const binding = await t.state(id);
+      const first = await beginT3Control(prisma, binding, "t3_thread_send");
+      let released = false;
+      const competing = prisma.$extends({
+        query: {
+          t3ThreadBinding: {
+            async updateManyAndReturn({ args, query }) {
+              const result = await query(args);
+              if (!released) {
+                expect(result).toHaveLength(0);
+                await finishT3Control(prisma, first!, true);
+                released = true;
+              }
+              return result;
+            },
+          },
+        },
+      });
+      await expect(
+        beginT3Control(competing as unknown as PrismaClient, binding, "t3_thread_send"),
+      ).rejects.toThrow("in progress");
+      expect(released).toBe(true);
+      expect(await t.state(id)).toMatchObject({
+        watching: false,
+        controlLeaseUntil: null,
+        controlSequence: 1,
+      });
+      const retry = await beginT3Control(prisma, binding, "t3_thread_send");
+      expect(retry).toMatchObject({ armed: true, controlSequence: 2 });
+      expect(await t.state(id)).toMatchObject({ watching: true, nextCheckAt: expect.any(Date) });
+    });
+
+    it("retires a rejected first send without disarming a later attempt", async () => {
+      const t = await setup();
+      const id = (await t.bind("prepared", {
+        structuredContent: { threadId: "prepared", runId: null, status: null },
+      }))!;
+      const binding = await t.state(id);
+      const start = () => beginT3Control(prisma, binding, "t3_thread_send");
+      await finishT3Control(prisma, (await start())!, true);
+      expect(await t.state(id)).toMatchObject({ watching: false, nextCheckAt: null });
+      const refused = (await start())!;
+      await prisma.t3ThreadBinding.update({
+        where: { id },
+        data: { controlLeaseUntil: new Date(0) },
+      });
+      const retry = (await start())!;
+      await finishT3Control(prisma, refused, true);
+      await expect(start()).rejects.toThrow("in progress");
+      await finishT3Control(prisma, retry, false);
+      expect(await t.state(id)).toMatchObject({ watching: true, nextCheckAt: expect.any(Date) });
+    });
+
+    it("keeps recovery through an early empty read and recovers a lost receipt", async () => {
+      const t = await setup();
+      const id = await t.bind("prepared", {
+        structuredContent: { threadId: "prepared", runId: null, status: null },
+      });
+      const binding = await t.state(id!);
+      expect((await t.state(id!)).watching).toBe(false);
+      await beginT3Control(prisma, binding, "t3_thread_send");
+      const armed = await t.state(id!);
+      expect(armed).toMatchObject({ watching: true, nextCheckAt: expect.any(Date) });
+      const idle = observation({ status: "idle", latestRunId: null, activeRunId: null });
+      await applyT3Observation(t.deps, id!, idle);
+      expect(await t.state(id!)).toMatchObject({ watching: true, nextCheckAt: armed.nextCheckAt });
+      await applyT3Observation(t.deps, id!, { ...idle, source: "read" });
+      expect(await t.state(id!)).toMatchObject({
+        watching: true,
+        stoppedAt: null,
+        nextCheckAt: expect.any(Date),
+      });
+      const completion = observation({ status: "completed", activeRunId: null });
+      expect(await applyT3PushObservation(t.deps, [t.serverId], "prepared", completion)).toBe(1);
+      expect(await applyT3PushObservation(t.deps, [t.serverId], "prepared", completion)).toBe(0);
+      expect(await t.wakes()).toHaveLength(1);
+    });
+
+    it.each(["completed", "waiting"])(
+      "preserves a %s wake observed before the first send receipt",
+      async (status) => {
+        const t = await setup();
+        const id = (await t.bind("prepared", {
+          structuredContent: { threadId: "prepared", runId: null, status: null },
+        }))!;
+        const binding = await t.state(id);
+        await beginT3Control(prisma, binding, "t3_thread_send");
+        const event = observation(
+          status === "completed"
+            ? { status, activeRunId: null }
+            : {
+                status,
+                pending: { id: "first", kind: "command_approval", blocking: true, userOnly: false },
+              },
+        );
+        await applyT3Observation(t.deps, id, event);
+        const before = await t.state(id);
+        const [first] = await t.wakes();
+        expect(first?.id).toBe(before.wakeRunId);
+        const receipt = (runId: string) =>
+          recordT3ThreadBinding(t.deps, {
+            spaceId: t.id,
+            userId: t.id,
+            botId: t.bot.id,
+            threadId: t.thread.id,
+            serverId: t.serverId,
+            toolName: "t3_thread_send",
+            args: { threadId: "prepared" },
+            result: { structuredContent: { runId, status: "queued", messageId: "sent" } },
+            ownerMessageIds: ["answer"],
+          });
+        expect(await receipt("run-1")).toEqual({ id, status: "registered" });
+        expect(await t.state(id)).toMatchObject({
+          status,
+          wakeKey: before.wakeKey,
+          wakeRunId: first!.id,
+          wakeAttempts: 1,
+          pendingKey: before.pendingKey,
+          terminalRunId: before.terminalRunId,
+          nextCheckAt: before.nextCheckAt,
+          ownerMessageIds: ["answer"],
+        });
+        expect(await loadT3ContinuationContext(prisma, first!)).toMatchObject({ bindingId: id });
+        await applyT3Observation(t.deps, id, event);
+        expect(await t.wakes()).toHaveLength(1);
+        await prisma.run.update({
+          where: { id: first!.id },
+          data: { status: "failed", completedAt: new Date() },
+        });
+        await settleT3WakeDelivery(t.deps, id, new Date(Date.now() + 60 * 60_000));
+        expect(await t.state(id)).toMatchObject({ wakeAttempts: 2, wakeKey: before.wakeKey });
+        expect(await receipt("run-2")).toEqual({ id, status: "registered" });
+        expect(await t.state(id)).toMatchObject({
+          status: "queued",
+          runId: "run-2",
+          wakeRunId: null,
+          wakeKey: null,
+          pendingKey: null,
+          terminalRunId: null,
+        });
+      },
+    );
+
+    describe("control ordering", () => {
+      async function prepare() {
+        const t = await setup();
+        const id = (await t.bind("prepared", {
+          structuredContent: { threadId: "prepared", runId: null, status: null },
+        }))!;
+        const binding = await t.state(id);
+        const send = async (
+          confirmActiveRun?: (runId: string) => Promise<boolean | undefined>,
+          sourceRunId?: string,
+          persistReceipt?: (tx: Prisma.TransactionClient) => Promise<void>,
+        ) => {
+          const dispatch = await beginT3Control(prisma, binding, "t3_thread_send");
+          expect(dispatch).toBeDefined();
+          // T3 has replied. Delay the local receipt registration to exercise ordering.
+          await finishT3Control(prisma, dispatch!, false);
+          return (runId: string, messageId = `sent-${runId}`, requestRunId?: string) =>
+            recordT3ThreadBinding(
+              {
+                ...t.deps,
+                verifySend: confirmActiveRun ? (_, runId) => confirmActiveRun(runId) : undefined,
+                persistReceipt,
+                serverRevision: 7,
+              },
+              {
+                spaceId: t.id,
+                userId: t.id,
+                botId: t.bot.id,
+                threadId: t.thread.id,
+                serverId: t.serverId,
+                toolName: "t3_thread_send",
+                args: { threadId: "prepared" },
+                result: { runId, status: "running", messageId },
+                sourceRunId,
+                requestRunId,
+                dispatch,
+              },
+            );
+        };
+        const stop = async () => {
+          const dispatch = await beginT3Control(prisma, binding, "t3_thread_interrupt");
+          expect(dispatch).toBeDefined();
+          // T3 has replied. Delay the local receipt registration to exercise ordering.
+          await finishT3Control(prisma, dispatch!, false);
+          return (runId?: string) =>
+            recordT3ThreadStop(t.deps, {
+              spaceId: t.id,
+              botId: t.bot.id,
+              serverId: t.serverId,
+              toolName: "t3_thread_interrupt",
+              args: { threadId: "prepared" },
+              result: { threadId: "prepared", status: "interrupted", runId },
+              dispatch,
+            });
+        };
+        const finish = async () => {
+          await applyT3Observation(
+            t.deps,
+            id,
+            observation({
+              status: "completed",
+              latestRunId: "second",
+              activeRunId: null,
+            }),
+          );
+          const current = await t.state(id);
+          expect(current.wakeRunId).toBeTruthy();
+          return current;
+        };
+        return { ...t, id, send, stop, finish };
+      }
+
+      it.each([true, false])(
+        "protects a successor wake when the newer receipt arrived first: %s",
+        async (registered) => {
+          const t = await prepare();
+          const first = await t.send();
+          const second = await t.send();
+          if (registered) await second("second");
+          const carrier = await t.finish();
+          const enqueued = t.enqueued.length;
+          await first("first");
+          expect(await t.state(t.id)).toEqual(carrier);
+          expect(t.enqueued).toHaveLength(enqueued);
+          if (!registered) await second("second");
+          expect(await t.state(t.id)).toMatchObject({
+            runId: "second",
+            wakeRunId: carrier.wakeRunId,
+            messageId: "sent-second",
+          });
+        },
+      );
+
+      it.each(["active", "gone", "changed"] as const)(
+        "acknowledges a send overtaken by a stop only for the confirmed successor (%s)",
+        async (outcome) => {
+          const t = await prepare();
+          await (await t.send())("previous");
+          const late = await t.send(async (runId) => {
+            expect(runId).toBe("successor");
+            if (outcome === "changed") expect(await (await t.stop())("successor")).toBe(true);
+            return outcome !== "gone";
+          });
+          expect(await (await t.stop())("previous")).toBe(true);
+          const stopped = await t.state(t.id);
+          const registered = await late("successor");
+          expect(registered).toEqual(
+            outcome === "active" ? { id: t.id, status: "registered" } : undefined,
+          );
+          const current = await t.state(t.id);
+          if (outcome === "gone")
+            expect(current).toEqual({ ...stopped, updatedAt: current.updatedAt });
+          else if (outcome === "changed")
+            expect(current).toMatchObject({
+              watching: false,
+              stoppedAt: expect.any(Date),
+              runId: "successor",
+              nextCheckAt: null,
+              pendingSend: null,
+              appliedControlSequence: 4,
+            });
+          else
+            expect(current).toMatchObject({
+              watching: true,
+              stoppedAt: null,
+              runId: "successor",
+              nextCheckAt: expect.any(Date),
+              appliedControlSequence: 3,
+            });
+        },
+      );
+
+      it.each([true, false])(
+        "protects a delayed owner receipt until verification finishes (confirmed: %s)",
+        async (confirmed) => {
+          const t = await prepare();
+          await (await t.send())("prior");
+          const late = await t.send(async () => undefined);
+          await (await t.stop())("prior");
+          expect(await late("accepted")).toEqual({ id: t.id, status: "pending" });
+          const pending = await t.state(t.id);
+          expect(pending).toMatchObject({
+            watching: false,
+            stoppedAt: expect.any(Date),
+            runId: "prior",
+            nextCheckAt: expect.any(Date),
+            pendingSend: { runId: "accepted", serverRevision: 7, messageId: "sent-accepted" },
+          });
+          expect(await requiresT3ControlRecovery(prisma)).toBe(true);
+          await expect(t.send()).rejects.toThrow("A T3 request is in progress");
+          expect(await t.state(t.id)).toEqual(pending);
+          const readThread = vi.fn();
+          const verifySend = vi
+            .fn()
+            .mockResolvedValueOnce(undefined)
+            .mockResolvedValueOnce(confirmed);
+          for (let i = 0; i < 2; i++) {
+            await prisma.t3ThreadBinding.update({
+              where: { id: t.id },
+              data: { nextCheckAt: new Date(0) },
+            });
+            await pollT3Thread({ ...t.deps, readThread, verifySend }, t.id);
+            if (i === 0) {
+              await expect(t.send()).rejects.toThrow("A T3 request is in progress");
+              expect(await t.state(t.id)).toMatchObject({
+                watching: false,
+                pendingSend: pending.pendingSend,
+                nextCheckAt: expect.any(Date),
+              });
+            }
+          }
+          expect(readThread).not.toHaveBeenCalled();
+          expect(verifySend).toHaveBeenCalledTimes(2);
+          expect(await t.state(t.id)).toMatchObject({
+            pendingSend: null,
+            watching: confirmed,
+            stoppedAt: confirmed ? null : expect.any(Date),
+            runId: confirmed ? "accepted" : "prior",
+            messageId: confirmed ? "sent-accepted" : "sent-prior",
+          });
+          await (await t.send())("replacement");
+          expect(await t.state(t.id)).toMatchObject({ runId: "replacement", watching: true });
+          expect(await t.wakes()).toHaveLength(0);
+        },
+      );
+
+      it.each(["interrupted", "newer"] as const)(
+        "only suppresses the named interrupt when the local run is behind (%s)",
+        async (outcome) => {
+          const t = await prepare();
+          await (await t.send())("prior");
+          const delayed = await t.send();
+          expect(await (await t.stop())("actual")).toBe(false);
+          expect(await t.state(t.id)).toMatchObject({
+            watching: true,
+            runId: "prior",
+            interruptedRunId: "actual",
+          });
+          expect(await requiresT3ControlRecovery(prisma)).toBe(true);
+          expect(await delayed("actual")).toBeUndefined();
+          if (outcome === "newer") await (await t.send())("newer");
+          await applyT3Observation(
+            t.deps,
+            t.id,
+            observation({
+              source: "read",
+              status: outcome === "newer" ? "completed" : "interrupted",
+              latestRunId: outcome === "newer" ? "newer" : "actual",
+              activeRunId: null,
+            }),
+          );
+          expect(await t.state(t.id)).toMatchObject(
+            outcome === "newer"
+              ? { runId: "newer", terminalRunId: "newer", interruptedRunId: null }
+              : {
+                  runId: "actual",
+                  watching: false,
+                  nextCheckAt: null,
+                  stoppedAt: expect.any(Date),
+                  interruptedRunId: null,
+                },
+          );
+          expect(await t.wakes()).toHaveLength(outcome === "newer" ? 1 : 0);
+        },
+      );
+
+      it.each(["late", "pending"] as const)(
+        "stops the named successor after a prior stop with a %s receipt",
+        async (receipt) => {
+          const t = await prepare();
+          await (await t.send())("prior");
+          if (receipt === "late") await (await t.stop())("prior");
+          const delayed = await t.send(async () => undefined);
+          if (receipt === "pending") {
+            await (await t.stop())("prior");
+            await delayed("actual");
+            expect((await t.state(t.id)).pendingSend).toMatchObject({ runId: "actual" });
+          }
+          const stopped = await (await t.stop())("actual");
+          if (receipt === "late") await delayed("actual");
+          const current = await t.state(t.id);
+          expect(current).toMatchObject({
+            runId: "actual",
+            watching: false,
+            stoppedAt: expect.any(Date),
+            pendingSend: null,
+            nextCheckAt: null,
+            interruptedRunId: null,
+            appliedControlSequence: current.controlSequence,
+          });
+          expect(stopped).toBe(true);
+          expect(await t.wakes()).toHaveLength(0);
+          await (await t.send())("newer");
+          expect(await t.state(t.id)).toMatchObject({ runId: "newer", watching: true });
+        },
+      );
+
+      it.each(["prior", undefined])(
+        "keeps an accepted successor pending after a stop for %s",
+        async (stoppedRunId) => {
+          const t = await prepare();
+          await (await t.send())("prior");
+          const delayed = await t.send(async () => undefined);
+          await (await t.stop())("prior");
+          await delayed("actual");
+          const before = await t.state(t.id);
+          expect(await (await t.stop())(stoppedRunId)).toBe(false);
+          expect(await t.state(t.id)).toMatchObject({
+            watching: false,
+            pendingSend: before.pendingSend,
+            nextCheckAt: before.nextCheckAt,
+          });
+        },
+      );
+
+      it("retains an overtaking interrupt even when a later control was refused", async () => {
+        const t = await prepare();
+        await (await t.send())("prior");
+        const stop = await t.stop();
+        const declined = await beginT3Control(prisma, await t.state(t.id), "t3_thread_send");
+        await finishT3Control(prisma, declined!, true);
+        await stop("interrupted");
+        expect(await t.state(t.id)).toMatchObject({
+          watching: true,
+          interruptedRunId: "interrupted",
+        });
+        await applyT3Observation(
+          t.deps,
+          t.id,
+          observation({
+            source: "read",
+            latestRunId: "interrupted",
+            activeRunId: null,
+            status: "interrupted",
+          }),
+        );
+        expect((await t.state(t.id)).watching).toBe(false);
+        expect(await t.wakes()).toHaveLength(0);
+      });
+
+      it("retains a delayed peer return address until its accepted run is verified", async () => {
+        const t = await prepare();
+        const { spaceId, userId, botId, threadId } = await t.state(t.id);
+        const scope = { spaceId, userId, botId, threadId };
+        const task = await prisma.task.create({
+          data: { ...scope, prompt: "Peer", status: "running" },
+        });
+        const peer = await prisma.run.create({
+          data: {
+            ...scope,
+            taskId: task.id,
+            trigger: "bot_message",
+            origin: "bot_peer",
+            collaborationStatus: "waiting_peer",
+            status: "running",
+          },
+        });
+        await (await t.send())("prior");
+        const delayed = await t.send(undefined, peer.id);
+        await (await t.stop())("prior");
+        await delayed("actual", "sent", peer.id);
+        expect(await t.state(t.id)).toMatchObject({
+          watching: false,
+          requestRunId: null,
+          pendingSend: { requestRunId: peer.id },
+        });
+        expect(await peerRequestWorkInFlight(prisma, peer.id)).toBe(true);
+        await prisma.t3ThreadBinding.update({
+          where: { id: t.id },
+          data: { nextCheckAt: new Date(0) },
+        });
+        await pollT3Thread(
+          { ...t.deps, readThread: vi.fn(), verifySend: vi.fn().mockResolvedValue(true) },
+          t.id,
+        );
+        await applyT3Observation(
+          t.deps,
+          t.id,
+          observation({
+            source: "read",
+            latestRunId: "actual",
+            activeRunId: null,
+            status: "completed",
+          }),
+        );
+        expect((await t.wakes())[0]?.peerRequestRunId).toBe(peer.id);
+      });
+
+      it("does not report an interrupted send as displaced by a pending successor", async () => {
+        const t = await prepare();
+        const late = await t.send(async () => undefined);
+        const successor = await t.send(async () => undefined);
+        expect(await (await t.stop())("prior")).toBe(true);
+        expect(await successor("next")).toMatchObject({ status: "pending" });
+        const pending = await t.state(t.id);
+        expect(await late("prior")).toBeUndefined();
+        expect(await t.state(t.id)).toEqual(pending);
+        expect(
+          await prisma.message.count({ where: { threadId: pending.threadId, role: "bot" } }),
+        ).toBe(0);
+      });
+
+      it.each(["registered", "pending"])(
+        "reports displacement by a %s send once",
+        async (status) => {
+          const t = await prepare();
+          const scope = await t.state(t.id);
+          const dispatch = await beginT3Control(prisma, scope, "t3_thread_send");
+          expect(dispatch).toBeDefined();
+          await prisma.t3ThreadBinding.update({
+            where: { id: t.id },
+            data: { controlLeaseUntil: new Date(0) },
+          });
+          const successor = await t.send(async () => undefined);
+          if (status === "pending") await (await t.stop())("prior");
+          expect(await successor("newer")).toMatchObject({ status });
+          const newer = await t.state(t.id);
+          const record = () =>
+            recordT3ThreadBinding(t.deps, {
+              spaceId: scope.spaceId,
+              botId: scope.botId,
+              userId: scope.userId,
+              threadId: scope.threadId,
+              serverId: scope.serverId,
+              dispatch,
+              toolName: "t3_thread_send",
+              args: { threadId: scope.t3ThreadId },
+              result: { runId: "older", messageId: "old-message" },
+            });
+          await Promise.all([record(), record()]);
+          expect(await t.state(t.id)).toEqual(newer);
+          expect(await t.wakes()).toEqual([]);
+          const messages = await prisma.message.findMany({
+            where: { threadId: scope.threadId, role: "bot" },
+            select: { blocks: true },
+          });
+          expect(messages).toHaveLength(1);
+          expect(JSON.stringify(messages)).toContain("earlier message");
+          expect(t.deps.events.notify).toHaveBeenCalledWith(scope.threadId, expect.any(Number));
+          if (status === "pending") {
+            await expect(t.send()).rejects.toThrow("A T3 request is in progress");
+            expect(await (await t.stop())("newer")).toBe(true);
+          }
+          await (await t.send())("later");
+          expect(await t.state(t.id)).toMatchObject({ runId: "later", watching: true });
+        },
+      );
+
+      it("rolls back a live binding if committing the tool receipt fails", async () => {
+        const t = await prepare();
+        const persist = vi
+          .fn()
+          .mockRejectedValueOnce(new Error("Replay write failed"))
+          .mockResolvedValue(undefined);
+        const send = await t.send(undefined, "bot-run", persist);
+        const before = await t.state(t.id);
+        await expect(send("accepted")).rejects.toThrow("Replay write failed");
+        expect(await t.state(t.id)).toEqual(before);
+        expect(await send("accepted")).toEqual({ id: t.id, status: "registered" });
+        expect(persist).toHaveBeenCalledTimes(2);
+        expect(await t.state(t.id)).toMatchObject({ runId: "accepted", watching: true });
+      });
+
+      it("commits a pending watch and the Bot replay result together", async () => {
+        const t = await prepare();
+        await (await t.send())("prior");
+        let attempts = 0;
+        const late = await t.send(undefined, "bot-run", async (tx) => {
+          const row = await tx.t3ThreadBinding.findUniqueOrThrow({ where: { id: t.id } });
+          expect(row.pendingSend).toMatchObject({ runId: "accepted" });
+          if (++attempts === 1) throw new Error("Replay write failed");
+        });
+        await (await t.stop())("prior");
+        const stopped = await t.state(t.id);
+        const enqueued = t.enqueued.length;
+        await expect(late("accepted")).rejects.toThrow("Replay write failed");
+        expect(await t.state(t.id)).toEqual(stopped);
+        expect(t.enqueued).toHaveLength(enqueued);
+        expect(await late("accepted")).toEqual({ id: t.id, status: "pending" });
+        expect(attempts).toBe(2);
+        expect(t.enqueued).toHaveLength(enqueued + 1);
+      });
+
+      it("stores a late Bot send for worker verification without a foreground reader", async () => {
+        const t = await prepare();
+        await (await t.send())("prior");
+        const delayed = await t.send(undefined, "bot-run");
+        await (await t.stop())("prior");
+        expect(await delayed("actual")).toEqual({ id: t.id, status: "pending" });
+        const saved = await t.state(t.id);
+        expect(await delayed("actual")).toEqual({ id: t.id, status: "pending" });
+        expect(await delayed("other")).toBeUndefined();
+        expect(await t.state(t.id)).toEqual(saved);
+        expect(saved).toMatchObject({
+          watching: false,
+          nextCheckAt: expect.any(Date),
+          pendingSend: { runId: "actual", serverRevision: 7 },
+        });
+        const verifySend = vi.fn().mockResolvedValue(true);
+        await prisma.t3ThreadBinding.update({
+          where: { id: t.id },
+          data: { nextCheckAt: new Date(0) },
+        });
+        await pollT3Thread({ ...t.deps, readThread: vi.fn(), verifySend }, t.id);
+        expect(verifySend).toHaveBeenCalledWith(expect.anything(), "actual", 7);
+        expect(await t.state(t.id)).toMatchObject({
+          runId: "actual",
+          watching: true,
+          pendingSend: null,
+        });
+      });
+
+      it.each([true, false])(
+        "keeps the verifier timestamp only for its own failed retry (other write: %s)",
+        async (concurrent) => {
+          const t = await prepare();
+          await (await t.send())("first");
+          const before = await t.state(t.id);
+          const version = new Date(Date.now() - 5000);
+          await prisma.t3ThreadBinding.update({
+            where: { id: t.id },
+            data: { updatedAt: version },
+          });
+          const retry = await beginT3Control(
+            prisma,
+            { ...before, retryUpdatedAt: version },
+            "t3_thread_send",
+          );
+          if (concurrent)
+            await prisma.t3ThreadBinding.update({
+              where: { id: t.id },
+              data: { title: "Another writer" },
+            });
+          await finishT3Control(prisma, retry!, true);
+          expect((await t.state(t.id)).controlLeaseUntil).toBeNull();
+          await applyT3Observation(
+            t.deps,
+            t.id,
+            observation({
+              source: "read",
+              latestRunId: "first",
+              activeRunId: null,
+              status: "completed",
+            }),
+            { observedBindingAt: version },
+          );
+          expect(await t.wakes()).toHaveLength(concurrent ? 0 : 1);
+        },
+      );
+
+      it("declines a retry after a different writer has changed the claim", async () => {
+        const t = await prepare();
+        await (await t.send())("first");
+        const before = await t.state(t.id);
+        await expect(
+          beginT3Control(prisma, { ...before, retryUpdatedAt: new Date(0) }, "t3_thread_send"),
+        ).rejects.toThrow("in progress");
+        expect(await t.state(t.id)).toEqual(before);
+      });
+
+      it("keeps an interruption quiet until a new send is issued", async () => {
+        const t = await prepare();
+        const first = await t.send();
+        expect(await (await t.stop())()).toBe(true);
+        expect(await first("first")).toBeUndefined();
+        expect(await t.state(t.id)).toMatchObject({
+          watching: false,
+          nextCheckAt: null,
+          stoppedAt: expect.any(Date),
+        });
+        expect(t.enqueued).toHaveLength(0);
+        await (await t.send())("second");
+        expect(await t.state(t.id)).toMatchObject({
+          runId: "second",
+          watching: true,
+          stoppedAt: null,
+        });
+      });
+
+      it.each([true, false])(
+        "ignores a late interrupt when the successor is registered: %s",
+        async (registered) => {
+          const t = await prepare();
+          await (await t.send())("first");
+          const stop = await t.stop();
+          const second = await t.send();
+          if (registered) await second("second");
+          const carrier = await t.finish();
+          expect(await stop()).toBe(false);
+          expect(await t.state(t.id)).toEqual(carrier);
+        },
+      );
+
+      it("does not retire an unrelated run named by an interrupt response", async () => {
+        const t = await prepare();
+        await (await t.send())("second");
+        expect(await (await t.stop())("first")).toBe(false);
+        expect((await t.state(t.id)).watching).toBe(true);
+      });
+
+      it("leaves the latest cursor in place when two sends continue one run", async () => {
+        const t = await prepare();
+        const first = await t.send();
+        const second = await t.send();
+        await second("second");
+        const current = await t.state(t.id);
+        await first("second", "older");
+        expect(await t.state(t.id)).toEqual(current);
+      });
+
+      it.each(["earlier-request", undefined])(
+        "does not report a watch for displaced work with request %s",
+        async (requestRunId) => {
+          const t = await prepare();
+          const peer = await t.send();
+          const owner = await t.send();
+          await owner("second");
+          const current = await t.finish();
+          expect(await peer("first", "older", requestRunId)).toBeUndefined();
+          expect(await t.state(t.id)).toEqual(current);
+        },
+      );
+
+      it("declines a late peer handoff after the result was already delivered", async () => {
+        const t = await prepare();
+        const peer = await t.send();
+        const owner = await t.send();
+        await owner("second");
+        const carrier = await t.finish();
+        await t.deliverWakes(t.id);
+        const settled = await t.state(t.id);
+        expect(settled).toMatchObject({
+          watching: true,
+          terminalRunId: carrier.terminalRunId,
+          wakeRunId: null,
+        });
+        expect(await peer("second", "older", "request")).toBeUndefined();
+        expect(await t.state(t.id)).toEqual(settled);
+      });
+
+      it("accepts an earlier success when the later send failed", async () => {
+        const t = await prepare();
+        const first = await t.send();
+        await t.send();
+        await first("first");
+        expect(await t.state(t.id)).toMatchObject({ runId: "first", watching: true });
+      });
     });
 
     it("reads a result delivered as JSON text", async () => {
@@ -210,7 +1164,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
 
     it("takes the thread of a send from the call when the receipt omits it", async () => {
       const t = await setup();
-      const bindingId = await recordT3ThreadBinding(t.deps, {
+      const registration = await recordT3ThreadBinding(t.deps, {
         spaceId: t.id,
         userId: t.id,
         botId: t.bot.id,
@@ -220,6 +1174,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         args: { threadId: "t3-from-args", message: "continue" },
         result: { structuredContent: { runId: "run-5", status: "queued" } },
       });
+      const bindingId = registration?.id;
       expect(await t.state(bindingId!)).toMatchObject({
         t3ThreadId: "t3-from-args",
         runId: "run-5",
@@ -254,7 +1209,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           structuredContent: { threadId: "t3-thread-1", runId: "run-2", status: "queued" },
         },
       });
-      expect(again).toBe(bindingId);
+      expect(again).toEqual({ id: bindingId, status: "registered" });
       expect(await t.state(bindingId!)).toMatchObject({
         watching: true,
         terminalRunId: null,
@@ -266,7 +1221,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
 
     it("re-arms a settled binding when t3_thread_send returns non-JSON text, but ignores isError results", async () => {
       const t = await setup();
-      const bindingId = await recordT3ThreadBinding(t.deps, {
+      const registration = await recordT3ThreadBinding(t.deps, {
         spaceId: t.id,
         userId: t.id,
         botId: t.bot.id,
@@ -278,6 +1233,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
           structuredContent: { threadId: "t3-thread-plain", runId: "run-1", status: "running" },
         },
       });
+      const bindingId = registration?.id;
       expect(bindingId).toBeTruthy();
 
       await applyT3Observation(
@@ -318,7 +1274,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         args: { threadId: "t3-thread-plain", message: "Continue with the fix" },
         result: { content: [{ type: "text", text: "Message queued" }] },
       });
-      expect(rearmed).toBe(bindingId);
+      expect(rearmed).toEqual({ id: bindingId, status: "registered" });
       expect(await t.state(bindingId!)).toMatchObject({
         watching: true,
         stoppedAt: null,
@@ -820,7 +1776,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         toolName: "t3_thread_launch",
         args: { title: "Fix the parser" },
         result: { structuredContent: { threadId: t3ThreadId, runId: "run-1" } },
-      });
+      }).then((binding) => binding?.id);
     const runOf = (t: Awaited<ReturnType<typeof setup>>, extra: Record<string, unknown>) => ({
       trigger: "user",
       botId: t.bot.id,
@@ -948,7 +1904,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         toolName: "t3_thread_launch",
         args: { title },
         result: { structuredContent: { threadId: t3ThreadId, runId: "run-1" } },
-      });
+      }).then((binding) => binding?.id);
     };
     const run = (t: Awaited<ReturnType<typeof setup>>, extra: Record<string, unknown> = {}) => ({
       trigger: "user",
@@ -1056,6 +2012,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       botId = t.bot.id,
     ) =>
       recordT3ThreadStop(t.deps, {
+        spaceId: t.id,
         botId,
         serverId: t.serverId,
         toolName: "t3_thread_interrupt",
@@ -1149,6 +2106,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       expect(await interrupt(t, { structuredContent: {} }, {})).toBe(false);
       await expect(
         recordT3ThreadStop(t.deps, {
+          spaceId: t.id,
           botId: t.bot.id,
           serverId: t.serverId,
           toolName: "t3_thread_read",
@@ -1192,6 +2150,51 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
     const read = (messages: T3TimelineMessage[], overrides: Partial<T3Observation> = {}) =>
       observation({ source: "read", messages, ...overrides });
     const ended = { status: "completed", activeRunId: null } as const;
+
+    it("advances the send cursor while retaining an early wake for the same run", async () => {
+      const t = await setup();
+      const id = (await t.bind())!;
+      await applyT3Observation(
+        t.deps,
+        id,
+        observation({
+          status: "waiting",
+          pending: { id: "first", kind: "command_approval", blocking: true, userOnly: false },
+        }),
+      );
+      await recordT3ThreadBinding(t.deps, {
+        spaceId: t.id,
+        userId: t.id,
+        botId: t.bot.id,
+        threadId: t.thread.id,
+        serverId: t.serverId,
+        toolName: "t3_thread_send",
+        args: { threadId: "t3-thread-1" },
+        result: { runId: "run-1", messageId: "m-2" },
+      });
+      expect(await t.state(id)).toMatchObject({
+        wakeKey: "pending:first",
+        messagePosition: null,
+        messageId: "m-2",
+      });
+      await applyT3Observation(
+        t.deps,
+        id,
+        read(
+          [
+            said(1, "Earlier output"),
+            said(2, "Follow up", { fromExecutor: false }),
+            said(3, "New output"),
+          ],
+          ended,
+        ),
+      );
+      const result = (await t.wakes()).find(
+        (run) => run.clientNonce === t3WakeNonce(id, "terminal:run-1"),
+      );
+      expect(result?.task.prompt).toContain("New output");
+      expect(result?.task.prompt).not.toContain("Earlier output");
+    });
 
     it("never wakes for a message alone, and carries it with the terminal wake, once", async () => {
       const t = await setup();
@@ -1271,6 +2274,12 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
         messagePosition: null,
         messageId: "m-sent",
       });
+      // The first status read need not include the sent message or any activity.
+      await applyT3Observation(
+        t.deps,
+        bindingId,
+        read([], { latestRunId: "run-2", activeRunId: "run-2" }),
+      );
       await applyT3Observation(
         t.deps,
         bindingId,
@@ -1310,6 +2319,7 @@ describePostgres("T3 thread bindings and wakes (PostgreSQL)", () => {
       const t = await setup();
       const bindingId = (await t.bind("t3-a"))!;
       await recordT3ThreadStop(t.deps, {
+        spaceId: t.id,
         botId: t.bot.id,
         serverId: t.serverId,
         toolName: "t3_thread_interrupt",

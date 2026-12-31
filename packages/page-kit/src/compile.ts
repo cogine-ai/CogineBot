@@ -41,13 +41,9 @@ export function hasPageSourceDeclaration(source: string): boolean {
   return SOURCES_PRAGMA.test(source);
 }
 
-/**
- * A page may open with a comment declaring data sources: `/* page-sources` then a JSON object
- * of snapshots keyed by id. useSource reads them back; nothing refreshes them yet.
- */
-export function declaredSources(source: string): string {
+function sourceDeclaration(source: string) {
   const match = SOURCES_PRAGMA.exec(source);
-  if (!match) return "";
+  if (!match) return undefined;
   const json = match[1]!;
   let declared: unknown;
   try {
@@ -60,6 +56,45 @@ export function declaredSources(source: string): string {
       "The page-sources comment at the top of the page must contain a JSON object keyed by source id.",
     );
   }
+  return { json, end: match[0].length, records: declared as Record<string, unknown> };
+}
+
+/** Replace only declared snapshots. The caller supplies one stable time for approval and replay. */
+export function refreshPageSources(
+  source: string,
+  data: Record<string, unknown>,
+  asOf: string,
+): string {
+  const declaration = sourceDeclaration(source);
+  if (!declaration)
+    throw new Error("The page needs a page-sources declaration before it can be refreshed.");
+  const { records, json, end } = declaration;
+  for (const [id, snapshot] of Object.entries(data)) {
+    if (!Object.hasOwn(records, id))
+      throw new Error("Use only source ids declared in this page's page-sources comment.");
+    const record = records[id];
+    const metadata =
+      record && typeof record === "object" && !Array.isArray(record)
+        ? ({ ...record } as Record<string, unknown>)
+        : {};
+    // useSource prefers the legacy value field over snapshot.
+    delete metadata.value;
+    records[id] = { ...metadata, snapshot, asOf };
+  }
+  // Keep data inside its comment even when a string contains a closing delimiter.
+  const encoded = JSON.stringify(records).replaceAll("*/", "*\\/");
+  const start = end - 2 - json.length;
+  return (
+    source.slice(0, start + json.length - json.trimStart().length) +
+    encoded +
+    source.slice(start + json.trimEnd().length)
+  );
+}
+
+export function declaredSources(source: string): string {
+  const declaration = sourceDeclaration(source);
+  if (!declaration) return "";
+  const { json } = declaration;
   // Parse the embedded JSON as data so "__proto__" stays an own key, not a prototype setter.
   return `globalThis.__rakazoPageSources=globalThis.JSON.parse(${JSON.stringify(json.trim())});`;
 }

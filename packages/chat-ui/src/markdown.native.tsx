@@ -36,6 +36,7 @@ import {
 import type { ChatMarkdownProps } from "./markdown";
 import {
   compactInlineCodeSpacing,
+  enableCjkEmphasis,
   inlineMarkdownImageSrc,
   LinkFaviconsContext,
   LinkFaviconsPausedContext,
@@ -82,6 +83,7 @@ type InlineSpacingToken = {
 const markdownParser = createMarkdownIt();
 markdownParser.validateLink = keepMarkdownLinkToken;
 linkifyExplicitUrls(markdownParser);
+enableCjkEmphasis(markdownParser);
 markdownParser.core.ruler.after(
   "text_join",
   "rakazo_inline_code_spacing",

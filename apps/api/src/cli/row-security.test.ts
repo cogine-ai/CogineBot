@@ -9,7 +9,9 @@ const mocks = vi.hoisted(() => ({
   disconnect: vi.fn(),
   end: vi.fn(),
   queryRaw: vi.fn(),
+  pendingStops: vi.fn(),
   requiresTeamAccess: vi.fn(),
+  requiresT3ControlRecovery: vi.fn(),
   verify: vi.fn(),
 }));
 
@@ -19,8 +21,10 @@ vi.mock("@rakazo/db", () => ({
   createDb: mocks.create,
   describeRowSecurityPolicies: mocks.describe,
   applyRowSecurityPolicies: mocks.apply,
+  hasUnconfirmedComputerStops: mocks.pendingStops,
   verifyRuntimeDatabase: mocks.verify,
   requiresTeamAccess: mocks.requiresTeamAccess,
+  requiresT3ControlRecovery: mocks.requiresT3ControlRecovery,
   runAsSystem: (_reason: string, work: () => unknown) => work(),
 }));
 
@@ -54,6 +58,7 @@ describe("row-security maintenance command", () => {
     process.argv = ["node", "row-security"];
     process.exitCode = undefined;
     mocks.urls.mockReturnValue({ migrationUrl: ownerUrl, url: runtimeUrl, separate: true });
+    mocks.pendingStops.mockResolvedValue(false);
     mocks.create.mockReturnValue({ prisma, pool });
     mocks.describe.mockResolvedValue(state());
     mocks.verify.mockResolvedValue(state(true));
@@ -115,10 +120,10 @@ describe("row-security maintenance command", () => {
   );
 
   it("blocks an older runtime while the database contains unconfirmed computer stops", async () => {
-    mocks.queryRaw
-      .mockResolvedValueOnce([{ present: true }])
-      .mockResolvedValueOnce([{ pending: true }]);
+    mocks.queryRaw.mockResolvedValueOnce([{ present: true, tools: false }]);
+    mocks.pendingStops.mockResolvedValue(true);
     await run("verify", "--computer-rollback");
+    expect(mocks.pendingStops).toHaveBeenCalledWith(prisma, false);
     expect(process.exitCode).toBe(1);
     expect(output(stderr)).toContain("Resolve unconfirmed computer stops");
     expect(mocks.disconnect).toHaveBeenCalledOnce();
@@ -131,9 +136,7 @@ describe("row-security maintenance command", () => {
   ] as const)(
     "protects restricted bots even with row policies during %s",
     async (flag, blocked) => {
-      mocks.queryRaw
-        .mockResolvedValueOnce([{ present: true, teams: true }])
-        .mockResolvedValueOnce([{ pending: false }]);
+      mocks.queryRaw.mockResolvedValueOnce([{ present: true, teams: true }]);
       mocks.requiresTeamAccess.mockResolvedValue(true);
       await run("verify", flag);
       expect(process.exitCode).toBe(blocked ? 1 : undefined);
@@ -152,17 +155,99 @@ describe("row-security maintenance command", () => {
       mocks.requiresTeamAccess.mockResolvedValue(team);
       mocks.queryRaw
         .mockResolvedValueOnce([{ present: true, teams: true }])
-        .mockResolvedValueOnce([{ pending: false }])
         .mockResolvedValueOnce([{ present: chats }]);
       await run("verify", "--plan-rollback");
       expect(output(stdout)).toBe(`rollback-writers=${writers}\n`);
     },
   );
 
+  it.each([
+    "--plan-rollback",
+    "--shared-chat-rollback",
+    "--t3-control-rollback",
+    "--member-tools-rollback",
+  ])(
+    "requires private-tool writers for retained member data without row policies (%s)",
+    async (flag) => {
+      mocks.verify.mockResolvedValue({ ...state(), memberChatPolicies: "unverified" });
+      mocks.requiresT3ControlRecovery.mockResolvedValue(flag === "--plan-rollback");
+      mocks.queryRaw
+        .mockResolvedValueOnce([
+          {
+            present: true,
+            teams: true,
+            tools: true,
+            controls: true,
+            policy: true,
+            wakeRevision: true,
+          },
+        ])
+        .mockResolvedValue([{ present: true }]);
+      await run("verify", flag);
+      expect(mocks.pendingStops).toHaveBeenCalledWith(prisma, true);
+      if (flag === "--plan-rollback")
+        expect(output(stdout)).toBe("rollback-writers=member-tools\n");
+      else if (flag !== "--member-tools-rollback")
+        expect(output(stderr)).toContain("--member-tools-rollback");
+      else expect(output(stdout)).toContain("Runtime database validation");
+    },
+  );
+
+  it.each([
+    { controls: true, required: true, team: false, writers: "t3-control" },
+    { controls: true, required: true, team: true, writers: "t3-control" },
+    { controls: true, required: false, team: true, writers: "shared-chat" },
+    { controls: true, required: false, team: false, writers: "standard" },
+    { controls: false, required: false, team: false, writers: "standard" },
+  ])(
+    "plans $writers rollback with T3 recovery=$required and team access=$team",
+    async ({ controls, required, team, writers }) => {
+      mocks.queryRaw.mockResolvedValueOnce([{ present: false, teams: true, controls }]);
+      mocks.requiresTeamAccess.mockResolvedValue(team);
+      mocks.requiresT3ControlRecovery.mockResolvedValue(required);
+      await run("verify", "--plan-rollback");
+      expect(output(stdout)).toBe(`rollback-writers=${writers}\n`);
+      expect(mocks.requiresT3ControlRecovery).toHaveBeenCalledTimes(controls ? 1 : 0);
+    },
+  );
+
+  it.each([
+    { controls: true, policy: true, wakeRevision: true },
+    { controls: true, policy: true, wakeRevision: false },
+    { controls: true, policy: false, wakeRevision: true },
+    { controls: false, policy: true, wakeRevision: true },
+    { controls: false, policy: false, wakeRevision: false },
+  ])(
+    "requires all T3 migrations before admitting a writer (controls=$controls, policy=$policy, wakeRevision=$wakeRevision)",
+    async ({ controls, policy, wakeRevision }) => {
+      mocks.queryRaw
+        .mockResolvedValueOnce([{ present: true, teams: true, controls, policy, wakeRevision }])
+        .mockResolvedValueOnce([{ pending: false }]);
+      await run("verify", "--t3-control-rollback");
+      expect(process.exitCode).toBe(controls && policy && wakeRevision ? undefined : 1);
+      expect(mocks.verify).toHaveBeenCalledWith(
+        prisma,
+        expect.objectContaining({
+          allowPreMemberChats: false,
+          allowPreTeamConversations: false,
+        }),
+      );
+      if (!controls || !policy || !wakeRevision)
+        expect(output(stderr)).toContain("T3 control migrations are missing");
+    },
+  );
+
+  it("never treats shared chat alone as proof of T3 control recovery", async () => {
+    mocks.queryRaw.mockResolvedValueOnce([{ present: false, teams: true, controls: true }]);
+    mocks.requiresT3ControlRecovery.mockResolvedValue(true);
+    await run("verify", "--shared-chat-rollback");
+    expect(process.exitCode).toBe(1);
+    expect(output(stderr)).toContain("--t3-control-rollback");
+  });
+
   it("requires the cached shared-chat writer's current policies and settled computers", async () => {
-    mocks.queryRaw
-      .mockResolvedValueOnce([{ present: true, teams: true }])
-      .mockResolvedValueOnce([{ pending: true }]);
+    mocks.queryRaw.mockResolvedValueOnce([{ present: true, teams: true }]);
+    mocks.pendingStops.mockResolvedValue(true);
     await run("verify", "--shared-chat-rollback");
     expect(mocks.verify).toHaveBeenCalledWith(
       prisma,
@@ -180,6 +265,7 @@ describe("row-security maintenance command", () => {
     await run("verify", "--computer-rollback");
     expect(process.exitCode).toBeUndefined();
     expect(mocks.queryRaw).toHaveBeenCalledOnce();
+    expect(mocks.pendingStops).not.toHaveBeenCalled();
     expect(mocks.verify).toHaveBeenCalledWith(prisma, {
       allowPrePages: true,
       allowPreModelAuth: true,
@@ -201,12 +287,11 @@ describe("row-security maintenance command", () => {
       mocks.verify.mockResolvedValue({ ...state(), memberChatPolicies });
       mocks.queryRaw
         .mockResolvedValueOnce([{ present: true }])
-        .mockResolvedValueOnce([{ pending: false }])
         .mockResolvedValueOnce([{ present }]);
       await run("verify", flag);
       expect(process.exitCode).toBe(blocked ? 1 : undefined);
       if (blocked) expect(output(stderr)).toContain("compatible rollback target");
-      if (memberChatPolicies === "not installed") expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
+      if (memberChatPolicies === "not installed") expect(mocks.queryRaw).toHaveBeenCalledOnce();
     },
   );
 

@@ -1,7 +1,7 @@
 import { pageKitPalette } from "@rakazo/ui-tokens";
 import type { ReactNode } from "react";
 import { useEffect, useId, useState } from "react";
-import { openViaHost } from "./inline.js";
+import { MAX_LINK_URL_LENGTH, openViaHost, requestPageLink } from "./inline.js";
 import { useWords } from "./labels.js";
 
 /** The page asks the host to put text in the chat's composer; the reader still presses Send. */
@@ -67,6 +67,41 @@ export function linkUrl(value: unknown): string | undefined {
   }
 }
 
+type LinkClick = Pick<MouseEvent, "target" | "isTrusted" | "button" | "preventDefault">;
+
+/** Forward a trusted click only if the Page did not handle the link itself. */
+export function capturePageLink(event: LinkClick) {
+  if (!(event.target instanceof Element)) return;
+  const anchor = event.target.closest("a[href]");
+  const href = anchor?.getAttribute("href");
+  if (!anchor || href?.startsWith("#")) return;
+
+  // Neither an unsupported URL nor a synthetic click should navigate the frame.
+  event.preventDefault();
+  if (!event.isTrusted || event.button !== 0) return;
+  const control = event.target.closest(
+    'button, input, select, textarea, label, summary, [role="button"], [contenteditable="true"]',
+  );
+  if (control && control !== anchor && anchor.contains(control)) return;
+  const url = linkUrl(href);
+  if (!url || url.length > MAX_LINK_URL_LENGTH) return;
+
+  // The viewer already prevented navigation. Observe further cancellations on this
+  // click, including the kit's own link handler, without relying on bubbling.
+  const prevent = event.preventDefault;
+  let cancelled = false;
+  const cancel = () => {
+    cancelled = true;
+    prevent.call(event);
+  };
+  event.preventDefault = cancel;
+  // A microtask can run between native listeners. Wait for document handlers too.
+  setTimeout(() => {
+    if (event.preventDefault === cancel) event.preventDefault = prevent;
+    if (!cancelled) requestPageLink(url);
+  }, 0);
+}
+
 const text = (value: unknown) =>
   typeof value === "string" || typeof value === "number" ? String(value) : "";
 
@@ -127,6 +162,33 @@ export function ReplyButton({
     >
       {name}
     </button>
+  );
+}
+
+/** Ask the host for confirmation. Page code never receives routine data or a run result. */
+export function RunRoutineButton({
+  label,
+  routineId,
+  variant,
+}: {
+  label?: string;
+  routineId?: string;
+  variant?: "quiet" | "primary";
+}) {
+  const enabled =
+    typeof document !== "undefined" &&
+    document.documentElement.hasAttribute("data-run-routine") &&
+    typeof routineId === "string" &&
+    /^[a-zA-Z0-9_-]{1,128}$/.test(routineId);
+  return (
+    <Button
+      label={label}
+      variant={variant}
+      disabled={!enabled}
+      onClick={() =>
+        window.parent?.postMessage({ type: "rakazo-page:run-routine", routineId }, "*")
+      }
+    />
   );
 }
 
@@ -375,6 +437,9 @@ export const CONTROLS_CSS = `
 :root{--rk-control:${pageKitPalette.dark.controlFill};--rk-control-hover:${pageKitPalette.dark.controlHoverFill};--rk-primary:${pageKitPalette.dark.buttonFill};--rk-primary-hover:${pageKitPalette.dark.buttonHoverFill};--rk-primary-ink:${pageKitPalette.dark.buttonInk};--rk-option:${pageKitPalette.dark.optionFill};--rk-checked:${pageKitPalette.dark.checkedFill}}
 [data-theme="light"]{--rk-control:${pageKitPalette.light.controlFill};--rk-control-hover:${pageKitPalette.light.controlHoverFill};--rk-primary:${pageKitPalette.light.buttonFill};--rk-primary-hover:${pageKitPalette.light.buttonHoverFill};--rk-primary-ink:${pageKitPalette.light.buttonInk};--rk-option:${pageKitPalette.light.optionFill};--rk-checked:${pageKitPalette.light.checkedFill}}
 .rk-button{appearance:none;transform-origin:center;display:inline-flex;align-items:center;justify-content:center;align-self:flex-start;justify-self:start;flex:none;max-width:100%;height:28px;margin:0;padding:4px 12px;border:0;border-radius:9999px;background:var(--rk-control);color:var(--foreground);font:inherit;font-size:14px;line-height:20px;font-weight:500;letter-spacing:.1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;transition:background-color .14s,color .14s,transform .1s}
+.rk-cite{position:fixed;z-index:1000;user-select:none}
+.rk-cite[hidden]{display:none}
+@media print{.rk-cite{display:none}}
 .rk-button:hover:not(:disabled){background:var(--rk-control-hover)}
 .rk-button[data-variant="primary"]{background:var(--rk-primary);color:var(--rk-primary-ink)}
 .rk-button[data-variant="primary"]:hover:not(:disabled){background:var(--rk-primary-hover)}

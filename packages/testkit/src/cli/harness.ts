@@ -8,13 +8,9 @@ import type { createApp } from "../../../../apps/api/src/app.ts";
 import { startT3AttachmentFixture } from "../t3-attachment-fixture.js";
 import { t3SessionFixture } from "../t3-session-fixture.js";
 import { startHarnessDatabase } from "./harness-database.js";
+import { integrationSuites } from "./integration-suites.js";
 import { runProcess } from "./process.js";
-import {
-  parseIntegrationConcurrency,
-  parseShard,
-  runWithConcurrency,
-  selectIntegrationSuites,
-} from "./shard.js";
+import { parseIntegrationConcurrency, parseShard, selectIntegrationSuites } from "./shard.js";
 
 // Validate sharding before loading the environment or starting test services.
 const shard = parseShard(process.argv.slice(2));
@@ -55,153 +51,9 @@ if (sandboxProvider === "box" && !process.env.BOX_API_KEY) {
 }
 
 async function main() {
-  const remainingLifecycleSuite =
-    "packages/adapters/src/native-connectors/remaining-lifecycle.postgres.test.ts";
-  const serviceStartupSuite = "packages/adapters/src/service-startup.postgres.test.ts";
-  const databaseRestoreSuite = "packages/testkit/src/database-restore.postgres.test.ts";
-  const privatePagesMigrationSuite =
-    "packages/testkit/src/private-pages-migration.postgres.test.ts";
-  const privatePagesSuite = "packages/testkit/src/pages.postgres.test.ts";
-  const pageTransferSuite = "packages/testkit/src/page-transfer.postgres.test.ts";
-  const pageShareSuite = "apps/api/src/page-shares.postgres.test.ts";
-  const pageDeletionSuite = "packages/testkit/src/page-deletion.postgres.test.ts";
-  const suites = [
-    "packages/testkit/src/pi-offline.postgres.test.ts",
-    "packages/testkit/src/pi-lazy-computer.postgres.test.ts",
-    "packages/testkit/src/reply-announcements.postgres.test.ts",
-    "packages/testkit/src/usage-accounting.postgres.test.ts",
-    "packages/db/src/history-retrieval.postgres.test.ts",
-    "packages/db/src/tool-result-history.postgres.test.ts",
-    "packages/db/src/run-turn-checkpoint.postgres.test.ts",
-    "packages/db/src/memory-cleanup.postgres.test.ts",
-    "packages/testkit/src/agent-turn-checkpoint.postgres.test.ts",
-    "packages/testkit/src/history-retrieval.postgres.test.ts",
-    "packages/testkit/src/tool-result-history.postgres.test.ts",
-    "packages/testkit/src/catalog-alias-approval.postgres.test.ts",
-    "packages/testkit/src/openapi-import.postgres.test.ts",
-    "packages/adapters/src/mcp-server-health.postgres.test.ts",
-    "packages/adapters/src/mcp-oauth.postgres.test.ts",
-    "packages/adapters/src/connect-app.postgres.test.ts",
-    "apps/api/src/bot-packages.postgres.test.ts",
-    "apps/api/src/deployment-transfer.postgres.test.ts",
-    "apps/api/src/plugin-installs.postgres.test.ts",
-    "apps/api/src/plugin-uninstall.postgres.test.ts",
-    "apps/api/src/plugin-uninstall-worker.postgres.test.ts",
-    "packages/testkit/src/takeover-release.postgres.test.ts",
-    "packages/testkit/src/scoped-tool-writes.postgres.test.ts",
-    "packages/testkit/src/question-routing.postgres.test.ts",
-    "packages/testkit/src/history-short-product.postgres.test.ts",
-    "packages/testkit/src/history-cache-default.postgres.test.ts",
-    "packages/testkit/src/history-followup-product.postgres.test.ts",
-    "packages/testkit/src/history-search-continuation.postgres.test.ts",
-    "packages/testkit/src/history-product-loop.postgres.test.ts",
-    "packages/testkit/src/history-clarification.postgres.test.ts",
-    "packages/testkit/src/computer-approval.postgres.test.ts",
-    "packages/testkit/src/eval-history.postgres.test.ts",
-    "packages/testkit/src/eval-customer-support.postgres.test.ts",
-    "packages/testkit/src/eval-ci-sandbox.postgres.test.ts",
-    "packages/testkit/src/journeys.test.ts",
-    "packages/testkit/src/authorization.test.ts",
-    "packages/testkit/src/attachments.test.ts",
-    "packages/testkit/src/group-creation.postgres.test.ts",
-    "packages/testkit/src/account-profile.postgres.test.ts",
-    "apps/api/src/bot-profile.postgres.test.ts",
-    "apps/api/src/bot-creation.postgres.test.ts",
-    "apps/api/src/router-computer-heartbeat.postgres.test.ts",
-    "apps/api/src/router-gone-sandbox.postgres.test.ts",
-    "packages/adapters/src/computer-idle.postgres.test.ts",
-    "packages/adapters/src/scripted-file.postgres.test.ts",
-    "apps/api/src/routine-runs.postgres.test.ts",
-    "apps/api/src/routine-silence.postgres.test.ts",
-    "apps/api/src/quota-wait.postgres.test.ts",
-    "packages/testkit/src/thread-message-sequence.postgres.test.ts",
-    "apps/api/src/artifacts.postgres.test.ts",
-    "apps/api/src/board-app.postgres.test.ts",
-    "apps/api/src/workbench.postgres.test.ts",
-    "apps/api/src/health-app.postgres.test.ts",
-    "apps/api/src/model-connections.postgres.test.ts",
-    "apps/api/src/tenant-database-context.postgres.test.ts",
-    "apps/api/src/model-bindings.postgres.test.ts",
-    "apps/api/src/platform-model-app.postgres.test.ts",
-    "apps/api/src/t3-model-context.postgres.test.ts",
-    "apps/api/src/space-collaboration.postgres.test.ts",
-    "packages/db/src/space-collaboration.postgres.test.ts",
-    "packages/db/src/space-collaboration-migration.postgres.test.ts",
-    "packages/db/src/member-team-computers-migration.postgres.test.ts",
-    "packages/adapters/src/space-collaboration-adapters.postgres.test.ts",
-    "apps/api/src/chatgpt-plan-finalization.postgres.test.ts",
-    "apps/api/src/chatgpt-plan-registration.postgres.test.ts",
-    "packages/adapters/src/chatgpt-plan-credential-lock.postgres.test.ts",
-    "packages/db/src/readiness.postgres.test.ts",
-    "packages/db/src/row-security.postgres.test.ts",
-    "apps/api/src/row-security-policies.postgres.test.ts",
-    "apps/api/src/control-plane-metadata.postgres.test.ts",
-    serviceStartupSuite,
-    databaseRestoreSuite,
-    privatePagesMigrationSuite,
-    privatePagesSuite,
-    pageTransferSuite,
-    pageShareSuite,
-    pageDeletionSuite,
-    "packages/db/src/scripted-state-failure.postgres.test.ts",
-    "packages/db/src/model-connection-migration.postgres.test.ts",
-    "packages/db/src/board.postgres.test.ts",
-    "packages/db/src/bot-sections.postgres.test.ts",
-    "packages/db/src/read-aloud.postgres.test.ts",
-    "packages/db/src/model-defaults.postgres.test.ts",
-    "packages/testkit/src/voice.test.ts",
-    "packages/testkit/src/search.test.ts",
-    "packages/testkit/src/executor-lifecycle.test.ts",
-    "packages/testkit/src/connections.test.ts",
-    "packages/adapters/src/native-connectors/config.postgres.test.ts",
-    "packages/adapters/src/native-connectors/mixed-context.postgres.test.ts",
-    "packages/adapters/src/native-connectors/oauth.postgres.test.ts",
-    remainingLifecycleSuite,
-    "packages/adapters/src/native-connectors/mcp.postgres.test.ts",
-    "packages/adapters/src/native-connectors/events/events.postgres.test.ts",
-    "packages/adapters/src/native-connectors/events/hooks.postgres.test.ts",
-    "packages/adapters/src/native-connectors/collaboration-oauth.postgres.test.ts",
-    "packages/adapters/src/native-connectors/google-watch-config.postgres.test.ts",
-    "packages/adapters/src/native-connectors/events/slack-hooks.postgres.test.ts",
-    "packages/adapters/src/native-connectors/events/batch2-events.postgres.test.ts",
-    "packages/adapters/src/native-connectors/drive-picker.postgres.test.ts",
-    "packages/adapters/src/native-connectors/events/slack-lifecycle.postgres.test.ts",
-    "packages/adapters/src/native-connectors/events/gmail-push-service.postgres.test.ts",
-    "packages/adapters/src/native-connectors/events/slack-delivery.postgres.test.ts",
-    "packages/testkit/src/bot-secrets.test.ts",
-    "packages/db/src/space-membership.postgres.test.ts",
-    "packages/db/src/messaging.postgres.test.ts",
-    "packages/db/src/billing.postgres.test.ts",
-    "packages/db/src/billing-timezone.postgres.test.ts",
-    "apps/api/src/billing.postgres.test.ts",
-    "apps/api/src/billing-status-refresh.postgres.test.ts",
-    "packages/memory/src/commit.postgres.test.ts",
-    "packages/adapters/src/database-access.postgres.test.ts",
-    "packages/adapters/src/wakeup.postgres.test.ts",
-    "packages/adapters/src/run-wakeup.postgres.test.ts",
-    "packages/adapters/src/routine-coalescing.postgres.test.ts",
-    "packages/adapters/src/legacy-run-queue.postgres.test.ts",
-    "packages/adapters/src/run-messages.postgres.test.ts",
-    "packages/adapters/src/computer-execution-leases.postgres.test.ts",
-    "packages/testkit/src/run-dispatch-runtime.postgres.test.ts",
-    "packages/adapters/src/realtime.postgres.test.ts",
-    "packages/adapters/src/job-reconciler.postgres.test.ts",
-    "packages/adapters/src/messaging-recovery.postgres.test.ts",
-    "packages/adapters/src/cloud-agent.postgres.test.ts",
-    "packages/adapters/src/bot-secret-generation.postgres.test.ts",
-    "packages/adapters/src/messaging-installations.postgres.test.ts",
-    "apps/api/src/slack-workspace-messaging.postgres.test.ts",
-    "packages/testkit/src/history-fresh-check.postgres.test.ts",
-    "apps/api/src/model-oauth.postgres.test.ts",
-    "apps/api/src/search.postgres.test.ts",
-    "packages/adapters/src/work-pool.postgres.test.ts",
-    "packages/adapters/src/work-pool-assignment-wakes.postgres.test.ts",
-    "packages/adapters/src/holding-tools.postgres.test.ts",
-    "packages/adapters/src/holding-reconciler.postgres.test.ts",
-    "packages/adapters/src/bot-messages.postgres.test.ts",
-    "packages/adapters/src/standing-precheck.postgres.test.ts",
-  ];
-  const selectedSuites = integration ? selectIntegrationSuites(suites, e2eSpec, shard) : [];
+  const selectedSuites = integration
+    ? selectIntegrationSuites(integrationSuites(), e2eSpec, shard)
+    : [];
   const mode = integration ? "integration" : "e2e";
   const reportDir = path.resolve("test-report", mode);
   await mkdir(reportDir, { recursive: true });
@@ -257,142 +109,73 @@ async function main() {
     process.env.SIGNUP_ALLOWLIST = "";
     process.env.CI = "1";
 
-    if (container) {
-      execSync(
-        integration ? "pnpm --filter @rakazo/db exec prisma migrate deploy" : "pnpm db:migrate",
-        {
-          stdio: "inherit",
-          env: process.env,
-          cwd: integration ? path.resolve("packages/db") : undefined,
-        },
-      );
+    if (integration) {
+      execSync("pnpm --filter @rakazo/db exec prisma migrate deploy", {
+        stdio: "inherit",
+        env: process.env,
+        cwd: path.resolve("packages/db"),
+      });
     } else {
-      // Prisma prints the datasource address during migrations.
-      await runProcess("pnpm", ["db:migrate"], process.env, { signal, quiet: true });
+      // The client was generated before opening the database. Run just the API migration
+      // and keep local datasource addresses out of the output.
+      await runProcess("pnpm", ["--filter", "@rakazo/api", "db:migrate"], process.env, {
+        signal,
+        quiet: !container,
+      });
     }
 
     if (integration && container) {
-      // Each app reconciles all durable work in its database, including intentionally
-      // unfinished fixture runs. Clone the pristine migrated schema so one suite
-      // cannot execute another suite's backlog or wait for it during shutdown.
+      // Pre-clone one template database per Vitest worker over direct TCP so
+      // workers clone isolated databases in parallel with zero template lock contention.
       const template = container.getDatabase().replaceAll('"', '""');
-      // PostgreSQL locks the template database during CREATE DATABASE ... TEMPLATE,
-      // so serialize admin DDL while executing the isolated Vitest suites concurrently.
-      let databaseQueue = Promise.resolve();
-      const databaseCommand = (statement: string) => {
-        const next = databaseQueue.then(async () => {
-          const result = await container.exec([
-            "psql",
-            "-U",
-            container.getUsername(),
-            "-d",
-            "postgres",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-c",
-            statement,
-          ]);
-          if (result.exitCode !== 0)
-            throw new Error("Isolated integration database operation failed");
-        });
-        databaseQueue = next.catch(() => undefined);
-        return next;
-      };
-      // Suites that snapshot and clean up cluster-wide pg_roles must not overlap
-      // with peer suites creating or dropping database-scoped coginebot_app_* roles.
+      const adminUrl = new URL(databaseUrl);
+      adminUrl.pathname = "/postgres";
+      const { createPool } = await import("@rakazo/db");
+      const adminPool = createPool(adminUrl.toString(), { poolMax: 1 });
       const clusterExclusiveSuites = new Set([
         "packages/adapters/src/database-access.postgres.test.ts",
       ]);
-      const indexedSuites = selectedSuites.map((suite, index) => ({ suite, index }));
-      const concurrentSuites = indexedSuites.filter(
-        ({ suite }) => !clusterExclusiveSuites.has(suite),
-      );
-      const exclusiveSuites = indexedSuites.filter(({ suite }) =>
-        clusterExclusiveSuites.has(suite),
-      );
+      const concurrentSuites = selectedSuites.filter((suite) => !clusterExclusiveSuites.has(suite));
+      const exclusiveSuites = selectedSuites.filter((suite) => clusterExclusiveSuites.has(suite));
       const concurrency = parseIntegrationConcurrency(
         process.env.INTEGRATION_CONCURRENCY,
-        concurrentSuites.length,
+        Math.max(1, concurrentSuites.length),
       );
-      const runSuite = async (
-        { suite, index }: { suite: string; index: number },
-        buffered: boolean,
-      ) => {
-        const database = `integration_${index}`;
-        const suiteDataDir = path.join(reportDir, "data", database);
-        await mkdir(suiteDataDir, { recursive: true });
-        const suiteUrl = new URL(databaseUrl);
-        suiteUrl.pathname = `/${database}`;
-        const peerDatabase = `${database}_transfer_peer`;
-        const peerUrl = new URL(databaseUrl);
-        peerUrl.pathname = `/${peerDatabase}`;
-        const dualDeployment = suite === "apps/api/src/deployment-transfer.postgres.test.ts";
-        const completeRowPolicies =
-          suite === "apps/api/src/row-security-policies.postgres.test.ts" ||
-          suite === "apps/api/src/control-plane-metadata.postgres.test.ts" ||
-          suite === databaseRestoreSuite ||
-          suite === privatePagesMigrationSuite ||
-          suite === privatePagesSuite ||
-          suite === pageTransferSuite ||
-          suite === pageShareSuite ||
-          suite === pageDeletionSuite ||
-          suite === serviceStartupSuite ||
-          suite === "apps/api/src/health-app.postgres.test.ts";
-        let createdDatabase = false;
-        let createdPeer = false;
-        let suiteFailed = false;
-        try {
-          await databaseCommand(`CREATE DATABASE "${database}" TEMPLATE "${template}"`);
-          createdDatabase = true;
-          if (dualDeployment) {
-            await databaseCommand(`CREATE DATABASE "${peerDatabase}" TEMPLATE "${template}"`);
-            createdPeer = true;
-          }
-          await runProcess(
-            "pnpm",
-            ["exec", "vitest", "run", suite, ...(e2eGrep ? ["--testNamePattern", e2eGrep] : [])],
-            {
-              ...process.env,
-              DATA_DIR: suiteDataDir,
-              DATABASE_URL: suiteUrl.toString(),
-              DATABASE_MIGRATION_URL: suiteUrl.toString(),
-              REALTIME_DATABASE_URL: suiteUrl.toString(),
-              VERIFY_ISOLATED_DATABASE: database,
-              VERIFY_POSTGRES_CONTAINER_ID: suite === databaseRestoreSuite ? container.getId() : "",
-              DEPLOYMENT_TRANSFER_PEER_DATABASE_URL: dualDeployment ? peerUrl.toString() : "",
-              VERIFY_NATIVE_REMAINING_LIFECYCLE:
-                suite === remainingLifecycleSuite ? "harness_isolated" : "",
-              VERIFY_NATIVE_REMAINING_LIFECYCLE_DATABASE:
-                suite === remainingLifecycleSuite ? database : "",
-              VERIFY_ROW_SECURITY_POLICIES: completeRowPolicies ? "harness_isolated" : "",
-              VERIFY_ROW_SECURITY_POLICIES_DATABASE: completeRowPolicies ? database : "",
-              OPENROUTER_API_KEY: "",
-              MODEL_API_KEY: "",
-            },
-            { buffered },
-          );
-        } catch (error) {
-          suiteFailed = true;
-          throw error;
-        } finally {
-          const drop = async (name: string) => {
-            try {
-              await databaseCommand(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
-            } catch (cleanupError) {
-              if (!suiteFailed) throw cleanupError;
-              console.error(cleanupError);
-            }
-          };
-          if (createdPeer) await drop(peerDatabase);
-          if (createdDatabase) await drop(database);
+      const templateCount = Math.max(1, concurrency);
+      try {
+        for (let slot = 1; slot <= templateCount; slot += 1) {
+          await adminPool.query(`CREATE DATABASE "template_w${slot}" TEMPLATE "${template}"`);
         }
-      };
-      await runWithConcurrency(concurrentSuites, concurrency, (entry) =>
-        runSuite(entry, concurrency > 1),
-      );
-      for (const entry of exclusiveSuites) {
-        await runSuite(entry, false);
+      } finally {
+        await adminPool.end();
       }
+      const vitest = path.resolve("node_modules/vitest/vitest.mjs");
+      const runBatch = async (suites: readonly string[], maxWorkers: number) => {
+        if (suites.length === 0) return;
+        await runProcess(
+          process.execPath,
+          [
+            vitest,
+            "run",
+            "--maxWorkers",
+            String(maxWorkers),
+            ...(e2eGrep ? ["--testNamePattern", e2eGrep] : []),
+            ...suites,
+          ],
+          {
+            ...process.env,
+            HARNESS_PG_ADMIN_URL: adminUrl.toString(),
+            HARNESS_PG_BASE_URL: databaseUrl,
+            HARNESS_PG_TEMPLATE_COUNT: String(templateCount),
+            HARNESS_REPORT_DATA_DIR: path.join(reportDir, "data"),
+            HARNESS_POSTGRES_CONTAINER_ID: container.getId(),
+            OPENROUTER_API_KEY: "",
+            MODEL_API_KEY: "",
+          },
+        );
+      };
+      await runBatch(concurrentSuites, concurrency);
+      await runBatch(exclusiveSuites, 1);
       await writeSummary(reportDir, {
         ok: true,
         mode,

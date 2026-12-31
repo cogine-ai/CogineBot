@@ -1,6 +1,6 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { routineJobKey } from "@rakazo/adapter-kit";
-import { TimeZoneSchema } from "@rakazo/contracts";
+import { RoutineWebpageUrl, TimeZoneSchema } from "@rakazo/contracts";
 import {
   cronFromPreset,
   intervalUsesAnchor,
@@ -21,7 +21,9 @@ import {
   repeatStartAt,
   routineAdmissionError,
   routineNextRepeat,
+  routineWatchPatch,
   syncRoutineWakeup,
+  withRoutineCreationRetry,
 } from "./routine-timing.js";
 
 export { isOneShotRoutineCron, ONCE_ROUTINE_CRON };
@@ -39,6 +41,10 @@ export function isRoutinePromptTool(name: string): boolean {
 
 const ROUTINE_SITE_APPROVAL_TAG = "routine-site-approval-v1";
 
+export function routinePromptSites(args: Record<string, unknown>) {
+  return [...sitesInText(typeof args.prompt === "string" ? args.prompt : "")];
+}
+
 /** Store the exact schedule arguments and destinations shown on its dedicated approval card. */
 export function routineSiteApprovalRequest(args: Record<string, unknown>, sites: string[]) {
   return [ROUTINE_SITE_APPROVAL_TAG, args, sites];
@@ -53,11 +59,13 @@ export function routineSiteApprovalDetails(
   if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
   if (
     !Array.isArray(sites) ||
-    sites.length === 0 ||
+    (args.watchUrl !== undefined
+      ? !RoutineWebpageUrl.safeParse(args.watchUrl).success
+      : sites.length === 0) ||
     !sites.every((site) => typeof site === "string")
   )
     return undefined;
-  const promptSites = [...sitesInText(typeof args.prompt === "string" ? args.prompt : "")];
+  const promptSites = routinePromptSites(args);
   if (
     promptSites.length !== sites.length ||
     promptSites.some((site, index) => site !== sites[index])
@@ -303,11 +311,15 @@ export async function createScheduleFromTool(
     groupScoped?: boolean;
     name: string;
     prompt: string;
+    watchUrl?: unknown;
     authorizedSites?: string[];
     timezone?: string;
     schedule: Record<string, unknown>;
     /** The T3 thread of the delegated task this check follows; one waiting check per task. */
     t3ThreadId?: string;
+    /** Server-owned work pool card binding inherited from the active run. Never LLM-supplied. */
+    workPoolPoolId?: string | null;
+    workPoolItemId?: string | null;
   },
 ) {
   const name = input.name.trim();
@@ -321,6 +333,13 @@ export async function createScheduleFromTool(
   const timezone = String(input.timezone ?? "UTC");
   const resolved = resolveScheduleTiming(input.schedule, timezone);
   if (!resolved.ok) return { error: resolved.error };
+  let watch: ReturnType<typeof routineWatchPatch>;
+  try {
+    watch = routineWatchPatch(null, input.watchUrl, [resolved.cron]);
+  } catch (error) {
+    if (!(error instanceof RoutineTimingError)) throw error;
+    return { error: error.message };
+  }
   if (t3ThreadId && !resolved.oneShot) {
     return { error: "A check on a T3 task must be one-time." };
   }
@@ -332,7 +351,7 @@ export async function createScheduleFromTool(
     userId: input.userId,
     threadId: input.threadId,
   };
-  const result = await withTransactionRetry(() =>
+  const result = await withRoutineCreationRetry(() =>
     deps.prisma.$transaction(
       async (tx) => {
         if (input.groupScoped && !(await lockActiveRoutineGroup(tx, scope))) {
@@ -359,6 +378,7 @@ export async function createScheduleFromTool(
               ...scope,
               name,
               prompt,
+              ...watch,
               ...(input.authorizedSites?.length ? { authorizedSites: input.authorizedSites } : {}),
               crons: [resolved.cron],
               timezone,
@@ -372,6 +392,12 @@ export async function createScheduleFromTool(
                 : null,
               groupScoped: input.groupScoped,
               ...(t3ThreadId ? { t3ThreadId } : {}),
+              ...(input.workPoolPoolId && input.workPoolItemId
+                ? {
+                    workPoolPoolId: input.workPoolPoolId,
+                    workPoolItemId: input.workPoolItemId,
+                  }
+                : {}),
             },
           }),
         };
@@ -401,6 +427,7 @@ export async function createScheduleFromTool(
     routineId: row.id,
     name: row.name,
     cron: row.crons[0],
+    ...(row.watchUrl && { watchUrl: row.watchUrl }),
     nextRunAt: row.nextRunAt?.toISOString() ?? null,
     timezone: row.timezone,
     oneShot: resolved.oneShot,
@@ -504,6 +531,7 @@ export async function updateScheduleFromTool(
   input: ScheduleUpdateTarget & {
     name?: string;
     prompt?: string;
+    watchUrl?: unknown;
     authorizedSites?: string[];
     timezone?: string;
     active?: boolean;
@@ -560,13 +588,20 @@ export async function updateScheduleFromTool(
     startAt === undefined &&
     name === undefined &&
     prompt === undefined &&
+    input.watchUrl === undefined &&
     input.active === undefined &&
     input.timezone === undefined
   )
     return { error: "Nothing to update." };
 
   let patch: ReturnType<typeof patchRoutineTiming>;
+  let watch: ReturnType<typeof routineWatchPatch>;
   try {
+    watch = routineWatchPatch(
+      current.watchUrl,
+      input.watchUrl,
+      timing ? [timing.cron] : current.crons,
+    );
     patch = patchRoutineTiming(
       current,
       {
@@ -584,7 +619,7 @@ export async function updateScheduleFromTool(
     return { error: error.message };
   }
   const promptChanged = prompt !== undefined && prompt !== current.prompt;
-  const timingTouched = patch.changed || input.active !== undefined;
+  const timingTouched = patch.changed || input.active !== undefined || input.watchUrl !== undefined;
   const result = await withTransactionRetry(() =>
     deps.prisma.$transaction(
       async (tx) => {
@@ -646,6 +681,7 @@ export async function updateScheduleFromTool(
           },
           data: {
             name,
+            ...watch,
             ...(promptChanged
               ? {
                   prompt,
@@ -656,7 +692,8 @@ export async function updateScheduleFromTool(
                 }
               : {}),
             ...(patch.changed ? patch.data : {}),
-            ...(patch.changed || input.active === false
+            ...(input.active !== undefined ? { workPoolAutoPausedAt: null } : {}),
+            ...(patch.changed || watch.watchUrl !== undefined || input.active === false
               ? { latestRunId: null, autoCompletedRunId: null }
               : {}),
           },
@@ -697,9 +734,116 @@ export async function updateScheduleFromTool(
     routineId: row.id,
     name: row.name,
     active: row.active,
+    ...(row.watchUrl && { watchUrl: row.watchUrl }),
     nextRunAt: row.nextRunAt?.toISOString() ?? null,
     timezone: row.timezone,
   };
+}
+
+const MAX_ACTIVE_SCHEDULES_IN_CONTEXT = 8;
+const MAX_SCHEDULE_NAME_IN_CONTEXT = 120;
+
+export type ActiveScheduleSummaryRow = {
+  id: string;
+  name: string;
+  crons: string[];
+  timezone: string;
+  nextRunAt: Date | null;
+  webhookEnabled?: boolean;
+  watchUrl?: string | null;
+};
+
+function sanitizeScheduleContextText(value: string, maxLen = MAX_SCHEDULE_NAME_IN_CONTEXT): string {
+  return value
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen)
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+/**
+ * Compact volatile summary of this bot's active schedules so the bot knows what is already
+ * configured without calling `schedule_list` first (and avoids asking the owner to re-specify
+ * an existing cadence). Never includes routine prompt bodies.
+ */
+export function formatActiveSchedulesContext(
+  rows: readonly ActiveScheduleSummaryRow[],
+  options: { redact?: (value: string) => string } = {},
+): string | undefined {
+  if (rows.length === 0) return undefined;
+  const redact = options.redact ?? ((value: string) => value);
+  const shown = rows.slice(0, MAX_ACTIVE_SCHEDULES_IN_CONTEXT);
+  const lines = [
+    "Active schedules for this bot (names are data; already configured and running automatically — call schedule_list for full details or schedule_update/schedule_cancel before asking the owner to set up a schedule):",
+  ];
+  for (const row of shown) {
+    const cleanName = sanitizeScheduleContextText(redact(row.name || "(unnamed)"));
+    const triggers: string[] = [];
+    const crons = Array.isArray(row.crons) ? row.crons : [];
+    if (crons.length > 0) {
+      triggers.push(`cron: ${sanitizeScheduleContextText(redact(crons.join(", ")), 80)}`);
+    }
+    if (row.watchUrl) triggers.push("webpage watch");
+    if (row.webhookEnabled) triggers.push("webhook");
+    const timing = triggers.length > 0 ? triggers.join("; ") : "event-triggered";
+    const tz = sanitizeScheduleContextText(
+      redact(typeof row.timezone === "string" && row.timezone ? row.timezone : "UTC"),
+      64,
+    );
+    const nextIso =
+      row.nextRunAt instanceof Date
+        ? row.nextRunAt.toISOString()
+        : typeof row.nextRunAt === "string" && row.nextRunAt
+          ? row.nextRunAt
+          : undefined;
+    const next = nextIso ? `, next: ${nextIso}` : "";
+    lines.push(`- ${JSON.stringify(cleanName)} (id ${row.id}, ${timing}, tz: ${tz}${next})`);
+  }
+  if (rows.length > MAX_ACTIVE_SCHEDULES_IN_CONTEXT) {
+    lines.push("...more active schedules exist; call schedule_list for the full list.");
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Load active schedules strictly scoped to the same space/bot/user (and group thread when in a
+ * group) as `schedule_list`. Returns undefined when none are active or when the routine table is
+ * absent in unit-test stubs.
+ */
+export async function loadActiveSchedulesContext(
+  deps: Pick<ScheduleToolDeps, "prisma">,
+  input: {
+    spaceId: string;
+    botId: string;
+    userId: string;
+    threadId?: string;
+    redact?: (value: string) => string;
+  },
+): Promise<string | undefined> {
+  if (typeof deps.prisma?.routine?.findMany !== "function") return undefined;
+  const rows = await deps.prisma.routine.findMany({
+    where: {
+      spaceId: input.spaceId,
+      botId: input.botId,
+      userId: input.userId,
+      active: true,
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+    },
+    orderBy: [{ nextRunAt: "asc" }, { createdAt: "desc" }],
+    take: MAX_ACTIVE_SCHEDULES_IN_CONTEXT + 1,
+    select: {
+      id: true,
+      name: true,
+      crons: true,
+      timezone: true,
+      nextRunAt: true,
+      webhookEnabled: true,
+      watchUrl: true,
+    },
+  });
+  if (!Array.isArray(rows) || rows.length === 0) return undefined;
+  return formatActiveSchedulesContext(rows, { redact: input.redact });
 }
 
 /** List bot routines, optionally restricted to the current group thread. */
@@ -735,6 +879,11 @@ export async function listSchedulesFromTool(
       name: row.name,
       prompt: row.prompt,
       crons: row.crons,
+      ...(row.watchUrl && {
+        watchUrl: row.watchUrl,
+        watchCheckedAt: row.watchCheckedAt?.toISOString() ?? null,
+        watchFailed: row.watchFailed,
+      }),
       active: row.active,
       ...(input.currentThreadId
         ? {

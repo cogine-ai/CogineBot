@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  hasRunErrorDetails,
+  isBillingExhaustedError,
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   MODEL_CONTEXT_TOO_SMALL_ERROR,
+  MODEL_IMAGE_INPUT_ERROR,
+  MODEL_IMAGE_INPUT_UNKNOWN,
   MODEL_NETWORK_RETRY_EXHAUSTED_ERROR,
   MODEL_OUTPUT_CUT_ERROR,
   MODEL_OUTPUT_LIMIT_ERROR,
@@ -10,11 +14,102 @@ import {
   VERBATIM_TOOL_RESULT_TOO_LARGE_ERROR,
 } from "./run-error.js";
 
+describe("actionable image errors", () => {
+  const size = "This image is too large. Send a smaller version.";
+  const count = "Too many images for this model. Send fewer images or switch models.";
+  it.each([
+    ['400: {"error":{"message":"Image exceeds the 5 MB limit."}}', size],
+    ["413: Image is too large: https://example.test/ref", size],
+    ["image exceeds 5 MB maximum: 6315820 bytes > 5242880 bytes", size],
+    ['{"error":{"code":"image_too_large","message":"Invalid request."}}', size],
+    ["Too many images in the request", count],
+    ["This model requires at most 4 images.", count],
+    ["This model accepts no more than 4 images.", count],
+    ["You cannot send more than 4 images.", count],
+    ["The configured model image limit is 2, but required context contains 3 images.", count],
+    [
+      "The configured model image limit is 1, but the prompt contains 2 non-screenshot images.",
+      count,
+    ],
+    ["This model does not support image inputs.", MODEL_IMAGE_INPUT_ERROR],
+    [
+      '400: {"error":{"message":"Image inputs are not supported for this model."}}',
+      MODEL_IMAGE_INPUT_ERROR,
+    ],
+    [
+      "The configured model image limit is 0, but required context contains 2 images.",
+      MODEL_IMAGE_INPUT_ERROR,
+    ],
+    [MODEL_IMAGE_INPUT_UNKNOWN, MODEL_IMAGE_INPUT_UNKNOWN],
+    [MODEL_IMAGE_INPUT_ERROR, MODEL_IMAGE_INPUT_ERROR],
+  ])("translates only known guidance for %s", (raw, summary) => {
+    const failure = normalizeRunError(raw, (text) => `translated:${text}`);
+    expect(failure.summary).toBe(`translated:${summary}`);
+    expect(failure.details).toBe(sanitizeRunErrorDetails(raw));
+    expect(hasRunErrorDetails(failure)).toBe(raw !== summary);
+  });
+
+  it.each([
+    "Image processing failed.",
+    "413: Payload too large",
+    "500: Image too large",
+    "403: Too many images",
+    "Unsupported image format",
+    "This model does not support image generation.",
+    '400: {"message":"Bad request","metadata":{"note":"Image too large"}}',
+    '400: {"input":"Too many images"}',
+    "The model accepts at most 4 images per month but none are available.",
+    '400: {"error":{"message":"This comparison requires more than 1 image."}}',
+    "Please provide more than 2 images.",
+  ])("does not infer a fix for %s", (raw) => {
+    expect(normalizeRunError(raw).summary).toBe("The model provider returned an error.");
+  });
+
+  it.each([
+    ["401: Image too large", "auth"],
+    ["429: Too many images", "rate"],
+    ["402: Image too large", "credit"],
+    ["504: Image too large", "timeout"],
+  ])("keeps higher priority recovery for %s", (raw, kind) => {
+    expect(normalizeRunError(raw).kind).toBe(kind);
+  });
+
+  it("keeps private diagnostics separate and hides only empty or repeated details", () => {
+    const failure = normalizeRunError("400: Image too large. password=example-only");
+    expect(failure.summary).toBe(size);
+    expect(failure.details).not.toContain("example-only");
+    expect(hasRunErrorDetails(failure)).toBe(true);
+    expect(hasRunErrorDetails(normalizeRunError(""))).toBe(false);
+    expect(hasRunErrorDetails(normalizeRunError(MODEL_OUTPUT_CUT_ERROR))).toBe(false);
+    expect(hasRunErrorDetails(normalizeRunError("platform_model_forbidden"))).toBe(true);
+  });
+});
+
 it("shows a computer startup failure with its diagnostic available in details", () => {
   const details =
     "The computer is unavailable.\nCould not reach the sandbox supervisor: fetch failed";
   expect(normalizeRunError(details)).toEqual({ summary: "The computer is unavailable.", details });
 });
+
+it.each([
+  "Could not prepare Team Computer folders: OCI runtime exec failed: procReady not received",
+  "OCI runtime exec failed: exec failed: unable to start container process: resource temporarily unavailable",
+  "Computer cannot start new processes: thread limit exhausted (2043/2048).",
+  "The computer needs recovery before it can be started.",
+  "The computer did not start. Try again.",
+  "sandbox observation failed: 503 thread limit exhausted",
+  "Computer is busy.",
+])(
+  "classifies computer and sandbox failures honestly without blaming the model provider (%s)",
+  (details) => {
+    const normalized = normalizeRunError(details, (text) => `localized:${text}`);
+    expect(normalized).toEqual({
+      summary: "localized:The computer is unavailable.",
+      details,
+    });
+    expect(normalized.kind).toBeUndefined();
+  },
+);
 
 describe("context capacity failures", () => {
   it.each([
@@ -362,11 +457,81 @@ describe("run failure diagnostics", () => {
   });
 
   it("recognizes exhausted quota even when the response status is 429", () => {
-    expect(
-      normalizeRunError(
-        '429: {"error":{"type":"rate_limit_error","code":"insufficient_quota","message":"Insufficient quota"}}',
-      ).summary,
-    ).toBe("Your model provider reached its credit limit.");
+    const details =
+      '429: {"error":{"type":"rate_limit_error","code":"insufficient_quota","message":"Insufficient quota"}}';
+    expect(normalizeRunError(details)).toMatchObject({
+      summary: "Your model provider reached its credit limit.",
+      kind: "credit",
+    });
+    expect(isBillingExhaustedError(details)).toBe(true);
+  });
+
+  it("classifies multi-day usage limit errors as spending limits without leaking provider URLs", () => {
+    const weekly =
+      'opencode-go API error (429): {"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (weekly, resets in 4d 5h). To keep going now, turn on Use balance at https://opencode.ai/workspace/example/go"}';
+    const normalizedWeekly = normalizeRunError(weekly);
+    expect(normalizedWeekly).toMatchObject({
+      summary: "Your model provider reached its weekly spending limit.",
+      kind: "spending",
+    });
+    expect(normalizedWeekly.summary).not.toContain("http");
+    expect(isBillingExhaustedError(weekly)).toBe(true);
+
+    const monthlyWrapped =
+      '429: {"error":{"type":"rate_limit_error","message":"Monthly usage limit exceeded"}}';
+    expect(normalizeRunError(monthlyWrapped)).toMatchObject({
+      summary: "Your model provider reached its monthly spending limit.",
+      kind: "spending",
+    });
+    expect(isBillingExhaustedError(monthlyWrapped)).toBe(true);
+  });
+
+  it("keeps short rolling usage windows and per-minute limits distinct from billing exhaustion", () => {
+    const fiveHour =
+      'opencode-go API error (429): {"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (5-hour, resets in 1h 20m). To keep going now, turn on Use balance at https://opencode.ai/workspace/example/go"}';
+    expect(normalizeRunError(fiveHour)).toMatchObject({
+      summary: "Your model provider reached its spending limit.",
+      kind: "spending",
+    });
+    expect(isBillingExhaustedError(fiveHour)).toBe(false);
+
+    const perMinute = '429: {"message":"Usage limit reached per minute"}';
+    expect(normalizeRunError(perMinute)).toMatchObject({
+      summary: "Your model provider is rate limiting requests. Try again shortly.",
+      kind: "rate",
+    });
+    expect(isBillingExhaustedError(perMinute)).toBe(false);
+
+    const miniMaxRate = '429: {"error":{"message":"usage limit exceeded (2056)"}}';
+    expect(normalizeRunError(miniMaxRate)).toMatchObject({
+      summary: "Your model provider is rate limiting requests. Try again shortly.",
+      kind: "rate",
+    });
+    expect(isBillingExhaustedError(miniMaxRate)).toBe(false);
+
+    const invalidParam = '400: {"message":"Invalid usage_limit parameter"}';
+    expect(normalizeRunError(invalidParam).summary).toBe("The model provider returned an error.");
+    expect(isBillingExhaustedError(invalidParam)).toBe(false);
+  });
+
+  it("classifies 402 insufficient balance errors stably without request_id noise in the summary", () => {
+    const first =
+      '402: {"message":"Insufficient Balance (request_id: 2b34912f-4c22-4a22-9111-000000000001)","type":"insufficient_balance_error","param":null,"code":"insufficient_balance_error"}';
+    const second =
+      '402: {"message":"Insufficient Balance (request_id: 9f001122-4c22-4a22-9111-000000000099)","type":"insufficient_balance_error","param":null,"code":"insufficient_balance_error"}';
+    for (const details of [first, second, "402 Payment Required"]) {
+      const normalized = normalizeRunError(details);
+      expect(normalized.kind).toBe("credit");
+      expect(normalized.summary).toBe("Your model provider reached its credit limit.");
+      expect(normalized.summary).not.toContain("request_id");
+      expect(isBillingExhaustedError(details)).toBe(true);
+    }
+    expect(normalizeRunError('402: {"message":"Monthly spending limit exceeded"}').kind).toBe(
+      "spending",
+    );
+    expect(normalizeRunError('402: {"message":"Key limit exceeded (weekly)"}').kind).toBe("key");
+    expect(isBillingExhaustedError("503 Service Unavailable on port 4020")).toBe(false);
+    expect(isBillingExhaustedError("429: rate_limit_error: slow down")).toBe(false);
   });
 
   it.each([MISSING_TOOL_FINAL_RESPONSE_ERROR, ...stuckWorkStatusMessages()])(

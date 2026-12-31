@@ -28,6 +28,10 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
           kind: "docker",
           providerRef: "test-screen",
           state: "running",
+          controlBotId: botId,
+          controlLeaseId: "test-lease",
+          controlHolder: "user",
+          controlLeaseExpiresAt: expiresAt,
           executionBotId: botId,
           executionRunId: runId,
           executionLeaseExpiresAt: expiresAt,
@@ -54,7 +58,7 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
       const service = createTaughtSkillsService({
         prisma,
         sandbox: { connectScreen, setScreenControl: vi.fn(), observe: async () => null },
-        events: { append: vi.fn(), finalizeComputerControlRelease: vi.fn() },
+        events: { notify: vi.fn() },
         jobs: { enqueue: vi.fn(), cancel: vi.fn() },
       } as unknown as TaughtSkillsDeps);
       const start = () => service.start(actor, botId, "Test");
@@ -86,6 +90,10 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !databaseUrl)(
       });
       await expect(start()).rejects.toMatchObject({ code: "CONFLICT" });
       await check(false);
+      await prisma.computer.update({
+        where: { id: computer.id },
+        data: { controlHolder: "user", controlLeaseId: "new-lease", controlBotId: botId },
+      });
       connectScreen.mockResolvedValueOnce(session);
       await expect(start()).resolves.toMatchObject({ status: "recording" });
       await check(true);

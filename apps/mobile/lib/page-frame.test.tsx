@@ -165,6 +165,59 @@ it("mounts only the sandboxed local shell and never enables a native bridge for 
   expect(host.inject.mock.calls[0]?.[0]).not.toContain("rakazo-page:gesture");
 });
 
+it("keeps print sizing separate from drawing, native actions and old frames", async () => {
+  const onPrintReadyChange = vi.fn();
+  const onDrawnChange = vi.fn();
+  const onReply = vi.fn();
+  await render({ onPrintReadyChange, onDrawnChange, onReply });
+  navigate();
+  const status = { type: "rakazo-page:print-ready", ready: true };
+  receive("old", status);
+  receive("native-test-1", { ...status, ready: "yes" });
+  expect(onPrintReadyChange).not.toHaveBeenCalled();
+  receive("native-test-1", status);
+  expect(onPrintReadyChange).toHaveBeenCalledWith(true);
+  receive("native-test-1", reply);
+  expect(onReply).not.toHaveBeenCalled();
+  expect(onDrawnChange).not.toHaveBeenCalled();
+  navigate();
+  expect(onPrintReadyChange).toHaveBeenLastCalledWith(false);
+  receive("native-test-1", status);
+  expect(onPrintReadyChange).toHaveBeenLastCalledWith(false);
+});
+
+it("requires a drawn Page and a fresh native tap for each citation", async () => {
+  const onCite = vi.fn();
+  await render({ onCite, onDrawnChange: vi.fn() });
+  navigate();
+  const action = { type: "rakazo-page:cite", text: " Sales ", section: "Plan", comment: "ignored" };
+  tap();
+  receive("native-test-1", action);
+  expect(onCite).not.toHaveBeenCalled();
+  receive("native-test-1", { type: "rakazo-page:drawn", drawn: true });
+  tap();
+  receive("stale", action);
+  receive("native-test-1", action);
+  receive("native-test-1", { ...action, text: "More" });
+  expect(onCite).toHaveBeenCalledExactlyOnceWith({ text: "Sales", section: "Plan" });
+});
+
+it("allows a routine request only once per current gesture, without accepting any page instructions", async () => {
+  const onRoutine = vi.fn();
+  await render({ onRoutine });
+  navigate();
+  const instance = "native-test-1";
+  const action = { type: "rakazo-page:run-routine", routineId: "r1", prompt: "Ignored" };
+  receive(instance, action);
+  tap();
+  receive("another-view", action);
+  receive(instance, { ...action, routineId: "x".repeat(129) });
+  expect(onRoutine).not.toHaveBeenCalled();
+  receive(instance, action);
+  receive(instance, action);
+  expect(onRoutine).toHaveBeenCalledExactlyOnceWith("r1");
+});
+
 it("accepts only one valid action for a real current tap and drops scrolling, multi-touch and cancel", async () => {
   const onReply = vi.fn();
   await render({ onReply });

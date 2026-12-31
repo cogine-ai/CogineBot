@@ -692,10 +692,18 @@ export class NativeOAuthStore {
   }> {
     const deadline = Date.now() + 12_000;
     let refreshVersion: number | undefined;
+    let missingMaterial: NativeOAuthGrant | undefined;
     let ownedLease = figmaLease;
     while (true) {
       context.signal.throwIfAborted();
       const { connection, config, grant } = await this.bound(connectionId, context);
+      if (
+        missingMaterial &&
+        (grant.id !== missingMaterial.id ||
+          grant.authGeneration !== missingMaterial.authGeneration ||
+          grant.tokenVersion <= missingMaterial.tokenVersion)
+      )
+        throw unavailable();
       if (
         ownedLease &&
         (grant.tokenVersion !== ownedLease.version || grant.refreshLeaseId !== ownedLease.id)
@@ -745,6 +753,13 @@ export class NativeOAuthStore {
         continue;
       }
       const auth = await this.readGrant(grant);
+      if (!auth) {
+        // A concurrent refresh can retire this record between bound() and readGrant().
+        // Rebind once and only accept a newer version of the same authorization.
+        if (missingMaterial || ownedLease || Date.now() >= deadline) throw unavailable();
+        missingMaterial = grant;
+        continue;
+      }
       // A Feishu scope reduction can leave valid access without offline renewal.
       // Preserve its actual lifetime; forceRefresh still handles a rejected token.
       const refreshAheadMs =
@@ -1256,7 +1271,7 @@ export class NativeOAuthStore {
       }
     });
   }
-  private async readGrant(grant: NativeOAuthGrant): Promise<NativeAuthorization> {
+  private async readGrant(grant: NativeOAuthGrant): Promise<NativeAuthorization | undefined> {
     if (!grant.secretId) throw unavailable();
     const secret = await this.prisma.secret.findFirst({
       where: {
@@ -1266,7 +1281,7 @@ export class NativeOAuthStore {
         kind: "native_grant",
       },
     });
-    if (!secret) throw unavailable();
+    if (!secret) return;
     const value = asRecord(
       JSON.parse(await this.secrets.load(secret.ciphertext, { recordId: secret.id })),
     );

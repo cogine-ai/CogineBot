@@ -15,7 +15,9 @@ import {
   MODEL_INFERENCE_PROBE_TIMEOUT_MS,
   modelConnectionLabel,
 } from "@rakazo/contracts";
-import { modelOptionKey } from "@rakazo/core";
+import type { ModelPickerItem } from "@rakazo/core";
+import { AiConsentBlocked, modelOptionKey, modelPickerRows } from "@rakazo/core";
+import { setStringAsync } from "expo-clipboard";
 import type { ReactNode } from "react";
 import { act, useEffect, useLayoutEffect } from "react";
 import type { Root } from "react-dom/client";
@@ -25,7 +27,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Models from "../app/(settings)/models";
 import SpaceSettings from "../app/(settings)/space-settings";
 import RoutineDetail from "../app/routine";
+import RoutineEditor from "../app/routine-edit";
 import type { MenuPickerChoice } from "../components/menu-picker";
+import { MenuPicker } from "../components/menu-picker";
+import type * as ModelPickerModule from "../components/model-picker";
+import { ModelPickerSheet } from "../components/model-picker";
 import { resetI18nForTests } from "./i18n";
 import { presentMessageActionSheet } from "./message-action-sheet";
 import { useSpaceSettings } from "./space-settings";
@@ -33,6 +39,8 @@ import { useSpaceSettings } from "./space-settings";
 const state = vi.hoisted(() => ({
   rpc: vi.fn(),
   push: vi.fn(),
+  back: vi.fn(),
+  headers: false,
   alert: vi.fn(),
   approvalPicker: vi.fn<(onChange: (key: string) => void) => void>(),
   params: { botId: "bot-1", routineId: "routine-1" } as Record<string, string>,
@@ -74,8 +82,20 @@ vi.mock("./mobile-scope", () => {
   };
 });
 vi.mock("expo-router", () => ({
-  Stack: { Screen: () => null },
-  useRouter: () => ({ back: vi.fn(), push: state.push }),
+  Stack: {
+    Screen: ({
+      options,
+    }: {
+      options?: { headerLeft?: () => ReactNode; headerRight?: () => ReactNode };
+    }) =>
+      state.headers ? (
+        <>
+          {options?.headerLeft?.()}
+          {options?.headerRight?.()}
+        </>
+      ) : null,
+  },
+  useRouter: () => ({ back: state.back, push: state.push }),
   useLocalSearchParams: () => state.params,
   useFocusEffect: (effect: () => () => void) =>
     useEffect(() => {
@@ -114,8 +134,10 @@ vi.mock("./native", () => ({
   useThemedStyles: (factory: () => unknown) => factory(),
 }));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
+vi.mock("../components/memory-documents", () => ({ MemoryDocumentsRow: () => null }));
 vi.mock("../components/glass-title", () => ({ glassHeaderOptions: () => ({}) }));
 vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
   SafeAreaView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../components/row-accessories", () => ({ Checkmark: () => null, Chevron: () => null }));
@@ -176,6 +198,22 @@ vi.mock("../components/native-switch", () => ({
     />
   ),
 }));
+vi.mock("../components/native-symbol", () => ({ NativeSymbol: () => null }));
+vi.mock("../components/model-picker", async (importOriginal) => {
+  const actual = await importOriginal<typeof ModelPickerModule>();
+  return {
+    ...actual,
+    ModelPicker: ({ models, ...rest }: React.ComponentProps<typeof actual.ModelPicker>) => (
+      <MenuPicker
+        {...rest}
+        choices={modelPickerRows(models, rest.value, "", true).visible.map((item) => ({
+          key: item.id,
+          label: item.label,
+        }))}
+      />
+    ),
+  };
+});
 vi.mock("../components/menu-picker", () => ({
   MenuPicker: ({
     label,
@@ -217,6 +255,25 @@ vi.mock("react-native", () => {
   );
   return {
     View,
+    Modal: ({ children }: { children: ReactNode }) => <div role="dialog">{children}</div>,
+    FlatList: ({
+      data,
+      renderItem,
+      ListEmptyComponent,
+      ListFooterComponent,
+    }: {
+      data: ModelPickerItem[];
+      renderItem: (entry: { item: ModelPickerItem }) => ReactNode;
+      ListEmptyComponent: ReactNode;
+      ListFooterComponent: ReactNode;
+    }) => (
+      <div>
+        {data.length
+          ? data.map((item) => <div key={item.id}>{renderItem({ item })}</div>)
+          : ListEmptyComponent}
+        {ListFooterComponent}
+      </div>
+    ),
     Platform: { OS: "ios" },
     ScrollView: View,
     Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -314,6 +371,29 @@ function button(label: string) {
   if (!found) throw new Error(`Missing button: ${label}`);
   return found;
 }
+function backupAction(match = "") {
+  const action = [
+    ...container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button[aria-pressed]'),
+  ].find((item) => item.textContent?.includes(match));
+  if (!action) throw new Error("Missing backup choice");
+  return action;
+}
+
+function serverPicker() {
+  const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Model"]');
+  if (!picker) throw new Error("Missing server model picker");
+  return picker;
+}
+
+async function chooseServerModel(id: string) {
+  const picker = serverPicker();
+  expect([...picker.options].map((option) => option.value)).toContain(id);
+  await act(async () => {
+    picker.value = id;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
 function approvalPicker() {
   const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Approval model"]');
   if (!picker) throw new Error("Missing approval model picker");
@@ -371,6 +451,8 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   resetI18nForTests("en");
   state.push.mockReset();
+  state.back.mockReset();
+  state.headers = false;
   state.alert.mockReset();
   state.approvalPicker.mockReset();
   state.params = { botId: "bot-1", routineId: "routine-1" };
@@ -392,6 +474,7 @@ beforeEach(() => {
     if (procedure === "models/credentials") return [credential];
     if (procedure === "models/references") return { references: [] };
     if (procedure === "models/backups") return [];
+    if (procedure === "models/imageModelSettings") return { choice: null, options: [] };
     if (procedure === "autoReview/modelDefaults")
       return approvalDefaults({ model: null, revision: 0 });
     if (procedure === "autoReview/modelOptions") return [];
@@ -886,6 +969,39 @@ it("names unavailable backup models before an Expo Space override omits them", a
   expect(container.textContent).toContain("Approval model source · This Space");
 });
 
+it("sorts account menu choices across providers while retaining undated custom models", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  const choices = [
+    { provider: "openai-compatible", modelId: "model-a" },
+    { provider: "openai", modelId: "earlier" },
+    { provider: "anthropic", modelId: "later" },
+  ];
+  state.rpc.mockImplementation(async (procedure: string) => {
+    if (procedure === "me") return { ...(await normal(procedure)), defaultModelUnavailable: null };
+    if (procedure === "models/list")
+      return [
+        ...catalog,
+        { provider: "openai", id: "earlier", label: "Earlier", releaseDate: "2025-01-01" },
+        { provider: "anthropic", id: "later", label: "Later", releaseDate: "2026-01-01" },
+      ];
+    if (procedure === "models/defaults")
+      return {
+        account: { value: null, revision: 0 },
+        space: { value: false, revision: 0 },
+        effective: { choice: null, source: "system", unavailable: null },
+        choices,
+        followingSpaces: [],
+      };
+    return normal(procedure);
+  });
+  await act(async () => root.render(<Models />));
+  const menu = container.querySelector<HTMLSelectElement>('select[aria-label="My default model"]')!;
+  expect([...menu.options].map((option) => option.value)).toEqual([
+    "",
+    ...choices.reverse().map(defaultModelChoiceKey),
+  ]);
+});
+
 it("discards an old account model confirmation and saves only through the current Space", async () => {
   const choice = { provider: "openai-compatible", modelId: "model-a" };
   const snapshot: ModelDefaults = {
@@ -1103,7 +1219,7 @@ it("ignores a late directory result after choosing another saved connection", as
   expect(picker.value).toBe(other.id);
   expect(baseUrl().value).toBe(other.baseUrl);
   expect(container.textContent).not.toContain("obsolete-model");
-  expect(button("other-model").getAttribute("aria-pressed")).toBe("true");
+  expect(serverPicker().value).toBe("other-model");
 });
 
 it("reopens saved connection fields after a failed save and reads back only committed backup choices", async () => {
@@ -1129,11 +1245,7 @@ it("reopens saved connection fields after a failed save and reads back only comm
   }
   async function addBackup() {
     await act(async () => button("Add connected model").click());
-    const choice = vi
-      .mocked(presentMessageActionSheet)
-      .mock.lastCall?.[0].actions.find((action) => action.text.endsWith(" · model-b"));
-    if (!choice) throw new Error("Missing model-b choice");
-    await act(async () => choice.onPress());
+    await act(async () => backupAction(" · model-b").click());
   }
   await act(async () => root.render(<Models />));
   await edit(baseUrl(), "https://draft.example.test/v1");
@@ -1311,13 +1423,10 @@ it("updates an open backup picker only from its own connection save receipt", as
   await act(async () => root.render(<Models />));
   await act(async () => button("Save").click());
   await act(async () => button("Add connected model").click());
-  const menu = vi.mocked(presentMessageActionSheet).mock.lastCall?.[0];
-  if (!menu) throw new Error("Missing backup model picker");
-  const choice = menu.actions.find((action) => action.text.endsWith(" · model-b"));
-  if (!choice) throw new Error("Missing model-b option");
+  const choice = backupAction(" · model-b");
   revision = 9;
   await act(async () => saving.resolve({ ...credential, connectionRevision: revision }));
-  await act(async () => choice.onPress());
+  await act(async () => choice.click());
   await act(async () => button("Save backups").click());
   expect(state.rpc.mock.calls.find(([name]) => name === "models/setBackups")?.[1]).toEqual([
     {
@@ -1334,12 +1443,11 @@ it.each(["space", "session", "api"] as const)(
   async (owner) => {
     await act(async () => root.render(<Models />));
     await act(async () => button("Add connected model").click());
-    const menu = vi.mocked(presentMessageActionSheet).mock.lastCall?.[0];
-    if (!menu) throw new Error("Missing backup model picker");
+    const choice = backupAction();
     if (owner === "space") state.spaceGeneration += 2;
     else if (owner === "session") state.sessionGeneration += 2;
     else state.apiBase = "https://replacement.example.test";
-    await act(async () => menu.actions[0]!.onPress());
+    await act(async () => choice.click());
     expect(button("Save backups").disabled).toBe(true);
     expect(container.textContent).not.toContain("1. Server");
   },
@@ -1361,6 +1469,565 @@ it("shows a historical Routine without loading model credentials or exposing wri
         procedure === "routines/update",
     ),
   ).toBe(false);
+});
+
+const completedRoutineHistory = {
+  runs: [{ id: "run", status: "completed", createdAt: 0, messageId: "message" }],
+};
+
+it.each(["update", "history"])(
+  "dismisses private routine content when %s loses access and ignores late responses",
+  async (source) => {
+    state.params.memberGrant = "current-grant";
+    const normal = state.rpc.getMockImplementation()!;
+    const routine = (await normal("routines/list"))[0];
+    const saving = deferred<unknown>();
+    let rejected = false;
+    state.rpc.mockImplementation(async (procedure: string, input: Record<string, unknown>) => {
+      if (procedure === "routines/update") return saving.promise;
+      if (procedure === "routines/history") {
+        if (rejected) throw Object.assign(new Error("Not found"), { status: 404 });
+        return completedRoutineHistory;
+      }
+      return normal(procedure, input);
+    });
+    await act(async () => root.render(<RoutineDetail />));
+    expect(container.textContent).toContain("Review");
+    expect(button("View chat")).toBeTruthy();
+    await act(async () => button("Pause").click());
+    expect(routineRequests("routines/update")[0]?.[1]).toMatchObject({
+      memberGrant: "current-grant",
+    });
+    if (source === "history") {
+      rejected = true;
+      await act(async () => button("Run history").click());
+      await act(async () => button("Refresh").click());
+      expect(container.textContent).not.toContain("Review");
+      await act(async () => saving.resolve({ ...routine, prompt: "Late reply" }));
+    } else {
+      await act(async () => saving.reject(Object.assign(new Error("Forbidden"), { status: 403 })));
+    }
+    expect(container.textContent).not.toMatch(/Review|View chat|Late reply|Run history|Pause/);
+  },
+);
+
+it.each([
+  ["Run now", "routines/testRun"],
+  ["Delete routine", "routines/remove"],
+])(
+  "keeps a private routine retryable on 503 but clears it on 404 from %s",
+  async (action, route) => {
+    state.params.memberGrant = "current-grant";
+    const normal = state.rpc.getMockImplementation()!;
+    state.rpc.mockImplementation(async (procedure: string, input: unknown) => {
+      if (procedure === "routines/history") return completedRoutineHistory;
+      if (procedure === route) {
+        const status = routineRequests(route).length === 1 ? 503 : 404;
+        throw Object.assign(new Error("Unavailable"), { status });
+      }
+      return normal(procedure, input);
+    });
+    await act(async () => root.render(<RoutineDetail />));
+    const confirm = async () => {
+      await act(async () => button(action).click());
+      await act(async () => state.alert.mock.lastCall?.[2][1].onPress());
+    };
+    await confirm();
+    expect(container.textContent).toContain("Review");
+    expect(button("View chat")).toBeTruthy();
+    await confirm();
+    expect(routineRequests(route).map(([, input]) => input.memberGrant)).toEqual([
+      "current-grant",
+      "current-grant",
+    ]);
+    expect(container.textContent).not.toMatch(
+      /Review|View chat|Run history|Pause|Run now|Delete routine/,
+    );
+  },
+);
+
+function routineRequests(name: string) {
+  return state.rpc.mock.calls.filter(([procedure]) => procedure === name);
+}
+
+async function openRoutineEditor(
+  editing = false,
+  bot: Record<string, unknown> = {},
+  offerMessageId?: string,
+  skillId?: string,
+  memberGrant?: string,
+) {
+  const normal = state.rpc.getMockImplementation()!;
+  state.params = {
+    botId: "bot-1",
+    spaceId: "space-1",
+    ...(editing ? { routineId: "routine-1" } : {}),
+    ...(offerMessageId ? { offerMessageId } : {}),
+    ...(skillId ? { skillId } : {}),
+    ...(memberGrant ? { memberGrant } : {}),
+  };
+  state.headers = true;
+  state.rpc.mockImplementation(async (procedure: string, input: Record<string, unknown>) => {
+    if (procedure === "bots/get")
+      return { id: "bot-1", name: "Chief", spaceId: "space-1", webhookConfigured: false, ...bot };
+    if (procedure === "me") return { spaceId: "space-1", timezone: "Asia/Taipei" };
+    if (procedure === "skills/get")
+      return {
+        id: "lesson",
+        botId: "bot-1",
+        status: "saved",
+        name: "Sort notes",
+        playbook: {
+          whenToUse: "Daily",
+          inputs: [],
+          steps: ["Sort notes"],
+          howToCheck: "Read",
+          whatToReturn: "List",
+          approvalBoundaries: "Ask",
+          failureHandling: "Stop",
+        },
+      };
+    if (procedure === "routines/offer")
+      return { name: "Orders", prompt: "Read paid orders.", frequency: "weekly", time: "14:30" };
+    if (procedure === "routines/list")
+      return [
+        {
+          ...(await normal(procedure))[0],
+          crons: ["0 9 * * *"],
+          active: false,
+          notify: true,
+          githubEnabled: false,
+          webhookEnabled: false,
+          messageProvider: null,
+        },
+      ];
+    if (
+      procedure === "routines/create" ||
+      procedure === "routines/createFromOffer" ||
+      procedure === "routines/update"
+    )
+      return { id: "routine-1", botId: "bot-1", ...input };
+    return normal(procedure, input);
+  });
+  await act(async () => root.render(<RoutineEditor />));
+}
+
+async function setRoutineField(label: string, value: string) {
+  await edit(container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!, value);
+}
+
+function addRoutineTrigger(key: string) {
+  return selectRoutineOption("Add a trigger", key);
+}
+
+async function selectRoutineOption(label: string, key: string) {
+  const picker = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  expect([...picker.options].some((option) => option.value === key)).toBe(true);
+  await act(async () => {
+    picker.value = key;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+const privateBot = {
+  chatAccess: { kind: "member", grant: "private", sharedChat: false },
+};
+
+it("creates a private timer without loading owner settings or offering external triggers", async () => {
+  await openRoutineEditor(false, privateBot, undefined, undefined, "private");
+  await setRoutineField("Name", "My daily review");
+  await setRoutineField("Instructions", "Review my notes.");
+  const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Add a trigger"]')!;
+  expect([...picker.options].map((item) => item.value).filter(Boolean)).toEqual(["schedule"]);
+  for (const route of [
+    "models/list",
+    "models/credentials",
+    "messaging/status",
+    "messaging/installations/list",
+    "connections/list",
+  ])
+    expect(routineRequests(route)).toHaveLength(0);
+  expect(container.textContent).not.toContain("Send replies to linked chat");
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/create")[0]?.[1]).toMatchObject({
+    memberGrant: "private",
+    botId: "bot-1",
+    prompt: "Review my notes.",
+    crons: ["0 9 * * *"],
+  });
+  expect(state.back).toHaveBeenCalledOnce();
+});
+
+it("protects an inline timer draft until it is saved or cancelled", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  const routine = { ...(await normal("routines/list"))[0], crons: ["0 9 * * *"] };
+  state.rpc.mockImplementation(async (procedure, input) => {
+    if (procedure === "routines/list") return [routine];
+    if (procedure === "routines/update") return { ...routine, ...input };
+    return normal(procedure, input);
+  });
+  state.params.memberGrant = "private";
+  state.headers = true;
+  await act(async () => root.render(<RoutineDetail />));
+  await act(async () => button("Edit schedule").click());
+  await act(async () => button("Set first run").click());
+  expect(button("Edit").disabled).toBe(true);
+  await act(async () => button("Edit").click());
+  expect(state.push).not.toHaveBeenCalled();
+  await act(async () => button("Cancel").click());
+  expect(button("Edit").disabled).toBe(false);
+  await act(async () => button("Edit schedule").click());
+  await act(async () => button("Set first run").click());
+  await act(async () => button("Save").click());
+  expect(button("Edit").disabled).toBe(false);
+});
+
+it("opens an existing private timer with the original grant and patches only its prompt", async () => {
+  state.params.memberGrant = "private";
+  state.headers = true;
+  await act(async () => root.render(<RoutineDetail />));
+  await act(async () => button("Edit").click());
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/routine-edit",
+    params: {
+      botId: "bot-1",
+      spaceId: "space-1",
+      routineId: "routine-1",
+      memberGrant: "private",
+    },
+  });
+  await openRoutineEditor(true, privateBot, undefined, undefined, "private");
+  expect(routineRequests("routines/list").at(-1)?.[1]).toEqual({
+    botId: "bot-1",
+    memberGrant: "private",
+  });
+  await setRoutineField("Instructions", "New private prompt");
+  await act(async () => button("Save").click());
+  expect(routineRequests("routines/update")[0]?.[1]).toEqual({
+    memberGrant: "private",
+    routineId: "routine-1",
+    prompt: "New private prompt",
+  });
+});
+
+it.each([
+  [{}, "private"],
+  [privateBot, "stale"],
+  [privateBot, undefined],
+  [{ chatAccess: { ...privateBot.chatAccess, sharedChat: true } }, "private"],
+] as const)(
+  "refuses a mismatched timer destination before listing routines %j",
+  async (bot, grant) => {
+    await openRoutineEditor(true, bot, undefined, undefined, grant);
+    expect(container.textContent).toContain("This page isn't available");
+    expect(routineRequests("routines/list")).toHaveLength(0);
+  },
+);
+
+it.each(["skill", "offer"])("rejects a member timer seeded from an owner %s", async (source) => {
+  await openRoutineEditor(
+    false,
+    privateBot,
+    source === "offer" ? "offer" : undefined,
+    source === "skill" ? "skill" : undefined,
+    "private",
+  );
+  expect(container.textContent).toContain("This page isn't available");
+  expect(routineRequests("routines/offer")).toHaveLength(0);
+  expect(routineRequests("skills/get")).toHaveLength(0);
+});
+
+it("removes private draft content when access is revoked on save", async () => {
+  await openRoutineEditor(true, privateBot, undefined, undefined, "private");
+  await setRoutineField("Instructions", "My private draft");
+  state.rpc.mockRejectedValueOnce(Object.assign(new Error("Forbidden"), { status: 403 }));
+  await act(async () => button("Save").click());
+  expect(container.querySelector('input[aria-label="Instructions"]')).toBeNull();
+  expect(container.textContent).toContain("This page isn't available");
+  expect(state.back).not.toHaveBeenCalled();
+});
+
+it("keeps a taught skill separate from an offered routine", async () => {
+  await openRoutineEditor(false, {}, undefined, "lesson");
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/create")[0]?.[1]).toMatchObject({
+    name: "Sort notes",
+    prompt: expect.stringContaining("Run taught skill: Sort notes"),
+  });
+  expect(routineRequests("routines/createFromOffer")).toHaveLength(0);
+});
+
+it("rejects a link combining a taught skill and an offer before loading either draft", async () => {
+  await openRoutineEditor(false, {}, "report", "lesson");
+  expect(container.textContent).toContain("Routine link is incomplete");
+  expect(routineRequests("skills/get")).toHaveLength(0);
+  expect(routineRequests("routines/offer")).toHaveLength(0);
+});
+
+it("lets the owner explicitly save the suggested schedule without changing a field", async () => {
+  await openRoutineEditor(false, {}, "report");
+  expect(routineRequests("routines/createFromOffer")).toHaveLength(0);
+  expect(button("Create").disabled).toBe(false);
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/createFromOffer")[0]?.[1]).toMatchObject({
+    botId: "bot-1",
+    offerMessageId: "report",
+    name: "Orders",
+    prompt: "Read paid orders.",
+    crons: ["30 14 * * 1"],
+  });
+  expect(routineRequests("routines/create")).toHaveLength(0);
+  expect(state.back).toHaveBeenCalledOnce();
+});
+
+it("lets the owner retry the same offer after a lost response", async () => {
+  await openRoutineEditor(false, {}, "report");
+  state.rpc.mockRejectedValueOnce(new TypeError("Network request failed"));
+  await act(async () => button("Create").click());
+  expect(button("Create").disabled).toBe(false);
+  expect(state.back).not.toHaveBeenCalled();
+  await act(async () => button("Create").click());
+  const saves = routineRequests("routines/createFromOffer");
+  expect(saves).toHaveLength(2);
+  expect(saves[1]?.[1]).toEqual(saves[0]?.[1]);
+  expect(state.back).toHaveBeenCalledOnce();
+});
+
+it("loads only the referenced suggestion and waits for an explicit edited save", async () => {
+  await openRoutineEditor(false, {}, "report");
+  expect(routineRequests("routines/offer")[0]?.[1]).toEqual({
+    botId: "bot-1",
+    messageId: "report",
+  });
+  expect(routineRequests("routines/create")).toHaveLength(0);
+  await setRoutineField("Instructions", "Use the last complete week.");
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/createFromOffer")[0]?.[1]).toMatchObject({
+    botId: "bot-1",
+    offerMessageId: "report",
+    name: "Orders",
+    prompt: "Use the last complete week.",
+    timezone: "Asia/Taipei",
+    crons: ["30 14 * * 1"],
+  });
+});
+
+it("creates one routine in the verified Space and keeps Save locked until the sheet closes", async () => {
+  await openRoutineEditor();
+  expect(button("Create").disabled).toBe(true);
+  await setRoutineField("Name", "Morning");
+  await setRoutineField("Instructions", "List my tasks.");
+  await act(async () => button("Create").click());
+  expect(state.back).toHaveBeenCalledOnce();
+  await act(async () => button("Create").click());
+  const calls = routineRequests("routines/create");
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.[1]).toMatchObject({
+    botId: "bot-1",
+    timezone: "Asia/Taipei",
+    crons: ["0 9 * * *"],
+    name: "Morning",
+    prompt: "List my tasks.",
+  });
+  expect(calls[0]?.[2].requestContext.headers["x-rakazo-space-id"]).toBe("space-1");
+});
+
+it("does not replay a create when the server may have accepted it", async () => {
+  await openRoutineEditor();
+  await setRoutineField("Name", "Morning");
+  await setRoutineField("Instructions", "Review");
+  state.rpc.mockRejectedValueOnce(new TypeError("Network request failed"));
+  await act(async () => button("Create").click());
+  expect(button("Create").disabled).toBe(true);
+  expect(container.textContent).toContain("Check the routine list");
+  await act(async () => button("Done").click());
+  expect(state.back).toHaveBeenCalledOnce();
+  expect(routineRequests("routines/create")).toHaveLength(1);
+});
+
+it("lets a rejected request retry when no routine was created and blocks incomplete responses", async () => {
+  await openRoutineEditor();
+  await setRoutineField("Name", "Morning");
+  await setRoutineField("Instructions", "Review");
+  for (const error of [
+    new AiConsentBlocked("Consent unavailable", new TypeError("Network request failed")),
+    Object.assign(new Error("Invalid name"), { status: 400 }),
+  ]) {
+    state.rpc.mockRejectedValueOnce(error);
+    await act(async () => button("Create").click());
+    expect(button("Create").disabled).toBe(false);
+  }
+  state.rpc.mockRejectedValueOnce(
+    new Error("Unreadable", { cause: new SyntaxError("Unexpected end of JSON") }),
+  );
+  await act(async () => button("Create").click());
+  expect(button("Create").disabled).toBe(true);
+});
+
+it("creates an event-only routine and keeps an invalid trigger editable without posting", async () => {
+  await openRoutineEditor();
+  await setRoutineField("Name", "Review changes");
+  await setRoutineField("Instructions", "Summarize");
+  state.rpc.mockResolvedValueOnce([
+    {
+      id: "account-a",
+      displayName: "Example",
+      provider: "google-drive",
+      status: "connected",
+      connectorId: "native",
+    },
+  ]);
+  await addRoutineTrigger("event");
+  await act(async () => button("Remove schedule").click());
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/create")).toHaveLength(0);
+  await selectRoutineOption("Account", "account-a");
+  await selectRoutineOption("Event", "drive.file_changed");
+  await setRoutineField("File ID", "file-a");
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/create")[0]?.[1]).toMatchObject({
+    crons: [],
+    nativeTriggers: [
+      { connectionId: "account-a", spec: { kind: "drive.file_changed", fileId: "file-a" } },
+    ],
+  });
+});
+
+it("offers a Slack trigger only for an eligible Bot installation", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation(async (procedure: string, input: unknown) => {
+    if (procedure === "messaging/installations/list")
+      return { available: true, workspaces: [{ botId: "bot-1", status: "active" }] };
+    return normal(procedure, input);
+  });
+  await openRoutineEditor(true);
+  await addRoutineTrigger("slack");
+  await act(async () => button("Save").click());
+  expect(routineRequests("routines/update")[0]?.[1]).toEqual({
+    routineId: "routine-1",
+    messageProvider: "slack",
+  });
+});
+
+it("updates only the instructions and keeps the previous pause and model choices", async () => {
+  await openRoutineEditor(true);
+  await setRoutineField("Instructions", "Review the latest tasks");
+  await act(async () => button("Save").click());
+  expect(routineRequests("routines/update")[0]?.[1]).toEqual({
+    routineId: "routine-1",
+    prompt: "Review the latest tasks",
+  });
+  expect(state.back).toHaveBeenCalledOnce();
+});
+
+it("saves a webhook condition with keywords and a nested field from the mobile editor", async () => {
+  await openRoutineEditor(false, { webhookConfigured: true });
+  await setRoutineField("Name", "Monitor orders");
+  await setRoutineField("Instructions", "Summarize updates.");
+  await addRoutineTrigger("webhook");
+  await act(async () => button("Add conditions").click());
+  await setRoutineField("Any keyword, separated by commas", "ready，running");
+  await act(async () => button("Add field").click());
+  await setRoutineField("Field path", "items.0.状态");
+  await setRoutineField("Equals", "active");
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/create")[0]?.[1]).toMatchObject({
+    webhookEnabled: true,
+    webhookFilter: {
+      keywords: ["ready", "running"],
+      fields: [{ path: "items.0.状态", value: "active" }],
+    },
+  });
+  expect(routineRequests("bots/rotateWebhookSecret")).toHaveLength(0);
+});
+
+it("keeps GitHub delivery URLs separate from generic webhooks and never rotates on selection", async () => {
+  await openRoutineEditor(false, { webhookConfigured: true });
+  await addRoutineTrigger("github");
+  await act(async () => button("Copy GitHub URL").click());
+  expect(setStringAsync).toHaveBeenLastCalledWith(
+    "https://api.example.test/api/v1/bots/bot-1/github",
+  );
+  await addRoutineTrigger("webhook");
+  await act(async () => button("Copy webhook URL").click());
+  expect(setStringAsync).toHaveBeenLastCalledWith(
+    "https://api.example.test/api/v1/bots/bot-1/webhook",
+  );
+  expect(routineRequests("bots/rotateWebhookSecret")).toHaveLength(0);
+});
+
+it("requires confirmation for a new webhook key and rechecks the Bot before creating it", async () => {
+  await openRoutineEditor();
+  await addRoutineTrigger("webhook");
+  expect(routineRequests("bots/rotateWebhookSecret")).toHaveLength(0);
+  await act(async () => button("Set up webhook").click());
+  const buttons = state.alert.mock.lastCall?.[2];
+  expect(buttons[0].style).toBe("cancel");
+  state.rpc.mockResolvedValueOnce({ id: "bot-1", spaceId: "space-1", webhookConfigured: true });
+  await act(async () => buttons[1].onPress());
+  expect(routineRequests("bots/get")).toHaveLength(2);
+  expect(routineRequests("bots/rotateWebhookSecret")).toHaveLength(0);
+  expect(button("Copy webhook URL")).toBeTruthy();
+});
+
+it.each([{ archivedAt: "2026-01-02T00:00:00Z" }, { chatAccess: { kind: "member" } }])(
+  "refuses an unavailable bot before opening a routine editor",
+  async (bot) => {
+    await openRoutineEditor(true, bot);
+    expect(container.textContent).toContain("This page isn't available");
+    expect(routineRequests("routines/list")).toHaveLength(0);
+  },
+);
+
+it("does not save a draft or dismiss its new destination after a Space change", async () => {
+  await openRoutineEditor(true);
+  await setRoutineField("Name", "Changed");
+  state.spaceGeneration++;
+  await act(async () => button("Save").click());
+  expect(routineRequests("routines/update")).toHaveLength(0);
+  expect(state.back).not.toHaveBeenCalled();
+});
+
+it("confirms each manual run and reuses its nonce only until a successful receipt", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation(async (procedure: string, input: unknown) => {
+    if (procedure === "routines/testRun") {
+      if (routineRequests(procedure).length === 1) throw new TypeError("Network request failed");
+      if (routineRequests(procedure).length === 2) return {};
+      return { runId: "run-a" };
+    }
+    return normal(procedure, input);
+  });
+  await act(async () => root.render(<RoutineDetail />));
+  for (let i = 0; i < 4; i++) {
+    await act(async () => button("Run now").click());
+    const actions = state.alert.mock.lastCall?.[2];
+    expect(actions[0].style).toBe("cancel");
+    expect(routineRequests("routines/testRun")).toHaveLength(i);
+    await act(async () => actions[1].onPress());
+  }
+  const nonces = routineRequests("routines/testRun").map(([, input]) => input.clientNonce);
+  expect(nonces[0]).toBeTruthy();
+  expect(nonces[1]).toBe(nonces[0]);
+  expect(nonces[2]).toBe(nonces[1]);
+  expect(nonces[3]).not.toBe(nonces[2]);
+});
+
+it("ignores stale deletion confirmations, and closes only after confirmed deletion succeeds", async () => {
+  await act(async () => root.render(<RoutineDetail />));
+  await act(async () => button("Delete routine").click());
+  const remove = state.alert.mock.lastCall?.[2][1];
+  expect(remove.style).toBe("destructive");
+  expect(routineRequests("routines/remove")).toHaveLength(0);
+  state.sessionGeneration++;
+  await act(async () => root.render(<RoutineDetail />));
+  await act(async () => remove.onPress());
+  expect(routineRequests("routines/remove")).toHaveLength(0);
+  await act(async () => button("Delete routine").click());
+  state.rpc.mockResolvedValueOnce({ ok: true });
+  await act(async () => state.alert.mock.lastCall?.[2][1].onPress());
+  expect(routineRequests("routines/remove")[0]?.[1]).toEqual({ routineId: "routine-1" });
+  expect(state.back).toHaveBeenCalledOnce();
 });
 
 it("saves a repeat's first run through the mobile Routine editor, then pauses without reposting it", async () => {
@@ -1584,9 +2251,8 @@ it("retains a staged unavailable backup and its captured revision after a connec
   });
   await act(async () => root.render(<Models />));
   await act(async () => button("Add connected model").click());
-  const menu = vi.mocked(presentMessageActionSheet).mock.lastCall?.[0];
-  if (!menu) throw new Error("Missing backup model picker");
-  await act(async () => menu.actions[0]!.onPress());
+  const choice = backupAction();
+  await act(async () => choice.click());
   const enabledModel = container.querySelector<HTMLInputElement>('input[aria-label="model-b"]');
   if (!enabledModel) throw new Error("Missing enabled model switch");
   await act(async () => enabledModel.click());
@@ -1776,7 +2442,7 @@ it("keeps a newer revision captured by an explicit backup retry", async () => {
   });
   await act(async () => root.render(<Models />));
   await act(async () => button("Save").click());
-  await act(async () => button("model-b").click());
+  await chooseServerModel("model-b");
   await act(async () => button("Use this model").click());
   retry = true;
   await act(async () => button("Retry").click());
@@ -2448,6 +3114,22 @@ it("keeps an explicit native saved-header clear when editing only a cosmetic end
   ).toEqual({});
 });
 
+it("returns from manual entry to a saved server model without probing or saving", async () => {
+  await act(async () => root.render(<Models />));
+  await chooseServerModel("");
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="Model id"]')!;
+  await edit(input, "custom");
+  expect(serverPicker().value).toBe("");
+  await chooseServerModel("model-b");
+  expect(serverPicker().value).toBe("model-b");
+  expect(container.querySelector('input[aria-label="Model id"]')).toBeNull();
+  expect(
+    state.rpc.mock.calls.some(
+      ([name]) => name === "models/connect" || name === "models/probeOpenAiCompatible",
+    ),
+  ).toBe(false);
+});
+
 it("shows all native compatible rows for an empty search and preserves hidden enabled choices", async () => {
   const ids = ["model-a", "model-b", ...Array.from({ length: 9 }, (_, index) => `extra-${index}`)];
   const normal = state.rpc.getMockImplementation()!;
@@ -2628,14 +3310,14 @@ it.each(["save", "reset"] as const)(
       return normal(procedure, input);
     });
     await act(async () => root.render(<Models />));
-    await act(async () => button("model-b").click());
+    await chooseServerModel("model-b");
     await act(async () => modelSettingsButton("Advanced").click());
     expect(modelSettingsOutput().value).toBe("512");
     if (action === "save") await edit(modelSettingsOutput(), "2048");
     await act(async () =>
       modelSettingsButton(action === "save" ? "Save" : "Reset to defaults").click(),
     );
-    expect(button("model-b").getAttribute("aria-pressed")).toBe("true");
+    expect(serverPicker().value).toBe("model-b");
     expect(modelSettingsOutput().value).toBe(action === "save" ? "2048" : "");
     expect(modelSettingsPanel().textContent).toContain("Saved.");
     expect(saved["model-a"]).toEqual({ maxTokens: 1024 });
@@ -2738,6 +3420,32 @@ function useCatalogConnection() {
   });
   return state.rpc.getMockImplementation()!;
 }
+
+it("keeps a staged older model visible while folding and searching the native catalog", async () => {
+  const normal = useCatalogConnection();
+  state.rpc.mockImplementation(async (procedure: string, input: unknown) => {
+    const result = await normal(procedure, input);
+    if (procedure !== "models/list") return result;
+    return [
+      { ...result[0], releaseDate: "2020-01-01" },
+      { ...result[1], releaseDate: new Date().toISOString().slice(0, 10) },
+      { ...result[1], id: "undated", label: "undated" },
+    ];
+  });
+  await act(async () => root.render(<Models />));
+  expect(button("model-a").getAttribute("aria-pressed")).toBe("true");
+  expect(container.textContent).not.toContain("undated");
+  await act(async () => button("Show more").click());
+  expect(container.textContent).toContain("Release date unknown");
+  await act(async () => button("Show less").click());
+  const search = container.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!;
+  await edit(search, "undated");
+  expect(button("model-a").getAttribute("aria-pressed")).toBe("true");
+  await act(async () => button("undated").click());
+  await edit(search, "");
+  expect(button("undated").getAttribute("aria-pressed")).toBe("true");
+  expect(state.rpc.mock.calls.some(([method]) => method === "models/connect")).toBe(false);
+});
 
 it("exposes only per-model advanced settings for a connected catalog model", async () => {
   useCatalogConnection();
@@ -2895,7 +3603,7 @@ it.each(["save", "reset"] as const)(
       return normal(procedure, input);
     });
     await act(async () => root.render(<Models />));
-    expect(button("Reasoning effort")).toBeDefined();
+    button("Reasoning effort");
     await act(async () => modelSettingsButton("Advanced").click());
     if (action === "save")
       await act(async () =>
@@ -3442,3 +4150,144 @@ it.each([
     expect(calls()).toHaveLength(2);
   },
 );
+
+it("configures Space image generation model and per-model compatible image protocol on mobile", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  let currentChoice: {
+    provider: string;
+    modelId: string;
+    modelCredentialId: string;
+  } | null = null;
+  state.rpc.mockImplementation(async (procedure: string, input: unknown, options?: unknown) => {
+    if (procedure === "models/imageModelSettings") {
+      return {
+        choice: currentChoice,
+        options: [
+          {
+            provider: "openai",
+            providerName: "OpenAI",
+            modelId: "gpt-image-2",
+            modelLabel: "GPT Image 2",
+            credentialId: "cred-openai-img",
+            connectionLabel: "Studio Key",
+            revision: 4,
+          },
+        ],
+      };
+    }
+    if (procedure === "models/setImageModel") {
+      const payload = input as {
+        choice: {
+          provider: string;
+          modelId: string;
+          modelCredentialId: string;
+          expectedRevision: number;
+        } | null;
+      };
+      currentChoice = payload.choice
+        ? {
+            provider: payload.choice.provider,
+            modelId: payload.choice.modelId,
+            modelCredentialId: payload.choice.modelCredentialId,
+          }
+        : null;
+      return { ok: true };
+    }
+    if (procedure === "models/saveModelSettings") {
+      return { ...credential, connectionRevision: 8 };
+    }
+    return normal(procedure, input, options);
+  });
+
+  await act(async () => root.render(<Models />));
+
+  // 1. Space-level Image generation picker
+  const spaceImagePicker = container.querySelector<HTMLSelectElement>(
+    '[data-testid="image-model-settings-rows"] select[aria-label="Image generation"]',
+  );
+  expect(spaceImagePicker).not.toBeNull();
+  const gptImageOption = [...spaceImagePicker!.options].find(
+    (opt) => opt.text === "OpenAI · GPT Image 2",
+  );
+  expect(gptImageOption).toBeDefined();
+  await act(async () => {
+    spaceImagePicker!.value = gptImageOption!.value;
+    spaceImagePicker!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(state.rpc).toHaveBeenCalledWith("models/setImageModel", {
+    choice: {
+      provider: "openai",
+      modelId: "gpt-image-2",
+      modelCredentialId: "cred-openai-img",
+      expectedRevision: 4,
+    },
+  });
+
+  // 2. Per-model OpenAI-compatible protocol picker ("", "images-api", "chat-completions")
+  const panelToggle = [
+    ...container.querySelectorAll<HTMLButtonElement>('[data-testid="model-settings-panel"] button'),
+  ].find((btn) => btn.getAttribute("aria-label") === "Advanced");
+  expect(panelToggle).toBeDefined();
+  await act(async () => panelToggle!.click());
+
+  const protocolPicker = container.querySelector<HTMLSelectElement>(
+    '[data-testid="model-settings-panel"] select[aria-label="Image generation"]',
+  );
+  expect(protocolPicker).not.toBeNull();
+  expect([...protocolPicker!.options].map((o) => o.text)).toEqual([
+    "Not an image model",
+    "Images API (/v1/images)",
+    "Chat multimodal (/v1/chat/completions)",
+  ]);
+  await act(async () => {
+    protocolPicker!.value = "chat-completions";
+    protocolPicker!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const panelSaveBtn = [
+    ...container.querySelectorAll<HTMLButtonElement>('[data-testid="model-settings-panel"] button'),
+  ].find((btn) => btn.textContent === "Save");
+  expect(panelSaveBtn).toBeDefined();
+  await act(async () => panelSaveBtn!.click());
+  expect(state.rpc).toHaveBeenCalledWith(
+    "models/saveModelSettings",
+    expect.objectContaining({
+      credentialId: credential.id,
+      modelId: "model-a",
+      settings: expect.objectContaining({
+        imageGeneration: "chat-completions",
+      }),
+    }),
+    expect.objectContaining({
+      requestContext: expect.any(Object),
+    }),
+  );
+});
+
+it("searches folded entries in the mobile sheet and returns the exact connection key", async () => {
+  const choose = vi.fn();
+  const close = vi.fn();
+  const models = Array.from({ length: 14 }, (_, i) => ({
+    id: `key-${i}`,
+    modelId: `model-${i}`,
+    label: `Model ${i}`,
+  }));
+  await act(async () =>
+    root.render(
+      <ModelPickerSheet
+        label="Model"
+        value="key-13"
+        models={models}
+        onChange={choose}
+        onClose={close}
+      />,
+    ),
+  );
+  expect(backupAction("Model 13").getAttribute("aria-pressed")).toBe("true");
+  expect(container.textContent).not.toContain("Model 11");
+  const search = container.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!;
+  await edit(search, "model-11");
+  expect(container.textContent).toContain("Release date unknown");
+  await act(async () => backupAction("Model 11").click());
+  expect(choose).toHaveBeenCalledWith("key-11");
+  expect(close).toHaveBeenCalledOnce();
+});

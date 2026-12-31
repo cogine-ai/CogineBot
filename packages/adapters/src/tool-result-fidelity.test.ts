@@ -610,4 +610,63 @@ describe("tool result fidelity", () => {
     );
     expect(JSON.parse(result.content[0].text)).toMatchObject({ id: "i".repeat(2_000) });
   });
+
+  it("compacts oversized MCP timeline arrays instead of failing with budget_error", () => {
+    const mcpTimeline = {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            thread: {
+              threadId: "mcp:ext-thread-42",
+              title: "Long external thread",
+              status: "completed",
+              latestRunId: "run:thread:mcp%3Aext-thread-42:ordinal:4",
+            },
+            items: Array.from({ length: 45 }, (_, index) => ({
+              position: index,
+              itemId: `turn-item:provider:opencode:native-item:msg_${String(index).padStart(4, "0")}_${"a".repeat(40)}`,
+              sourceThreadId: "mcp:ext-thread-42",
+              runId: `run:thread:mcp%3Aext-thread-42:ordinal:${Math.floor(index / 10) + 1}`,
+              messageId: `msg-id-${index}-${"b".repeat(40)}`,
+              type: index % 2 === 0 ? "user_message" : "assistant_message",
+              status: "completed",
+              text: `Timeline turn ${index}: verified output details.`,
+            })),
+          }),
+        },
+      ],
+    };
+    const bounded = parse(boundToolResultText(JSON.stringify(mcpTimeline), 12_000, {}, reference));
+    expect(bounded.error).toBeUndefined();
+    expect(bounded.contextTruncated).toBe(true);
+    expect(bounded.historyReference).toEqual(reference);
+    const wrappedResult = bounded.result as { content: Array<{ text: string }> };
+    const inner = JSON.parse(wrappedResult.content[0]!.text) as {
+      thread: { threadId: string; status: string };
+      items: Array<Record<string, unknown>>;
+    };
+    expect(inner.thread).toMatchObject({ threadId: "mcp:ext-thread-42", status: "completed" });
+    expect(inner.items.some((item) => typeof item.omittedItems === "number")).toBe(true);
+    expect(inner.items.at(-1)).toMatchObject({
+      position: 44,
+      text: "Timeline turn 44: verified output details.",
+    });
+  });
+
+  it("bounds compaction work on deeply nested overlapping arrays with an oversized protected id", () => {
+    let nested: unknown = [{ id: "inner-a" }, { id: "inner-b" }];
+    for (let depth = 0; depth < 55; depth++) {
+      nested = [nested, { id: `sibling-${depth}`, text: "x".repeat(400) }];
+    }
+    const source = JSON.stringify({ id: "k".repeat(20_000), data: nested });
+    const startedAt = performance.now();
+    const result = parse(boundToolResultText(source, 12_000, {}, reference));
+    expect(performance.now() - startedAt).toBeLessThan(500);
+    expect(result).toMatchObject({
+      contextTruncated: true,
+      error: "budget_error",
+      historyReference: reference,
+    });
+  });
 });

@@ -30,6 +30,7 @@ import {
   boundedComputerActions,
   clampRounded,
   computerObservation,
+  createWithoutLookupKey,
   normalizeWorkspacePath,
   shellQuote,
   workspacePath,
@@ -414,12 +415,7 @@ export class CreateOSSandboxProvider implements SandboxProvider {
   }
 
   async provision(
-    request: {
-      botId: string;
-      homePath: string;
-      providerRef?: string;
-      providerKind?: ComputerRef["kind"];
-    },
+    request: Parameters<SandboxProvider["provision"]>[0],
     context: AdapterContext,
   ): Promise<ComputerRef> {
     if (request.providerRef && request.providerKind === "createos") {
@@ -444,27 +440,35 @@ export class CreateOSSandboxProvider implements SandboxProvider {
       }
     }
 
-    const created = await this.postJson<CreateOSView>(
-      "/v1/sandboxes",
-      {
-        shape: this.shape,
-        rootfs: this.rootfs,
-        ingress_enabled: true,
-        auto_pause_after_seconds: Math.max(60, Math.ceil(sandboxIdleMs() / 1_000)),
-      },
-      context,
-    );
+    const create = () =>
+      this.postJson<CreateOSView>(
+        "/v1/sandboxes",
+        {
+          shape: this.shape,
+          rootfs: this.rootfs,
+          ingress_enabled: true,
+          auto_pause_after_seconds: Math.max(60, Math.ceil(sandboxIdleMs() / 1_000)),
+        },
+        context,
+      ).catch(async (error: unknown) => {
+        // Only a definitive rejection proves that no instance needs to be reclaimed.
+        if (
+          request.isolatedOnly &&
+          error instanceof CreateOSHttpError &&
+          [400, 401, 402, 403, 404, 422, 429].includes(error.status)
+        ) {
+          await request.onAllocationResolved?.(null, null);
+        }
+        throw error;
+      });
+    const created = await createWithoutLookupKey(request, context.signal, create);
     if (!created?.id) throw new Error("CreateOS did not return a sandbox id");
-    try {
-      await this.waitUntilRunning(created.id, context);
-    } catch (error) {
-      await this.abandonCreatedSandbox(created.id);
-      throw error;
-    }
+    // Hand off the ID before readiness can fail so rollback can confirm deletion or retry.
     return this.ref(created.id, request.botId, true);
   }
 
   async prepare(computer: ComputerRef, context: AdapterContext): Promise<void> {
+    if (computer.fresh) await this.waitUntilRunning(computer.providerRef, context);
     const profile = createosChromiumProfile(screenSessionKey(context));
     await this.executeChecked(
       computer,
@@ -1097,28 +1101,13 @@ print(json.dumps(out))
     return (result.result?.stdout ?? "").trim();
   }
 
-  private async abandonCreatedSandbox(id: string): Promise<void> {
-    const context: AdapterContext = {
-      operationId: "createos.abandon",
-      traceId: "createos.abandon",
-      spaceId: "createos",
-      userId: "createos",
-      signal: AbortSignal.timeout(10_000),
-    };
-    await this.request(
-      "DELETE",
-      `/v1/sandboxes/${encodeURIComponent(id)}`,
-      undefined,
-      context,
-    ).catch(() => undefined);
-  }
-
   private async applyAction(
     computer: ComputerRef,
     action: ComputerAction | ComputerInput,
     context: AdapterContext,
   ): Promise<void> {
     const screenId = await this.resolveScreen(computer, context);
+    await context.assertScreenInput?.();
     const root = `/v1/sandboxes/${encodeURIComponent(computer.providerRef)}/computer`;
     const query = `screen_id=${encodeURIComponent(screenId)}`;
     if (action.kind === "key") {
@@ -1281,6 +1270,8 @@ print(json.dumps(out))
       if (part === "&&") return script.replace(/\n?$/, " &&\n");
       return script ? `${script}\n${part}` : part;
     }, "");
+    // Control may have changed while the provider tried to open a tab.
+    await context.assertScreenInput?.();
     await this.executeChecked(
       computer,
       [

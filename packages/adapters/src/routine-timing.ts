@@ -1,5 +1,6 @@
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import { routineJobKey, routineWakeupJob } from "@rakazo/adapter-kit";
+import { RoutineWebpageUrl } from "@rakazo/contracts";
 import {
   hasMixedOneShotSchedule,
   intervalUsesAnchor,
@@ -13,9 +14,41 @@ import {
   retimeRoutineTimezone,
 } from "@rakazo/core";
 import type { PrismaClient, Routine, ThreadEvents } from "@rakazo/db";
+import {
+  isInteractiveTransaction,
+  runAsSystem,
+  runAsSystemInTransaction,
+  withTransactionRetry,
+} from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 
 export class RoutineTimingError extends Error {}
+
+export class InvalidRoutineCronError extends RoutineTimingError {
+  constructor() {
+    super("Enter a valid cron expression.");
+  }
+}
+
+/** A changed target must establish its own baseline. Timing and metadata edits keep it. */
+export function routineWatchPatch(
+  current: string | null | undefined,
+  requested: unknown,
+  crons: string[],
+) {
+  const parsed = RoutineWebpageUrl.nullable().safeParse(
+    requested === undefined ? (current ?? null) : requested,
+  );
+  if (!parsed.success) throw new RoutineTimingError("Choose a public HTTPS web page.");
+  if (
+    parsed.data !== null &&
+    (!crons.length || isOneShotRoutineCrons(crons) || hasMixedOneShotSchedule(crons))
+  ) {
+    throw new RoutineTimingError("A webpage check requires a repeating schedule.");
+  }
+  if (parsed.data === (current ?? null)) return {};
+  return { watchUrl: parsed.data, watchText: null, watchCheckedAt: null, watchFailed: false };
+}
 
 export function repeatStartAt(value: string, timezone: string, now: Date): Date {
   const date = parseRoutineDateTime(value, timezone);
@@ -36,7 +69,7 @@ export function routineNextRepeat(
   } catch {
     // Report a bad persisted schedule as an input error.
   }
-  throw new RoutineTimingError("Enter a valid cron expression.");
+  throw new InvalidRoutineCronError();
 }
 
 export function routineIntervalMode(crons: string[], requested?: boolean): boolean {
@@ -147,7 +180,7 @@ export function patchRoutineTiming(
             ? carried
             : routineNextRepeat(crons, timezone, now, startAt);
       } catch {
-        throw new RoutineTimingError("Enter a valid cron expression.");
+        throw new InvalidRoutineCronError();
       }
     } else {
       const fromInterval = intervalAnchorAt
@@ -169,11 +202,28 @@ export function patchRoutineTiming(
   return {
     awaitingRun,
     changed,
-    data: { crons, timezone, active, nextRunAt, startAt, intervalBased, intervalAnchorAt },
+    data: {
+      crons,
+      timezone,
+      active,
+      nextRunAt,
+      startAt,
+      intervalBased,
+      intervalAnchorAt,
+      // Any user/bot activation or manual pause clears the automatic-failure pause badge
+      // while leaving `failurePausedAt` untouched as the consecutive-failure streak boundary.
+      ...(active !== current.active ? { failurePaused: false } : {}),
+    },
   };
 }
 
 const MAX_ACTIVE_ROUTINES = 50;
+
+// Concurrent creates read the same admission set before inserting. Give each retry
+// a fresh snapshot after jitter, with at most 360 ms of waiting outside transactions.
+export function withRoutineCreationRetry<T>(create: () => Promise<T>): Promise<T> {
+  return withTransactionRetry(create, [8, 16, 32, 64, 80, 80, 80]);
+}
 
 /** Call inside the same serializable transaction as the write that admits the routine. */
 export async function routineAdmissionError(
@@ -192,22 +242,29 @@ export async function routineAdmissionError(
   const name = normalize(scope.name);
   const conversation = scope.threadId ?? scope.directThreadId;
   if (existing?.active && normalize(existing.name) === name) return undefined;
+  const where = { spaceId: scope.spaceId, botId: scope.botId, active: true };
   const active = await prisma.routine.findMany({
-    where: { spaceId: scope.spaceId, botId: scope.botId, active: true },
-    select: { id: true, userId: true, threadId: true, name: true },
+    where: { ...where, userId: scope.userId },
+    select: { id: true, threadId: true, name: true },
   });
   if (
     active.some(
       (row) =>
         row.id !== existing?.id &&
-        row.userId === scope.userId &&
         (row.threadId ?? scope.directThreadId) === conversation &&
         normalize(row.name) === name,
     )
   ) {
     return "An active routine already has that name in this conversation.";
   }
-  if (!existing?.active && active.length >= MAX_ACTIVE_ROUTINES) {
+  if (existing?.active) return;
+  // Count the whole bot without loading another member's schedule or name.
+  const count = () => prisma.routine.count({ where });
+  const reason = "active routine quota across the bot's private chats";
+  const total = isInteractiveTransaction(prisma)
+    ? await runAsSystemInTransaction(prisma, reason, count)
+    : await runAsSystem(reason, count);
+  if (total >= MAX_ACTIVE_ROUTINES) {
     return `This bot already has ${MAX_ACTIVE_ROUTINES} active routines. Pause or cancel one to add another.`;
   }
 }
@@ -225,6 +282,20 @@ export async function syncRoutineWakeup(
   }
 }
 
+export function routineTimingEvent(
+  routine: Pick<Routine, "id" | "spaceId" | "botId">,
+  threadId: string,
+  active: boolean,
+) {
+  return {
+    spaceId: routine.spaceId,
+    threadId,
+    botId: routine.botId,
+    type: "routine.updated" as const,
+    payload: { routineId: routine.id, active },
+  };
+}
+
 /** Invalidate the owner's editor without forwarding group messages or run events. */
 export async function publishRoutineTiming(
   events: Pick<ThreadEvents, "append">,
@@ -233,13 +304,5 @@ export async function publishRoutineTiming(
   active: boolean,
 ): Promise<void> {
   if (direct.userId !== routine.userId || direct.spaceId !== routine.spaceId) return;
-  await events
-    .append({
-      spaceId: routine.spaceId,
-      threadId: direct.id,
-      botId: routine.botId,
-      type: "routine.updated",
-      payload: { routineId: routine.id, active },
-    })
-    .catch(() => undefined);
+  await events.append(routineTimingEvent(routine, direct.id, active)).catch(() => undefined);
 }

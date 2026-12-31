@@ -7,16 +7,18 @@ import {
   Button,
   Checkbox,
   CopyButton,
+  capturePageLink,
   copyText,
   Input,
   LinkButton,
   ReplyButton,
+  RunRoutineButton,
   replyText,
   Select,
   TextLink,
   Toggle,
 } from "./controls.js";
-import { Segmented } from "./data.js";
+import { Segmented, Table } from "./data.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -32,6 +34,7 @@ beforeEach(() => {
 afterEach(() => {
   host.remove();
   document.documentElement.removeAttribute("data-reply");
+  document.documentElement.removeAttribute("data-run-routine");
   vi.restoreAllMocks();
 });
 
@@ -45,6 +48,86 @@ function render(element: ReactElement) {
 }
 const q = <T extends Element>(selector: string) => host.querySelector<T>(selector);
 const click = (element: Element | null) => act(() => (element as HTMLElement).click());
+
+describe("authored Page links", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const address = "https://example.test/report?tab=2#sales";
+  function gesture(href = address, trusted = true) {
+    const anchor = host.appendChild(document.createElement("a"));
+    anchor.setAttribute("href", href);
+    const target = anchor.appendChild(document.createElement("em"));
+    const prevent = vi.fn();
+    return { click: { target, isTrusted: trusted, button: 0, preventDefault: prevent }, prevent };
+  }
+
+  it.each([address, "http://example.test/", "mailto:reader@example.test"])(
+    "asks once for %s",
+    (url) => {
+      const { click, prevent } = gesture(url);
+      capturePageLink(click);
+      expect(prevent).toHaveBeenCalled();
+      vi.runAllTimers();
+      expect(posted).toEqual([{ type: "rakazo-page:open-link", url }]);
+    },
+  );
+
+  it("still asks when capture stops propagation before the root can bubble", () => {
+    const { click, prevent } = gesture();
+    capturePageLink(click);
+    expect(posted).toEqual([]);
+    vi.runAllTimers();
+    expect(posted).toEqual([{ type: "rakazo-page:open-link", url: address }]);
+    expect(click.preventDefault).toBe(prevent);
+  });
+
+  it("honors a document listener cancelling after the root has bubbled", () => {
+    const { click, prevent } = gesture();
+    capturePageLink(click);
+    click.preventDefault();
+    vi.runAllTimers();
+    expect(posted).toEqual([]);
+    expect(click.preventDefault).toBe(prevent);
+  });
+
+  it("honors the Page's own cancellation even if the viewer already blocked navigation", () => {
+    const { click } = gesture();
+    click.preventDefault();
+    capturePageLink(click);
+    click.preventDefault();
+    vi.runAllTimers();
+    expect(posted).toEqual([]);
+  });
+
+  it("leaves fragments alone and rejects scripts, unsupported URLs and nested controls", () => {
+    const fragment = gesture("#sales");
+    capturePageLink(fragment.click);
+    expect(fragment.prevent).not.toHaveBeenCalled();
+    const nested = gesture().click;
+    const button = nested.target.appendChild(document.createElement("button"));
+    for (const click of [
+      gesture(address, false).click,
+      { ...gesture().click, button: 1 },
+      { ...nested, target: button },
+      ...[
+        "./relative",
+        "data:text/plain,hello",
+        "file:///report",
+        "custom:route",
+        address + "a".repeat(4096),
+      ].map((href) => gesture(href).click),
+    ]) {
+      capturePageLink(click);
+    }
+    vi.runAllTimers();
+    expect(posted).toEqual([]);
+  });
+});
 
 describe("controls", () => {
   it("runs a button's action, draws nothing without a label and ignores a disabled press", () => {
@@ -62,6 +145,23 @@ describe("controls", () => {
     click(buttons[0]!);
     click(buttons[1]!);
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("only asks a capable host to confirm the saved routine id", () => {
+    const view = render(<RunRoutineButton label="Refresh" routineId="daily-1" />);
+    expect(q<HTMLButtonElement>("button")!.disabled).toBe(true);
+    document.documentElement.setAttribute("data-run-routine", "");
+    view.rerender(
+      <>
+        <RunRoutineButton label="Refresh" routineId="daily-1" />
+        <RunRoutineButton label="Invalid" routineId={"x".repeat(129)} />
+        <RunRoutineButton label="Blank" routineId="  " />
+      </>,
+    );
+    const buttons = [...host.querySelectorAll("button")];
+    expect(buttons.map((button) => button.disabled)).toEqual([false, true, true]);
+    for (const button of buttons) click(button);
+    expect(posted).toEqual([{ type: "rakazo-page:run-routine", routineId: "daily-1" }]);
   });
 
   it("offers a reply only where the host has a composer, collapsed and at most 300 characters", () => {
@@ -236,5 +336,44 @@ describe("controls", () => {
     const buttons = host.querySelectorAll("button");
     expect(buttons).toHaveLength(200);
     expect(q('[aria-pressed="true"]')!.textContent).toBe("o240");
+  });
+
+  it("filters and sorts rich React fragment cells by their visible text", () => {
+    const rows = [
+      [
+        <>
+          {"Project "}
+          <strong>{"Alpha"}</strong>
+        </>,
+        "10",
+      ],
+      [
+        <>
+          {"Project "}
+          <em>{"Zeta"}</em>
+        </>,
+        "20",
+      ],
+      ...Array.from({ length: 14 }, (_, index) => [`Item ${index + 1}`, String(index + 1)]),
+    ];
+    render(<Table columns={["Name", "Score"]} rows={rows} sortable />);
+    const filter = q<HTMLInputElement>(".rk-table-filter")!;
+    expect(filter).not.toBeNull();
+    const setFilter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setFilter.call(filter, "alpha");
+      filter.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(q("tbody tr")!.textContent).toContain("Project Alpha");
+    act(() => {
+      setFilter.call(filter, "project");
+      filter.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(2);
+    click(q("thead button.rk-sort"));
+    expect(host.querySelectorAll("tbody tr")[0]!.textContent).toContain("Project Alpha");
+    click(q("thead button.rk-sort"));
+    expect(host.querySelectorAll("tbody tr")[0]!.textContent).toContain("Project Zeta");
   });
 });

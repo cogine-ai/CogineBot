@@ -8,6 +8,7 @@ import {
 } from "./computer-update.js";
 
 import { createRunSandbox } from "./host-aware-sandbox.js";
+import { reconcileMemberComputers } from "./member-computers.js";
 
 vi.mock("./computer-lifecycle.js", async (original) => ({
   ...(await original<typeof ComputerLifecycleModule>()),
@@ -60,6 +61,7 @@ function fixture(status = "queued") {
     $queryRaw: vi.fn(async () => []),
     computer,
     bot: { findFirst: vi.fn(async () => ({ userId: "user" })) },
+    computerAllocationCleanup: { findMany: vi.fn(async () => []) },
     computerUpdate,
     $transaction: vi.fn(async (fn) => fn(prisma)),
   };
@@ -68,6 +70,59 @@ function fixture(status = "queued") {
   return { row, computer, computerUpdate, deps, jobs };
 }
 describe("background computer maintenance", () => {
+  it("retains a timed-out control lease and proceeds to the next withdrawn computer", async () => {
+    const { deps, computer, jobs } = fixture();
+    const blocked = {
+      id: "slow",
+      homeKey: "member-slow",
+      kind: "fake",
+      providerRef: "slow-screen",
+      controlLeaseId: "lease",
+      controlBotId: null,
+      memberCleanup: "stop",
+      state: "stopped",
+    };
+    Object.assign(computer, {
+      findUnique: async () => blocked,
+      findMany: async () => [
+        blocked,
+        {
+          id: "private",
+          homeKey: "member-private",
+          memberCleanup: "stop",
+          state: "error",
+          providerRef: null,
+        },
+      ],
+    });
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    Object.assign(deps, {
+      sandbox: {
+        setScreenControl: () => {
+          queueMicrotask(() => deadline.abort());
+          return new Promise<void>(() => {});
+        },
+      },
+    });
+    try {
+      await reconcileMemberComputers(deps as Parameters<typeof reconcileMemberComputers>[0]);
+      expect(timeout).toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
+    expect(jobs.enqueue).toHaveBeenCalledOnce();
+    expect(computer.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ controlLeaseId: null }) }),
+    );
+    expect(computer.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: "private" }),
+        data: { state: "stopped", memberCleanup: null },
+      }),
+    );
+  });
+
   it("persists stages and releases its reservation only after completion; redelivery is harmless", async () => {
     const { row, computer, deps } = fixture();
     replacement.mockImplementationOnce(async (_deps, _id, _mode, _ctx, _holder, progress) => {

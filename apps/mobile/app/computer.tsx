@@ -1,7 +1,11 @@
 import type { ComputerMode, ComputerReleaseReason } from "@rakazo/contracts";
-import { computerStateRequiresRecovery, currentComputerStatus } from "@rakazo/contracts";
-import { createComputerHeartbeat, formatFileSize } from "@rakazo/core";
-import { useIsFocused, useLocalSearchParams, useNavigation } from "expo-router";
+import {
+  canResetMemberComputer,
+  computerStateRequiresRecovery,
+  currentComputerStatus,
+} from "@rakazo/contracts";
+import { createComputerHeartbeat, formatFileSize, memberComputerAccessDenied } from "@rakazo/core";
+import { router, useIsFocused, useLocalSearchParams, useNavigation } from "expo-router";
 import * as ScreenOrientation from "expo-screen-orientation";
 import type { RefObject } from "react";
 import {
@@ -26,8 +30,18 @@ import { ComputerMaintenanceActions } from "../components/computer-maintenance-a
 import { ComputerModePicker } from "../components/computer-mode-picker";
 import { ComputerSavedFiles } from "../components/computer-saved-files";
 import { ComputerStorageRow } from "../components/computer-storage";
+import { ComputerTerminal } from "../components/computer-terminal";
 import { GlassIconButton } from "../components/glass-icon-button";
 import { NativeActionButton } from "../components/native-action-button";
+import { SettingsRow } from "../components/settings-group";
+import {
+  ProtectedTeachingInput,
+  RecordingLabel,
+  StopTeaching,
+  TeachingControls,
+  TeachingRetry,
+} from "../components/teaching-controls";
+import { TeachingSurface } from "../components/teaching-surface";
 import { currentApiBase, rpc } from "../lib/api";
 import { useAppActive } from "../lib/app-active";
 import type { ComputerStatus } from "../lib/computer";
@@ -61,20 +75,26 @@ import {
 } from "../lib/mobile-scope";
 import { useMobileTokens } from "../lib/native";
 import { iosAtLeast } from "../lib/native-controls";
+import { keyboardInputs } from "../lib/teaching";
+import { useComputerTeaching } from "../lib/use-computer-teaching";
 import { errorText } from "../lib/user-error";
 
 export default function Computer() {
   const { t } = useI18n();
   const tokens = useMobileTokens();
   const navigation = useNavigation();
-  const { botId, name: nameParam } = useLocalSearchParams<{ botId?: string; name?: string }>();
+  const {
+    botId,
+    memberGrant,
+    name: nameParam,
+  } = useLocalSearchParams<{ memberGrant?: string; botId?: string; name?: string }>();
   const appActive = useAppActive();
   const focused = useIsFocused();
   const visible = appActive && focused;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const scopeKey = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
-  const targetKey = `${botId ?? ""}:${scopeKey}`;
+  const targetKey = `${botId ?? ""}:${memberGrant ?? ""}:${scopeKey}`;
   const viewEpoch = useMemo(() => ({ visible, targetKey }), [visible, targetKey]);
   const viewEpochRef = useRef(viewEpoch);
   viewEpochRef.current = viewEpoch;
@@ -82,7 +102,8 @@ export default function Computer() {
   const viewVisible = visible && verifiedView === viewEpoch;
   const name = nameParam || t("Bot");
   const [computer, setComputer] = useState<ComputerStatus | null>(null);
-  const computersDisabled = computer?.providerDisabled === true;
+  const computersDisabled =
+    computer?.providerDisabled === true || Boolean(computer?.privateUnavailable);
   const [screenUrl, setScreenUrl] = useState<string | null>(null);
   const [screenError, setScreenError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -92,6 +113,7 @@ export default function Computer() {
   const booting = bootingCount > 0;
   const switching = switchingCount > 0;
   const [computerOpen, setComputerOpen] = useState(false);
+  const [filesTarget, setFilesTarget] = useState<string | null>(null);
   const autoBooted = useRef<string | null>(null);
   const screenWebViewRef = useRef<WebView>(null);
   const keyboardGate = useRef({
@@ -107,11 +129,77 @@ export default function Computer() {
   const embeddedScreenUrl = embeddableScreenUrl(screenUrl, currentApiBase());
   useEffect(() => setScreenError(null), [embeddedScreenUrl]);
 
+  const teachable = Boolean(
+    botId &&
+      viewVisible &&
+      computer?.botId === botId &&
+      !computersDisabled &&
+      computer?.kind !== "desktop",
+  );
+  function editSkill(skillId: string) {
+    if (botId)
+      router.push({
+        pathname: "/taught-skill",
+        params: { botId, skillId, ...(memberGrant && { memberGrant }) },
+      });
+  }
+  const teaching = useComputerTeaching(
+    botId,
+    targetKey,
+    teachable,
+    (lesson) => {
+      const started = lesson.status === "recording";
+      setComputerOpen(started);
+      setScreenError(null);
+      if (started) {
+        const next = { ...screenRecoveryRef.current, watchOnly: false };
+        screenRecoveryRef.current = next;
+        setScreenRecovery(next);
+      }
+      void refreshController
+        .refresh({ screenAttempts: SCREEN_URL_OPEN_ATTEMPTS })
+        .catch(() => undefined);
+      if (!started) editSkill(lesson.id);
+    },
+    memberGrant,
+    (cause) => refreshController.handleAccessError(cause),
+  );
+  const { recording } = teaching;
+  const [editingGoal, setEditingGoal] = useState(false);
+  const composing = editingGoal && teachable && !recording;
+  useEffect(() => {
+    if (!teachable || recording) setEditingGoal(false);
+  }, [teachable, recording]);
+  const [protect, setProtect] = useState(false);
+  useEffect(() => setProtect(false), [recording?.id, computerOpen]);
   const hasControl =
     !screenRecovery.watchOnly &&
     computer?.controlHolder === "user" &&
     computer.controlBotId === botId;
+  const directControl =
+    hasControl &&
+    !recording &&
+    !teaching.busy &&
+    (!teachable || teaching.checked || !!teaching.error);
+  const recordingReady = recording && hasControl && !teaching.busy && !teaching.error;
+  const [terminalTarget, setTerminalTarget] = useState<string | null>(null);
+  const terminalAvailable = Boolean(
+    botId &&
+      computer?.botId === botId &&
+      computer.state === "running" &&
+      computer.terminalAvailable &&
+      viewVisible &&
+      computerOpen &&
+      directControl &&
+      !booting &&
+      !switching,
+  );
+  const terminalOpen = terminalAvailable && terminalTarget === targetKey;
+  useLayoutEffect(() => {
+    if (!terminalAvailable) setTerminalTarget(null);
+  }, [terminalAvailable]);
   const screenVisible =
+    !terminalOpen &&
     viewVisible &&
     computerOpen &&
     computer?.state === "running" &&
@@ -125,7 +213,7 @@ export default function Computer() {
   heldScreenUrl.current = loadedScreenUrl;
   // The gate follows the page the WebView actually loaded. A capability refresh that
   // does not reload that page must not open a session the bridge will never acknowledge.
-  const keyboardSurfaceKey = `${viewVisible}:${computerOpen}:${hasControl}:${screenRecovery.generation}:${loadedScreenUrl ?? ""}`;
+  const keyboardSurfaceKey = `${viewVisible}:${computerOpen}:${terminalOpen}:${directControl}:${screenRecovery.generation}:${loadedScreenUrl ?? ""}`;
   if (keyboardGate.current.key !== keyboardSurfaceKey) {
     keyboardGate.current = {
       key: keyboardSurfaceKey,
@@ -136,13 +224,21 @@ export default function Computer() {
   const keyboardSession = String(keyboardGate.current.session);
 
   useEffect(() => {
-    if (!viewVisible || !computerOpen || !hasControl || !loadedScreenUrl) return;
+    if (terminalOpen || !viewVisible || !computerOpen || !directControl || !loadedScreenUrl) return;
     const gate = keyboardGate.current;
     if (gate.bridge.isReady()) return;
     const webView = screenWebViewRef.current;
     if (!webView) return;
     webView.injectJavaScript(computerKeyboardReadyProbe(String(gate.session)));
-  }, [viewVisible, computerOpen, hasControl, loadedScreenUrl, embeddedScreenUrl, keyboardSession]);
+  }, [
+    viewVisible,
+    computerOpen,
+    directControl,
+    loadedScreenUrl,
+    embeddedScreenUrl,
+    keyboardSession,
+    terminalOpen,
+  ]);
 
   function injectKeyboardCommands(commands: ComputerKeyboardCommand[]) {
     const webView = screenWebViewRef.current;
@@ -166,15 +262,23 @@ export default function Computer() {
     const controller = createComputerRefresh({
       readStatus: (signal) => {
         if (!current()) throw new Error("Computer target changed");
-        return rpc<ComputerStatus>("computer/status", { botId }, { signal });
+        return rpc<ComputerStatus>(
+          "computer/status",
+          { botId, ...(memberGrant && { memberGrant }) },
+          { signal },
+        );
       },
       readScreen: (attempts, signal) =>
         readScreenUrl(
           () =>
             current()
-              ? rpc<{ url: string | null }>("computer/screenUrl", { botId }, { signal })
+              ? rpc<{ url: string | null }>(
+                  "computer/screenUrl",
+                  { botId, ...(memberGrant && { memberGrant }) },
+                  { signal },
+                )
               : Promise.resolve({ url: null }),
-          { attempts, signal },
+          { attempts, signal, member: Boolean(memberGrant) },
         ),
       onStatus: (status) => {
         if (!current()) return;
@@ -186,21 +290,54 @@ export default function Computer() {
         if (current()) setScreenUrl(url);
       },
       onReady: () => {
-        if (current()) setReadyTarget(`${botId ?? ""}:${scopeKey}`);
+        if (current()) setReadyTarget(`${botId ?? ""}:${memberGrant ?? ""}:${scopeKey}`);
       },
+      onAccessDenied: memberGrant
+        ? (err) => {
+            if (!current()) return;
+            controller.dispose();
+            heartbeat?.dispose();
+            heldScreenUrl.current = null;
+            setBootingCount(0);
+            setVerifiedView(null);
+            setComputer(null);
+            setComputerOpen(false);
+            setFilesTarget(null);
+            setTerminalTarget(null);
+            setScreenUrl(null);
+            setReadyTarget(targetKey);
+            setError(errorText(err));
+          }
+        : undefined,
       onInitialError: (err) => {
-        if (current()) setError(errorText(err));
+        if (current()) {
+          if (memberGrant) {
+            setComputer(null);
+            setScreenUrl(null);
+          }
+          setError(errorText(err));
+        }
       },
     });
     return {
       ...controller,
+      onRequestError(error: unknown) {
+        if (memberComputerAccessDenied(error)) controller.handleAccessError(error);
+      },
       start(input?: { paused?: boolean }) {
         heartbeat?.dispose();
         heartbeat = createComputerHeartbeat({
           intervalMs: COMPUTER_HEARTBEAT_MS,
           ping: (signal) =>
             current()
-              ? rpc("computer/heartbeat", { botId }, { signal })
+              ? rpc(
+                  "computer/heartbeat",
+                  { botId, ...(memberGrant && { memberGrant }) },
+                  { signal },
+                ).catch((error: unknown) => {
+                  if (!signal.aborted) controller.handleAccessError(error);
+                  throw error;
+                })
               : Promise.resolve(undefined),
         });
         controller.start(input);
@@ -215,7 +352,7 @@ export default function Computer() {
         controller.dispose();
       },
     };
-  }, [botId, scopeKey]);
+  }, [botId, memberGrant, scopeKey]);
   const refresh = refreshController.refresh;
   function resetScreen() {
     const next = { generation: screenRecoveryRef.current.generation + 1, watchOnly: true };
@@ -253,6 +390,7 @@ export default function Computer() {
     setScreenError(null);
     setError(null);
     setReadyTarget(null);
+    setFilesTarget(null);
     setBootingCount(0);
     setSwitchingCount(0);
     setComputerOpen(false);
@@ -308,14 +446,18 @@ export default function Computer() {
         autoBooted.current = botId;
         await rpc(
           "computer/boot",
-          { botId, ...(onlyIfRunning ? { onlyIfRunning } : {}) },
+          {
+            botId,
+            ...(memberGrant && { memberGrant }),
+            ...(onlyIfRunning ? { onlyIfRunning } : {}),
+          },
           { timeoutMs: COMPUTER_LIFECYCLE_TIMEOUT_MS },
         );
       }
       if (!action.isActive()) return false;
       if (takeControl) {
         if (!currentInteraction()) return false;
-        await rpc("computer/takeover", { botId });
+        await rpc("computer/takeover", { botId, ...(memberGrant && { memberGrant }) });
       }
       if (!action.isActive()) return false;
       await action.refresh({ screenAttempts: SCREEN_URL_OPEN_ATTEMPTS });
@@ -329,6 +471,8 @@ export default function Computer() {
       setError(null);
       return true;
     } catch (err) {
+      if (!action.isActive()) return false;
+      refreshController.handleAccessError(err);
       if (!action.isActive()) return false;
       setError(errorText(err, t("Could not open computer")));
       throw err;
@@ -410,11 +554,12 @@ export default function Computer() {
     if (!botId || !refreshController.isActive()) return;
     const action = refreshController.beginAction();
     try {
-      await rpc("computer/release", { botId, reason });
+      await rpc("computer/release", { botId, ...(memberGrant && { memberGrant }), reason });
       if (!action.isActive()) return;
       setComputerOpen(false);
       await action.refresh().catch(() => undefined);
-    } catch {
+    } catch (err) {
+      if (action.isActive()) refreshController.handleAccessError(err);
       if (action.isActive()) setScreenError(t("Could not continue"));
     } finally {
       action.finish();
@@ -465,6 +610,23 @@ export default function Computer() {
   }, [powerUnavailable, capPaused]);
   const saveProgress = computer?.workspaceSaveProgress;
   const saveFailure = computer?.state === "running" ? computer.workspaceSaveFailure : undefined;
+  const liveFiles = computer?.state === "running" && computer.botId === botId;
+  const filesKey = `${targetKey}:${computer?.kind}:${computer?.mode}:${liveFiles ? "live" : "saved"}`;
+  const filesOpen = filesTarget === filesKey;
+  const offerUpload =
+    liveFiles &&
+    !saveFailure &&
+    viewVisible &&
+    !switching &&
+    !booting &&
+    !computerOpen &&
+    !teaching.busy &&
+    !recording &&
+    !composing;
+  const takeFileControl = () =>
+    void bootComputer({ takeControl: true, overlay: false, onlyIfRunning: true }).catch(
+      () => undefined,
+    );
   const saveFailureText = saveFailure
     ? {
         disk_space: t("Not enough disk space to save the workspace."),
@@ -487,7 +649,11 @@ export default function Computer() {
     return (
       <View style={{ flex: 1, backgroundColor: tokens.background, padding: 24 }}>
         <Text style={{ color: tokens.mutedForeground }}>
-          {t("Computers are disabled on this server.")}
+          {computer?.privateUnavailable === "limit"
+            ? t("Computer limit reached.")
+            : computer?.privateUnavailable
+              ? t("Private computer unavailable.")
+              : t("Computers are disabled on this server.")}
         </Text>
       </View>
     );
@@ -497,6 +663,8 @@ export default function Computer() {
     <ScrollView
       style={{ flex: 1, backgroundColor: tokens.background }}
       contentContainerStyle={{ padding: 24 }}
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
       contentInsetAdjustmentBehavior="automatic"
     >
       {error ? (
@@ -504,6 +672,7 @@ export default function Computer() {
       ) : null}
       <View
         style={{
+          display: composing ? "none" : "flex",
           height: 360,
           minHeight: 220,
           borderRadius: 14,
@@ -520,6 +689,7 @@ export default function Computer() {
             key={screenRecovery.generation}
             url={embeddedScreenUrl}
             interactive={false}
+            nativeKeyboard={!!recording}
             onRendererLost={rendererLost}
             onError={() => {
               refreshController.invalidateScreen();
@@ -566,6 +736,7 @@ export default function Computer() {
       </View>
       <View
         style={{
+          display: composing ? "none" : "flex",
           marginTop: 16,
           flexDirection: "row",
           alignItems: "center",
@@ -573,15 +744,24 @@ export default function Computer() {
           gap: 12,
         }}
       >
-        <Text style={{ color: tokens.mutedForeground, flex: 1 }}>
-          {controlLabel(computer, name, botId)}
-        </Text>
-        {hasControl ? (
+        {recording ? (
+          <RecordingLabel expiresAt={recording.expiresAt} />
+        ) : (
+          <Text style={{ color: tokens.mutedForeground, flex: 1 }}>
+            {controlLabel(computer, name, botId)}
+          </Text>
+        )}
+        {recording ? (
+          <StopTeaching state={teaching} />
+        ) : hasControl ? (
           <ComputerReleaseActions
             takeoverRequested={computer?.takeoverRequested ?? false}
             onRelease={releaseComputer}
           />
-        ) : viewVisible && !powerUnavailable ? (
+        ) : viewVisible &&
+          !powerUnavailable &&
+          !teaching.busy &&
+          !(filesOpen && liveFiles && !saveFailure) ? (
           <NativeActionButton
             label={t("Take control")}
             prominence="secondary"
@@ -590,11 +770,32 @@ export default function Computer() {
           />
         ) : null}
       </View>
-      {computer ? (
+      {teachable && computer ? (
+        <TeachingControls
+          key={targetKey}
+          expanded={composing}
+          setExpanded={setEditingGoal}
+          state={teaching}
+          disabled={
+            switching || booting || powerUnavailable || computer.state === "booting" || capPaused
+          }
+          boot={computer.state !== "running"}
+          onOpen={() => void openComputer({ takeControl: !hasControl })}
+          onEdit={editSkill}
+        />
+      ) : null}
+      {computer &&
+      !composing &&
+      !recording &&
+      !teaching.busy &&
+      (!memberGrant || (viewVisible && canResetMemberComputer(computer))) ? (
         <ComputerMaintenanceActions
+          key={`maintenance:${targetKey}`}
           botId={botId ?? ""}
+          memberGrant={memberGrant}
           computer={computer}
           onChanged={refreshAfterMaintenance}
+          onRequestError={memberGrant ? refreshController.onRequestError : undefined}
         />
       ) : null}
       {computer?.state === "running" && computer.activeLimitAt ? (
@@ -619,22 +820,46 @@ export default function Computer() {
         </View>
       ) : null}
       {botId &&
-      (saveFailure ||
+      focused &&
+      !recording &&
+      !composing &&
+      (liveFiles ||
         computer?.state === "suspended" ||
         savedStoppedComputer ||
         computerStateRequiresRecovery(computer?.state)) ? (
         <ComputerSavedFiles
-          key={`${targetKey}:${saveFailure ? "live" : "saved"}`}
+          key={filesKey}
           botId={botId}
-          live={Boolean(saveFailure)}
+          memberGrant={memberGrant}
+          onRequestError={memberGrant ? refreshController.onRequestError : undefined}
+          open={filesOpen}
+          onOpenChange={(open) => setFilesTarget(open ? filesKey : null)}
+          live={liveFiles}
+          canUpload={offerUpload && directControl}
+          onTakeControl={offerUpload ? takeFileControl : undefined}
         />
       ) : null}
-      <ComputerModePicker
-        value={computer?.mode}
-        disabled={!viewVisible || switching || powerUnavailable}
-        onChange={(mode) => void setComputerMode(mode)}
-      />
-      {botId && viewVisible ? <ComputerStorageRow botId={botId} /> : null}
+      {!memberGrant && !composing ? (
+        <ComputerModePicker
+          value={computer?.mode}
+          disabled={!viewVisible || switching || powerUnavailable || !!recording || teaching.busy}
+          onChange={(mode) => void setComputerMode(mode)}
+        />
+      ) : null}
+      {!memberGrant && !composing && !recording && botId && viewVisible ? (
+        <SettingsRow
+          accessibilityRole="button"
+          title={t("Computer activity")}
+          chevron="right"
+          onPress={() => {
+            if (refreshController.isActive())
+              router.push({ pathname: "/computer-activity", params: { botId } });
+          }}
+        />
+      ) : null}
+      {!memberGrant && !composing && botId && viewVisible ? (
+        <ComputerStorageRow botId={botId} />
+      ) : null}
 
       <Modal
         visible={visible && !powerUnavailable && (booting || computerOpen)}
@@ -715,18 +940,31 @@ export default function Computer() {
                     gap: 8,
                   }}
                 >
-                  <Text
-                    numberOfLines={1}
-                    style={{
-                      flexShrink: 1,
-                      color: tokens.foreground,
-                      fontSize: 15.5,
-                      fontWeight: "500",
-                    }}
-                  >
-                    {label}
-                  </Text>
-                  {hasControl ? (
+                  {recording ? (
+                    <RecordingLabel expiresAt={recording.expiresAt} />
+                  ) : (
+                    <Text
+                      numberOfLines={1}
+                      style={{
+                        flexShrink: 1,
+                        color: tokens.foreground,
+                        fontSize: 15.5,
+                        fontWeight: "500",
+                      }}
+                    >
+                      {terminalOpen ? t("Terminal") : label}
+                    </Text>
+                  )}
+                  {terminalAvailable ? (
+                    <GlassIconButton
+                      accessibilityLabel={terminalOpen ? t("Show desktop") : t("Terminal")}
+                      ios={terminalOpen ? "desktopcomputer" : "terminal"}
+                      android={terminalOpen ? "desktop-outline" : "terminal-outline"}
+                      size={36}
+                      iconSize={18}
+                      onPress={() => setTerminalTarget(terminalOpen ? null : targetKey)}
+                    />
+                  ) : directControl ? (
                     <View
                       style={{
                         borderRadius: 999,
@@ -742,7 +980,37 @@ export default function Computer() {
                   ) : null}
                 </View>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                  {hasControl ? (
+                  {liveFiles && !recording && viewVisible ? (
+                    <GlassIconButton
+                      accessibilityLabel={t("View files")}
+                      ios="folder"
+                      android="folder-outline"
+                      size={36}
+                      iconSize={18}
+                      onPress={() => {
+                        setComputerOpen(false);
+                        setFilesTarget(filesKey);
+                      }}
+                    />
+                  ) : null}
+                  {recording ? (
+                    <>
+                      {recordingReady ? (
+                        <NativeActionButton
+                          accessibilityLabel={t("Protected input")}
+                          icon={{
+                            ios: protect ? "lock.fill" : "lock",
+                            android: protect ? "lock-closed" : "lock-open-outline",
+                          }}
+                          prominence="plain"
+                          size="compact"
+                          selected={protect}
+                          onPress={() => setProtect((value) => !value)}
+                        />
+                      ) : null}
+                      <StopTeaching state={teaching} />
+                    </>
+                  ) : hasControl ? (
                     <ComputerReleaseActions
                       takeoverRequested={computer?.takeoverRequested ?? false}
                       onRelease={releaseComputer}
@@ -770,20 +1038,35 @@ export default function Computer() {
                   />
                 </View>
               </SafeAreaView>
+              {teaching.error && recording ? <TeachingRetry state={teaching} /> : null}
+              {recording && !hasControl && !teaching.error && viewVisible ? (
+                <NativeActionButton
+                  label={t("Continue teaching")}
+                  prominence="secondary"
+                  onPress={() => void openComputer({ takeControl: true })}
+                />
+              ) : null}
               <View style={{ flex: 1, backgroundColor: tokens.card }}>
-                {viewVisible && loadedScreenUrl ? (
+                {terminalOpen && botId ? (
+                  <ComputerTerminal
+                    key={targetKey}
+                    botId={botId}
+                    memberGrant={memberGrant}
+                    onRequestError={memberGrant ? refreshController.onRequestError : undefined}
+                  />
+                ) : viewVisible && loadedScreenUrl ? (
                   <ScreenWebView
                     key={screenRecovery.generation}
                     url={loadedScreenUrl}
-                    interactive={hasControl}
-                    nativeKeyboard={hasControl}
-                    keyboardSession={keyboardSession}
+                    interactive={directControl}
+                    nativeKeyboard={directControl || !!recording}
+                    keyboardSession={directControl ? keyboardSession : undefined}
                     webViewRef={screenWebViewRef}
                     onRendererLost={rendererLost}
                     onKeyboardMessage={(data) => {
                       if (
                         !viewVisible ||
-                        !hasControl ||
+                        !directControl ||
                         viewEpochRef.current !== viewEpoch ||
                         screenRecoveryRef.current.generation !== screenRecovery.generation
                       )
@@ -808,13 +1091,32 @@ export default function Computer() {
                     </Text>
                   </View>
                 )}
+                {recordingReady && loadedScreenUrl && computer ? (
+                  <TeachingSurface
+                    key={recording.id}
+                    input={teaching.input}
+                    width={computer.screenWidth}
+                    height={computer.screenHeight}
+                  />
+                ) : null}
               </View>
-              {hasControl ? (
+              {recordingReady && loadedScreenUrl ? (
+                protect ? (
+                  <ProtectedTeachingInput key={recording.id} state={teaching} />
+                ) : (
+                  <ComputerKeyboardBar
+                    key={recording.id}
+                    onCommand={(command) => {
+                      for (const input of keyboardInputs(command)) void teaching.input(input);
+                    }}
+                  />
+                )
+              ) : directControl && !terminalOpen ? (
                 <ComputerKeyboardBar
                   onCommand={(command) => {
                     if (
                       !viewVisible ||
-                      !hasControl ||
+                      !directControl ||
                       viewEpochRef.current !== viewEpoch ||
                       screenRecoveryRef.current.generation !== screenRecovery.generation
                     )

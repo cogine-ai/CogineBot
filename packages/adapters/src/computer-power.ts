@@ -4,8 +4,13 @@ import type {
   SandboxPowerState,
   SandboxProvider,
 } from "@rakazo/adapter-kit";
-import { SandboxUnsafeStopError } from "@rakazo/adapter-kit";
-import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
+import { SandboxUnavailableError, SandboxUnsafeStopError } from "@rakazo/adapter-kit";
+import { SandboxKind } from "@rakazo/contracts";
+import type { Computer, Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
+import { runAsSystem, runAsSystemInTransaction } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
+import { computerStatusRecipients } from "./computer-save-status.js";
+import { toComputerRef } from "./computer-support.js";
 import type { ParkedComputerLeases } from "./computer-workspace.js";
 import {
   ComputerCheckpointChangedError,
@@ -34,6 +39,16 @@ export function powerProvider(
   return sandbox.providerForPower ? sandbox.providerForPower(ref) : sandbox;
 }
 
+// An existing desktop stays on its recorded provider even when new boots use another one.
+export function requireComputerProvider(
+  sandbox: SandboxProvider,
+  ref: ComputerRef,
+): SandboxProvider {
+  const provider = powerProvider(sandbox, ref);
+  if (!provider) throw new SandboxUnavailableError();
+  return provider;
+}
+
 export function needsProviderIdentityProof(sandbox: SandboxProvider, ref: ComputerRef): boolean {
   return Boolean(
     sandbox.providerForPower &&
@@ -43,17 +58,161 @@ export function needsProviderIdentityProof(sandbox: SandboxProvider, ref: Comput
   );
 }
 
+const ALLOCATION_GRACE_MS = 60 * 60_000;
+
+// Commit the discovered targets before the first destructive request. If its
+// response is lost, recovery must not depend on listing a deleted machine.
+export async function resolveMemberAllocation(
+  deps: { prisma: PrismaClient; sandbox: SandboxProvider },
+  computer: Computer,
+  signal?: AbortSignal,
+) {
+  if (computer.scope !== "member" || !computer.providerRef) return computer;
+  const ref = toComputerRef(computer);
+  if (needsProviderIdentityProof(deps.sandbox, ref)) return computer;
+  const provider = powerProvider(deps.sandbox, ref);
+  if (!provider?.resolveAllocation) return computer;
+  const timeout = AbortSignal.timeout(30_000);
+  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const resolved = await withAbort(provider.resolveAllocation(ref, deadline), deadline);
+  if (resolved === undefined) return computer;
+  const { id, homeKey, kind, providerRef: lookupRef, providerAuthority, updatedAt } = computer;
+  const recorded = await deps.prisma.$transaction(async (tx) => {
+    // Lock and validate the original claim under the caller's access before touching system work.
+    const [claimed] = await tx.computer.updateManyAndReturn({
+      where: {
+        id,
+        scope: "member",
+        homeKey,
+        kind,
+        providerRef: lookupRef,
+        providerAuthority,
+        updatedAt,
+        state: computer.state,
+        memberCleanup: computer.memberCleanup,
+        screenGeneration: computer.screenGeneration,
+        stopRequestedAt: computer.stopRequestedAt,
+      },
+      data: { providerRef: resolved ?? lookupRef, updatedAt },
+    });
+    if (!claimed) throw new ComputerCheckpointChangedError();
+    const detach = await runAsSystemInTransaction(
+      tx,
+      "track a missing private allocation",
+      async () => {
+        const queue = tx.computerAllocationCleanup;
+        const where = { lookupRef };
+        if (resolved !== null) {
+          await queue.deleteMany({ where: { ...where, nextAttemptAt: null } });
+          return false;
+        }
+        // Start the grace period on a successful empty listing, never on a transport error.
+        const pending = await queue.upsert({
+          where,
+          create: { lookupRef, homeKey, kind, providerAuthority },
+          update: {},
+        });
+        if (pending.createdAt.getTime() + ALLOCATION_GRACE_MS > Date.now()) return false;
+        await queue.update({ where, data: { nextAttemptAt: new Date() } });
+        return true;
+      },
+    );
+    if (!detach) return resolved === null ? null : claimed;
+    // Only the lookup moves to background cleanup. A replacement gets a new allocation key.
+    return tx.computer.update({
+      where: { id },
+      data: {
+        providerRef: null,
+        providerAuthority: null,
+        restorePending: true,
+        updatedAt,
+        state: claimed.memberCleanup === "retire" ? "retired" : "error",
+        stopRequestedAt: null,
+      },
+    });
+  });
+  if (!recorded) throw new Error("Computer allocation is not yet visible");
+  return recorded;
+}
+
+/** Check delayed create receipts independently of the member's current computer or Space. */
+export async function reconcileMissingAllocations(deps: {
+  prisma: PrismaClient;
+  sandbox: SandboxProvider;
+}) {
+  const queue = deps.prisma.computerAllocationCleanup;
+  const due = await queue.findMany({
+    where: { nextAttemptAt: { lte: new Date() } },
+    orderBy: { nextAttemptAt: "asc" },
+    take: 5,
+  });
+  await Promise.all(
+    due.map(async (row) => {
+      const { lookupRef, nextAttemptAt } = row;
+      const retry = new Date(Date.now() + 5 * 60_000);
+      const claimed = await queue.updateMany({
+        where: { lookupRef, nextAttemptAt },
+        data: { nextAttemptAt: retry },
+      });
+      if (!claimed.count) return;
+      const where = { lookupRef, nextAttemptAt: retry };
+      try {
+        const ref = toComputerRef({ ...row, providerRef: lookupRef });
+        if (needsProviderIdentityProof(deps.sandbox, ref)) return;
+        const provider = powerProvider(deps.sandbox, ref);
+        if (!provider?.resolveAllocation || !provider.discardAllocation) return;
+        const signal = AbortSignal.timeout(30_000);
+        const cleanupRef =
+          row.cleanupRef ?? (await withAbort(provider.resolveAllocation(ref, signal), signal));
+        if (!cleanupRef) {
+          // Keep the exact lookup even when no create ever reached the provider.
+          const delay = Math.min(Date.now() - row.createdAt.getTime(), 24 * ALLOCATION_GRACE_MS);
+          await queue.updateMany({ where, data: { nextAttemptAt: new Date(Date.now() + delay) } });
+          return;
+        }
+        if (!row.cleanupRef && !(await queue.updateMany({ where, data: { cleanupRef } })).count)
+          return;
+        await withAbort(provider.discardAllocation(ref.botId, cleanupRef, signal), signal);
+        await queue.deleteMany({ where });
+      } catch (error) {
+        getLogger().warn("Delayed private allocation cleanup pending", {
+          reason: error instanceof Error ? error.name : "Error",
+        });
+      }
+    }),
+  );
+}
+
 export function canTrustComputerGoneError(sandbox: SandboxProvider, ref: ComputerRef): boolean {
   return matchesComputerProvider(sandbox, ref) && !needsProviderIdentityProof(sandbox, ref);
+}
+
+// Host routing can change between finding an existing computer and starting it.
+export async function memberComputerKind(sandbox: SandboxProvider) {
+  try {
+    const provider = sandbox.provisionKind ? await sandbox.provisionKind() : sandbox.describe().id;
+    const kind = SandboxKind.safeParse(provider);
+    if (kind.success && kind.data !== "desktop") return kind.data;
+  } catch (cause) {
+    getLogger().warn("Private computer provider unavailable", {
+      reason: cause instanceof Error ? cause.name : "Error",
+    });
+    throw new SandboxUnavailableError({ cause });
+  }
+  throw new SandboxUnavailableError();
 }
 
 export async function matchesComputerProvisionRoute(
   sandbox: SandboxProvider,
   ref: ComputerRef,
+  scope?: string,
 ): Promise<boolean> {
   if (!matchesComputerProvider(sandbox, ref)) return false;
   if (!sandbox.providerForPower) return true;
-  const kind = (await sandbox.provisionKind?.()) ?? sandbox.describe().id;
+  const kind =
+    scope === "member"
+      ? await memberComputerKind(sandbox)
+      : ((await sandbox.provisionKind?.()) ?? sandbox.describe().id);
   return kind === ref.kind;
 }
 
@@ -107,6 +266,7 @@ export async function savedComputerPowerState(
   computer: {
     id: string;
     spaceId: string;
+    memberThreadId: string | null;
     homeRevisionAt?: Date | null;
     restorePending?: boolean;
     controlHolder: string;
@@ -125,17 +285,23 @@ export async function savedComputerPowerState(
   ) {
     return undefined;
   }
-  const bots = { computerId: computer.id };
-  const assigned = await deps.prisma.bot.findMany({ where: bots, select: { id: true } });
+  // Private runs and takeovers only affect the workspace attached to their thread.
+  const { id: computerId, memberThreadId } = computer;
+  const assigned = memberThreadId
+    ? []
+    : await deps.prisma.bot.findMany({ where: { computerId }, select: { id: true } });
+  const target = memberThreadId
+    ? { threadId: memberThreadId }
+    : { botId: { in: assigned.map(({ id }) => id) }, thread: { memberBotId: null } };
   const [run, takeover] = await Promise.all([
     deps.prisma.run.findFirst({
-      where: { bot: bots, updatedAt: { gt: savedAt } },
+      where: { ...target, updatedAt: { gt: savedAt } },
       select: { id: true },
     }),
     deps.prisma.event.findFirst({
       where: {
         spaceId: computer.spaceId,
-        botId: { in: assigned.map(({ id }) => id) },
+        ...target,
         type: "computer.takeover.granted",
         createdAt: { gt: savedAt },
       },
@@ -190,8 +356,9 @@ export async function checkpointComputerBeforeStop(
         },
         shouldReportFailure: async (error) => {
           if (exported || stagingFailed) return true;
-          if (isSandboxDamaged(error)) loss = "damaged";
-          else if (
+          if (isSandboxDamaged(error) || hasErrorName(error, "ComputerResourceError")) {
+            loss = "damaged";
+          } else if (
             !isSandboxUnsafeStop(error) &&
             ((ref.kind === "e2b" &&
               canTrustComputerGoneError(deps.sandbox, ref) &&
@@ -213,14 +380,11 @@ export async function checkpointComputerBeforeStop(
 
 export async function publishComputerPowerStatus(
   deps: { prisma: PrismaClient; events: ThreadEvents },
-  computer: { id: string; spaceId: string },
-  status: "stopped" | "suspended" | "needs_recovery" | "quarantined",
+  computer: { id: string; spaceId: string; scope?: string },
+  status: "stopped" | "suspended" | "needs_recovery" | "quarantined" | "error",
   suspensionReason?: "active_limit" | null,
 ): Promise<void> {
-  const bots = await deps.prisma.bot.findMany({
-    where: { computerId: computer.id },
-    select: { id: true, thread: { select: { id: true } } },
-  });
+  const bots = await computerStatusRecipients(deps.prisma, computer);
   for (const bot of bots) {
     if (!bot.thread) continue;
     await deps.events.append({
@@ -242,13 +406,15 @@ export async function markClaimedComputerStop(
   claim: Prisma.ComputerWhereInput & { updatedAt: Date },
   context: AdapterContext,
   target?: { providerRef: string; kind: ComputerRef["kind"]; providerAuthority?: string | null },
-): Promise<void> {
+): Promise<Date> {
   context.signal.throwIfAborted();
+  const requestedAt = new Date();
   const pending = await prisma.computer.updateMany({
     where: { ...claim, stopRequestedAt: null },
-    data: { ...target, stopRequestedAt: new Date(), updatedAt: claim.updatedAt },
+    data: { ...target, stopRequestedAt: requestedAt, updatedAt: claim.updatedAt },
   });
   if (pending.count !== 1) throw new ComputerCheckpointChangedError();
+  return requestedAt;
 }
 
 export async function requestClaimedComputerStop(
@@ -258,9 +424,55 @@ export async function requestClaimedComputerStop(
   context: AdapterContext,
   operation: "stop" | "destroy" = "stop",
   options?: Parameters<SandboxProvider["destroy"]>[2],
-): Promise<"stopped" | "gone"> {
-  await markClaimedComputerStop(deps.prisma, claim, context);
-  return confirmComputerStop(deps.sandbox, ref, context, operation, options);
+) {
+  const requestedAt = await markClaimedComputerStop(deps.prisma, claim, context);
+  const outcome = await confirmComputerStop(deps.sandbox, ref, context, operation, options);
+  return { requestedAt, outcome };
+}
+
+// Withdrawal can hide a member row and change its screen generation and updatedAt.
+// Only acknowledge the exact provider request. Leave the newer cleanup instruction intact.
+export async function recordWithdrawnComputerGone(
+  prisma: PrismaClient,
+  computer: Pick<
+    Computer,
+    "id" | "scope" | "userId" | "spaceId" | "homeKey" | "providerRef" | "providerAuthority" | "kind"
+  >,
+  state: string,
+  stopRequestedAt: Date,
+) {
+  if (computer.scope !== "member" || !computer.providerRef) return false;
+  const { id, userId, spaceId, homeKey, providerRef, providerAuthority, kind } = computer;
+  const result = await runAsSystem(
+    "record a confirmed private computer removal after withdrawal",
+    () =>
+      prisma.computer.updateMany({
+        where: {
+          id,
+          userId,
+          spaceId,
+          homeKey,
+          providerRef,
+          providerAuthority,
+          kind,
+          scope: "member",
+          memberCleanup: { in: ["stop", "retire"] },
+          maintenanceId: null,
+          state,
+          stopRequestedAt,
+        },
+        data: {
+          state: "stopped",
+          providerRef: null,
+          providerAuthority: null,
+          restorePending: true,
+          stopRequestedAt: null,
+          runningSince: null,
+          runningObservedAt: null,
+        },
+      }),
+  );
+  return result.count === 1;
 }
 
 export async function confirmComputerStop(

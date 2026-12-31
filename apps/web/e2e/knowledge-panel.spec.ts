@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
-import type { MemoryDocument } from "@rakazo/contracts";
+import type { AgentSkill, MemoryDocument } from "@rakazo/contracts";
 import {
   activeBotId,
   captureScreenshot,
@@ -64,7 +64,16 @@ test("memory and skills are readable and editable in the app", async ({ page }, 
   // Export must fetch fresh content and exclude the bot's private document.
   const sharedDocument = sharedDocuments.find((doc) => doc.path === "MEMORY.md")!;
   const latestMarker = `Latest shared memory ${stamp}`;
-  await rpc(page, "memory/update", { documentId: sharedDocument.id, content: latestMarker });
+  await rpc(page, "memory/update", {
+    documentId: sharedDocument.id,
+    content: latestMarker,
+    expectedRevision: sharedDocument.revision,
+  });
+  await docEditor.fill("Pending personal edit");
+  await spaceDocs.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(spaceDocs.getByRole("alert")).toContainText("This memory changed");
+  await expect(docEditor).toHaveValue("Pending personal edit");
+  await captureScreenshot(page, testInfo, "84-space-memory-conflict");
   const downloadPromise = page.waitForEvent("download");
   await spaceDocs.getByRole("button", { name: "Download as markdown" }).click();
   const download = await downloadPromise;
@@ -153,6 +162,20 @@ test("memory and skills are readable and editable in the app", async ({ page }, 
   await expect(skillRow).toBeVisible();
   await expect(knowledge.getByText("Say hello before anything else.")).toBeVisible();
   await expect(builtinSkill.getByText("Built-in", { exact: true })).toBeVisible();
+  const allSkills = knowledge.getByRole("switch", { name: "Use all shared skills" });
+  await expect(allSkills).toBeChecked();
+  await allSkills.click();
+  const allowGreeting = knowledge.getByRole("switch", { name: "greet-politely" });
+  await allowGreeting.click();
+  await expect(allowGreeting).toBeChecked();
+  await expect(allowGreeting).toBeEnabled();
+  await expect
+    .poll(
+      async () =>
+        (await rpc<{ skillIds: string[] }>(page, "bots/get", { botId: activeBotId(page) }))
+          .skillIds,
+    )
+    .toHaveLength(1);
   const listedShot = testInfo.outputPath("82-knowledge-skill-listed.png");
   await knowledge.screenshot({ animations: "disabled", caret: "hide", path: listedShot });
   await testInfo.attach("82-knowledge-skill-listed", {
@@ -164,7 +187,12 @@ test("memory and skills are readable and editable in the app", async ({ page }, 
   await expect(
     page.getByRole("button", { name: "Skill greet-politely", exact: true }),
   ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Skill Interrogate", exact: true })).toHaveCount(0);
   await composer.fill("");
+
+  await allSkills.click();
+  await expect(allSkills).toBeChecked();
+  await expect(allSkills).toBeEnabled();
 
   // A provider-owned skill uses the same viewer without mutation controls.
   await page.route(
@@ -219,6 +247,22 @@ test("memory and skills are readable and editable in the app", async ({ page }, 
   }
   await skillRow.click();
   await expect(editor).toHaveValue(/warm greeting/);
+  const savedSkill = await rpc<AgentSkill>(page, "agentSkills/get", { name: "greet-politely" });
+  await rpc(page, "agentSkills/update", {
+    skillId: savedSkill.id,
+    body: "Newer greeting.",
+    expectedUpdatedAt: savedSkill.updatedAt,
+  });
+  await editor.fill(`${savedSkill.content}\nKeep this draft.`);
+  await knowledge.getByRole("button", { name: "Save", exact: true }).click();
+  const skills = knowledge.getByTestId("bot-knowledge-skills");
+  await expect(skills.getByRole("alert")).toContainText("This skill changed");
+  await expect(editor).toHaveValue(/Keep this draft/);
+  await expect(skills.getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
+  await captureScreenshot(page, testInfo, "86-knowledge-skill-conflict");
+  await skills.getByRole("button", { name: "Cancel", exact: true }).click();
+  await skillRow.click();
+  await expect(editor).toHaveValue(/Newer greeting/);
   await knowledge.getByRole("button", { name: "Delete", exact: true }).click();
   await knowledge.getByRole("button", { name: "Confirm delete", exact: true }).click();
   await expect(skillRow).toBeHidden();

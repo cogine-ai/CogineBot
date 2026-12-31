@@ -271,6 +271,7 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
     expect(r1?.updatedBindingAt).toBeInstanceOf(Date);
     expect(sendSpy).toHaveBeenCalledTimes(1);
     expect(sendSpy.mock.calls[0]![3]).toEqual({
+      retryUpdatedAt: r1?.updatedBindingAt,
       recordOwnerSteering: false,
       enforceApprovalPolicy: true,
     });
@@ -1135,5 +1136,417 @@ describe("cloud-t3-verify cold review, lying-executor retry, and circuit breaker
       passPayload,
     );
     expect(oversizedCommitSpy).not.toHaveBeenCalled();
+  });
+
+  it("runs Cold Review against owner-authored scheduled routine prompts when ownerMessageIds is empty", async () => {
+    const serverId = cloudIdentity("bot-1", "comp-1").id;
+    const updatedAt = new Date("2026-12-30T00:00:00Z");
+    const passPayload = {
+      thread: {
+        threadId: "mcp:t-routine",
+        status: "completed",
+        latestRunId: "run-r-1",
+        activeRunId: null,
+        workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/example-app",
+      },
+      items: [
+        {
+          position: 1,
+          runId: "run-r-1",
+          type: "command_execution",
+          status: "completed",
+          title: "npm test",
+        },
+      ],
+      hasMore: false,
+    };
+    const sandbox = {
+      execute: vi.fn(async function* () {
+        yield {
+          type: "stdout" as const,
+          data: JSON.stringify({
+            root: "/home/rakazo/.rakazo-t3/scratch/example-app",
+            isGit: true,
+            statusShort: "",
+            diffStat: "1 file changed, 10 insertions(+)",
+          }),
+        };
+        yield { type: "exit" as const, code: 0 };
+      }),
+    } as unknown as SandboxProvider;
+
+    const makePrisma = (
+      sourceRun: {
+        clientNonce?: string | null;
+        task: { routineInstructions: string | null; connectionIds?: string[] };
+        routine: {
+          userId: string;
+          spaceId: string;
+          botId: string;
+          webhookEnabled: boolean;
+          watchUrl: string | null;
+        };
+      } | null,
+    ) =>
+      ({
+        bot: {
+          findFirst: vi
+            .fn()
+            .mockResolvedValue({ computer: { providerRef: "ctr-1", homeKey: "bot-1" } }),
+        },
+        message: {
+          findMany: vi.fn().mockResolvedValue([]),
+          findFirst: vi.fn().mockResolvedValue(null),
+        },
+        event: {
+          findFirst: vi.fn().mockResolvedValue(null),
+          count: vi.fn().mockResolvedValue(0),
+        },
+        run: {
+          findFirst: vi.fn().mockResolvedValue(sourceRun),
+        },
+      }) as unknown as PrismaClient;
+
+    // 1. Trusted owner-authored scheduled routine triggers Cold Review using frozen task.routineInstructions.
+    const coldReviewJudge = vi.fn().mockResolvedValue({
+      verdict: "pass",
+      summary: "Routine requirements verified against diff and npm test.",
+      blockingIssues: [],
+    });
+    const verifier = createCloudT3Verifier({
+      prisma: makePrisma({
+        clientNonce: null,
+        task: {
+          routineInstructions: "Keep CLI backwards compatibility and ensure npm test passes.",
+          connectionIds: [],
+        },
+        routine: {
+          userId: "user-1",
+          spaceId: "space-1",
+          botId: "bot-1",
+          webhookEnabled: false,
+          watchUrl: null,
+        },
+      }),
+      sandbox,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: passPayload }),
+      controller: { send: vi.fn(), interrupt: vi.fn() },
+      events: { append: vi.fn() },
+      coldReviewJudge,
+    });
+    const verified = await verifier(
+      {
+        id: "bind-routine-1",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:t-routine",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: -1,
+        ownerMessageIds: [],
+        sourceRunId: "run-routine-1",
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-r-1",
+        activeRunId: null,
+        pending: null,
+        latestMessage: { role: "assistant", text: "Done." },
+      },
+      passPayload,
+    );
+    expect(coldReviewJudge).toHaveBeenCalledTimes(1);
+    expect(coldReviewJudge.mock.calls[0]?.[0]?.prompt).toContain(
+      "Keep CLI backwards compatibility and ensure npm test passes.",
+    );
+    expect(verified?.evidenceSummary).toContain("Routine requirements verified");
+
+    // 2. Webhook-enabled, webpage-watch, bot-created (routineInstructions: null), or native-event
+    // routines must NOT feed untrusted prompts into Cold Review.
+    for (const untrustedRun of [
+      {
+        clientNonce: null,
+        task: { routineInstructions: "Handle webhook event.", connectionIds: [] },
+        routine: {
+          userId: "user-1",
+          spaceId: "space-1",
+          botId: "bot-1",
+          webhookEnabled: true,
+          watchUrl: null,
+        },
+      },
+      {
+        clientNonce: null,
+        task: { routineInstructions: null, connectionIds: [] },
+        routine: {
+          userId: "user-1",
+          spaceId: "space-1",
+          botId: "bot-1",
+          webhookEnabled: false,
+          watchUrl: null,
+        },
+      },
+      {
+        clientNonce: "native-event:evt-1",
+        task: { routineInstructions: "Handle event.", connectionIds: ["conn-1"] },
+        routine: {
+          userId: "user-1",
+          spaceId: "space-1",
+          botId: "bot-1",
+          webhookEnabled: false,
+          watchUrl: null,
+        },
+      },
+    ]) {
+      const blockedJudge = vi.fn();
+      const blockedVerifier = createCloudT3Verifier({
+        prisma: makePrisma(untrustedRun),
+        sandbox,
+        readThread: vi.fn().mockResolvedValue({ ok: true, data: passPayload }),
+        controller: { send: vi.fn(), interrupt: vi.fn() },
+        events: { append: vi.fn() },
+        coldReviewJudge: blockedJudge,
+      });
+      await blockedVerifier(
+        {
+          id: "bind-routine-untrusted",
+          spaceId: "space-1",
+          userId: "user-1",
+          botId: "bot-1",
+          threadId: "chat-1",
+          serverId,
+          t3ThreadId: "mcp:t-routine",
+          environmentId: "env-1",
+          workPoolRunId: null,
+          holdingId: null,
+          messagePosition: -1,
+          ownerMessageIds: [],
+          sourceRunId: "run-routine-untrusted",
+          updatedAt,
+        },
+        {
+          source: "read",
+          status: "completed",
+          latestRunId: "run-r-1",
+          activeRunId: null,
+          pending: null,
+          latestMessage: { role: "assistant", text: "Done." },
+        },
+        passPayload,
+      );
+      expect(blockedJudge).not.toHaveBeenCalled();
+    }
+  });
+
+  it("scopes cold review to the current sub-task when multiple sibling T3 sessions share sourceRunId", async () => {
+    const serverId = cloudIdentity("bot-1", "comp-1").id;
+    const updatedAt = new Date("2026-12-30T07:00:00Z");
+    const multiPrompt =
+      "Launch 3 parallel read-only audit threads: 1) Audit A: HTTP API routes; 2) Audit B: Slowest tests; 3) Audit C: Config/CLI parity. Then publish a combined fleet roster.";
+
+    const prisma = {
+      bot: { findFirst: vi.fn().mockResolvedValue(null) },
+      t3ThreadBinding: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: "bind-a",
+            title: "Audit A: HTTP API routes",
+            ownerMessageIds: ["m-fanout"],
+            createdAt: new Date("2026-12-30T06:44:10Z"),
+          },
+          {
+            id: "bind-b",
+            title: "Audit B: Slowest tests",
+            ownerMessageIds: ["m-fanout"],
+            createdAt: new Date("2026-12-30T06:44:11Z"),
+          },
+          {
+            id: "bind-c",
+            title: "Audit C: Config/CLI parity",
+            ownerMessageIds: ["m-fanout"],
+            createdAt: new Date("2026-12-30T06:44:12Z"),
+          },
+        ]),
+      },
+      message: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: "m-fanout",
+            blocks: [{ kind: "text", text: multiPrompt }],
+            createdAt: new Date("2026-12-30T06:44:00Z"),
+            seq: 1,
+          },
+        ]),
+        findFirst: vi.fn().mockResolvedValue({ createdAt: new Date("2026-12-30T06:44:00Z") }),
+      },
+      event: {
+        findMany: vi.fn().mockResolvedValue([]),
+        findFirst: vi.fn().mockResolvedValue(null),
+        count: vi.fn().mockResolvedValue(0),
+      },
+    } as unknown as PrismaClient;
+
+    const passPayload = {
+      thread: { threadId: "mcp:a", status: "completed", latestRunId: "run-a-1" },
+      items: [
+        {
+          position: 1,
+          runId: "run-a-1",
+          type: "assistant_message",
+          status: "completed",
+          text: "Completed Audit A: inventoried 50 HTTP API routes and 3 error-handling gaps.",
+        },
+      ],
+      hasMore: false,
+      nextPosition: 1,
+    };
+
+    const judgeSpy = vi.fn().mockResolvedValue({
+      verdict: "pass",
+      summary: "Audit A satisfied its assigned HTTP API route scope without modifying files.",
+      blockingIssues: [],
+    });
+    const sendSpy = vi.fn();
+    const verifier = createCloudT3Verifier({
+      prisma,
+      sandbox: {} as SandboxProvider,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: passPayload }),
+      controller: { send: sendSpy, interrupt: vi.fn() },
+      events: { append: vi.fn() },
+      coldReviewJudge: judgeSpy,
+    });
+
+    const result = await verifier(
+      {
+        id: "bind-a",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:a",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: -1,
+        ownerMessageIds: ["m-fanout"],
+        sourceRunId: "run-fanout-1",
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-a-1",
+        activeRunId: null,
+        pending: null,
+        latestMessage: {
+          role: "assistant",
+          text: "Completed Audit A: inventoried 50 HTTP API routes and 3 error-handling gaps.",
+        },
+      },
+      passPayload,
+    );
+
+    expect(result?.retried).toBe(false);
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(judgeSpy).toHaveBeenCalledTimes(1);
+    const judgePrompt = judgeSpy.mock.calls[0]?.[0]?.prompt as string;
+    expect(judgePrompt).toContain("## Parallel Multi-Session Scope");
+    expect(judgePrompt).toContain("1 of 3 parallel sibling sessions");
+    expect(judgePrompt).toContain('"Audit A: HTTP API routes"');
+    expect(judgePrompt).toContain('"Audit B: Slowest tests"');
+    expect(judgePrompt).toContain('"Audit C: Config/CLI parity"');
+    expect(judgePrompt).toContain("NEVER fail it for omitting sibling sub-tasks");
+
+    // Later owner steering directed at this thread overrides the original parallel fan-out scope.
+    const steeredPrisma = {
+      ...prisma,
+      message: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: "m-fanout",
+            blocks: [{ kind: "text", text: multiPrompt }],
+            createdAt: new Date("2026-12-30T06:44:00Z"),
+            seq: 1,
+          },
+          {
+            id: "m-followup",
+            blocks: [
+              {
+                kind: "text",
+                text: "Now aggregate A, B, and C into one combined fleet report.",
+              },
+            ],
+            createdAt: new Date("2026-12-30T06:55:00Z"),
+            seq: 2,
+          },
+        ]),
+        findFirst: vi.fn().mockResolvedValue({ createdAt: new Date("2026-12-30T06:55:00Z") }),
+      },
+    } as unknown as PrismaClient;
+    const steeredJudge = vi.fn().mockResolvedValue({
+      verdict: "pass",
+      summary: "Combined fleet report delivered.",
+      blockingIssues: [],
+    });
+    const steeredVerifier = createCloudT3Verifier({
+      prisma: steeredPrisma,
+      sandbox: {} as SandboxProvider,
+      readThread: vi.fn().mockResolvedValue({ ok: true, data: passPayload }),
+      controller: { send: vi.fn(), interrupt: vi.fn() },
+      events: { append: vi.fn() },
+      coldReviewJudge: steeredJudge,
+    });
+    await steeredVerifier(
+      {
+        id: "bind-a",
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        threadId: "chat-1",
+        serverId,
+        t3ThreadId: "mcp:a",
+        environmentId: "env-1",
+        workPoolRunId: null,
+        holdingId: null,
+        messagePosition: -1,
+        ownerMessageIds: ["m-fanout", "m-followup"],
+        sourceRunId: "run-fanout-1",
+        updatedAt,
+      },
+      {
+        source: "read",
+        status: "completed",
+        latestRunId: "run-a-2",
+        activeRunId: null,
+        pending: null,
+        latestMessage: { role: "assistant", text: "Combined A+B+C report." },
+      },
+      passPayload,
+    );
+    expect(steeredJudge).toHaveBeenCalledTimes(1);
+    const steeredPrompt = steeredJudge.mock.calls[0]?.[0]?.prompt as string;
+    expect(steeredPrompt).not.toContain("## Parallel Multi-Session Scope");
+
+    // Single-session prompts remain unchanged without parallelScope.
+    const singlePrompt = buildColdReviewPrompt({
+      ownerRequirements: ["Audit HTTP API routes"],
+      evidence: {
+        activity: {
+          commands: [],
+          unrecoveredFailedCommands: [],
+          passedSafeTestCommands: [],
+          fileChanges: [],
+        },
+      },
+      executorFinalText: "Done.",
+    });
+    expect(singlePrompt).not.toContain("Parallel Multi-Session Scope");
   });
 });

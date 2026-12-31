@@ -293,6 +293,29 @@ button.rk-table-sort {
   text-overflow: clip;
 }
 
+/* Inline cards wrap non-numeric prose cells so narrow comparison tables read
+   inside the bubble without ellipsis clipping; headers and right-aligned
+   numeric columns stay single-line for scannability. Placed after the dialog
+   rules to keep selector specificity ascending. */
+.rk-table-card .rk-table {
+  width: 100%;
+}
+
+.rk-table-card .rk-table tbody td:not(.rk-table-empty) {
+  vertical-align: top;
+}
+
+.rk-table-card .rk-table td:not(.rk-align-right):not(.rk-table-gutter) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.rk-table-card .rk-table td:not(.rk-align-right):not(.rk-table-gutter) .rk-table-cell-text {
+  max-width: 60ch;
+  overflow: visible;
+  text-overflow: clip;
+}
+
 .rk-table-box .rk-table tbody tr:last-child td {
   border-bottom: 0;
 }

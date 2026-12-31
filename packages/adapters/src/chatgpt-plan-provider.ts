@@ -328,7 +328,47 @@ function completedResponse(response: Response): Response {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
-  let pending = "";
+  let pending: Uint8Array = new Uint8Array();
+  // Keep the wire bytes until the blank line. The delimiter can straddle reads
+  // and take up to four bytes (CRLF CRLF), none of which count toward the limit.
+  const capacity = MAX_SSE_FRAME_BYTES + 4;
+  let buffer = new Uint8Array(4096);
+  async function nextFrame() {
+    let size = 0;
+    let lineStart = 0;
+    let frameEnd = 0;
+    while (true) {
+      if (!pending.length) {
+        const next = await reader.read();
+        if (next.done) throw new Error("ChatGPT plan stream ended before response.completed");
+        pending = next.value;
+        continue;
+      }
+      const newline = pending.indexOf(10);
+      const count = newline < 0 ? pending.length : newline + 1;
+      if (size + count > capacity) throw new Error("ChatGPT plan stream event is too large");
+      if (size + count > buffer.length) {
+        const grown = new Uint8Array(Math.min(capacity, Math.max(size + count, buffer.length * 2)));
+        grown.set(buffer.subarray(0, size));
+        buffer = grown;
+      }
+      buffer.set(pending.subarray(0, count), size);
+      pending = pending.subarray(count);
+      size += count;
+      // A trailing CR may be the start of a split CRLF.
+      const end = newline < 0 ? size : size - 1;
+      const lineEnd = buffer[end - 1] === 13 ? end - 1 : end;
+      if (lineEnd > MAX_SSE_FRAME_BYTES && lineEnd !== lineStart) {
+        throw new Error("ChatGPT plan stream event is too large");
+      }
+      if (newline < 0) continue;
+      if (lineStart && lineEnd === lineStart) {
+        return decoder.decode(buffer.subarray(0, frameEnd), { stream: true });
+      }
+      frameEnd = lineEnd;
+      lineStart = size;
+    }
+  }
   let completed = false;
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -338,54 +378,42 @@ function completedResponse(response: Response): Response {
           controller.close();
           return;
         }
-        while (true) {
-          const separator = /\r?\n\r?\n/.exec(pending);
-          if (separator) {
-            const frame = pending.slice(0, separator.index);
-            pending = pending.slice(separator.index + separator[0].length);
-            const data = frame
-              .split(/\r?\n/)
-              .filter((line) => line.startsWith("data:"))
-              .map((line) => line.slice(5).replace(/^ /, ""))
-              .join("\n");
-            if (data) {
-              if (data === "[DONE]")
-                throw new Error("ChatGPT plan stream ended before response.completed");
-              let event: unknown;
-              try {
-                event = JSON.parse(data) as unknown;
-              } catch {
-                throw new Error("ChatGPT plan returned an invalid stream event");
-              }
-              if (!object(event)) throw new Error("Invalid ChatGPT plan stream event");
-              if (
-                event.type === "response.failed" ||
-                event.type === "response.incomplete" ||
-                event.type === "error"
-              ) {
-                const code = errorCode(event.response ?? event);
-                throw new Error(
-                  code
-                    ? `ChatGPT plan request failed: ${code}`
-                    : "ChatGPT plan response did not complete",
-                );
-              }
-              if (event.type === "response.completed") {
-                if (!object(event.response) || event.response.status !== "completed") {
-                  throw new Error("ChatGPT plan response did not complete");
-                }
-                completed = true;
-              }
-            }
-            controller.enqueue(encoder.encode(`${frame}\n\n`));
-            return;
+        const frame = await nextFrame();
+        const data = frame
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).replace(/^ /, ""))
+          .join("\n");
+        if (data) {
+          if (data === "[DONE]")
+            throw new Error("ChatGPT plan stream ended before response.completed");
+          let event: unknown;
+          try {
+            event = JSON.parse(data) as unknown;
+          } catch {
+            throw new Error("ChatGPT plan returned an invalid stream event");
           }
-          const next = await reader.read();
-          if (next.done) throw new Error("ChatGPT plan stream ended before response.completed");
-          pending += decoder.decode(next.value, { stream: true });
-          if (pending.length > MAX_SSE_FRAME_BYTES)
-            throw new Error("ChatGPT plan stream event is too large");
+          if (!object(event)) throw new Error("Invalid ChatGPT plan stream event");
+          if (
+            event.type === "response.failed" ||
+            event.type === "response.incomplete" ||
+            event.type === "error"
+          ) {
+            const code = errorCode(event.response ?? event);
+            throw new Error(
+              code
+                ? `ChatGPT plan request failed: ${code}`
+                : "ChatGPT plan response did not complete",
+            );
+          }
+          if (event.type === "response.completed") {
+            if (!object(event.response) || event.response.status !== "completed") {
+              throw new Error("ChatGPT plan response did not complete");
+            }
+            completed = true;
+          }
         }
+        controller.enqueue(encoder.encode(`${frame}\n\n`));
       } catch (error) {
         await reader.cancel().catch(() => undefined);
         controller.error(error);

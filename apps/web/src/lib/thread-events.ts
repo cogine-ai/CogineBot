@@ -16,6 +16,7 @@ import {
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
+  applyCancelledActionEvent,
   applyThreadClearReceipt,
   isActive,
   isBackgroundRunTrigger,
@@ -327,6 +328,7 @@ export function isThreadSnapshotEvent(event: ProductEvent): boolean {
   return (
     (event.type === "thread.meta" &&
       (event.payload.memoryCleanupUnconfirmed === true ||
+        Array.isArray(event.payload.cancelledActions) ||
         typeof event.payload.memoryCleanupPending === "boolean")) ||
     event.type === "thread.cleared" ||
     event.type === "thread.progress" ||
@@ -355,6 +357,7 @@ export function reduceThreadSnapshot(
   event: ProductEvent,
 ): ThreadSnapshot | null {
   if (!prev || event.threadId !== prev.threadId) return prev;
+  prev = applyCancelledActionEvent(prev, event);
   const original = prev;
   const cleanup = observeMemoryCleanup(
     prev,
@@ -404,6 +407,7 @@ export function reduceThreadSnapshot(
   if (
     event.type === "thread.meta" &&
     (event.payload.memoryCleanupUnconfirmed === true ||
+      Array.isArray(event.payload.cancelledActions) ||
       typeof event.payload.memoryCleanupPending === "boolean")
   ) {
     return cleanup === prev && event.seq <= prev.cursor
@@ -800,6 +804,7 @@ export function reduceThreadSnapshot(
       role,
       blocks,
       messagingDelivery: known?.messagingDelivery,
+      cancelledActions: known?.cancelledActions,
       botId: event.botId,
       runId: event.runId,
       callId: typeof event.payload.callId === "string" ? event.payload.callId : known?.callId,
@@ -880,8 +885,9 @@ export function computerPanelNeedsScreen(
 export function computerPanelNeedsMaintenance(
   state: ComputerStatus["state"] | undefined,
   booting: boolean,
+  hasScreenError = false,
 ): boolean {
-  return !booting && (state === "error" || computerStateRequiresRecovery(state));
+  return !booting && (hasScreenError || state === "error" || computerStateRequiresRecovery(state));
 }
 
 export function reduceComputerStatus(
@@ -944,7 +950,8 @@ export function reduceComputerStatus(
       : undefined;
   const status = powerState ?? event.payload.status;
   if (!isComputerState(status)) return prev;
-  const unavailable = status === "stopping" || computerStateRequiresRecovery(status);
+  const unavailable =
+    status === "stopping" || status === "error" || computerStateRequiresRecovery(status);
   const screenAvailable =
     !unavailable && (status === "running" || status === "booting" || prev.screenAvailable);
   const suspensionReason =

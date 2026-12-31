@@ -64,11 +64,76 @@ test("a stopped computer panel waits for explicit Open before booting", async ({
   expect(recoveries).toBe(0);
   expect(takeovers).toBe(0);
   await captureScreenshot(page, testInfo, "b41-explicit-open-watches-computer");
+  const viewport = page.getByTestId("computer-viewport");
+  const chat = page.locator("main");
+  const show = chrome.getByRole("button", { name: "Show chat", exact: true });
+  const hide = chrome.getByRole("button", { name: "Hide chat", exact: true });
+  await expect(chat).toHaveAttribute("inert", "");
+  await show.click();
+  const composer = chat.getByRole("combobox", { name: /^Message/ });
+  await composer.fill("Keep this draft while I check the screen.");
+  await composer.press("Escape");
+  await expect(hide).toHaveAttribute("aria-pressed", "true");
+  const chatBounds = await chat.boundingBox();
+  expect((await viewport.boundingBox())!.x).toBeGreaterThanOrEqual(
+    chatBounds!.x + chatBounds!.width,
+  );
+  await hide.click();
+  await expect(chat).toHaveAttribute("inert", "");
+  await show.click();
+  await expect(composer).toHaveValue("Keep this draft while I check the screen.");
+  await captureScreenshot(page, testInfo, "computer-chat-beside");
+  await hide.click();
+  await expect(chrome.getByText("Watching", { exact: true })).toBeVisible();
   await chrome.getByRole("button", { name: "Take control", exact: true }).click();
   await expect(chrome.getByText("You have control", { exact: true })).toBeVisible();
   expect(boots).toBe(1);
   expect(recoveries).toBe(0);
   expect(takeovers).toBe(1);
+});
+
+test("an interrupted start can be retried directly from the computer panel", async ({
+  page,
+}, testInfo) => {
+  const name = process.env.VERIFY_ISOLATED_DATABASE;
+  const url = process.env.DATABASE_URL;
+  test.skip(!name || !url || process.env.SANDBOX_PROVIDER !== "fake", "Isolated fake sandbox only");
+  const connection = new URL(url!);
+  expect(["127.0.0.1", "localhost", "[::1]"]).toContain(connection.hostname);
+  expect(connection.pathname).toBe(`/${name}`);
+  await signup(page, `startup-${Date.now()}@example.test`, "password12", "Computer Test");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  await expect
+    .poll(async () => (await rpc<{ run: unknown }>(page, "threads/get", { botId })).run)
+    .toBeFalsy();
+  const { createDb } = await import("../../../packages/db/src/index");
+  const db = createDb(connection.href, { poolMax: 1, applicationName: "interrupted-boot-fixture" });
+  try {
+    const bot = await db.prisma.bot.findUniqueOrThrow({
+      where: { id: botId },
+      select: { computerId: true },
+    });
+    await db.prisma.computer.update({
+      where: { id: bot.computerId! },
+      data: { state: "booting", updatedAt: new Date(Date.now() - 600_000) },
+    });
+    await openComputerPanel(page);
+    const preview = page.getByTestId("computer-preview");
+    await expect(preview.getByText("Computer failed to boot")).toBeVisible();
+    await captureScreenshot(page, testInfo, "b41-interrupted-boot");
+    await preview.getByTestId("computer-preview-open").click();
+    await expect(
+      page.getByTestId("computer-chrome").getByText("Watching", { exact: true }),
+    ).toBeVisible();
+    await expect(rpc<ComputerStatus>(page, "computer/status", { botId })).resolves.toMatchObject({
+      state: "running",
+    });
+    await captureScreenshot(page, testInfo, "b41-retried-boot");
+  } finally {
+    await db.prisma.$disconnect();
+    await db.pool.end();
+  }
 });
 
 test("computer attendance follows page visibility and refreshes status before resuming", async ({

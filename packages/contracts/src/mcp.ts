@@ -1,5 +1,26 @@
 import * as z from "zod";
 
+/** The provider always returns to the registered web origin. Mobile attempts
+ * resume the initiating native auth session instead of using a browser login. */
+export const MCP_MOBILE_RETURN = "coginebot://mcp-oauth";
+export const MCP_MOBILE_STATE_PREFIX = "mobile-";
+export function isMobileMcpState(state: string): boolean {
+  const id = state.replace(/^stdio-/, "");
+  return (
+    id.startsWith(MCP_MOBILE_STATE_PREFIX) &&
+    z.uuidv4().safeParse(id.slice(MCP_MOBILE_STATE_PREFIX.length)).success
+  );
+}
+
+export const McpOAuthBeginResultSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("authorization_required"),
+    sessionId: z.string().min(1),
+    authorizationUrl: z.string().url(),
+  }),
+  z.object({ status: z.enum(["already_connected", "authorization_not_requested"]) }),
+]);
+
 export const McpTransportSchema = z.enum(["streamable_http", "sse", "stdio"]);
 export type McpTransport = z.infer<typeof McpTransportSchema>;
 

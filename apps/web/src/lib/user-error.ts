@@ -4,6 +4,17 @@ import { authErrorMessage, userErrorMessage } from "@rakazo/core";
 
 /** Text for a failure: human messages pass through; network and implementation detail become copy. */
 export function errorText(error: unknown, fallback = t`Something went wrong. Try again.`): string {
+  if (errorCode(error) === "BAD_REQUEST") {
+    const reason = (error as { data?: { reason?: unknown } }).data?.reason;
+    // Older servers only send the English validation message.
+    if (
+      reason === "invalid_routine_cron" ||
+      (reason === undefined &&
+        error instanceof Error &&
+        error.message === "Enter a valid cron expression.")
+    )
+      return t`Enter a valid cron expression.`;
+  }
   return userErrorMessage(error, { fallback, offline: t`Could not reach the server` });
 }
 

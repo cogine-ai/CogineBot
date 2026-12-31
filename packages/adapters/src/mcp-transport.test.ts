@@ -126,6 +126,7 @@ describe("MCP transport seam", () => {
       const encode = (frame: string) => new TextEncoder().encode(frame);
       let streamSignal: AbortSignal | undefined;
       let opens = 0;
+      const sent = vi.fn();
       const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
         const request = new Request(input, init);
         if (request.method === "GET") {
@@ -145,6 +146,7 @@ describe("MCP transport seam", () => {
         }
         expect(new URL(request.url).pathname).toBe("/messages");
         const { id, method } = await request.json();
+        if (method === "tools/call") sent();
         if (id !== undefined) {
           const result =
             method === "initialize"
@@ -153,7 +155,9 @@ describe("MCP transport seam", () => {
                   capabilities: { tools: {} },
                   serverInfo: { name: "legacy-test", version: "1" },
                 }
-              : { tools: [{ name: "current", inputSchema: { type: "object" } }] };
+              : method === "tools/call"
+                ? { content: [] }
+                : { tools: [{ name: "current", inputSchema: { type: "object" } }] };
           await writer.write(
             encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result })}\n\n`),
           );
@@ -173,6 +177,11 @@ describe("MCP transport seam", () => {
         await expect(session.listTools()).resolves.toMatchObject({
           tools: [{ name: "current" }],
         });
+        const beforeDispatch = vi.fn().mockResolvedValue(undefined);
+        await session.callTool("current", {}, { beforeDispatch });
+        expect(beforeDispatch).toHaveBeenCalledOnce();
+        expect(beforeDispatch).toHaveBeenCalledBefore(sent);
+        expect(sent).toHaveBeenCalledOnce();
         expect(opens).toBe(1);
         await session.close();
         expect(streamSignal?.aborted).toBe(true);

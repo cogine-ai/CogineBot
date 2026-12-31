@@ -1,10 +1,11 @@
 import { ORPCError } from "@orpc/server";
-import type { JobPublisher, SandboxProvider } from "@rakazo/adapter-kit";
+import type { ArtifactStore, JobPublisher, SandboxProvider } from "@rakazo/adapter-kit";
 import { runContinueJob } from "@rakazo/adapter-kit";
 import {
   cancelComputerRunWork,
   emitTimingTraceRecord,
   isRunTimingTraceEnabled,
+  refreshStaleBoot,
   returnBotMessageOutcome,
   screenLeaseIdForRun,
   toComputerRef,
@@ -12,6 +13,7 @@ import {
 import type {
   Actor,
   GroupMember,
+  ImageEdit,
   ImageHandling,
   ImageInputStatus,
   MessageBlock,
@@ -29,12 +31,15 @@ import {
   MessageBlock as MessageBlockSchema,
   PageTitleSchema,
   runQuotaWaitStateSchema,
+  supportsImageEdits,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
   callIdFromClientNonce,
+  imageEditInstructions,
   isActive,
+  isCallClientNonce,
   isConversationalRun,
   isMessagingChannelRun,
   messageBypassesQuotaWait,
@@ -77,6 +82,7 @@ import {
   revokePendingRoutineRetries,
   runAsSystem,
   runAsSystemInTransaction,
+  sendSubagentReply,
   touchGroupUpdatedAt,
   updateTaskConnectionSelection,
   writeWorkPoolConclusionInTransaction,
@@ -87,6 +93,7 @@ import {
   buildUserMessageBlocks,
   resolveGroupSendAttachments,
   resolveSendAttachments,
+  stageScreenSelection,
 } from "./artifacts.js";
 import { lockBotModelSetting } from "./bot-update.js";
 import { resolveBusyBotName, toComputerStatus } from "./computer-status.js";
@@ -94,6 +101,7 @@ import { withSerializableRetry } from "./serializable-retry.js";
 import type { ImageAdmissionConfiguration, ImageAdmissionRun } from "./thread-image-admission.js";
 import { assertImageInputStatus, resolveThreadImageInput } from "./thread-image-admission.js";
 import { loadMessagePage } from "./thread-message-pages.js";
+import { readWorkbenchQuestions } from "./workbench-questions.js";
 
 export type ThreadTarget =
   | {
@@ -442,6 +450,7 @@ export async function resolveThreadTarget(
       kind: "bot",
       botId: bot.id,
       threadId: bot.thread.id,
+      viewerId: actor.userId,
       bot,
     };
   }
@@ -476,9 +485,15 @@ export async function threadHead(prisma: PrismaClient, target: ThreadTarget) {
 }
 
 export async function threadSnapshot(
-  deps: { prisma: PrismaClient; sandbox?: SandboxProvider },
+  deps: { prisma: PrismaClient; sandbox?: SandboxProvider; events?: ThreadEvents },
   target: ThreadTarget,
-  includeRunActivity = false,
+  {
+    includeRunActivity,
+    includeWaitingQuestions,
+  }: {
+    includeRunActivity?: boolean;
+    includeWaitingQuestions?: boolean;
+  } = {},
 ): Promise<ThreadSnapshot> {
   const eventTypes = [
     "thread.progress",
@@ -492,9 +507,19 @@ export async function threadSnapshot(
   // otherwise advance the client cursor past thread.message.created while the
   // ask message page still omits it — leaving waiting_input with no AskCard.
   if (target.kind === "bot") {
+    let computer = target.bot.computer;
+    if (!target.memberGrant && computer && (await refreshStaleBoot(deps, computer))) {
+      // Recovery can race a switch. Follow the bot's current assignment within the same Space.
+      computer = await deps.prisma.computer.findFirst({
+        where: {
+          spaceId: computer.spaceId,
+          bots: { some: { id: target.botId, archivedAt: null } },
+        },
+      });
+    }
     const [busyBotName, core] = await Promise.all([
       resolveBusyBotName(deps.prisma, {
-        computerId: target.bot.computer?.id,
+        computerId: computer?.id,
         botId: target.botId,
         botName: target.bot.name,
       }),
@@ -525,22 +550,20 @@ export async function threadSnapshot(
           } else if (target.memberGrant && cleanupState?.memberGrant !== target.memberGrant)
             throw new IsolationError();
           // Sender names require a scoped system read. Do it outside the parallel tenant queries.
-          const sharedPage = target.sharedChat
-            ? await loadMessagePage(
-                tx,
-                target.threadId,
-                undefined,
-                THREAD_MESSAGE_PAGE_SIZE,
-                undefined,
-                false,
-                false,
-                target.viewerId,
-              )
-            : null;
-          const [messagePage, last, waitingRun, busyOrFailed, quotaRuns, poolRuns, attention] =
+          const page = loadMessagePage(
+            tx,
+            target.threadId,
+            undefined,
+            THREAD_MESSAGE_PAGE_SIZE,
+            undefined,
+            false,
+            false,
+            target,
+          );
+          if (target.sharedChat) await page;
+          const [messagePage, last, waitingRuns, busyOrFailed, quotaRuns, poolRuns, attention] =
             await Promise.all([
-              sharedPage ??
-                loadMessagePage(tx, target.threadId, undefined, THREAD_MESSAGE_PAGE_SIZE),
+              page,
               tx.event.findFirst({
                 where: { threadId: target.threadId },
                 orderBy: { seq: "desc" },
@@ -548,12 +571,14 @@ export async function threadSnapshot(
               }),
               // Waiting asks win over a concurrent busy run, including peer bot_message
               // and ticket runs. Busy ticket work stays off the transcript below.
-              tx.run.findFirst({
+              tx.run.findMany({
                 where: {
                   botId: target.botId,
                   threadId: target.threadId,
                   status: { in: ["waiting_input", "waiting_takeover"] },
                 },
+                // Single-prompt clients use activeRuns to choose their answer target.
+                take: includeWaitingQuestions ? undefined : 1,
                 orderBy: [{ createdAt: "desc" }, { id: "desc" }],
               }),
               tx.run.findFirst({
@@ -589,7 +614,7 @@ export async function threadSnapshot(
             ]);
           const poolRun = poolRuns.find((run) => run.status === "running") ?? poolRuns[0];
           const run =
-            waitingRun ??
+            waitingRuns[0] ??
             (busyOrFailed && busyOrFailed.status !== "failed"
               ? busyOrFailed
               : (poolRun ?? busyOrFailed));
@@ -650,7 +675,15 @@ export async function threadSnapshot(
             last,
             clearGeneration: cleanupState?.historyCompactionGeneration ?? 0,
             run: currentRun,
-            supplementalRuns: [...concurrentRuns, ...quotaRuns, ...poolRuns],
+            supplementalRuns: [
+              ...concurrentRuns,
+              // Each waiting task can have its own question. Pool runs are already included below.
+              ...waitingRuns.filter(
+                (row) => row.status === "waiting_input" && row.trigger !== WORK_POOL_TRIGGER,
+              ),
+              ...quotaRuns,
+              ...poolRuns,
+            ],
             liveRun,
             liveEvents,
             attention,
@@ -695,7 +728,7 @@ export async function threadSnapshot(
       answerableApprovalMessageIds:
         core.attention.get(target.threadId)?.answerableApprovalMessageIds ?? [],
       ...(!target.memberGrant && {
-        computer: toComputerStatus(target.botId, target.bot.computer, busyBotName, deps.sandbox),
+        computer: toComputerStatus(target.botId, computer, busyBotName, deps.sandbox),
       }),
     };
   }
@@ -1045,7 +1078,14 @@ function sendAttachmentBlocks(
   blocks: Extract<MessageBlock, { kind: "image" | "file" }>[],
   artifacts: Array<{ id: string; size: number }>,
   handling?: ImageHandling,
+  imageEdits?: ImageEdit[],
 ): Extract<MessageBlock, { kind: "image" | "file" }>[] {
+  if (
+    imageEdits &&
+    (blocks.length !== 1 || blocks[0]?.kind !== "image" || !supportsImageEdits(blocks[0].mimeType))
+  ) {
+    throw new ORPCError("BAD_REQUEST", { message: "The original image is unavailable." });
+  }
   return blocks.map((block) => {
     if (block.kind !== "image") return block;
     if (handling === "file")
@@ -1054,7 +1094,7 @@ function sendAttachmentBlocks(
         kind: "file",
         size: artifacts.find((item) => item.id === block.artifactId)!.size,
       };
-    return { ...block, imageHandling: "confirm" };
+    return { ...block, imageHandling: "confirm", ...(imageEdits && { imageEdits }) };
   });
 }
 
@@ -1216,7 +1256,7 @@ async function sharedSender(
 }
 
 // Call while holding the thread row lock that serializes sends and Stop with mode changes.
-async function assertPrivateBotMode(tx: Prisma.TransactionClient, botId: string) {
+export async function assertPrivateBotMode(tx: Prisma.TransactionClient, botId: string) {
   if (
     await tx.bot.findFirst({
       where: { id: botId, sharedChat: true, teamAccessKey: { not: null } },
@@ -1243,6 +1283,8 @@ export async function sendThreadMessage(
   input: {
     text?: string;
     artifactIds?: string[];
+    imageEdit?: { artifactId: string; marks: ImageEdit[] };
+    screenSelection?: { threadId: string; contentBase64: string; store: ArtifactStore };
     imageHandling?: ImageHandling;
     mentions?: MentionTargetInput[];
     replyToMessageId?: string;
@@ -1253,6 +1295,58 @@ export async function sendThreadMessage(
   },
 ) {
   const sendStartedPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
+  // Live helper IDs are projections, never foreign keys. A stale reply must not
+  // enter the missing-parent fallback, ordinary steering, or routine dispatch.
+  if (input.replyToMessageId?.startsWith("subagent:")) {
+    if (target.kind !== "bot" || target.memberGrant || target.sharedChat)
+      throw new ORPCError("FORBIDDEN");
+    const text = input.text?.trim();
+    if (
+      !text ||
+      input.artifactIds?.length ||
+      input.imageEdit ||
+      input.screenSelection ||
+      input.mentions?.length ||
+      input.replyQuote ||
+      input.fromPage ||
+      input.pageContext ||
+      deps.prepareRoutines ||
+      isCallClientNonce(input.clientNonce)
+    ) {
+      throw new ORPCError("BAD_REQUEST", { data: { reason: "subagent_text_only" } });
+    }
+    const receipt = await sendSubagentReply(
+      deps.prisma,
+      {
+        spaceId: actor.spaceId,
+        userId: actor.userId,
+        threadId: target.threadId,
+        botId: target.botId,
+      },
+      {
+        agentId: input.replyToMessageId.slice("subagent:".length),
+        text,
+        clientNonce: input.clientNonce,
+      },
+    );
+    if (!receipt) throw new ORPCError("CONFLICT", { data: { reason: "subagent_unavailable" } });
+    if (receipt.eventSeq !== undefined) {
+      await deps.events
+        .notify(target.threadId, receipt.eventSeq)
+        .catch((error) => getLogger().error("subagent reply notification", error));
+    }
+    return { ...receipt, runIds: [receipt.runId] };
+  }
+  const selection = input.screenSelection;
+  if (
+    selection &&
+    (target.kind !== "bot" ||
+      !target.checkMode ||
+      target.memberGrant ||
+      target.sharedChat ||
+      target.threadId !== selection.threadId)
+  )
+    throw new ORPCError("FORBIDDEN");
   if (target.kind === "bot" && target.sharedChat && input.clientNonce)
     input = {
       ...input,
@@ -1262,6 +1356,25 @@ export async function sendThreadMessage(
   if (existing) return existing;
   const beforeSendPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
   const modelRequired = (await deps.beforeSend?.()) === "model_required";
+  const edit = input.imageEdit;
+  const artifactIds = edit ? [edit.artifactId] : input.artifactIds;
+  const editNotes = edit?.marks.map((mark, index) => `${index + 1}. ${mark.note}`).join("\n");
+  const taskText = edit
+    ? `Edit the attached image with generate_image using latest_attached. A numbered reference guide is supplied automatically. Return the edited image. Keep the framing and all unmarked areas unchanged.\n${imageEditInstructions(edit.marks)}`
+    : input.text;
+  // An edit needs its own source image. Steering another turn could edit that
+  // turn's attachment or consume the notes as an answer to an unrelated question.
+  function requireEditTurn(runs: ImageAdmissionRun[]) {
+    if (
+      edit &&
+      (selectHeldRun(runs, target.kind === "bot") || runs.some((r) => r.status === "waiting_input"))
+    ) {
+      throw new ORPCError("CONFLICT", {
+        message: "Wait for the current task to finish, then resend your edits.",
+        data: { reason: "image_edit_busy" },
+      });
+    }
+  }
   const beforeSendMs = isRunTimingTraceEnabled() ? performance.now() - beforeSendPerf : 0;
   const createRoutineRuns = await deps.prepareRoutines?.();
   // Live events carry the call id so a spoken turn joins the call card on first
@@ -1278,11 +1391,17 @@ export async function sendThreadMessage(
     });
   }
 
+  const screen =
+    selection && target.kind === "bot"
+      ? await stageScreenSelection(selection.store, actor, target.botId, selection.contentBase64)
+      : undefined;
+
   const commit = () =>
     deps.prisma.$transaction(async (tx) => {
       if (target.kind === "bot" && target.memberGrant) {
         await lockMemberGrant(tx, actor, target.threadId, target.memberGrant);
         if (
+          edit ||
           input.mentions?.length ||
           input.pageContext ||
           input.fromPage ||
@@ -1293,9 +1412,9 @@ export async function sendThreadMessage(
       }
       const pageContext = await resolveSendPageContext(tx, actor, target, input.pageContext);
       const ownerText = input.text ?? "";
-      const composedText = pageContext
-        ? withPageReplyContext(ownerText, pageContext).trim()
-        : input.text;
+      const composedText =
+        editNotes ??
+        (pageContext ? withPageReplyContext(ownerText, pageContext).trim() : input.text);
       const waitingAnswer = composedText ?? "";
       let answeredPageContext = pageContext;
       let replyToMessageId: string | undefined;
@@ -1304,6 +1423,7 @@ export async function sendThreadMessage(
       let replyRunId: string | null = null;
       let replyPreview: ReplyPreview | null | undefined;
       let replyAuthorId: string | null | undefined;
+      let editSourceFound = false;
       if (input.replyToMessageId) {
         const reply = await tx.message.findFirst({
           where: { id: input.replyToMessageId, threadId: target.threadId },
@@ -1328,6 +1448,14 @@ export async function sendThreadMessage(
           const parsed = MessageBlockSchema.array().safeParse(reply.blocks);
           replyPreview = null;
           if (parsed.success) {
+            if (edit) {
+              editSourceFound = parsed.data.some(
+                (block) =>
+                  block.kind === "image" &&
+                  block.artifactId === edit.artifactId &&
+                  supportsImageEdits(block.mimeType),
+              );
+            }
             replyQuestionRunId = pendingQuestionReply(reply, parsed.data)?.runId ?? null;
             replyPreview = messageReplyPreview(
               parsed.data,
@@ -1369,6 +1497,9 @@ export async function sendThreadMessage(
           }
         }
       }
+      if (edit && !editSourceFound) {
+        throw new ORPCError("BAD_REQUEST", { message: "The original image is unavailable." });
+      }
       const answerContext = answeredPageContext
         ? {
             taskPrompt: pageReplyTaskPrompt(ownerText, answeredPageContext),
@@ -1380,11 +1511,14 @@ export async function sendThreadMessage(
       const routineRuns = (await createRoutineRuns?.(tx)) ?? [];
       if (target.kind === "bot") {
         const mentionTargets = splitMentionTargets(input.mentions);
+        const crop = screen
+          ? await tx.artifact.create({ data: screen.data, select: { id: true } })
+          : undefined;
         const { blocks: attachmentBlocks, artifacts } = await resolveSendAttachments(
           { prisma: tx },
           actor,
           target.botId,
-          input.artifactIds,
+          crop ? [crop.id] : artifactIds,
           target.memberGrant ? target.threadId : undefined,
         );
         const connectorNames = await resolveOwnedConnectorDisplayNames(
@@ -1412,9 +1546,14 @@ export async function sendThreadMessage(
         if (needsImageAdmission)
           await lockImageRecipients(tx, actor, target.threadId, [target.botId]);
         const imageRuns = needsImageAdmission ? await loadActiveRuns() : undefined;
+        if (imageRuns) requireEditTurn(imageRuns);
+        // A crop is a new question, never an answer or a steering message for other work.
+        if (screen && imageRuns?.length) {
+          throw new ORPCError("CONFLICT", { data: { reason: "screen_chat_busy" } });
+        }
         const workScope = { spaceId: actor.spaceId, userId: actor.userId };
         const selectWork = (runs: ImageAdmissionRun[]) =>
-          !target.memberGrant && ownerText.trim()
+          !screen && !target.memberGrant && ownerText.trim()
             ? resolveOwnerMessageWork(tx, workScope, {
                 text: ownerText,
                 replyRunId,
@@ -1446,7 +1585,7 @@ export async function sendThreadMessage(
         const modelPin = admission?.modelPin;
         const blocks = buildUserMessageBlocks(
           composedText,
-          sendAttachmentBlocks(attachmentBlocks, artifacts, input.imageHandling),
+          sendAttachmentBlocks(attachmentBlocks, artifacts, input.imageHandling, edit?.marks),
           pageContext,
         );
         const message = await createThreadMessageInTransaction(tx, {
@@ -1513,6 +1652,7 @@ export async function sendThreadMessage(
               answeredByUserId: actor.userId,
               answer: waitingAnswer,
               ...answerContext,
+              ...(callId ? { fromCall: true } : {}),
               answerSourceMessageId: message.id,
               beforeMessageSeq: message.seq,
               replyToMessageId: replyQuestionRunId ? replyToMessageId : undefined,
@@ -1591,7 +1731,7 @@ export async function sendThreadMessage(
           });
           return { message, runs: [active], eventSeq: event.seq, routineRuns };
         }
-        const prompt = buildSendPrompt(input.text, artifacts, connectorNames);
+        const prompt = buildSendPrompt(taskText, artifacts, connectorNames);
         const task = await tx.task.create({
           data: {
             spaceId: actor.spaceId,
@@ -1651,7 +1791,7 @@ export async function sendThreadMessage(
         actor,
         target.groupId,
         memberBotIds,
-        input.artifactIds,
+        artifactIds,
       );
       const connectorNames = await resolveOwnedConnectorDisplayNames(
         tx,
@@ -1676,6 +1816,7 @@ export async function sendThreadMessage(
         NonNullable<Awaited<ReturnType<typeof resolveThreadImageInput>>["modelPin"]>
       >();
       if (imageRuns) {
+        requireEditTurn(imageRuns);
         for (const botId of targetBotIds) {
           const admission = await imageRecipientAdmission(
             tx,
@@ -1699,7 +1840,7 @@ export async function sendThreadMessage(
       }
       const blocks = buildUserMessageBlocks(
         composedText,
-        sendAttachmentBlocks(attachmentBlocks, artifacts, input.imageHandling),
+        sendAttachmentBlocks(attachmentBlocks, artifacts, input.imageHandling, edit?.marks),
         pageContext,
       );
       const message = await createThreadMessageInTransaction(tx, {
@@ -1723,6 +1864,7 @@ export async function sendThreadMessage(
             answeredByUserId: actor.userId,
             answer: waitingAnswer,
             ...answerContext,
+            ...(callId ? { fromCall: true } : {}),
             answerSourceMessageId: message.id,
             beforeMessageSeq: message.seq,
             replyToMessageId: replyQuestionRunId === run.id ? replyToMessageId : undefined,
@@ -1787,7 +1929,7 @@ export async function sendThreadMessage(
           runs.push(active);
           continue;
         }
-        const prompt = buildSendPrompt(input.text, artifacts, connectorNames);
+        const prompt = buildSendPrompt(taskText, artifacts, connectorNames);
         const task = await tx.task.create({
           data: {
             spaceId: actor.spaceId,
@@ -1857,6 +1999,11 @@ export async function sendThreadMessage(
 
   const dbCommitPerf = isRunTimingTraceEnabled() ? performance.now() : 0;
   const committed = await withSerializableRetry(commit).catch(async (error) => {
+    if (screen) {
+      await screen.discardIfUncommitted(deps.prisma).catch(() => {
+        getLogger().error("Failed to clean up a screen selection");
+      });
+    }
     const winner = await replayExistingSend(deps, target.threadId, input.clientNonce);
     if (winner) return { replay: winner } as const;
     throw error;
@@ -1974,6 +2121,7 @@ export async function stopThreadRuns(
   },
   actor: Actor,
   target: ThreadTarget,
+  question?: { runId: string; messageId: string },
 ) {
   const stopped = await deps.prisma.$transaction(async (tx) => {
     await lockRoutineRetryThread(tx, target.threadId);
@@ -1983,13 +2131,33 @@ export async function stopThreadRuns(
       await tx.$queryRaw`SELECT id FROM threads WHERE id = ${target.threadId} FOR UPDATE`;
       if (target.kind === "bot" && target.checkMode) await assertPrivateBotMode(tx, target.botId);
     }
-    await revokePendingRoutineRetries(tx, { spaceId: actor.spaceId, threadId: target.threadId });
+    // Answers and new pauses take the same thread lock. An old card cannot
+    // stop a resumed run or a different question from its next pause.
+    if (question) {
+      if (target.kind !== "bot" || target.memberGrant) throw new IsolationError();
+      const [current] = await readWorkbenchQuestions(tx, actor, {
+        threadId: target.threadId,
+        botId: target.botId,
+        runId: question.runId,
+      });
+      if (!current?.canStop || current.messageId !== question.messageId)
+        throw new ORPCError("CONFLICT");
+    } else {
+      await revokePendingRoutineRetries(tx, { spaceId: actor.spaceId, threadId: target.threadId });
+    }
     const cancelled = await tx.run.updateManyAndReturn({
       where: {
         threadId: target.threadId,
         ...(target.kind === "bot" &&
           target.sharedChat && { userId: actor.userId, memberGrant: target.memberGrant }),
-        status: { in: [...ACTIVE_RUN_STATUSES] },
+        ...(question
+          ? {
+              id: question.runId,
+              userId: actor.userId,
+              spaceId: actor.spaceId,
+              status: "waiting_input",
+            }
+          : { status: { in: [...ACTIVE_RUN_STATUSES] } }),
       },
       data: { status: "cancelled", completedAt: new Date() },
       select: {
@@ -2003,10 +2171,19 @@ export async function stopThreadRuns(
         sourceMessageId: true,
       },
     });
+    if (question && !cancelled.length) throw new ORPCError("CONFLICT");
     await clearEndedRunState(tx, cancelled);
-    if (target.kind === "bot" && target.memberGrant && cancelled.length) {
+    if (cancelled.length) {
+      // Only settle tasks whose last active run was stopped by this transaction.
+      // A targeted stop can leave another run of the same task active.
       await tx.task.updateMany({
-        where: { id: { in: cancelled.map((run) => run.taskId) } },
+        where: {
+          spaceId: actor.spaceId,
+          threadId: target.threadId,
+          id: { in: cancelled.map((run) => run.taskId) },
+          status: { in: [...ACTIVE_RUN_STATUSES] },
+          runs: { none: { status: { in: [...ACTIVE_RUN_STATUSES] } } },
+        },
         data: { status: "cancelled" },
       });
     }
@@ -2015,6 +2192,7 @@ export async function stopThreadRuns(
       where: {
         botId: { in: target.kind === "bot" ? [target.botId] : target.memberBotIds },
         message: { threadId: target.threadId },
+        ...(question && { runId: question.runId }),
       },
     });
     // Snapshot teardown coordinates before commit. Once cancellation becomes

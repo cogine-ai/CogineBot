@@ -22,6 +22,10 @@ export interface AdapterContext {
   runId?: string;
   /** Opaque fence for releasing a graphical screen without tearing down its replacement. */
   screenLeaseId?: string;
+  /** Private worker verified that no human holds control through this generation. */
+  releasedControlGeneration?: number;
+  /** Recheck the originating session after asynchronous screen setup, before dispatching input. */
+  assertScreenInput?: () => Promise<void>;
   /** When releasing a screen after cancel, also stop orphaned browser work on that screen. */
   cancelRunWork?: boolean;
   signal: AbortSignal;
@@ -59,6 +63,9 @@ export interface AgentModelOAuthCredential {
   refresh: string;
   expires: number;
   accountId?: string;
+  orgId?: string;
+  orgName?: string;
+  serverUrl?: string;
 }
 
 /**
@@ -107,6 +114,8 @@ export interface ComputerRef {
   kind: SandboxKind;
   providerRef: string;
   providerAuthority?: string;
+  /** Monotonic control lease generation, independent of screen URL publication. */
+  controlGeneration?: number;
   /** True when the provider created an empty replacement rather than reconnecting existing state. */
   fresh?: boolean;
   /** True when this call started a stopped computer. Providers that cannot tell leave it unset. */
@@ -164,11 +173,11 @@ export type ComputerInput =
       button?: "left" | "right";
       type: "move" | "down" | "up" | "click";
     }
-  | { kind: "clipboard"; text: string };
+  | { kind: "clipboard"; text: string }
+  | { kind: "scroll"; direction: "up" | "down"; amount?: number };
 
 export type ComputerAction =
   | ComputerInput
-  | { kind: "scroll"; direction: "up" | "down"; amount?: number }
   | { kind: "wait"; ms: number }
   | { kind: "open"; path: string }
   | { kind: "launch"; application: string; uri?: string }
@@ -216,6 +225,8 @@ export interface AgentToolExecutionResult {
 
 /** Trusted runtime execution capabilities and notifications for one tool call. */
 export interface AgentToolExecutionObserver {
+  /** A nested call can be cancelled without interrupting its parent or siblings. */
+  subagentSignal?: AbortSignal;
   /** Report an admitted foreground tool invocation into the runtime's ordered stream. */
   onActivity?: (activity: Pick<RunActivityStart, "kind" | "object">) => void;
   /** Wait for earlier runtime output before committing an input pause. */
@@ -245,7 +256,7 @@ export interface AgentToolCompletion {
   paused?: boolean;
 }
 
-/** A reference returned only after the executor has durably stored a redacted result. */
+/** A reference to a redacted result. Built-in list references expire with the current attempt. */
 export interface ToolResultHistoryReference {
   tool: "read_history";
   arguments: { toolResultId: string };
@@ -333,6 +344,8 @@ export type ConnectorEvent =
       message: string;
       logIds?: string[];
       code?: string;
+      /** Only the connector may confirm that no tool invocation reached the provider. */
+      preDispatch?: true;
       uncertain?: boolean;
       recovery?: Record<string, unknown>;
     };
@@ -610,6 +623,15 @@ export const DEFAULT_CONTEXT_STRATEGY: AgentContextStrategy = "retrieval";
 export interface AgentRunRequest {
   /** Persistent Bot turns discover their local shell and file tools on demand. */
   deferComputerTools?: true;
+  /** Keep connectors behind the stable tool bridge. Resumed turns already have their catalog. */
+  deferredConnectors?: { load?: () => Promise<readonly ConnectorTool[]> };
+  /** Lightweight metadata for installed/builtin/user skills searchable via `find_tool`. */
+  availableSkills?: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly description: string;
+    readonly source: string;
+  }>;
   /**
    * Per-turn volatile runtime context (e.g. teammate directory, open holdings, delegation waitset)
    * appended only to the final LLM turn message so systemPrompt & history keep prompt-cache prefix
@@ -618,6 +640,8 @@ export interface AgentRunRequest {
   volatileContext?: string;
   /** Product thread activity is opt-in for runtimes consumed by the executor. */
   reportActivity?: true;
+  /** Show coarse draft size only for direct foreground conversations. */
+  reportFileProgress?: true;
   /** Awaited producer-side accounting, independent of event-consumer cancellation. */
   onUsage?: (event: Extract<AgentRuntimeEvent, { type: "usage" }>) => void | Promise<void>;
   /** Consume one Run-wide model output recovery before dispatching it. */
@@ -631,10 +655,14 @@ export interface AgentRunRequest {
   turnCheckpoint?: string;
   /** Server-verified receipts for checkpoint calls that must not execute again. */
   recoveredMemoryToolResults?: Readonly<Record<string, { value: unknown; isError: boolean }>>;
+  /** Wait for a durable save attempt between complete tool batches and the next model call. */
+  onCompletedStep?: (transcript: string) => Promise<void>;
   /** Captures are persisted only when the matching execution actually pauses. */
   onCheckpoint?: (capture: () => string, executionId: string) => void | Promise<void>;
   /** Live known secrets for sanitizing runtime output and private Page transcripts. */
   pageToolSecrets?: () => string[];
+  /** Optional bounded lookup against the private memory omitted from this owner's opening prompt. */
+  recallToolMemory?: (result: string) => string | undefined;
   /** Pre-loaded scoped memory documents for bounded, read-only subagent memory injection. */
   memoryDocuments?: ReadonlyArray<{
     scope: "bot" | "user";
@@ -657,6 +685,8 @@ export interface AgentRunRequest {
   resumeUnreleasedTakeoverExecutionId?: string;
   /** Current offered subset; discovery does not change the stable model tool list. */
   availableToolNames?: () => Promise<readonly string[]>;
+  /** Read-only suggestions for an owner chat. These are never executable tools. */
+  discoverApps?: (query: string) => Promise<readonly { app: string; name: string }[]>;
   /** Revalidate private saved ownership against the current authorized service. */
   restoreMcpResultRoute?: (route: ConnectorRoute) => Promise<ConnectorRoute | undefined>;
   /** Exclusive workflow cost bucket; retrieval tool turns are detected for answer calls. */
@@ -723,6 +753,10 @@ export interface AgentRunRequest {
    * When set, skip synthetic empty-turn fallbacks (including after tools).
    */
   allowSilentEmpty?: boolean;
+  /** Locale for runtime-emitted stop/guardrail messages (defaults to "en"). */
+  stopLocale?: "zh" | "en";
+  /** Optional per-turn tool-call ceiling and visible soft-convergence threshold. */
+  toolCallBudget?: { limit: number; warnAt?: number };
   /** Contextual fallback when a non-silent run produces no written response. */
   emptyResponseText?: string;
   executeTool?: (
@@ -743,6 +777,14 @@ export interface AgentRunRequest {
     seenIds: string[],
     options?: { liveProgressReset?: true },
   ) => Promise<AgentSteeringMessage[]>;
+  /** Observe a helper stop even while its model is silent. Unsubscribe on completion. */
+  watchSubagentStop?: (agentId: string, stop: () => void) => () => void;
+  /** At a turn boundary, close an empty inbox if requested. Null means the owner stopped it. */
+  readSubagentReplies?: (
+    agentId: string,
+    afterSeq: number,
+    closeIfEmpty: boolean,
+  ) => Promise<{ seq: number; text: string }[] | null>;
 }
 
 type AgentQuestion = {
@@ -861,7 +903,7 @@ export type AgentRuntimeEvent =
       agentId: string;
       name: string;
       task: string;
-      status: "running" | "completed" | "failed";
+      status: "running" | "completed" | "failed" | "stopped";
       progress?: string;
       result?: string;
     }
@@ -874,6 +916,8 @@ export interface AgentRuntimeCapabilities {
   scripted: boolean;
   /** True when the runtime partitions large toolsets into a single unified 2-hop `find_tool` + `use_tool` registry. */
   unifiedToolCatalog?: boolean;
+  /** Can populate the tool bridge on the first connector lookup or invocation. */
+  deferredConnectorDiscovery?: boolean;
 }
 
 export interface VoiceInfo {
@@ -941,6 +985,7 @@ export interface BackgroundJobPayloads {
   "t3.thread.watch": { bindingId: string };
   /** Wake a bot for one due holding item; scope is loaded from the item. */
   "holding.wake": { holdingId: string };
+  "reminder.check": { memberId: string; revision: string };
   /** Drain and triage a coalesced batch of pending external/internal signals for one bot. */
   "signal.pool.drain": { botId: string; spaceId: string; userId: string };
 }
@@ -1185,6 +1230,8 @@ export interface WebSearchHit {
 
 export interface WebFetchRequest {
   url: string;
+  /** Bounded public HTTPS body text for change detection, without redirects or scripts. */
+  watchPage?: boolean;
   maxChars?: number;
   /** UTF-16 position in the extracted page text. Defaults to the beginning. */
   offset?: number;
@@ -1460,4 +1507,44 @@ export interface BillingCheckoutRequest {
   trialDays?: number;
   successUrl: string;
   cancelUrl: string;
+}
+
+export type ComputerResourceExhaustionKind =
+  | "threads_exhausted"
+  | "memory_exhausted"
+  | "disk_full"
+  | "exec_unresponsive";
+
+export interface ComputerHealthSnapshot {
+  mode?: "dedicated" | "team";
+  threads?: { used: number; limit: number };
+  memoryMB?: { used: number; limit: number };
+  diskMB?: { used: number; limit: number; available: number };
+  ownScreen?: {
+    running: boolean;
+    display?: string;
+    openTabs?: number;
+    approxThreads?: number;
+    processes?: number;
+  };
+  teammates?: {
+    activeRuns: number;
+    activeBots?: string[];
+    retainedScreens: number;
+  };
+  pressureWarning?: string;
+}
+
+export type ReclaimComputerScope = "own_screen" | "extra_tabs";
+
+export interface ReclaimComputerResult {
+  ok: boolean;
+  scope: ReclaimComputerScope;
+  reclaimed: boolean;
+  closedTabs?: number;
+  remainingTabs?: number;
+  killedProcesses?: number;
+  clearedSessionRestore?: boolean;
+  reason?: string;
+  health?: ComputerHealthSnapshot;
 }

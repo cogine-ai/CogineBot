@@ -1,5 +1,5 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
-import { AGENT_CONNECTION_RESPONSE_TOOL } from "@rakazo/core";
+import { AGENT_CONNECTION_RESPONSE_TOOL, containsSecret } from "@rakazo/core";
 import {
   isToolEffectIdempotencyKey,
   toolEffectIdempotencyKey,
@@ -76,6 +76,7 @@ function readSharedPageApprovalCheckpoint(blob: string, runId: string) {
 
 export interface RunTurnCheckpointState {
   blob?: string;
+  step?: TurnCheckpoint["step"];
   stored: boolean;
   connectionApprovalEffectKey?: string;
   sharedPageApproval?: SharedPageApprovalCheckpointBinding;
@@ -87,7 +88,7 @@ export interface RunTurnCheckpointState {
   pendingToolName?: string;
   recoveredMemoryToolResults?: Record<string, { value: unknown; isError: boolean }>;
   pendingCaptures: Map<string, () => string>;
-  bridgeToolNames?: ReadonlySet<string>;
+  bridgeToolNames?: Set<string>;
 }
 
 /** Restore saved assignments and tool availability; execution still rechecks parameters and policy. */
@@ -130,6 +131,7 @@ export function createRunTurnCheckpointState(input: {
   model: { provider: string; id: string };
   tools: readonly ConnectorTool[];
   deferComputerTools?: boolean;
+  deferConnectors?: boolean;
   instructionsBaseline: string;
   counts?: Map<string, number>;
   recoveredMemoryApprovals?: ReadonlyMap<string, { value: unknown; isError: boolean }>;
@@ -143,7 +145,11 @@ export function createRunTurnCheckpointState(input: {
       : readSharedPageApprovalCheckpoint(input.blob, input.runId);
   const approval = connectionApproval ?? sharedPageApproval;
   const transcript = approval ? approval.transcript : input.blob;
-  const { listed, deferred } = partitionRuntimeTools(input.tools, input.deferComputerTools);
+  const { listed, deferred } = partitionRuntimeTools(
+    input.tools,
+    input.deferComputerTools,
+    input.deferConnectors,
+  );
   const namedTools = namedAgentTools(listed);
   const runnable = new Map(
     [
@@ -160,14 +166,21 @@ export function createRunTurnCheckpointState(input: {
     counts: input.counts ?? new Map(),
     occurrences: [],
     pendingCaptures: new Map(),
-    ...(deferred.length ? { bridgeToolNames: new Set(runnable.keys()) } : {}),
+    ...(deferred.length || input.deferConnectors
+      ? { bridgeToolNames: new Set(runnable.keys()) }
+      : {}),
   };
   if (transcript === undefined) return state;
   const saved = restoreTurnCheckpoint(transcript, input.model);
-  state.pendingExecutionId = JSON.stringify(["pi-tool", "main", saved.pendingToolCallId]);
   const unresolved = new Set(unresolvedTurnCheckpointCalls(saved.messages));
-  if (![...unresolved].some((call) => call.id === saved.pendingToolCallId))
-    throw new Error("Unsupported turn checkpoint");
+  if (saved.pendingToolCallId === null) {
+    if (!saved.step || approval) throw new Error("Unsupported turn checkpoint");
+    state.step = saved.step;
+  } else {
+    if (![...unresolved].some((call) => call.id === saved.pendingToolCallId))
+      throw new Error("Unsupported turn checkpoint");
+    state.pendingExecutionId = JSON.stringify(["pi-tool", "main", saved.pendingToolCallId]);
+  }
   // A checkpoint from before a built-in or external connector tool became deferred can still
   // name it directly (either by raw name or by its `namedAgentTools`-normalized wire name).
   const available = new Map([
@@ -231,8 +244,8 @@ export function createRunTurnCheckpointState(input: {
     throw new Error("Unsupported connection approval checkpoint");
   if (saved.effectOccurrences) {
     state.occurrences.push(...saved.effectOccurrences);
-    const pendingExecutionId = JSON.stringify(["pi-tool", "main", saved.pendingToolCallId]);
-    if (!state.recoveredMemoryToolResults?.[pendingExecutionId])
+    const pendingExecutionId = state.pendingExecutionId;
+    if (pendingExecutionId && !state.recoveredMemoryToolResults?.[pendingExecutionId])
       state.restoredPending = saved.effectOccurrences.findLast(
         (entry) => entry.executionId === pendingExecutionId,
       );
@@ -305,6 +318,50 @@ export function claimTurnEffectOccurrence(
   return occurrence;
 }
 
+function protectTurnTranscript(
+  saved: TurnCheckpoint,
+  state: RunTurnCheckpointState,
+  runSecrets: string[],
+) {
+  const unresolved =
+    saved.executionMode === "sequential" ? unresolvedTurnCheckpointCalls(saved.messages) : [];
+  const pendingIndex = unresolved.findIndex((call) => call.id === saved.pendingToolCallId);
+  const unstartedCalls = new Set(
+    pendingIndex >= 0 ? unresolved.slice(pendingIndex + 1).map((call) => call.id) : [],
+  );
+  saved.messages = saved.messages.map(
+    createProtectedToolTranscriptSanitizer(state.bridgeToolNames, () => runSecrets, {
+      pendingToolCallId: saved.pendingToolCallId,
+      unstartedCalls,
+    }),
+  );
+  saved.effectOccurrences = state.occurrences;
+  saved.ownInstructionsBaseline = state.ownInstructionsBaseline;
+}
+
+/** Supersede the previous boundary only while this attempt still owns the run. */
+export async function persistCompletedStep(
+  prisma: PrismaClient,
+  run: { id: string; spaceId: string },
+  leaseOwner: string,
+  leaseFence: number,
+  state: RunTurnCheckpointState,
+  transcript: string,
+  step: NonNullable<TurnCheckpoint["step"]>,
+  runSecrets: string[],
+) {
+  const saved = JSON.parse(transcript) as TurnCheckpoint;
+  if (saved.pendingToolCallId !== null) throw new Error("Expected a completed tool batch");
+  protectTurnTranscript(saved, state, runSecrets);
+  saved.step = step;
+  if (containsSecret(saved, runSecrets)) return;
+  const blob = JSON.stringify(saved);
+  // An unreadable optional save must not displace the last good checkpoint.
+  restoreTurnCheckpoint(blob, { provider: saved.provider, id: saved.model });
+  await saveRunTurnCheckpoint(prisma, run, leaseOwner, leaseFence, blob);
+  state.stored = true;
+}
+
 /** Save the actual pause's capture, or fence the removal of a previous turn's transcript. */
 export async function persistRunTurnCheckpoint(
   prisma: PrismaClient,
@@ -341,20 +398,7 @@ export async function persistRunTurnCheckpoint(
   };
   if (capture) {
     const saved = JSON.parse(capture()) as TurnCheckpoint;
-    const unresolved =
-      saved.executionMode === "sequential" ? unresolvedTurnCheckpointCalls(saved.messages) : [];
-    const pendingIndex = unresolved.findIndex((call) => call.id === saved.pendingToolCallId);
-    const unstartedCalls = new Set(
-      pendingIndex >= 0 ? unresolved.slice(pendingIndex + 1).map((call) => call.id) : [],
-    );
-    saved.messages = saved.messages.map(
-      createProtectedToolTranscriptSanitizer(state.bridgeToolNames, () => runSecrets, {
-        pendingToolCallId: saved.pendingToolCallId,
-        unstartedCalls,
-      }),
-    );
-    saved.effectOccurrences = state.occurrences;
-    saved.ownInstructionsBaseline = state.ownInstructionsBaseline;
+    protectTurnTranscript(saved, state, runSecrets);
     await saveRunTurnCheckpoint(
       prisma,
       run,

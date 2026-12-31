@@ -1,3 +1,4 @@
+import type { ImageEdit } from "@rakazo/contracts";
 import { useEffect, useState } from "react";
 import type { PressableProps } from "react-native";
 import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
@@ -8,6 +9,7 @@ import { useI18n } from "../lib/i18n";
 import type { ImageSize } from "../lib/inline-image";
 import { fitImageSize } from "../lib/inline-image";
 import { AttachmentLabel } from "./attachment-label";
+import { ImageEditMarks } from "./image-edit-marks";
 
 const MAX_INLINE_HEIGHT = 360;
 
@@ -20,6 +22,7 @@ export function InlineImageAttachment({
   threadTarget,
   artifactId,
   name,
+  marks,
   description,
   mimeType,
   onOpen,
@@ -29,6 +32,7 @@ export function InlineImageAttachment({
   threadTarget: MobileArtifactTarget;
   artifactId: string;
   name: string;
+  marks?: ImageEdit[];
   description?: string;
   mimeType: string;
   onOpen: () => void;
@@ -79,6 +83,7 @@ export function InlineImageAttachment({
             style={[styles.image, size, { backgroundColor: tokens.muted }]}
             accessibilityIgnoresInvertColors
           />
+          {marks && <ImageEditMarks size={size} marks={marks} />}
         </Pressable>
         {description ? (
           <AttachmentLabel name={name} description={description} color={labelColor} />

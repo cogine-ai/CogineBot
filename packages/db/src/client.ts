@@ -56,9 +56,12 @@ export function createDb(
   const pool = createPool(connectionString, options);
   const adapter = new PrismaPg(pool);
   // History is read explicitly by the owner's settings routes and writers.
+  // Bound Prisma's in-memory query plan cache so unparameterized scalar-to-Json
+  // queries cannot retain unbounded compiled plans in long-lived worker heaps.
   const prisma = new PrismaClient<Prisma.PrismaClientOptions>({
     adapter,
     omit: { bot: { settingsHistory: true } },
+    queryPlanCacheMaxSize: 256,
   });
   return {
     prisma: options.rowSecurity

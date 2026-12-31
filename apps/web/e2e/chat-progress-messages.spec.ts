@@ -68,3 +68,17 @@ test("short narration stays in the working status until the Run settles", async 
   await expect(userMessage).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test("file generation shows only the size and clears on stop", async ({ page }, testInfo) => {
+  for (const viewport of viewports) {
+    await page.setViewportSize(viewport);
+    await page.goto("/e2e/fixtures/response-streaming.html?file=on");
+    const status = page.getByRole("status");
+    await expect(status).toBeVisible();
+    await expect(status).toHaveText("Working with a file · 18 KiB");
+    await captureScreenshot(page, testInfo, `file-generation-${viewport.name}`);
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(status).toHaveCount(0);
+    await expect(page.getByText(/18 KiB/)).toHaveCount(0);
+  }
+});

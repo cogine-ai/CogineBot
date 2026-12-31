@@ -1,8 +1,10 @@
 import { useLingui } from "@lingui/react/macro";
 import { PageIcon } from "@rakazo/chat-ui/web";
+import type { PageDetail } from "@rakazo/contracts";
 import { PAGE_TITLE_MAX_LENGTH } from "@rakazo/contracts";
+import type { PageSelection } from "@rakazo/core";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@rakazo/ui-web";
-import { Pencil, X } from "lucide-react";
+import { ArrowLeft, Pencil, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { desktopBridge, windowChromeKind } from "../../lib/desktop";
@@ -10,6 +12,7 @@ import { WindowChrome } from "../../pages/WindowChrome";
 import { DownloadPdfButton } from "./DownloadPdfButton";
 import { PageFrame } from "./PageFrame";
 import { PageLoading, PageNotice } from "./PageNotice";
+import { PageRoutineDialog } from "./PageRoutineDialog";
 
 /** How long a page may take to draw before the view offers to load it again. */
 const FRAME_TIMEOUT_MS = 15_000;
@@ -28,11 +31,16 @@ export function PageView({
   onRename,
   renameError = null,
   composer,
+  onCite,
   onReply,
+  routinePage,
   returnFocus,
   compact = false,
   notice = null,
   share,
+  comments,
+  history,
+  preview = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -43,8 +51,10 @@ export function PageView({
   onRename?: (title: string) => void;
   renameError?: string | null;
   composer?: ReactNode;
+  onCite?: (selection: PageSelection) => void;
   /** Takes a page's reply text into the docked composer. */
   onReply?: (text: unknown) => void;
+  routinePage?: Pick<PageDetail, "id" | "version">;
   /** Puts focus back on close; false tells the dialog it is done. */
   returnFocus?: () => boolean;
   /** Touch screens get larger round controls. */
@@ -52,10 +62,28 @@ export function PageView({
   /** Said in place of the page when it could not be opened. */
   notice?: ReactNode;
   share?: (drawn: boolean) => ReactNode;
+  comments?: ReactNode;
+  history?: ReactNode;
+  preview?: boolean;
 }) {
   const { t } = useLingui();
+  const CloseIcon = preview ? ArrowLeft : X;
   const nativeMacChrome = windowChromeKind(desktopBridge()) === "darwin";
   const closeButton = useRef<HTMLButtonElement>(null);
+  const content = useRef<HTMLElement>(null);
+  const sizeDock = useCallback((element: HTMLDivElement | null) => {
+    if (!element || typeof ResizeObserver === "undefined") return;
+    // Keep the last selectable line reachable as the draft grows, without reloading the Page.
+    const observer = new ResizeObserver(() => {
+      if (content.current)
+        content.current.style.bottom = `${Math.max(0, element.offsetHeight - 72)}px`;
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      if (content.current) content.current.style.bottom = "";
+    };
+  }, []);
   // The frame stays hidden until the page inside reports it has drawn, so neither a blank
   // frame nor a browser error page shows; a page that never draws gets a way to try again.
   const frameDocument = notice === null ? document : null;
@@ -81,6 +109,10 @@ export function PageView({
   const drawn = currentFrame && status === "drawn";
   const stalled = currentFrame && status === "stalled";
   const frameKey = JSON.stringify([documentKey, attempt]);
+  const [routineId, setRoutineId] = useState<string>();
+  const mayOffer = drawn && frame.committed && routinePage && open;
+  // A newly drawn document must receive another gesture, even if its content looks identical.
+  if (!mayOffer && routineId) setRoutineId(undefined);
   const onPageDrawn = useCallback(
     (committed: boolean) => {
       setFrame((current) =>
@@ -142,37 +174,34 @@ export function PageView({
       >
         {/* On a tablet the page is a sheet over the chat, covering all but the chat's edges. */}
         <div
-          className={`absolute inset-0 overflow-hidden print:static print:overflow-visible print:bg-transparent ${
+          className={`absolute inset-0 grid grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_minmax(max-content,1fr)] content-start items-start gap-x-2 overflow-hidden print:static print:block print:overflow-visible print:bg-transparent print:p-0 ${
             compact
-              ? "min-[900px]:inset-x-[70px] min-[900px]:bottom-[33px] min-[900px]:rounded-[28px] min-[900px]:bg-background"
-              : ""
-          } ${
-            nativeMacChrome
-              ? "grid grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_minmax(max-content,1fr)] content-start items-start gap-x-2 px-[11px] pt-0.5 print:block print:p-0"
-              : ""
+              ? "px-1.5 pt-1.5 min-[900px]:inset-x-[70px] min-[900px]:bottom-[33px] min-[900px]:rounded-[28px] min-[900px]:bg-background"
+              : "px-[11px] pt-0.5"
           }`}
         >
           <div
-            className={`z-10 flex items-center gap-2 print:hidden ${
-              nativeMacChrome
-                ? "col-start-1 row-start-1 mt-1 justify-self-start"
-                : `absolute top-[6px] ${compact ? "left-[6px]" : "left-[11px]"}`
-            }`}
+            className={`z-10 col-start-1 row-start-1 flex items-center justify-self-start gap-2 print:hidden ${compact ? "" : "mt-1"}`}
           >
             {nativeMacChrome ? <WindowChrome /> : null}
             <DialogClose
               ref={closeButton}
-              aria-label={t`Close page`}
+              aria-label={preview ? t`Back` : t`Close page`}
               className={`grid place-items-center rounded-full border border-foreground/[0.06] text-foreground/90 outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring ${compact ? "size-11" : "size-9"}`}
             >
-              <X className={compact ? "size-6" : "size-[18px]"} strokeWidth={compact ? 2.2 : 1.7} />
+              <CloseIcon
+                className={compact ? "size-6" : "size-[18px]"}
+                strokeWidth={compact ? 2.2 : 1.7}
+              />
             </DialogClose>
+            {history}
+            {comments}
           </div>
           <div
-            className={`pointer-events-none z-10 flex min-w-0 justify-center print:hidden ${
+            className={`pointer-events-none z-10 col-start-2 row-start-1 flex min-w-0 justify-center print:hidden ${
               nativeMacChrome
-                ? "col-start-2 row-start-1 max-[380px]:col-span-3 max-[380px]:col-start-1 max-[380px]:row-start-2 max-[380px]:mt-1"
-                : `absolute inset-x-0 ${compact ? "top-[6px] px-[106px]" : "top-[2px] px-[140px]"}`
+                ? "max-[380px]:col-span-3 max-[380px]:col-start-1 max-[380px]:row-start-2 max-[380px]:mt-1"
+                : ""
             }`}
           >
             <div className="flex min-w-0 flex-col items-center gap-1">
@@ -190,13 +219,9 @@ export function PageView({
           </div>
           {/* Touch controls sit 6px in from the sheet's 28px corners: 22px round plus 6 is 28. */}
           <div
-            className={`z-10 flex items-center gap-1.5 print:hidden ${
-              nativeMacChrome
-                ? "col-start-3 row-start-1 mt-[4.5px] justify-self-end"
-                : `absolute ${compact ? "top-[6px] right-[6px]" : "top-[6.5px] right-3"}`
-            }`}
+            className={`z-10 col-start-3 row-start-1 flex items-center justify-self-end gap-1.5 print:hidden ${compact ? "" : "mt-[4.5px]"}`}
           >
-            {drawn && !stalled && notice === null ? (
+            {!preview && drawn && !stalled && notice === null ? (
               <DownloadPdfButton
                 className={control}
                 iconClassName={compact ? "size-5" : "size-[18px]"}
@@ -207,6 +232,7 @@ export function PageView({
           </div>
           {/* Keep the toolbar before the page's own tab stops. */}
           <section
+            ref={content}
             aria-label={title || undefined}
             className={`absolute inset-x-0 bottom-0 print:static ${compact ? "top-[50px]" : "top-[34px]"} ${nativeMacChrome ? "max-[380px]:top-[96px]" : ""}`}
           >
@@ -224,6 +250,8 @@ export function PageView({
                       title={title}
                       interactive
                       onReply={onReply}
+                      onCite={drawn && frame.committed && open ? onCite : undefined}
+                      onRoutine={mayOffer && !routineId ? setRoutineId : undefined}
                       onHeight={onDrawn}
                       onPageDrawn={onPageDrawn}
                     />
@@ -250,9 +278,21 @@ export function PageView({
             )}
           </section>
         </div>
+        {mayOffer && routineId ? (
+          <PageRoutineDialog
+            key={frameKey}
+            pageId={routinePage.id}
+            version={routinePage.version}
+            routineId={routineId}
+            onClose={() => setRoutineId(undefined)}
+            onViewChat={() => onOpenChange(false)}
+          />
+        ) : null}
         {composer ? (
           <div className="absolute inset-x-0 bottom-[12.5px] flex justify-center px-3 print:hidden">
-            <div className="w-full max-w-[551px]">{composer}</div>
+            <div ref={sizeDock} className="w-full max-w-[551px]">
+              {composer}
+            </div>
           </div>
         ) : null}
       </DialogContent>
@@ -265,7 +305,7 @@ function TitlePill({ title, onRename }: { title: string; onRename?: (title: stri
   const [draft, setDraft] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const pill =
-    "pointer-events-auto flex h-11 max-w-full min-w-0 items-center gap-3 rounded-full ring-[0.5px] ring-foreground/[0.06] pr-[15px] pl-[11px] text-[14px] leading-5 font-medium text-foreground";
+    "pointer-events-auto flex h-11 max-w-full min-w-0 items-center gap-3 rounded-full ring-[0.5px] ring-foreground/[0.06] pr-[15px] pl-[11px] text-[14px] leading-5 font-medium text-foreground max-[520px]:px-3 max-[520px]:[&>svg]:hidden";
 
   function commit() {
     const next = draft?.trim() ?? "";

@@ -1,9 +1,148 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { BotWorkbench } from "@rakazo/contracts";
 import { createDb } from "@rakazo/db";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
+import { createApp } from "./app.js";
 import { readWorkbench } from "./router/workbench.js";
 
 describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("Bots workbench", () => {
+  it("stops only the current ordinary question, preserving other work and rejecting stale cards", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "workbench-"));
+    onTestFinished(() => rm(dataDir, { recursive: true, force: true }));
+    const origin = "http://127.0.0.1:5173";
+    const { app, prisma, stop } = await createApp({
+      databaseUrl: process.env.DATABASE_URL!,
+      dataDir,
+      encryptionKey: "offline-workbench-encryption-key",
+      sandboxProvider: "fake",
+      agentRuntime: "scripted",
+      wakeupDriver: "memory",
+      signupsEnabled: "true",
+      signupAllowlist: "",
+      webOrigin: origin,
+      authUrl: origin,
+    });
+    onTestFinished(() => stop());
+    async function signup() {
+      const response = await app.request("/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin },
+        body: JSON.stringify({
+          email: `${randomUUID()}@example.test`,
+          password: "offline-test-123",
+          name: "Example",
+        }),
+      });
+      expect(response.ok).toBe(true);
+      const cookie = sessionCookieHeader(response);
+      return (route: string, input: unknown = {}) =>
+        app.request(`/rpc/${route}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin, cookie },
+          body: JSON.stringify({ json: input }),
+        });
+    }
+    const call = await signup();
+    const {
+      json: { userId, spaceId },
+    } = (await (await call("me")).json()) as { json: { userId: string; spaceId: string } };
+    const owner = { userId, spaceId };
+    const bot = await prisma.bot.create({
+      data: { ...owner, name: "Guide", color: "ink", thread: { create: owner } },
+      include: { thread: true },
+    });
+    const botId = bot.id;
+    const threadId = bot.thread!.id;
+    const scope = { ...owner, botId, threadId };
+    let seq = 0;
+    async function ask(extra = {}, previous?: string) {
+      const runId =
+        previous ??
+        (
+          await prisma.run.create({
+            data: {
+              ...scope,
+              trigger: "user",
+              status: "waiting_input",
+              taskId: (
+                await prisma.task.create({ data: { ...scope, prompt: "Guide", status: "running" } })
+              ).id,
+            },
+          })
+        ).id;
+      const message = await prisma.message.create({
+        data: {
+          threadId,
+          botId,
+          role: "bot",
+          runId,
+          seq: ++seq,
+          blocks: [{ kind: "ask", text: "Which city?", status: "pending", ...extra }],
+        },
+      });
+      return { botId, runId, messageId: message.id };
+    }
+    const first = await ask();
+    const other = await ask();
+    const approval = await ask({ approvalEffectId: "review", reviewMode: "screen" });
+    const secret = await ask({ input: "secret" });
+    const superseded = await ask();
+    const latest = await ask({}, superseded.runId);
+    const read = async () =>
+      (
+        (await (await call("holdings/workbench", { timezone: "UTC" })).json()) as {
+          json: BotWorkbench;
+        }
+      ).json.questions;
+    const cancel = (input: typeof first) => call("threads/stopQuestion", input);
+    const queue = await read();
+    expect(
+      queue
+        .filter((q) => q.canStop)
+        .map((q) => q.messageId)
+        .sort(),
+    ).toEqual([first, other, latest].map((q) => q.messageId).sort());
+    expect((await (await signup())("threads/stopQuestion", first)).status).toBe(403);
+    for (const input of [approval, secret, superseded, { ...first, runId: other.runId }]) {
+      expect((await cancel(input)).status).toBe(409);
+    }
+    const steering = await prisma.steeringMessage.create({
+      data: { userId, botId, messageId: other.messageId, runId: other.runId },
+    });
+    const result = await Promise.all([cancel(first), cancel(first)]);
+    expect(result.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(
+      await prisma.run.findUniqueOrThrow({ where: { id: first.runId }, include: { task: true } }),
+    ).toMatchObject({ status: "cancelled", task: { status: "cancelled" } });
+    expect(
+      await prisma.event.count({ where: { threadId, runId: first.runId, type: "run.cancelled" } }),
+    ).toBe(1);
+    expect(await prisma.steeringMessage.count({ where: { id: steering.id } })).toBe(1);
+    expect((await read()).map((q) => q.messageId).sort()).toEqual(
+      [other, approval, secret, latest].map((q) => q.messageId).sort(),
+    );
+    await prisma.run.update({ where: { id: other.runId }, data: { status: "running" } });
+    expect((await cancel(other)).status).toBe(409);
+    expect((await prisma.run.findUniqueOrThrow({ where: { id: other.runId } })).status).toBe(
+      "running",
+    );
+
+    // A targeted stop is not a stop of the whole thread. A different live
+    // run can still own the task while this particular question is cancelled.
+    const { taskId } = await prisma.run.findUniqueOrThrow({ where: { id: latest.runId } });
+    const next = await prisma.run.create({
+      data: { ...scope, taskId, trigger: "follow_up", status: "queued" },
+    });
+    expect((await cancel(latest)).status).toBe(200);
+    expect(
+      await prisma.run.findUniqueOrThrow({ where: { id: next.id }, include: { task: true } }),
+    ).toMatchObject({ status: "queued", task: { status: "running" } });
+  });
+
   it("limits both ends and all count inputs to the viewer, even for a space owner", async () => {
     const { prisma, pool } = createDb(process.env.DATABASE_URL!);
     const spaceId = randomUUID();

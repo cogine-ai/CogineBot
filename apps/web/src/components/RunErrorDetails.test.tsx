@@ -35,6 +35,16 @@ it("shows computer retry advice without model connection actions", async () => {
     expect(container.textContent).toContain("Too many computer requests. Try again later.");
     expect(container.textContent).not.toContain("model provider");
     expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("details")).toBeNull();
+
+    await act(async () =>
+      root.render(<RunErrorDetails error="400: Image exceeds the 5 MB limit." />),
+    );
+    expect(container.querySelector("p")?.textContent).toBe(
+      "This image is too large. Send a smaller version.",
+    );
+    expect(container.querySelector("details")?.open).toBe(false);
+    expect(container.querySelector("pre")?.textContent).toBe("400: Image exceeds the 5 MB limit.");
   } finally {
     await act(async () => root.unmount());
   }
@@ -96,6 +106,34 @@ it("opens the supplied model settings action once without sending or following d
     expect(container.textContent).not.toContain("Add API key");
     await act(async () => root.render(<RunErrorDetails error="platform_model_forbidden" />));
     expect(container.textContent).not.toContain("Add API key");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("copies redacted diagnostics instead of raw credentials from the error prop", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const writeText = vi.fn(async (_text: string) => undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    const rawWithSecret = "401 Unauthorized: Bearer sk-live-secret-token-1234567890abcdef";
+    await act(async () => root.render(<RunErrorDetails error={rawWithSecret} />));
+    const copyBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Copy"),
+    );
+    expect(copyBtn).toBeDefined();
+    await act(async () => copyBtn!.click());
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copied = String(writeText.mock.calls[0]?.[0] ?? "");
+    expect(copied).not.toContain("sk-live-secret-token-1234567890abcdef");
+    expect(copied).toContain("[Redacted]");
   } finally {
     await act(async () => root.unmount());
     container.remove();

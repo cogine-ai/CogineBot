@@ -13,6 +13,7 @@ import {
   readComposerDraft,
   writeComposerDraft,
 } from "../lib/composer-draft";
+import { createPageSession } from "../lib/pages";
 import { useComposerDraft } from "../lib/use-composer-draft";
 
 vi.mock("@lingui/react/macro", () => {
@@ -161,6 +162,29 @@ it("retains text and mentions until a send is accepted", async () => {
   expect(textarea.value).toBe("hello");
   expect(container?.querySelector('[data-testid="mention-chip"]')?.textContent).toContain("Bob");
 });
+it("names the annotated Page when a group mention routes the draft away from its card", async () => {
+  const group: ComposerMention = { kind: "group", id: "team", name: "Editorial" };
+  const page = { id: "report", title: "Channel report", version: 3 };
+  const pageSession = createPageSession();
+  pageSession.dock.set({ page });
+  const sendDraft = vi.fn().mockResolvedValue(false);
+  const input = renderComposer(sendDraft);
+  rerender({ pageSession, mentionTargets: [group] });
+  act(() => {
+    writeComposerDraft(draftKey, {
+      selectedMentions: [group],
+      citations: [{ page, section: "Traffic", text: "Search grew", comment: "Show last month." }],
+    });
+  });
+  send(input);
+  await act(async () => {});
+  expect(sendDraft).toHaveBeenCalledWith(
+    expect.stringContaining("[Channel report](page:report) · v3 · Traffic"),
+    [group],
+    expect.any(Number),
+  );
+});
+
 it("retains a chosen skill when a send fails", async () => {
   const textarea = renderComposer(vi.fn().mockResolvedValue(false));
   type(textarea, "/sum");
@@ -272,3 +296,30 @@ it.each(["run", "send"])(
     expect(container?.textContent).not.toContain("Add API key");
   },
 );
+
+it("retains the highlighted mention Bot across equivalent roster refresh and reorder", () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  const alice: ComposerMention = { kind: "bot", id: "bot-1", name: "Alice" };
+  const charlie: ComposerMention = { kind: "bot", id: "bot-3", name: "Charlie" };
+  const textarea = renderComposer(onSend);
+  rerender({ mentionTargets: [alice, bob, charlie] });
+
+  type(textarea, "@");
+  act(() => {
+    textarea.setSelectionRange(1, 1);
+    textarea.dispatchEvent(new Event("select", { bubbles: true }));
+  });
+  // Move highlight from index 0 (Alice) to index 1 (Bob).
+  act(() => {
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  const selectedBefore = () =>
+    document.querySelector('[role="option"][aria-selected="true"]')?.textContent ?? "";
+  expect(selectedBefore()).toContain("Bob");
+
+  // Reorder and refresh mentionTargets with new array/object references; Bob must stay highlighted.
+  rerender({
+    mentionTargets: [{ ...charlie }, { ...alice }, { ...bob }],
+  });
+  expect(selectedBefore()).toContain("Bob");
+});

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { observationToolResult } from "./computer-tools.js";
+import { toolCallBudgetExceededMessage } from "./pi-agent-tools.js";
 import type { LoopGuardStreak } from "./tool-loop.js";
 import {
   advanceToolCallLoopGuard,
+  hasNonEnglishPromptLanguage,
+  inferStopMessageLocale,
   isLoopGuardStopText,
   loopGuardStop,
   loopGuardStopText,
@@ -817,5 +820,32 @@ describe("desktop GUI and cross-tool computer failure circuit breakers", () => {
       12,
     );
     expect(result.response).toBeUndefined();
+  });
+
+  it("localizes loop-guard stop text for Chinese threads while keeping English default", () => {
+    expect(inferStopMessageLocale("Please check PR #1", "Chief", "Global Ops")).toBe("en");
+    expect(inferStopMessageLocale("请帮我查一下", "Chief")).toBe("zh");
+    expect(inferStopMessageLocale("Check status", "毒舌主编")).toBe("zh");
+    // Japanese (Kanji + Kana) and Korean must not be forced into Chinese stop text.
+    expect(inferStopMessageLocale("毎朝、天気を確認して知らせてください", "Chief")).toBe("en");
+    expect(inferStopMessageLocale("매일 날씨를 확인해 주세요", "Chief")).toBe("en");
+
+    expect(hasNonEnglishPromptLanguage("Please check PR #1", "Chief")).toBe(false);
+    expect(hasNonEnglishPromptLanguage("Status — ok · 100%", "Chief")).toBe(false);
+    expect(hasNonEnglishPromptLanguage("请帮我查一下", "Chief")).toBe(true);
+    expect(hasNonEnglishPromptLanguage("毎朝、天気を確認して知らせてください", "Chief")).toBe(true);
+    expect(hasNonEnglishPromptLanguage("Vérifier les résultats", "Chief")).toBe(true);
+
+    const zhStop = loopGuardStopText("Read history", { kind: "same_result", count: 3 }, "zh");
+    expect(zhStop).toContain("连续 3 次");
+    expect(zhStop).toContain("Read history");
+    expect(isLoopGuardStopText(zhStop)).toBe(true);
+
+    const enStop = loopGuardStopText("Read history", { kind: "same_result", count: 3 });
+    expect(enStop).toContain("I got stuck calling Read history");
+    expect(isLoopGuardStopText(enStop)).toBe(true);
+
+    expect(toolCallBudgetExceededMessage(80, "zh")).toContain("80 次");
+    expect(toolCallBudgetExceededMessage(80)).toContain("limit of 80 tool calls");
   });
 });

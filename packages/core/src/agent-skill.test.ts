@@ -7,15 +7,48 @@ import {
   extractRoutineSkillMentions,
   findSkillByName,
   formatSkillsCatalogInstruction,
+  hasRoutineSkillReference,
   mergeBuiltinSkills,
+  normalizeSkillFilePath,
   parseSkillMd,
+  readSkillMarkdownReferences,
   rewriteRoutineSkillMentions,
+  skillCatalogLine,
 } from "./agent-skill.js";
 
 function standardFrontmatter(content: string): Record<string, unknown> {
   const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(content);
   if (!match) throw new Error("Expected frontmatter fences");
   return parseYaml(`${match[1]}\n`) as Record<string, unknown>;
+}
+
+function readSkill(content: string) {
+  const parsed = parseSkillMd(content);
+  if ("error" in parsed) throw new Error(parsed.error);
+  return parsed;
+}
+
+// Compare both readers with the original values, including after two subsequent saves.
+function checkSaves(frontmatter: Record<string, unknown>, description = "Preserve saved values") {
+  const name = "Fidelity recipe";
+  const body = "# Body\n";
+  const expected = { name, description, ...frontmatter };
+  let content = buildSkillMd({ name, description, body, frontmatter });
+  for (let save = 1; save <= 3; save++) {
+    expect(content).not.toMatch(
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: Checks forbidden YAML output codepoints deliberately.
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ud800-\udfff\ufffe\uffff]/u,
+    );
+    expect(standardFrontmatter(content), `YAML save ${save}`).toEqual(expected);
+    const parsed = readSkill(content);
+    expect(parsed, `SKILL.md save ${save}`).toEqual({
+      name,
+      description,
+      body,
+      frontmatter: expected,
+    });
+    if (save < 3) content = buildSkillMd(parsed);
+  }
 }
 
 describe("built-in skill merging", () => {
@@ -38,11 +71,18 @@ describe("built-in skill merging", () => {
     expect(skills).toEqual([saved]);
     expect(findSkillByName(skills, " INTERROGATE ")).toBe(saved);
     for (const prompt of ["/Interrogate\nreview this", "Use @Interrogate to review this"]) {
-      expect(expandSkillReferencesInPrompt(prompt, skills)).toContain("Saved instructions");
-      expect(expandSkillReferencesInPrompt(prompt, skills)).not.toContain("Builtin instructions");
-      expect(expandSkillReferencesInPrompt(prompt, skills)).not.toContain("@Interrogate");
+      const expanded = expandSkillReferencesInPrompt(prompt, skills);
+      expect(expanded).toContain("Saved instructions");
+      expect(expanded).not.toContain("Builtin instructions");
+      expect(expanded).not.toContain("@Interrogate");
     }
     expect(mergeBuiltinSkills([builtin], [])).toEqual([builtin]);
+    const other = { ...builtin, name: "Agenda" };
+    expect(mergeBuiltinSkills<typeof builtin | typeof saved>([builtin, other], [saved])).toEqual([
+      other,
+      saved,
+    ]);
+    expect(findSkillByName([{ name: " " }], " ")).toBeUndefined();
   });
 });
 
@@ -67,36 +107,54 @@ literal: |+
 `;
 
 describe("parseSkillMd", () => {
+  it("preserves a hand-written recipe across field order, line endings and a save", () => {
+    const fields = [
+      "name: 2026",
+      "description: 'Editor''s notes: draft'",
+      "allowed-tools: [read,edit]",
+      "options:\n  Mode: Fast\n  mode: false\n  retry_count: -2",
+    ];
+    const body = "  Keep **indentation**.\n\n---\n\nNext step.\n";
+    for (const newline of ["\n", "\r\n"]) {
+      for (const order of [fields, [...fields].reverse()]) {
+        const header = order.join("\n");
+        const input = `\uFEFF---\n# Notes\n${header}\n---\n\n${body}`.replaceAll("\n", newline);
+        const parsed = readSkill(input);
+        expect(parsed.frontmatter).toStrictEqual(parseYaml(header));
+        expect(parsed.name).toBe("2026");
+        expect(parsed.body).toBe(body.replaceAll("\n", newline));
+        const saved = buildSkillMd(parsed);
+        const expected = { ...parsed.frontmatter, name: parsed.name };
+        expect(standardFrontmatter(saved)).toStrictEqual(expected);
+        expect(readSkill(saved)).toStrictEqual({ ...parsed, frontmatter: expected });
+      }
+    }
+  });
+
+  it("accepts a closing fence at end of file with no body or trailing newline", () => {
+    expect(readSkill("---\nname: Brief\ndescription: Summarize the day\n---")).toMatchObject({
+      name: "Brief",
+      description: "Summarize the day",
+      body: "",
+    });
+  });
+
   it.each(["|", "|-", "|+", ">", ">-", ">+"])(
     "uses standard empty block chomping for %s before another field or the closing fence",
     (indicator) => {
-      for (const trailingNewlines of [0, 1, 2, 3]) {
-        for (const last of [false, true]) {
-          const content = [
-            "---",
-            "name: Empty blocks",
-            "description: Preserve empty block values",
-            `blank: ${indicator}`,
-            ...Array.from({ length: trailingNewlines }, () => "  "),
-            ...(last ? [] : ["other: sentinel"]),
-            "---",
-            "",
-            "# Body",
-          ].join("\n");
-          const expected = indicator.endsWith("+") ? "\n".repeat(trailingNewlines) : "";
-          expect(standardFrontmatter(content).blank).toBe(expected);
-          const parsed = parseSkillMd(content);
-          if ("error" in parsed) throw new Error(parsed.error);
-          expect(parsed.frontmatter.blank).toBe(expected);
-        }
+      // The same empty block appears before a key and just before the fence.
+      for (const count of [0, 1, 2, 3]) {
+        const block = indicator + "\n  ".repeat(count);
+        const content = `---\nname: Empty\ndescription: Blank\na: ${block}\nz: ${block}\n---\nbody`;
+        const value = indicator.endsWith("+") ? "\n".repeat(count) : "";
+        expect(standardFrontmatter(content)).toMatchObject({ a: value, z: value });
+        expect(parseSkillMd(content)).toMatchObject({ frontmatter: { a: value, z: value } });
       }
     },
   );
 
   it("parses name, description, body, and extra frontmatter keys", () => {
-    const parsed = parseSkillMd(SAMPLE);
-    expect("error" in parsed).toBe(false);
-    if ("error" in parsed) return;
+    const parsed = readSkill(SAMPLE);
     expect(parsed.name).toBe("Daily standup");
     expect(parsed.description).toContain("standup");
     expect(parsed.body).toContain("# Daily standup");
@@ -127,9 +185,7 @@ chomp-indent: |-2
 
 # Body
 `;
-    const parsed = parseSkillMd(doc);
-    expect("error" in parsed).toBe(false);
-    if ("error" in parsed) return;
+    const parsed = readSkill(doc);
     expect(parsed.description).toBe("Multi-line description that folds.");
     expect(parsed.frontmatter.notes).toBe("Keep trailing newlines.\n\n\n");
     expect(parsed.frontmatter.indent).toBe("Indented block\n");
@@ -137,22 +193,16 @@ chomp-indent: |-2
   });
 
   it("preserves more-indented lines inside folded scalars", () => {
-    const cases: Array<{ label: string; detail: string; expected: string }> = [
-      {
-        label: "adjacent indented fragment",
-        detail: `>
+    const content = `---
+name: Fold indent
+description: Folded with indented fragment
+adjacent: >
   Intro line
   continues here
     more indented
     also indented
   outro line
-`,
-        // Matches yaml@2.9 folded semantics: newline separation, not space-fold.
-        expected: "Intro line continues here\n  more indented\n  also indented\noutro line\n",
-      },
-      {
-        label: "blank lines around indented list",
-        detail: `>
+list: >
   paragraph one
   still one
 
@@ -160,38 +210,68 @@ chomp-indent: |-2
     - two
 
   paragraph two
-`,
-        expected: "paragraph one still one\n\n  - list item\n  - two\n\nparagraph two\n",
-      },
-      {
-        label: "indented block without surrounding blanks",
-        detail: `>
+code: >
   before
     code block
     line two
   after
-`,
-        expected: "before\n  code block\n  line two\nafter\n",
+---
+`;
+    expect(parseSkillMd(content)).toMatchObject({
+      frontmatter: {
+        adjacent: "Intro line continues here\n  more indented\n  also indented\noutro line\n",
+        list: "paragraph one still one\n\n  - list item\n  - two\n\nparagraph two\n",
+        code: "before\n  code block\n  line two\nafter\n",
       },
-    ];
-
-    for (const { label, detail, expected } of cases) {
-      const parsed = parseSkillMd(`---
-name: Fold indent
-description: Folded with indented fragment
-detail: ${detail}---
-
-# Body
-`);
-      expect("error" in parsed, label).toBe(false);
-      if ("error" in parsed) return;
-      expect(parsed.frontmatter.detail, label).toBe(expected);
-    }
+    });
   });
+
+  it("keeps typed list items in order across comments and a save", () => {
+    const imported = readSkill(`---
+# Imported from the editor
+name: Checklist
+description: Confirm the next steps
+steps:
+  - 2
+  - -1.5
+  - true
+  - "true"
+  - 2
+  - false
+# End of the list
+owner-id: "007"
+options: [auto, 0, false]
+---
+Run
+`);
+    const expected = {
+      name: "Checklist",
+      description: "Confirm the next steps",
+      steps: [2, -1.5, true, "true", 2, false],
+      "owner-id": "007",
+      options: ["auto", 0, false],
+    };
+    expect(imported.frontmatter).toEqual(expected);
+    const saved = buildSkillMd(imported);
+    expect(standardFrontmatter(saved)).toEqual(expected);
+    expect(readSkill(saved)).toEqual(imported);
+  });
+
+  it.each([" invalid: value", "missing colon", "bad key: value"])(
+    "rejects a malformed frontmatter line %j",
+    (line) => {
+      expect(parseSkillMd(`---\nname: Test\ndescription: Valid\n${line}\n---\n`)).toHaveProperty(
+        "error",
+      );
+    },
+  );
 
   it("requires name and description", () => {
     expect(parseSkillMd("---\nname: x\n---\nbody")).toEqual({
       error: "SKILL.md frontmatter requires description.",
+    });
+    expect(parseSkillMd("---\ndescription: x\n---\nbody")).toEqual({
+      error: "SKILL.md frontmatter requires name.",
     });
     expect(parseSkillMd("no frontmatter")).toMatchObject({ error: expect.any(String) });
   });
@@ -204,81 +284,59 @@ detail: ${detail}---
   });
 });
 
+const fields = { name: "Agenda", description: "Plan a meeting", body: "First draft" };
+
 describe("buildSkillMd", () => {
   it.each([0, 1, 2, 3])(
     "exports standards-compatible block values with %i trailing newlines across repeated builds",
     (trailingNewlines) => {
-      const values = [
-        "\n".repeat(trailingNewlines),
-        `First: preserve this\n\n  indented step\nLast line${"\n".repeat(trailingNewlines)}`,
-        `  first\n\n    second${"\n".repeat(trailingNewlines)}`,
-        `\n\n  first\n    second${"\n".repeat(trailingNewlines)}`,
-      ];
-      for (const last of [false, true]) {
-        const key = last ? "z-value" : "a-value";
-        for (const value of values) {
-          let content = buildSkillMd({
-            name: "Portable recipe",
-            description: "Preserve metadata values",
-            body: "# Body\n",
-            frontmatter: { [key]: value, middle: "sentinel" },
-          });
-          for (let edit = 0; edit < 3; edit += 1) {
-            const standard = standardFrontmatter(content);
-            expect(standard[key]).toBe(value);
-            expect(standard.middle).toBe("sentinel");
-            const parsed = parseSkillMd(content);
-            if ("error" in parsed) throw new Error(parsed.error);
-            expect(parsed.frontmatter).toEqual(standard);
-            expect(parsed.body).toBe("# Body\n");
-            content = buildSkillMd(parsed);
-          }
-        }
-      }
+      const suffix = "\n".repeat(trailingNewlines);
+      const blocks = {
+        blank: suffix,
+        detail: `First: preserve this\n\n  indented step\nLast line${suffix}`,
+        indented: `  first\n\n    second${suffix}`,
+        leading: `\n\n  first\n    second${suffix}`,
+      };
+      // Exercise adjacent keys and each last-key shape without a separate matrix of singletons.
+      checkSaves({ ...blocks, z: blocks.blank });
+      checkSaves({ detail: blocks.detail });
+      checkSaves({ indented: blocks.indented });
+      checkSaves({ leading: blocks.leading });
     },
   );
 
-  it.each([0, 1, 2, 3])(
-    "preserves multiline metadata with %i trailing newlines across repeated edits",
-    (trailingNewlines) => {
-      const detail = `First: preserve this\n\n  indented step\nLast line${"\n".repeat(trailingNewlines)}`;
-      const input = {
-        name: "Review recipe",
-        description: "Review a change",
-        body: "# Review\n\nKeep the original steps.\n",
-        frontmatter: {
-          detail,
-          indented: `  first\n\n    second${"\n".repeat(trailingNewlines)}`,
-          blank: "\n".repeat(trailingNewlines),
-          other: `Another block\nwith two lines${"\n".repeat(Math.min(trailingNewlines, 2))}`,
-          metadata: { owner: "reviewers", enabled: true, version: 2 },
-        },
-      };
-      let content = buildSkillMd(input);
-      for (let edit = 0; edit < 3; edit += 1) {
-        const parsed = parseSkillMd(content);
-        if ("error" in parsed) throw new Error(parsed.error);
-        expect(parsed).toMatchObject({
-          name: input.name,
-          description: input.description,
-          body: input.body,
-          frontmatter: input.frontmatter,
-        });
-        content = buildSkillMd(parsed);
-      }
-    },
-  );
+  it("preserves asymmetric padding, apostrophes and repeated steps for both YAML readers", () => {
+    const frontmatter = {
+      prefix: "  Notes",
+      suffix: "Notes ",
+      separator: "\tNotes",
+      owner: { team: "O'Connell", tags: ["one", "one", false] },
+      steps: ["read", "revise", "read", 1, 1, true],
+    };
+    checkSaves(frontmatter);
+  });
+
+  it("trims fields before applying inclusive limits on export and import", () => {
+    const name = "n".repeat(80);
+    const description = "d".repeat(2000);
+    const text = buildSkillMd({ name: ` ${name} `, description: ` ${description} `, body: "" });
+    expect(parseSkillMd(text)).toMatchObject({
+      name,
+      description,
+      frontmatter: { name, description },
+    });
+    expect(() => buildSkillMd({ ...fields, description: `${description}!` })).toThrow(/2000/);
+    expect(parseSkillMd(text.replace(description, `${description}!`))).toHaveProperty("error");
+    for (const blank of [{ name: " " }, { description: "\t" }]) {
+      expect(() => buildSkillMd({ ...fields, ...blank })).toThrow();
+    }
+  });
 
   it("round-trips and preserves extra keys", () => {
-    const parsed = parseSkillMd(SAMPLE);
-    if ("error" in parsed) throw new Error(parsed.error);
+    const parsed = readSkill(SAMPLE);
     const rebuilt = buildSkillMd(parsed);
-    const again = parseSkillMd(rebuilt);
-    if ("error" in again) throw new Error(again.error);
-    expect(again.name).toBe(parsed.name);
-    expect(again.description).toBe(parsed.description);
-    expect(again.frontmatter.compatibility).toBe("optional-extra");
-    expect(again.body.trim()).toBe(parsed.body.trim());
+    const again = readSkill(rebuilt);
+    expect(again).toEqual(parsed);
   });
 
   it("round-trips keep-chomp and strip-chomp block scalars", () => {
@@ -297,17 +355,27 @@ clip: |
 
 # Body
 `;
-    const parsed = parseSkillMd(doc);
-    if ("error" in parsed) throw new Error(parsed.error);
+    const parsed = readSkill(doc);
     expect(parsed.frontmatter.notes).toBe("Keep trailing newlines.\n\n\n");
     expect(parsed.frontmatter.strip).toBe("No trailing newline");
     expect(parsed.frontmatter.clip).toBe("One trailing newline\n");
     const rebuilt = buildSkillMd(parsed);
-    const again = parseSkillMd(rebuilt);
-    if ("error" in again) throw new Error(again.error);
-    expect(again.frontmatter.notes).toBe(parsed.frontmatter.notes);
-    expect(again.frontmatter.strip).toBe(parsed.frontmatter.strip);
-    expect(again.frontmatter.clip).toBe(parsed.frontmatter.clip);
+    const again = readSkill(rebuilt);
+    expect(again).toEqual(parsed);
+  });
+
+  it("keeps an indented first line and thematic breaks in the Markdown body", () => {
+    const body = "    sample code\n\n---\n\nNotes\n";
+    expect(readSkill(buildSkillMd({ ...fields, body })).body).toBe(body);
+  });
+
+  it("orders extra keys consistently and gives edited fields precedence", () => {
+    const frontmatter = { version: 3, description: "Old", author: "Jo", name: "Old" };
+    const content = buildSkillMd({ ...fields, frontmatter });
+    expect(content).toBe(
+      "---\nname: Agenda\ndescription: Plan a meeting\nauthor: Jo\nversion: 3\n---\n\nFirst draft",
+    );
+    expect(frontmatter).toEqual({ version: 3, description: "Old", author: "Jo", name: "Old" });
   });
 
   it("rejects overlong structured names", () => {
@@ -317,7 +385,146 @@ clip: |
   });
 });
 
+describe("skill file references", () => {
+  it("separates local document targets from link labels, prose and code", () => {
+    const body = [
+      "Read [`label`](./manual.md) and `notes.md`.",
+      "![icon](media/icon.svg) [`label` and **`spec.md`**][spec] [local](file:notes.md)",
+      "![cover][pic] [site](https://example.org/) [here](#top) [cdn](//cdn.example.org)",
+      "",
+      "[spec]: docs/spec.md",
+      "[pic]: media/cover.png",
+      "[pic]: ignored.png",
+      "[unused]: dead.png",
+      "",
+      "~~~",
+      "cat notes.md",
+      "~~~",
+    ].join("\n");
+    const refs = readSkillMarkdownReferences(body);
+    expect(refs.links).toEqual([
+      "./manual.md",
+      "media/icon.svg",
+      "file:notes.md",
+      "docs/spec.md",
+      "media/cover.png",
+    ]);
+    expect(refs.inlineCode).toEqual(["notes.md"]);
+    expect(refs.code).toEqual(["cat notes.md"]);
+    expect(refs.prose.join("")).toContain("Read ");
+    expect(refs.prose.join("")).not.toContain("site");
+  });
+
+  it("normalizes one relative prefix and bounds the stored path", () => {
+    const path = `docs/${"a".repeat(2043)}`;
+    expect(normalizeSkillFilePath(`./${path}`)).toBe(path);
+    expect(normalizeSkillFilePath("Q/Plan.md")).toBe("Q/Plan.md");
+    expect(normalizeSkillFilePath("notes/.archive/Q1 plan.md")).toBe("notes/.archive/Q1 plan.md");
+    const paths = [
+      "a/../b",
+      "a/./b",
+      "a/",
+      `${path}x`,
+      "",
+      "/a",
+      "././a",
+      "../a",
+      "a//b",
+      "a\\b",
+      "file:a",
+      "a%20b",
+      "a#b",
+      "a?b",
+      "a\tb",
+      "a\x7f",
+    ];
+    for (const invalid of paths) {
+      expect(normalizeSkillFilePath(invalid), invalid).toBeUndefined();
+    }
+  });
+});
+
+const skill = { ...fields, source: "user" as const, readOnly: false, content: "Prepare" };
+
 describe("skill prompt helpers", () => {
+  it("resolves the same skill across catalog order, rename and repeated expansion", () => {
+    const name = "Équipe Sync";
+    const target = { ...skill, name, content: "  Review.\n  Keep notes.  " };
+    const other = { ...skill, name: `${name} Archive` };
+    const request = "Send the minutes.\n\n  Keep the appendix.";
+    const mention = `@${name} ${request}`;
+    const expected = `Use skill: ${name}\n\n${target.content.trim()}\n\n${request}`;
+    expect(hasRoutineSkillReference(mention)).toBe(true);
+    for (const catalog of [
+      [other, target],
+      [target, other],
+    ]) {
+      expect(findSkillByName(catalog, name.toLowerCase())).toBe(target);
+      const names = catalog.map((entry) => entry.name);
+      expect(extractRoutineSkillMentions(mention, names)).toEqual([name]);
+      for (const input of [
+        mention,
+        `/${name}\n${request}`,
+        `Use skill: /${name}\n${request}`,
+        expected,
+      ]) {
+        expect(expandSkillReferencesInPrompt(input, catalog)).toBe(expected);
+      }
+    }
+    const renamed = rewriteRoutineSkillMentions(mention, new Map([[name, "Sync"]]));
+    expect(renamed).toEqual({ names: [name], prompt: `@Sync ${request}` });
+    expect(expandSkillReferencesInPrompt(renamed.prompt, [{ ...target, name: "Sync" }])).toBe(
+      expected.replace(name, "Sync"),
+    );
+  });
+
+  it("distinguishes embedded text, settings and complete forced instructions", () => {
+    expect(hasRoutineSkillReference("mail@Agenda")).toBe(false);
+    expect(hasRoutineSkillReference("「@Agenda」")).toBe(true);
+    expect(extractForcedSkillName("Open notes/Agenda")).toBeNull();
+    expect(extractForcedSkillName("/Chat Settings")).toBeNull();
+    expect(extractForcedSkillName(`/${"a".repeat(81)}`)).toBeNull();
+    const limit = "a".repeat(80);
+    expect(extractForcedSkillName(`/${limit}`)).toEqual({ name: limit, rest: "" });
+    for (const newline of ["\n", "\r\n"]) {
+      const repeat = `Use skill: Agenda${newline}${newline}Prepare\r\nContinue`;
+      expect(expandSkillReferencesInPrompt(repeat, [skill])).toBe(repeat);
+    }
+    expect(expandSkillReferencesInPrompt("/agenda\nPrepared notes\nSend by noon", [skill])).toBe(
+      "Use skill: Agenda\n\nPrepare\n\nPrepared notes\nSend by noon",
+    );
+  });
+
+  it("keeps unknown requests intact and skips repeated fallback names", () => {
+    const unknown = "  /Missing\nAsk a@Agenda, @AgendaPro or @Agenda-draft to help.";
+    expect(expandSkillReferencesInPrompt(unknown, [skill])).toBe(unknown);
+    const prompt = "@Team Sync and then, @team sync, @Budget.";
+    for (const catalog of [undefined, []]) {
+      expect(extractRoutineSkillMentions(prompt, catalog)).toEqual(["Team Sync", "Budget"]);
+    }
+    expect(extractRoutineSkillMentions("@Team Sync and then, @Other", ["Team Sync and"])).toEqual([
+      "Team Sync and",
+    ]);
+  });
+
+  it("keeps an unknown slash command and expands valid mentions in the remaining text", () => {
+    const expanded = expandSkillReferencesInPrompt("/Missing\nRun @Agenda today", [skill]);
+    expect(expanded).toContain("Prepare");
+    expect(expanded).toContain("/Missing\nRun today");
+    expect(expanded).not.toContain("@Agenda");
+  });
+
+  it("keeps catalog priority for equally long names in the expanded prompt", () => {
+    const skills = [
+      { ...skill, name: "Draft", content: "Write the report." },
+      { ...skill, name: "Audit", content: "Check the figures." },
+    ];
+    const prompt = expandSkillReferencesInPrompt("Run @Audit and @Draft", skills);
+    expect(prompt).toContain("Write the report.");
+    expect(prompt).toContain("Check the figures.");
+    expect(prompt.indexOf("Write the report.")).toBeLessThan(prompt.indexOf("Check the figures."));
+  });
+
   it("extracts forced /Name and Use skill: Name", () => {
     expect(extractForcedSkillName("/Daily standup\nplease")).toEqual({
       name: "Daily standup",
@@ -442,6 +649,13 @@ describe("skill prompt helpers", () => {
     expect(result.prompt).toBe("\tKeep  this indent\r\n\r\n    code   sample\r\nRun and .");
   });
 
+  it("preserves paragraph breaks between removed mentions", () => {
+    const input = "Start @Agenda\n\n@Agenda  Finish";
+    expect(rewriteRoutineSkillMentions(input, new Map([["Agenda", null]])).prompt).toBe(
+      "Start\n\nFinish",
+    );
+  });
+
   it.each(["\u2028", "\u2029"])("keeps indentation after Unicode line breaks", (lineBreak) => {
     expect(
       rewriteRoutineSkillMentions(`Header${lineBreak}\t@日报  Read`, new Map([["日报", null]]))
@@ -482,6 +696,56 @@ describe("skill prompt helpers", () => {
     expect(twice.split(SAMPLE.trim()).length - 1).toBe(1);
     expect(expandSkillReferencesInPrompt(twice, skills)).toBe(twice);
   });
+});
+
+describe("skill catalog", () => {
+  it("limits both name and description by code point", () => {
+    const name = "Team  ".padEnd(79, "a");
+    const description = "😀".repeat(119);
+    const full = { ...skill, name: `${name}b`, description: `${description}b` };
+    const expected = `- ${full.name}: ${full.description}`;
+    expect(skillCatalogLine(full)).toBe(expected);
+    expect(formatSkillsCatalogInstruction([full])?.split("\n")).toContain(expected);
+    expect(skillCatalogLine({ name: `${name}ab`, description: `${description}ab` })).toBe(
+      `- ${name}…: ${description}…`,
+    );
+    expect(skillCatalogLine({ name: "😀".repeat(81), description: "Review" })).toBe(
+      `- ${"😀".repeat(79)}…: Review`,
+    );
+  });
+
+  it("counts separators and ellipses without splitting UTF-8 characters", () => {
+    const item = { ...skill, name: "A\nB", description: "  😀\t  next " };
+    const line = "- A B: 😀 next";
+    expect(skillCatalogLine(item)).toBe(line);
+    const preview = (maxBytes: number) =>
+      formatSkillsCatalogInstruction([item, item], { maxBytes })!
+        .split("\n")
+        .filter((s) => s.startsWith("- "));
+    expect(preview(0)).toEqual([]);
+    expect(preview(Buffer.byteLength("- A B: 😀…") - 1)).toEqual(["- A B: …"]);
+    expect(preview(Buffer.byteLength("- A B: 😀…"))).toEqual(["- A B: 😀…"]);
+    expect(preview(2 * Buffer.byteLength(line))).toEqual([line]);
+    expect(preview(2 * Buffer.byteLength(line) + 1)).toEqual([line, line]);
+  });
+
+  it("enforces the byte budget on verbose skill catalogs and guides discovery via find_tool", () => {
+    const verboseSkills = Array.from({ length: 40 }, (_, index) => ({
+      id: `skill-${index + 1}`,
+      name: `Plugin Skill ${String(index + 1).padStart(2, "0")}`,
+      description: `Detailed operational playbook number ${index + 1} `.repeat(20),
+      source: "plugin" as const,
+      readOnly: true,
+    }));
+    const instruction = formatSkillsCatalogInstruction(verboseSkills)!;
+    const bulletBlock = instruction
+      .split("\n")
+      .filter((line) => line.startsWith("- "))
+      .join("\n");
+    expect(Buffer.byteLength(bulletBlock, "utf8")).toBeLessThanOrEqual(2_400);
+    expect(instruction).toContain('find_tool (with query or group="skills")');
+    expect(instruction).toContain("omitted.");
+  });
 
   it("describes how to read available skills", () => {
     const line = formatSkillsCatalogInstruction([
@@ -513,8 +777,9 @@ describe("skill prompt helpers", () => {
       expect(instruction).toContain(
         `Skill catalog: ${total} total; ${shown} shown; ${total - shown} omitted.`,
       );
-      expect(instruction.match(/^- Skill /gm)).toHaveLength(shown);
-      expect(instruction).toContain(`- Skill ${String(shown).padStart(3, "0")}:`);
+      expect(instruction.match(/^- Skill .*$/gm)).toEqual(
+        entries.slice(0, shown).map((entry) => `- ${entry.name}: ${entry.description}`),
+      );
       expect(instruction).not.toContain("Private recipe body");
       if (total > 50) {
         expect(instruction).not.toContain("- Skill 051:");
@@ -608,8 +873,7 @@ describe("saved skill scalar and array fidelity", () => {
   ])("decodes imported quoted metadata $raw", ({ raw, expected }) => {
     const content = `---\nname: Fidelity recipe\ndescription: Preserve saved values\ndetail: ${raw}\n---\n# Body\n`;
     expect(standardFrontmatter(content).detail).toBe(expected);
-    const parsed = parseSkillMd(content);
-    if ("error" in parsed) throw new Error(parsed.error);
+    const parsed = readSkill(content);
     expect(parsed.frontmatter.detail).toBe(expected);
   });
 
@@ -618,14 +882,14 @@ describe("saved skill scalar and array fidelity", () => {
     { raw: "'", expected: "'" },
     { raw: '"', expected: '"' },
   ])("retains legacy nonstandard quoted metadata $raw", ({ raw, expected }) => {
-    const parsed = parseSkillMd(
+    const parsed = readSkill(
       `---\nname: Fidelity recipe\ndescription: Preserve saved values\ndetail: ${raw}\n---\nbody`,
     );
-    if ("error" in parsed) throw new Error(parsed.error);
     expect(parsed.frontmatter.detail).toBe(expected);
   });
 
   const values = [
+    "[agenda]",
     "1.10",
     "010",
     "-2.5",
@@ -636,6 +900,8 @@ describe("saved skill scalar and array fidelity", () => {
     '"',
     "'",
     "",
+    " leading",
+    "trailing ",
     "  padded  ",
     String.raw`C:\fixture, "quoted"`,
     "tab\tvalue, comma",
@@ -659,25 +925,7 @@ describe("saved skill scalar and array fidelity", () => {
   it.each(values.map((value) => ({ value })))(
     "preserves top-level and one-level metadata $value through three saves",
     ({ value }) => {
-      const expected = {
-        name: "Fidelity recipe",
-        description: "Preserve saved values",
-        detail: value,
-        metadata: { detail: value, enabled: true },
-      };
-      let content = buildSkillMd({
-        ...expected,
-        body: "# Body\n",
-        frontmatter: { detail: value, metadata: expected.metadata },
-      });
-      for (let edit = 0; edit < 3; edit += 1) {
-        expect(standardFrontmatter(content)).toEqual(expected);
-        const parsed = parseSkillMd(content);
-        if ("error" in parsed) throw new Error(parsed.error);
-        expect(parsed.frontmatter).toEqual(expected);
-        expect(parsed.body).toBe("# Body\n");
-        content = buildSkillMd(parsed);
-      }
+      checkSaves({ detail: value, metadata: { detail: value, enabled: true } });
     },
   );
 
@@ -687,14 +935,7 @@ describe("saved skill scalar and array fidelity", () => {
     "Tabs\tand, commas",
     '"quoted" start',
   ])("keeps the description %j across repeated saves", (description) => {
-    let content = buildSkillMd({ name: "Fidelity recipe", description, body: "body" });
-    for (let edit = 0; edit < 3; edit += 1) {
-      expect(standardFrontmatter(content).description).toBe(description);
-      const parsed = parseSkillMd(content);
-      if ("error" in parsed) throw new Error(parsed.error);
-      expect(parsed.description).toBe(description);
-      content = buildSkillMd(parsed);
-    }
+    checkSaves({}, description);
   });
 
   const jsonControls = [
@@ -719,38 +960,17 @@ describe("saved skill scalar and array fidelity", () => {
     { label: "lone low surrogate", char: "\udc00" },
     { label: "astral Unicode", char: "😀" },
   ];
-  const controlCases = jsonControls.flatMap(({ label, char }) =>
-    ["middle", "with newline"].flatMap((position) =>
-      ["top", "nested", "array"].map((location) => ({ label, char, position, location })),
-    ),
-  );
-  it.each(controlCases)(
-    "keeps decoded JSON controls: $label $position in $location metadata",
-    ({ char, position, location }) => {
-      const value = position === "middle" ? `first${char}second` : `first${char}second\nthird`;
-      const metadata =
-        location === "top"
-          ? { detail: value }
-          : location === "nested"
-            ? { metadata: { detail: value } }
-            : { values: [value] };
-      const expected = {
-        name: "Control recipe",
-        description: "Preserve decoded values",
-        ...metadata,
-      };
-      let content = buildSkillMd({ ...expected, body: "body", frontmatter: metadata });
-      for (let edit = 0; edit < 3; edit += 1) {
-        expect(content).not.toMatch(
-          // biome-ignore lint/suspicious/noControlCharactersInRegex: Checks forbidden YAML output codepoints deliberately.
-          /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ud800-\udfff\ufffe\uffff]/u,
-        );
-        expect(standardFrontmatter(content)).toEqual(expected);
-        const parsed = parseSkillMd(content);
-        if ("error" in parsed) throw new Error(parsed.error);
-        expect(parsed.frontmatter).toEqual(expected);
-        content = buildSkillMd(parsed);
-      }
+  it.each(jsonControls)(
+    "keeps decoded JSON controls: $label in scalar, map and array values",
+    ({ char }) => {
+      const detail = `first${char}second`;
+      const multiline = `${detail}\nthird`;
+      checkSaves({
+        detail,
+        multiline,
+        metadata: { detail, multiline },
+        values: [detail, multiline],
+      });
     },
   );
 
@@ -797,8 +1017,7 @@ describe("saved skill scalar and array fidelity", () => {
       ].join("\n");
       const expected = standardFrontmatter(content);
       for (let edit = 0; edit < 3; edit += 1) {
-        const parsed = parseSkillMd(content);
-        if ("error" in parsed) throw new Error(parsed.error);
+        const parsed = readSkill(content);
         expect(parsed.frontmatter).toEqual(expected);
         content = buildSkillMd(parsed);
         expect(standardFrontmatter(content)).toEqual(expected);
@@ -812,7 +1031,15 @@ describe("saved skill scalar and array fidelity", () => {
   it.each(arrayWhitespaceCases)(
     "preserves JSON arrays with whitespace $padding around $values",
     ({ padding, values }) => {
-      const content = `---\nname: Array recipe\ndescription: Preserve typed arrays\nvalues: ${padding}${JSON.stringify(values)}${padding}\nmetadata:\n  values: ${padding}${JSON.stringify(values)}${padding}\n---\nbody`;
+      const raw = `${padding}${JSON.stringify(values)}${padding}`;
+      const content = `---
+name: Array recipe
+description: Preserve typed arrays
+values: ${raw}
+metadata:
+  values: ${raw}
+---
+body`;
       const expected = {
         name: "Array recipe",
         description: "Preserve typed arrays",
@@ -822,8 +1049,7 @@ describe("saved skill scalar and array fidelity", () => {
       expect(standardFrontmatter(content)).toEqual(expected);
       let saved = content;
       for (let edit = 0; edit < 3; edit += 1) {
-        const parsed = parseSkillMd(saved);
-        if ("error" in parsed) throw new Error(parsed.error);
+        const parsed = readSkill(saved);
         expect(parsed.frontmatter).toEqual(expected);
         saved = buildSkillMd(parsed);
       }
@@ -835,8 +1061,7 @@ describe("saved skill scalar and array fidelity", () => {
     (raw) => {
       let content = `---\nname: Legacy recipe\ndescription: Preserve legacy values\nvalues: ${raw} \t\nmetadata:\n  values: ${raw} \t\n---\nbody`;
       for (let edit = 0; edit < 3; edit += 1) {
-        const parsed = parseSkillMd(content);
-        if ("error" in parsed) throw new Error(parsed.error);
+        const parsed = readSkill(content);
         expect(parsed.frontmatter.values).toBe(raw);
         expect(parsed.frontmatter.metadata).toEqual({ values: raw });
         content = buildSkillMd(parsed);
@@ -860,22 +1085,19 @@ describe("saved skill scalar and array fidelity", () => {
     { raw: '[{"value":1}]', expected: ['{"value":1}'] },
     { raw: "[[1]]", expected: ["[1]"] },
   ])("retains the scoped legacy array fallback for $raw", ({ raw, expected }) => {
-    const parsed = parseSkillMd(
+    const parsed = readSkill(
       `---\nname: Fidelity recipe\ndescription: Preserve saved values\nvalues: ${raw}\nmetadata:\n  values: ${raw}\n---\nbody`,
     );
-    if ("error" in parsed) throw new Error(parsed.error);
     expect(parsed.frontmatter.values).toEqual(expected);
     expect(parsed.frontmatter.metadata).toEqual({ values: raw });
   });
 
   it("retains legacy overflow normalization without introducing null", () => {
-    const parsed = parseSkillMd(
+    const parsed = readSkill(
       `---\nname: Fidelity recipe\ndescription: Preserve saved values\nvalues: [${"9".repeat(400)}]\n---\nbody`,
     );
-    if ("error" in parsed) throw new Error(parsed.error);
     expect(parsed.frontmatter.values).toEqual([Number.POSITIVE_INFINITY]);
-    const again = parseSkillMd(buildSkillMd(parsed));
-    if ("error" in again) throw new Error(again.error);
+    const again = readSkill(buildSkillMd(parsed));
     expect(again.frontmatter.values).toEqual(["Infinity"]);
   });
 });

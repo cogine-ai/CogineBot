@@ -1,9 +1,20 @@
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
+import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
+import type { ActionApprovalRule } from "@rakazo/core";
+import { toolRequiresApproval } from "@rakazo/core";
+import type { Computer } from "@rakazo/db";
 import { IsolationError } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
+import * as lifecycle from "../computer-lifecycle.js";
 import type { ExecutorDeps } from "../executor.js";
+import { FakeSandboxProvider } from "../fake-sandbox.js";
+import * as computers from "../member-computers.js";
+import type { ToolHost } from "../pi-agent-tools.js";
+import { toAgentTools } from "../pi-agent-tools.js";
 import { executeMemberTurn } from "./member-chat.js";
+import * as workspace from "./member-workspace.js";
 
 const viewer = { userId: "member", spaceId: "space" };
 const run = {
@@ -30,6 +41,7 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
   const read = vi.fn(async () => ({ documents }));
   const commit = vi.fn(async () => ({ revision: 1 }));
   const file = vi.fn(async () => ({ storageKey: "private-file", size: 4 }));
+  const rules: ActionApprovalRule[] = [];
   const bot = {
     name: "Support",
     title: "Assistant",
@@ -37,6 +49,7 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
     description: "Help with issues",
     instructions: "Use short replies.",
     disabledBuiltinTools,
+    computer: null as { kind: string } | null,
   };
   const execute = (
     during: (input: AgentRunRequest) => Promise<void>,
@@ -44,7 +57,15 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
   ) => {
     const deps = {
       secrets: [],
+      sandbox: {
+        describe: () => ({ capabilities: { graphical: false } }),
+        provisionKind: async () => {
+          if (bot.computer?.kind === "fake") return bot.computer.kind;
+          throw new Error("Provider unavailable");
+        },
+      },
       prisma: {
+        actionApprovalRule: { findMany: async () => rules },
         thread: { findFirst: grant },
         bot: { findFirstOrThrow: async () => bot },
         message: {
@@ -54,7 +75,7 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
           }),
           findMany: history,
         },
-        artifact: { findFirstOrThrow: file, findMany: async () => [] },
+        artifact: { findFirst: file, findMany: async () => [] },
       },
       artifacts: { get: async () => Buffer.from("Text") },
       memory: { read, commit },
@@ -73,10 +94,10 @@ function fixture(disabledBuiltinTools: string[] = [], scripted = false) {
       resolve,
       { owner: "worker", fence: 1 },
       new AbortController().signal,
-      { beforeDispatch: async () => true, onWork: vi.fn() },
+      { beforeDispatch: async () => true, onWork: vi.fn(), registerScreen: vi.fn() },
     );
   };
-  return { execute, resolve, history, read, commit, grant, bot, file, blocks, documents };
+  return { execute, resolve, history, read, commit, grant, bot, file, blocks, documents, rules };
 }
 
 describe("private member execution", () => {
@@ -86,6 +107,7 @@ describe("private member execution", () => {
       expect(input.model.id).toBe("personal-default");
       expect(input.fallbackModels).toBeUndefined();
       expect(input.instructions).toContain("Use short replies.");
+      expect(input.instructions).not.toContain("stageNote");
       expect(input.history).toEqual([{ role: "assistant", content: "Earlier private answer" }]);
       expect(input.tools.map((t) => t.name).sort()).toEqual([
         "read_file",
@@ -112,6 +134,17 @@ describe("private member execution", () => {
     f.bot.instructions = "Use detailed answers.";
     await f.execute(async (input) => {
       expect(input.instructions).toContain("Use detailed answers.");
+    });
+  });
+  it("still answers without computer tools if provisioning is unavailable", async () => {
+    const f = fixture();
+    Object.assign(f.bot, { computer: { kind: "docker" } });
+    await f.execute(async ({ tools }) => {
+      expect(tools.map((t) => t.name).sort()).toEqual([
+        "read_file",
+        "remember",
+        "suggest_team_learning",
+      ]);
     });
   });
   it.each(["例", "&", "<&>"])(
@@ -189,6 +222,28 @@ describe("private member execution", () => {
     );
     expect(f.file).toHaveBeenCalledTimes(1);
   });
+  it("includes the catalog but only expands a requested private playbook", async () => {
+    const f = fixture();
+    Object.assign(f.bot, {
+      taughtSkills: [
+        {
+          name: "Review guide",
+          goal: "Review",
+          memberThreadId: run.threadId,
+          playbook: { whenToUse: "For guides", steps: ["Read the private outline."] },
+        },
+      ],
+    });
+    await f.execute(async (input) => {
+      expect(input.instructions).toContain("Review guide");
+      expect(input.prompt).not.toContain("Read the private outline.");
+    });
+    f.blocks[0] = { kind: "text", text: "Run Review guide" };
+    await f.execute(async (input) => {
+      expect(input.prompt).toContain("Read the private outline.");
+    });
+  });
+
   it("honors disabled tools even when a runtime invokes one directly", async () => {
     const f = fixture(["remember"]);
     await f.execute(async (input) => {
@@ -199,9 +254,167 @@ describe("private member execution", () => {
     });
     expect(f.commit).not.toHaveBeenCalled();
   });
+  it("offers only workspace tools that need no built-in approval", () => {
+    for (const name of workspace.memberWorkspaceTools)
+      expect(toolRequiresApproval(name, false), name).toBe(false);
+  });
+
+  it.each(["deny", "require_approval"] as const)(
+    "blocks a private write under a member's %s rule",
+    async (effect) => {
+      const f = fixture();
+      f.bot.computer = { kind: "fake" };
+      f.rules.push({ effect, matchKind: "tool", matchValue: "write_file" });
+      await f.execute(async (input) => {
+        await expect(
+          input.executeTool!("write_file", { path: "draft.md", content: "Draft" }, "write"),
+        ).resolves.toEqual({
+          error: "This action is not allowed in this private chat.",
+        });
+      });
+    },
+  );
+
+  it("lets a private turn continue after a write with invalid content", async () => {
+    const f = fixture();
+    f.bot.computer = { kind: "fake" };
+    const reply = await f.execute(async (input) => {
+      const result = await input.executeTool!(
+        "write_file",
+        { path: "draft.md", content: 42 },
+        "write",
+      );
+      expect(result).toEqual({ error: "File content must be a string." });
+    });
+    expect(reply).toMatchObject({
+      outcome: "completed",
+      blocks: [{ kind: "text", text: "Reply" }],
+    });
+  });
+
+  it("retries a busy screen lease in the same turn and shares the successful lease", async () => {
+    const sandbox = new FakeSandboxProvider();
+    const context = {
+      ...viewer,
+      botId: run.botId,
+      runId: run.id,
+      operationId: "screen",
+      traceId: "trace",
+      signal: new AbortController().signal,
+    };
+    const ref = await sandbox.provision({ botId: "private", homePath: "" }, context);
+    const deps = {
+      sandbox,
+      jobs: { enqueue: async () => {} },
+      prisma: {
+        actionApprovalRule: { findMany: async () => [] },
+        computer: { findFirst: async () => ({ screenGeneration: 2 }) },
+      },
+    } as unknown as ExecutorDeps;
+    const machine = vi
+      .spyOn(computers, "privateComputer")
+      .mockResolvedValue({ id: "private" } as Computer);
+    const provision = vi.spyOn(lifecycle, "provisionComputer").mockResolvedValue(ref);
+    const acquire = vi
+      .spyOn(lifecycle, "acquireDedicatedScreenLeaseFence")
+      .mockRejectedValueOnce(new lifecycle.ComputerBusyError())
+      .mockResolvedValue({ computerId: "private", botId: run.botId, runId: run.id, fence: 2 });
+    try {
+      const tool = workspace.memberWorkspace(
+        deps,
+        context,
+        { threadId: run.threadId, grant: run.memberGrant, lease: { owner: "worker", fence: 1 } },
+        async () => {},
+        [],
+        vi.fn(),
+      );
+      await expect(tool("computer_observe", {}, "first")).rejects.toThrow(
+        lifecycle.ComputerBusyError,
+      );
+      await Promise.all([
+        tool("computer_observe", {}, "retry"),
+        tool("computer_observe", {}, "again"),
+        tool("write_file", { path: "notes.md", content: "Hello" }, "notes"),
+      ]);
+      expect(acquire).toHaveBeenCalledTimes(2);
+      expect(provision).toHaveBeenCalledOnce();
+    } finally {
+      machine.mockRestore();
+      provision.mockRestore();
+      acquire.mockRestore();
+    }
+  });
+
+  it("reserves the last attachment slot across parallel reads and releases it on failure", async () => {
+    const deps = {
+      prisma: { actionApprovalRule: { findMany: async () => [] } },
+    } as unknown as ExecutorDeps;
+    const tool = workspace.memberWorkspace(
+      deps,
+      {
+        ...viewer,
+        botId: run.botId,
+        runId: run.id,
+        operationId: "file",
+        traceId: "trace",
+        signal: new AbortController().signal,
+      },
+      { threadId: run.threadId, grant: run.memberGrant, lease: { owner: "worker", fence: 1 } },
+      async () => {},
+      Array(ATTACHMENT_MAX_COUNT - 1).fill({ kind: "file" }),
+      vi.fn(),
+    );
+    const attach = (id: string) => tool("attach_file", { path: "report.md" }, id);
+    expect(await Promise.all([attach("first"), attach("second")])).toEqual([
+      { error: "artifact storage unavailable" },
+      { error: `Attach at most ${ATTACHMENT_MAX_COUNT} files per reply.` },
+    ]);
+    await expect(attach("retry")).resolves.toEqual({ error: "artifact storage unavailable" });
+  });
+
+  it("separates same-name workspace files and attachments and skips disabled delivery", async () => {
+    const f = fixture(["attach_file"]);
+    f.bot.computer = { kind: "fake" };
+    const read = vi.fn(async () => "Updated");
+    const stub = vi.spyOn(workspace, "memberWorkspace").mockReturnValue(read);
+    try {
+      await f.execute(async (input) => {
+        expect(input.instructions).toContain("only to the current member");
+        expect(input.instructions).not.toContain("Use attach_file");
+        const tool = toAgentTools(input.tools, {
+          request: input,
+          depth: 0,
+          signal: new AbortController().signal,
+          queue: { push: vi.fn() },
+          toolCallBudget: { count: 0, inFlight: 0, limit: 10, exceeded: false },
+        } as unknown as ToolHost).find((candidate) => candidate.name === "read_file")!;
+        const get = async (source: string) => {
+          const args = { path: "notes.txt", source };
+          const validated = validateToolArguments(tool, {
+            type: "toolCall",
+            id: source,
+            name: tool.name,
+            arguments: (tool.prepareArguments?.(args) ?? args) as typeof args,
+          });
+          return (await tool.execute(source, validated)).details;
+        };
+        expect(await get("workspace")).toBe("Updated");
+        expect(await get("attachment")).toBe("Text");
+        await expect(get("other")).rejects.toThrow();
+        expect(read).toHaveBeenCalledOnce();
+        expect(f.file).toHaveBeenCalledOnce();
+      });
+    } finally {
+      stub.mockRestore();
+    }
+  });
+
   it("scopes attachment reads and refuses a subsequent unapproved memory write", async () => {
     const f = fixture();
     const reply = await f.execute(async (input) => {
+      await expect(
+        input.executeTool!("read_file", { path: "notes.txt", source: "workspace" }, "missing"),
+      ).rejects.toThrow(IsolationError);
       expect(await input.executeTool!("read_file", { path: "notes.txt" }, "file")).toBe("Text");
       await expect(
         input.executeTool!("remember", { content: "From file" }, "write"),

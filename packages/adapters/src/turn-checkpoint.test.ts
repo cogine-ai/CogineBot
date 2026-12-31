@@ -33,6 +33,45 @@ const checkpoint = {
 };
 
 describe("turn checkpoint", () => {
+  it("only accepts a completed checkpoint with every matching result", () => {
+    const result = {
+      role: "toolResult",
+      toolCallId: "pending",
+      toolName: "write_file",
+      content: [{ type: "text", text: "saved" }],
+      details: {},
+      isError: false,
+      timestamp: 1,
+    } as const;
+    const restore = (...tail: unknown[]) =>
+      restoreTurnCheckpoint(
+        JSON.stringify({
+          ...checkpoint,
+          pendingToolCallId: null,
+          messages: [...checkpoint.messages, ...tail],
+        }),
+        { provider: "fixture", id: "first" },
+      );
+    const completed = restore(result);
+    expect(completed.pendingToolCallId).toBeNull();
+    for (const missingToolRounds of [-1, 2.5, "5"]) {
+      expect(() =>
+        restoreTurnCheckpoint(JSON.stringify({ ...completed, missingToolRounds }), {
+          provider: "fixture",
+          id: "first",
+        }),
+      ).toThrow("Unsupported turn checkpoint");
+    }
+    expect(() => restore()).toThrow("Unsupported turn checkpoint");
+    expect(() => restore({ ...result, toolName: "read_file" })).toThrow(
+      "Unsupported turn checkpoint",
+    );
+    expect(() => restore({ ...result, toolCallId: "other" })).toThrow(
+      "Unsupported turn checkpoint",
+    );
+    expect(() => restore(result, result)).toThrow("Unsupported turn checkpoint");
+    expect(() => restore(result, assistant)).toThrow("Unsupported turn checkpoint");
+  });
   it("round trips deterministically and preserves its original prefix", () => {
     const blob = serializeTurnCheckpoint(checkpoint);
     const first = restoreTurnCheckpoint(blob, { provider: "fixture", id: "first" });
@@ -348,6 +387,7 @@ describe("turn checkpoint validation and private result ownership", () => {
     { name: "provider", patch: { provider: 1 } },
     { name: "model", patch: { model: {} } },
     { name: "pending ID", patch: { pendingToolCallId: "" } },
+    { name: "missing rounds on a pending call", patch: { missingToolRounds: 1 } },
     { name: "messages container", patch: { messages: {} } },
     { name: "unknown message role", patch: { messages: [{ role: "unknown", content: [] }] } },
     { name: "user content", patch: { messages: [{ role: "user", content: null }] } },

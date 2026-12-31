@@ -109,7 +109,7 @@ it("setup offers all 37 native apps through the existing application form", asyn
   await render("outlook-mail");
   const application = control("Application") as HTMLSelectElement;
   expect(application.options).toHaveLength(37);
-  expect([...application.options].map((x) => x.textContent)).toContain("飞书 / Lark");
+  expect([...application.options].map((x) => x.textContent)).toContain("Feishu / Lark");
   expect(control("Client ID")).toBeTruthy();
   expect(container.textContent).toContain("Mail.Read");
   expect(container.textContent).not.toContain("Corp ID");

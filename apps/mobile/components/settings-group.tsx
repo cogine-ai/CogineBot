@@ -64,6 +64,7 @@ export function SettingsGroup({
 type SettingsRowProps = Omit<PressableProps, "children" | "style"> & {
   title: string;
   detail?: string;
+  numberOfLines?: number;
   value?: string;
   chevron?: "right" | "down";
   prominent?: boolean;
@@ -76,6 +77,7 @@ type SettingsRowProps = Omit<PressableProps, "children" | "style"> & {
 export function SettingsRow({
   title,
   detail,
+  numberOfLines,
   value,
   chevron,
   prominent,
@@ -98,11 +100,16 @@ export function SettingsRow({
       {leading}
       <View style={styles.titleColumn}>
         <Text
+          numberOfLines={numberOfLines}
           style={[styles.title, prominent && styles.prominent, destructive && styles.destructive]}
         >
           {title}
         </Text>
-        {detail ? <Text style={styles.detail}>{detail}</Text> : null}
+        {detail ? (
+          <Text style={styles.detail} numberOfLines={numberOfLines}>
+            {detail}
+          </Text>
+        ) : null}
         {stacked ? end : null}
       </View>
       {stacked ? null : end}

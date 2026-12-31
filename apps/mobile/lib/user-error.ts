@@ -2,12 +2,17 @@ import type { CredentialField } from "@rakazo/core";
 import { authErrorMessage, userErrorMessage } from "@rakazo/core";
 import { t } from "./i18n";
 
+export { memberAccessDenied } from "@rakazo/core";
+
 /** Text for a failure: human messages pass through; network and implementation detail become copy. */
 export function errorText(
   error: unknown,
   fallback = t("Something went wrong. Try again."),
 ): string {
-  return userErrorMessage(error, { fallback, offline: t("Could not reach the server") });
+  const message = userErrorMessage(error, { fallback, offline: t("Could not reach the server") });
+  return message === "This prompt is no longer awaiting an answer"
+    ? t("This prompt is no longer awaiting an answer")
+    : message;
 }
 
 export function credentialIssueText(field: CredentialField): string {

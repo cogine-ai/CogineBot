@@ -1,11 +1,15 @@
 name: Repository CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
-  workflow_dispatch:
+  workflow_call:
+    secrets:
+      EXPO_TOKEN:
+        required: false
     inputs:
+      slot:
+        type: string
+        required: true
       upload_artifacts:
         description: Upload generated screenshots and diagnostics
         type: boolean
@@ -16,8 +20,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: repository-ci-${{ github.event.pull_request.number || github.ref }}
-  # A main run may publish an OTA update; let it finish before the next main run.
+  # Keep both lock names during rollout. Only these locks grant execution,
+  # including when a rerun reuses a slot or two admissions see stale state.
+  group: >-
+    repository-ci-${{
+      github.ref == 'refs/heads/main' && (inputs.slot == 'odd' && 'main-odd' || 'main-even')
+      || github.event.pull_request.number || github.ref
+    }}
   queue: ${{ github.ref == 'refs/heads/main' && 'max' || 'single' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -54,8 +63,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.route.outputs.matrix }}
-      has_checks: ${{ steps.route.outputs.has_checks }}
       web: ${{ steps.route.outputs.web }}
+      has_checks: ${{ steps.route.outputs.has_checks }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -65,12 +74,15 @@ jobs:
         with:
           node-version: 24.22.3
       - run: node scripts/check-repository.mjs
-      - run: bash infra/compose/run-smokes.sh
       - run: bash scripts/lint-workflows.sh
-      - run: node --test scripts/ci-router.test.mjs
+      - run: node scripts/check-arch.mjs
+      - run: node --test scripts/check-arch.test.mjs scripts/check-ui-evidence.test.mjs scripts/test-changed.test.mjs scripts/ci-router.test.mjs scripts/ci-slot.test.mjs
       - name: Route checks from the PR diff
         id: route
         run: node scripts/ci-router.mjs
+      - name: Check Compose examples when the shell job is absent
+        if: steps.route.outputs.shell != 'true'
+        run: bash infra/compose/run-smokes.sh
 
   checks:
     name: ${{ matrix.check }}
@@ -80,8 +92,11 @@ jobs:
     if: needs.repository.outputs.has_checks == 'true'
     strategy:
       fail-fast: false
+      # Two main runs share 16 matrix slots. Other refs retain the platform matrix limit.
+      max-parallel: ${{ github.ref == 'refs/heads/main' && 8 || 256 }}
       matrix: ${{ fromJSON(needs.repository.outputs.matrix) }}
     env:
+      E2E_CAPTURE_SCREENSHOTS: ${{ matrix.lane == 'web' && (github.event_name == 'pull_request' || inputs.upload_artifacts == true) && '1' || '0' }}
       CI_SHARD: ${{ matrix.shard }}
       CI_TEST_LANE: ${{ (matrix.lane == 'unit' || startsWith(matrix.lane, 'shell-')) && matrix.lane || '' }}
     steps:
@@ -102,7 +117,8 @@ jobs:
           mkdir -p test-report/repository-ci
           pnpm install --frozen-lockfile --ignore-scripts 2>&1 | tee test-report/repository-ci/install.log
       - name: Generate Prisma clients explicitly
-        if: matrix.lane != 'marketing' && !startsWith(matrix.lane, 'shell-')
+        # The integration and browser harnesses generate their own clients.
+        if: matrix.lane == 'static' || matrix.lane == 'build' || matrix.lane == 'unit' || matrix.lane == 'desktop'
         run: |
           set -euo pipefail
           pnpm db:generate 2>&1 | tee test-report/repository-ci/prisma-generate.log
@@ -131,7 +147,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           pnpm --filter @rakazo/desktop exec node node_modules/electron/install.js
-      - name: Test packaged desktop protocol integration
+      - name: Run isolated Linux desktop tests
         if: matrix.lane == 'desktop'
         env:
           RAKAZO_DISABLE_AUTO_UPDATE: "1"
@@ -141,7 +157,8 @@ jobs:
           XDG_CONFIG_HOME: ${{ runner.temp }}/desktop-protocol-${{ github.run_id }}-${{ github.run_attempt }}/config
           XDG_DATA_HOME: ${{ runner.temp }}/desktop-protocol-${{ github.run_id }}-${{ github.run_attempt }}/data
           XDG_CURRENT_DESKTOP: X-Generic
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/desktop-protocol-${{ github.run_id }}-${{ github.run_attempt }}/runtime
+          # The protocol fixture removes its root before the other specs finish.
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/desktop-runtime-${{ github.run_id }}-${{ github.run_attempt }}
           RAKAZO_PERFORMANCE_USER_DATA: ${{ runner.temp }}/desktop-protocol-${{ github.run_id }}-${{ github.run_attempt }}/profiles
         run: |
           set -euo pipefail
@@ -149,14 +166,14 @@ jobs:
           pnpm --filter @rakazo/desktop build
           mkdir -p "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
-          xvfb-run -a dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & pnpm --filter @rakazo/desktop exec playwright test --config e2e/playwright.config.ts deep-links.spec.ts'
+          xvfb-run -a dbus-run-session -- bash -c 'openbox >/dev/null 2>&1 & pnpm --filter @rakazo/desktop exec playwright test --config e2e/playwright.config.ts'
       - name: Retain native desktop acceptance evidence
         if: matrix.lane == 'desktop' && !cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-protocol-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            apps/desktop/e2e/screenshots/deep-links-*.png
+            apps/desktop/e2e/screenshots/*.png
             apps/desktop/test-results/
           if-no-files-found: error
           retention-days: 7
@@ -169,42 +186,81 @@ jobs:
             args+=(--shard="$CI_SHARD")
           fi
           pnpm run test "${args[@]}" 2>&1 | tee test-report/repository-ci/unit.log
-      - name: Run page browser helper contracts
-        if: matrix.lane == 'unit' && (matrix.shard == '' || matrix.shard == '1/2')
-        run: |
-          set -euo pipefail
-          python3 -m unittest discover -s infra/sandboxes/computer -p 'test_page_browser*.py'
-          test -f infra/sandboxes/computer/test_page_secrets.py
-          python3 -m unittest discover -s infra/sandboxes/computer -p test_page_secrets.py
-          python3 -m unittest discover -s infra/sandboxes/computer -p test_install_agent_browser.py
       - name: Run the official isolated PostgreSQL suites
         if: matrix.lane == 'integration'
         run: |
           set -euo pipefail
           pnpm test:integration -- --sandbox=fake --runtime=scripted --shard="$CI_SHARD" 2>&1 | tee test-report/repository-ci/integration.log
+      - name: Identify the runner image for font reuse
+        if: matrix.lane == 'web'
+        id: font-image
+        run: echo "version=${ImageOS:-unknown}-${ImageVersion:-$GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+      - name: Reuse Ubuntu CJK fonts for this runner image
+        if: matrix.lane == 'web'
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/ci-noto-cjk
+          key: noto-cjk-v1-${{ runner.arch }}-${{ steps.font-image.outputs.version }}-${{ hashFiles('scripts/install-ci-cjk-fonts.mjs') }}
       - name: Install Chromium and CJK fonts
         if: matrix.lane == 'web'
         timeout-minutes: 5
+        env:
+          CI_FONT_CACHE: ${{ runner.temp }}/ci-noto-cjk
         run: |
           set -euo pipefail
-          node scripts/install-ci-cjk-fonts.mjs /etc/apt/sources.list.d/ubuntu.sources 2>&1 | tee test-report/repository-ci/cjk-fonts-install.log
+          fonts=(Noto{Sans,Serif}CJK-{Regular,Bold}.ttc)
+          cached_fonts_ready() {
+            [[ -d "${CI_FONT_CACHE:-}" && ! -L "$CI_FONT_CACHE" ]] || return 1
+            for file in "${fonts[@]}"; do
+              local font="$CI_FONT_CACHE/$file"
+              [[ -f "$font" && ! -L "$font" ]] || return 1
+              fc-query --format '%{family}\n' "$font" | grep -E 'Noto (Sans|Serif) CJK SC' >/dev/null || return 1
+            done
+          }
+          if cached_fonts_ready; then
+            # Only install cached font data in the unprivileged user's font directory.
+            mkdir -p "$HOME/.local/share/fonts"
+            cp "${fonts[@]/#/$CI_FONT_CACHE/}" "$HOME/.local/share/fonts/"
+          else
+            node scripts/install-ci-cjk-fonts.mjs /etc/apt/sources.list.d/ubuntu.sources 2>&1 | tee test-report/repository-ci/cjk-fonts-install.log
+            # A different package layout can still serve the tests without populating a cache.
+            system_fonts="/usr/share/fonts/opentype/noto"
+            if [[ -n "${CI_FONT_CACHE:-}" && ! -e "$CI_FONT_CACHE" && ! -L "$CI_FONT_CACHE" ]]; then
+              sources=()
+              for file in "${fonts[@]}"; do
+                if [[ -f "$system_fonts/$file" ]]; then sources+=("$system_fonts/$file"); fi
+              done
+              if [[ ${#sources[@]} -eq ${#fonts[@]} ]]; then
+                mkdir -p "$CI_FONT_CACHE"
+                cp "${sources[@]}" "$CI_FONT_CACHE/"
+              fi
+            fi
+          fi
           fc-match 'sans-serif:lang=zh-cn' 2>&1 | tee -a test-report/repository-ci/cjk-fonts-install.log
           pnpm --filter @rakazo/web exec playwright install chromium 2>&1 | tee test-report/repository-ci/chromium-install.log
       - name: Install the pinned page browser engine
-        if: matrix.lane == 'web'
+        if: matrix.lane == 'web' && contains(matrix.specs, 'page-browser')
         timeout-minutes: 3
         run: |
           set -euo pipefail
           infra/sandboxes/computer/install-agent-browser.sh "$RUNNER_TEMP/page-browser-engine"
+      - name: Bundle the web client for preview shards
+        if: matrix.lane == 'web' && matrix.preview
+        env:
+          VITE_DEFAULT_UI_LOCALE: en
+        # Preserve test-mode Lingui fallback messages for untranslated UI.
+        run: pnpm --filter @rakazo/web exec vite build
       - name: Run selected web specs with the official offline harness
         if: matrix.lane == 'web'
         env:
+          PLAYWRIGHT_USE_PREVIEW: ${{ matrix.preview && '1' || '0' }}
+          CI_WEB_SPECS: ${{ join(matrix.specs, '|') }}
           RAKAZO_AGENT_BROWSER: ${{ runner.temp }}/page-browser-engine/agent-browser
         run: |
           set -euo pipefail
-          xvfb-run -a pnpm test:e2e -- --sandbox=fake --runtime=scripted --shard="$CI_SHARD" '--spec=(pages|page-browser|failure-recovery-auth|failure-recovery|routine-execution|messaging-settings|bot-templates|account-profile|model-settings|chat-reliability|artifact-preview|artifacts-tab|chat-copy|markdown-table|markdown-diagram|peer-messages|bot-timeline|bot-workbench|spaces|space-settings|desktop-shell|computer-storage|computer-update|continuous-chat|composer-history|composer-paste|composer-send-failure|routine-crud|sidebar-account|sidebar-density|team-computer|teach-task|message-quote|message-hover-actions|mention-picker-keyboard|golden|run-failure|run-status|chat-progress-messages|group-chats|group-member-settings|group-chat-creation|avatar-studio|avatar-editor|avatar-motion|avatar-style|bot-crud|bot-credentials|login-card|secret-card|choice-card|activity-list|ui-appearance|bot-organization|collapsible-sidebar-sections|sidebar-reporting-tree|sidebar-roster-title|sidebar-work-status|on-hand|new-bot-ux|resizable-side-panel|consequential-approval|graphql-integrations|load-failure|mcp-oauth|onboarding-conversation|onboarding-design|onboarding-model-required|onboarding-model-auto-skip|onboarding-model-labels|auth-lifecycle|mcp-results|t3-session|stuck-work|connector-accounts|native-connectors|native-event-authoring|native-notion-webhook|native-batch2|native-remaining|mcp-approval-card|integration-setup|openapi-import|github-plugins|bot-packages|deployment-transfer|takeover-release|computer-needs-you-card|message-jump|billing-paywall|input-accessibility|knowledge-panel|single-bot-chat-layout|workspace-shell|conversation-cards|settings-shell)\.spec\.ts' 2>&1 | tee test-report/repository-ci/web-e2e.log
+          xvfb-run -a pnpm test:e2e -- --sandbox=fake --runtime=scripted --spec="(^|/)($CI_WEB_SPECS)\.spec\.ts$" 2>&1 | tee test-report/repository-ci/web-e2e.log
       - name: Verify board localization
-        if: matrix.lane == 'web' && matrix.shard == '1/6'
+        if: matrix.lane == 'web' && matrix.extra == 'board'
         env:
           TICKET_BOARD_ENABLED: "true"
           PLAYWRIGHT_OUTPUT_DIR: ${{ github.workspace }}/apps/web/test-results/board-localization
@@ -213,7 +269,7 @@ jobs:
           set -euo pipefail
           xvfb-run -a pnpm test:e2e -- --sandbox=fake --runtime=scripted '--spec=(^|/)board\.spec\.ts$' 2>&1 | tee test-report/repository-ci/board.log
       - name: Verify first-run chat without a default model
-        if: matrix.lane == 'web' && matrix.shard == '1/3'
+        if: matrix.lane == 'web' && matrix.extra == 'onboarding-model-skip'
         env:
           MODEL_LIVE_CATALOG_ENABLED: "off"
           OPENROUTER_API_KEY: ""
@@ -223,18 +279,23 @@ jobs:
           PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ github.workspace }}/playwright-model-skip-report
         run: |
           set -euo pipefail
-          xvfb-run -a pnpm test:e2e -- --sandbox=fake --runtime=pi --spec=onboarding-model-skip.spec.ts 2>&1 | tee test-report/repository-ci/model-skip.log
-      - name: Collect acceptance screenshots for this shard
+          xvfb-run -a pnpm test:e2e -- --sandbox=fake --runtime=pi '--spec=(^|/)onboarding-model-skip\.spec\.ts$' 2>&1 | tee test-report/repository-ci/model-skip.log
+      # One archive per selected shard. Replace only that shard on a retry.
+      - name: Retain PR acceptance evidence
         if: github.event_name == 'pull_request' && matrix.lane == 'web' && success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: acceptance-shard-${{ strategy.job-index }}
+          name: acceptance-${{ github.run_id }}-${{ github.sha }}-${{ strategy.job-index }}
           overwrite: true
-          path: apps/web/test-results/
+          path: |
+            apps/web/test-results/**/*.png
+            apps/web/test-results/**/*-measurements.json
+            apps/web/test-results/**/*-footer.json
+            !apps/web/test-results/**/attachments/**
           if-no-files-found: error
           retention-days: 7
       - name: Retain successful synthetic UI screenshots
-        if: inputs.upload_artifacts == true && matrix.lane == 'web' && success()
+        if: github.event_name != 'pull_request' && inputs.upload_artifacts == true && matrix.lane == 'web' && success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: repository-ci-web-screenshots-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -264,359 +325,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24.22.3
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: acceptance-shard-*
-          path: apps/web/test-results
-          merge-multiple: true
-      - name: Retain conversation card screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: conversation-card-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            apps/web/test-results/conversation-cards-*/b-*.png
-            apps/web/test-results/choice-card-*/choice-selection-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain settings window screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: settings-window-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/settings-shell-*/settings-window-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain diagram UI acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: diagram-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/markdown-diagram-*/**/markdown-diagram-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain integration brand screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: integration-brand-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/integration-setup-*/**/integration-brands-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Require private Page acceptance views
-        run: |
-          for view in page-chat-tool page-chat-card page-full-screen page-print page-updated-below page-library-menu page-library-pinned page-delete-confirm page-library-empty page-link-confirm page-origin-group page-rejected-context; do
-            match="$(find apps/web/test-results -type f -path '*/pages-*/*' -name "${view}.png" -print -quit)"
-            if [ -z "$match" ]; then
-              echo "Missing private Page screenshot: $view" >&2
-              exit 1
-            fi
-          done
-      - name: Retain private Page acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: private-page-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/pages-*/**/page-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain model connection acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: model-connection-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            apps/web/test-results/model-settings-*/**/a1-*.png
-            apps/web/test-results/model-settings-*/**/chatgpt-plan-*.png
-            apps/web/test-results/run-failure-*/**/model-policy-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain first-run acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: first-run-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            apps/web/test-results/onboarding-conversation-*/first-run-*.png
-            apps/web/test-results/onboarding-design-*/ab-*.png
-            apps/web/test-results/onboarding-design-*/ab-*-measurements.json
-            apps/web/test-results/model-skip/onboarding-model-skip-*/first-run-*.png
-            apps/web/test-results/model-skip/onboarding-model-skip-*/first-run-*-footer.json
-            apps/web/test-results/model-skip/onboarding-model-skip-*/first-run-*-design-measurements.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain Bot settings acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: bot-settings-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            apps/web/test-results/bot-crud-*/**/27a-settings-panel.png
-            apps/web/test-results/bot-crud-*/**/a3-shared-notification-setting.png
-            apps/web/test-results/bot-crud-*/**/bot-settings-*.png
-            apps/web/test-results/account-profile-*/**/a5-instructions-conflict.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain single-Bot chat acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: single-bot-chat-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            apps/web/test-results/single-bot-chat-layout-*/**/chat-layout-*.png
-            apps/web/test-results/single-bot-chat-layout-*/**/avatar-colors-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain Bots workbench screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: bot-workbench-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/bot-workbench-*/bot-workbench-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain Bot timeline acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: bot-timeline-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/bot-timeline-*/bot-timeline-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain group and Space settings acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: group-space-settings-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            apps/web/test-results/space-settings-*/**/space-*.png
-            apps/web/test-results/group-member-settings-*/**/a4-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain Bot template acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: bot-template-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/bot-templates-*/**/a6-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain channel delivery acceptance screenshot
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: messaging-channel-delivery-screenshot-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/messaging-settings-*/**/messaging-channel-delivery.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain Slack workspace acceptance screenshot
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: slack-workspace-settings-screenshot-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/messaging-settings-*/**/slack-workspace-settings.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain run status acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: run-status-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/run-status-*/**/run-status-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain failure recovery acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: failure-recovery-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            apps/web/test-results/failure-recovery-*/**/b5-*.png
-            apps/web/test-results/composer-send-failure-*/**/chat-send-pending-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain account and profile acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: account-profile-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/account-profile-*/**/a5-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain OpenAPI import acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: openapi-import-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/openapi-import-*/**/b23-openapi-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain takeover release acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: takeover-release-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/takeover-release-*/**/b31-takeover-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain message jump acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: message-jump-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/message-jump-*/**/b31-jump-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain passive computer panel acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: passive-computer-panel-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/team-computer-*/**/b41-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain visible computer attendance acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: visible-computer-attendance-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/team-computer-*/**/b42-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain computer storage acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: computer-storage-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/computer-storage-*/**/computer-storage-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain computer recovery acceptance screenshot
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: computer-recovery-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/chat-reliability-*/**/b43-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain computer stop confirmation screenshot
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: computer-stop-ui-screenshot-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/computer-update-*/**/computer-stop-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain computer workspace save screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: computer-workspace-save-ui-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/computer-update-*/**/computer-save-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain computer runtime limit screenshot
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: computer-active-limit-ui-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/computer-update-*/**/computer-active-limit-*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain access recovery acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: access-recovery-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/billing-paywall-*/**/*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain chat copy acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: chat-copy-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/chat-copy-*/**/*.png
-          if-no-files-found: error
-          retention-days: 7
-      - name: Retain chat input accessibility screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: chat-input-accessibility-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/input-accessibility-*/**/*.png
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Require plugin acceptance views
-        run: |
-          for view in d011-plugin-preview d011-plugin-preview-320 d011-plugin-installed d011-plugin-cleanup-failed d011-plugin-unknown d011-plugin-member-management d012-plugin-discovery d012-plugin-guided d012-plugin-guided-320 d012-plugin-oauth-uncertain d012-plugin-oauth-popup; do
-            match="$(find apps/web/test-results -type f -path '*/github-plugins-*/*' -name "${view}.png" -print -quit)"
-            if [ -z "$match" ]; then
-              echo "Missing plugin screenshot: $view" >&2
-              exit 1
-            fi
-          done
-      - name: Retain plugin installation acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: plugin-install-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            apps/web/test-results/github-plugins-*/**/d011-plugin-*.png
-            apps/web/test-results/github-plugins-*/**/d012-plugin-*.png
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Require Bot package acceptance views
-        run: |
-          for view in d021-package-review d021-package-review-320 d021-package-skill-conflict d021-package-imported d021-package-export d021-package-unknown d021-package-recovered agent-backup-import d021-package-backup-mcp-review d021-package-backup-mcp-pending d021-package-backup-model-key d021-package-skill-files d021-package-backup-skill-files; do
-            match="$(find apps/web/test-results -type f -path '*/bot-packages-*/*' -name "${view}.png" -print -quit)"
-            if [ -z "$match" ]; then
-              echo "Missing Bot package screenshot: $view" >&2
-              exit 1
-            fi
-          done
-      - name: Retain Bot package acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: bot-package-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            apps/web/test-results/bot-packages-*/**/d021-package-*.png
-            apps/web/test-results/bot-packages-*/**/agent-backup-import.png
-          if-no-files-found: error
-          retention-days: 7
-
-
-      - name: Require credential transfer acceptance views
-        run: |
-          for view in d022-transfer-target-plan d022-transfer-source-confirm d022-transfer-partial-unknown d022-transfer-status-320; do
-            match="$(find apps/web/test-results -type f -path '*/deployment-transfer-*/*' -name "${view}.png" -print -quit)"
-            if [ -z "$match" ]; then
-              echo "Missing credential transfer screenshot: $view" >&2
-              exit 1
-            fi
-          done
-      - name: Retain credential transfer acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: deployment-transfer-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/deployment-transfer-*/**/d022-transfer-*.png
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Retain Bot memory conflict acceptance screenshot
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: bot-memory-conflict-screenshot-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/knowledge-panel-*/**/85-knowledge-memory-conflict.png
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Require whole MCP result acceptance views
-        run: |
-          for view in mcp-results-default-1280 mcp-results-default-390 mcp-results-existing-1280 mcp-results-existing-390; do
-            match="$(find apps/web/test-results -type f -path '*/mcp-results-*/*' -name "${view}.png" -print -quit)"
-            if [ -z "$match" ]; then
-              echo "Missing MCP result screenshot: $view" >&2
-              exit 1
-            fi
-          done
-      - name: Retain whole MCP result acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: mcp-results-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/mcp-results-*/**/mcp-results-*.png
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Require T3 session acceptance views
-        run: |
-          for state in running completed; do
-            for theme in light dark; do
-              view="t3-session-${state}-${theme}"
-              match="$(find apps/web/test-results -type f -path '*/t3-session-*/*' -name "${view}.png" -print -quit)"
-              if [ -z "$match" ]; then
-                echo "Missing T3 session screenshot: $view" >&2
-                exit 1
-              fi
-            done
-          done
-      - name: Retain T3 session acceptance screenshots
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: t3-session-ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: apps/web/test-results/t3-session-*/**/t3-session-*.png
-          if-no-files-found: error
-          retention-days: 7
+          pattern: acceptance-${{ github.run_id }}-${{ github.sha }}-*
+          path: ${{ runner.temp }}/acceptance
+      - name: Verify every selected shard and required view
+        env:
+          CI_MATRIX: ${{ needs.repository.outputs.matrix }}
+        run: node scripts/check-ui-evidence.mjs "$RUNNER_TEMP/acceptance"
 
   result:
     name: CI result
@@ -625,30 +348,35 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require every selected check and screenshot validation
+      - name: Require every selected check
         env:
           REPOSITORY_RESULT: ${{ needs.repository.result }}
           CHECKS_SELECTED: ${{ needs.repository.outputs.has_checks }}
           CHECKS_RESULT: ${{ needs.checks.result }}
-          SCREENSHOTS_SELECTED: ${{ github.event_name == 'pull_request' && needs.repository.outputs.web == 'true' }}
+          EVENT_NAME: ${{ github.event_name }}
+          WEB_SELECTED: ${{ needs.repository.outputs.web }}
           SCREENSHOTS_RESULT: ${{ needs.screenshots.result }}
         run: |
           set -euo pipefail
-          [[ "$REPOSITORY_RESULT" == success ]]
+          [[ "$REPOSITORY_RESULT" == success ]] || exit 1
+          [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == push || "$EVENT_NAME" == workflow_dispatch ]] || exit 1
+          [[ "$WEB_SELECTED" == true || "$WEB_SELECTED" == false ]] || exit 1
+          [[ "$WEB_SELECTED" == false || "$CHECKS_SELECTED" == true ]] || exit 1
           if [[ "$CHECKS_SELECTED" == true ]]; then
-            [[ "$CHECKS_RESULT" == success ]]
+            [[ "$CHECKS_RESULT" == success ]] || exit 1
           else
-            [[ "$CHECKS_RESULT" == skipped ]]
+            [[ "$CHECKS_SELECTED" == false && "$CHECKS_RESULT" == skipped ]] || exit 1
           fi
-          if [[ "$SCREENSHOTS_SELECTED" == true ]]; then
-            [[ "$SCREENSHOTS_RESULT" == success ]]
+          if [[ "$EVENT_NAME" == pull_request && "$WEB_SELECTED" == true ]]; then
+            [[ "$SCREENSHOTS_RESULT" == success ]] || exit 1
           else
-            [[ "$SCREENSHOTS_RESULT" == skipped ]]
+            [[ "$SCREENSHOTS_RESULT" == skipped ]] || exit 1
           fi
 
   publish-mobile-update:
     name: Publish compatible mobile update
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Trust the aggregate result and honor cancellation.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !cancelled() && needs.result.result == 'success'
     needs: result
     runs-on: ubuntu-latest
     timeout-minutes: 20

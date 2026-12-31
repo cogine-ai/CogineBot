@@ -11,7 +11,11 @@ import type {
   StreamedPortableFile,
   WorkspaceExportLimits,
 } from "@rakazo/adapter-kit";
-import { SandboxDamagedError, WorkspaceTooLargeError } from "@rakazo/adapter-kit";
+import {
+  ComputerResourceError,
+  SandboxDamagedError,
+  WorkspaceTooLargeError,
+} from "@rakazo/adapter-kit";
 import type { ComputerMode, WorkspaceSaveProgress } from "@rakazo/contracts";
 import { parseScreenLeaseId } from "@rakazo/core";
 import { browserProfilePathForScreen } from "@rakazo/core/node/desktop-runtime";
@@ -76,17 +80,34 @@ export async function ensureComputerWorkspaceLayout(
 ): Promise<void> {
   if (scope !== "team" || !botId) return;
   let exitCode: number | undefined;
+  let stdout = "";
   let stderr = "";
   for await (const event of sandbox.execute(
     computer,
     { argv: ["mkdir", "-p", "shared", teamBotWorkspaceDirectory(botId)] },
     context,
   )) {
+    if (event.type === "stdout") stdout += event.data;
     if (event.type === "stderr") stderr += event.data;
     if (event.type === "exit") exitCode = event.code;
   }
   if (exitCode !== 0) {
-    throw new Error(`Could not prepare Team Computer folders${stderr ? `: ${stderr.trim()}` : ""}`);
+    const detail = [stderr.trim(), stdout.trim()].filter(Boolean).join("\n");
+    const message = `Could not prepare Team Computer folders${detail ? `: ${detail}` : ""}`;
+    if (
+      /oci runtime exec failed|procready not received|unable to start container process|resource temporarily unavailable|cannot fork|can't start new thread|pthread_create|failed to create new os thread|\benospc\b|no space left on device/i.test(
+        detail,
+      )
+    ) {
+      const kind = /\benospc\b|no space left on device/i.test(detail)
+        ? "disk_full"
+        : "threads_exhausted";
+      const health = await sandbox
+        .inspectComputerHealth?.(computer, context)
+        .catch(() => undefined);
+      throw new ComputerResourceError(kind, message, { health });
+    }
+    throw new Error(message);
   }
 }
 

@@ -5,11 +5,21 @@ import { assertManagedPluginActive, IsolationError, PluginInstallInactiveError }
 const selection = {
   id: true,
   slug: true,
+  botScope: true,
   allowAllTools: true,
   allowedTools: true,
   verbatimResults: true,
   installId: true,
 } as const;
+
+function visibleToBot(
+  row: { botScope?: string; assignments?: ReadonlyArray<{ botId: string }> },
+  botId: string,
+): boolean {
+  if (row.botScope === undefined || row.botScope === "all") return true;
+  if (row.botScope !== "selected") return false;
+  return Boolean(row.assignments?.some((assignment) => assignment.botId === botId));
+}
 
 async function activePlugin(
   prisma: PrismaClient,
@@ -36,12 +46,20 @@ export async function loadRunVerbatimMcpServers(prisma: PrismaClient, context: A
       spaceId: context.spaceId,
       enabled: true,
       verbatimResults: true,
+      OR: [
+        { botScope: "all" },
+        { botScope: "selected", assignments: { some: { botId: context.botId } } },
+      ],
     },
-    select: selection,
+    select: {
+      ...selection,
+      assignments: { where: { botId: context.botId }, select: { botId: true } },
+    },
   });
   const ids: string[] = [];
   const slugs: string[] = [];
   for (const row of rows) {
+    if (!visibleToBot(row, context.botId)) continue;
     if (
       !row.allowAllTools &&
       !(
@@ -70,10 +88,14 @@ export async function restoreRunMcpResultRoute(
       spaceId: context.spaceId,
       enabled: true,
     },
-    select: selection,
+    select: {
+      ...selection,
+      assignments: { where: { botId: context.botId }, select: { botId: true } },
+    },
   });
   if (
     !row ||
+    !visibleToBot(row, context.botId) ||
     (!row.allowAllTools &&
       !(Array.isArray(row.allowedTools) && row.allowedTools.includes(route.toolName)))
   )

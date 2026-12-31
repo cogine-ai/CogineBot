@@ -1,5 +1,9 @@
 import type { MessageBlock, ThreadMessage, ThreadMessagePage } from "@rakazo/contracts";
-import { MessageBlock as MessageBlockSchema, WORK_POOL_TRIGGER } from "@rakazo/contracts";
+import {
+  ApprovalReceiptSchema,
+  MessageBlock as MessageBlockSchema,
+  WORK_POOL_TRIGGER,
+} from "@rakazo/contracts";
 import {
   BACKGROUND_RUN_TRIGGERS,
   callIdFromClientNonce,
@@ -148,16 +152,58 @@ export async function loadGroupPeerReplies(
   return [...latest.values()];
 }
 
+// Traverse only reply edges in this chat. A bot's answer normally points back
+// through its run. Explicit quotes win, and hidden runs cannot bridge topics.
+async function replyChainPage(
+  prisma: MessageDb,
+  threadId: string,
+  messageId: string,
+  before: number | undefined,
+  pageSize: number,
+) {
+  const hidden = ["bot_message", ...BACKGROUND_RUN_TRIGGERS];
+  const ids = await prisma.$queryRaw<{ id: string; seq: number; parentVisible: boolean }[]>`
+    WITH RECURSIVE nodes AS (
+      SELECT m.id, m.seq, COALESCE(m."replyToMessageId",
+        CASE WHEN m.role = 'bot' THEN r."sourceMessageId" END) AS parent
+      FROM messages m
+      LEFT JOIN runs r ON r.id = m."runId" AND r."threadId" = m."threadId"
+      WHERE m."threadId" = ${threadId} AND m.role IN ('user', 'bot')
+        AND (r.trigger IS NULL OR NOT (r.trigger = ANY(${hidden}::text[])))
+        AND NOT (m.blocks @> '[{"kind":"bot_message_sent"}]'::jsonb
+                 OR m.blocks @> '[{"kind":"bot_message_received"}]'::jsonb)
+    ), links AS (
+      SELECT child.id, child.parent FROM nodes child JOIN nodes parent ON parent.id = child.parent
+    ), edges AS (
+      SELECT id AS src, parent AS dst FROM links
+      UNION ALL SELECT parent, id FROM links
+    ), connected(id) AS (
+      SELECT id FROM nodes WHERE id = ${messageId}
+      UNION
+      SELECT edges.dst FROM connected JOIN edges ON edges.src = connected.id
+    )
+    SELECT n.id, n.seq, links.id IS NOT NULL AS "parentVisible"
+    FROM connected JOIN nodes n USING (id)
+    LEFT JOIN links ON links.id = n.id
+    WHERE (${before ?? null}::int IS NULL OR n.seq < ${before ?? null}::int)
+    ORDER BY n.seq DESC LIMIT ${pageSize + 1}
+  `;
+  const more = ids.length > pageSize;
+  if (more) ids.pop();
+  return { ids, olderCursor: more ? ids.at(-1)!.seq : null };
+}
+
 export async function loadMessagePage(
   prisma: MessageDb,
   threadId: string,
   before: number | undefined,
   pageSize: number,
-  around?: { messageId?: string; seq?: number },
+  around?: { messageId?: string; seq?: number } | { replyChainId: string },
   includePeerRuns = false,
   includePeerReceipts = false,
-  sharedViewer?: string,
+  viewer?: { botId: string; viewerId?: string; sharedChat?: boolean; memberGrant?: string },
 ): Promise<ThreadMessagePage> {
+  const sharedViewer = viewer?.sharedChat ? viewer.viewerId : undefined;
   const replySelection = {
     threadId: true,
     ...(sharedViewer && { authorUserId: true }),
@@ -198,7 +244,53 @@ export async function loadMessagePage(
         }
       }
     }
+    if (viewer?.viewerId && !viewer.sharedChat && !viewer.memberGrant && !includePeerRuns) {
+      const visible = new Map(
+        messages.flatMap((message, i) =>
+          message.role === "user" && rows[i]?.authorUserId === viewer.viewerId
+            ? [[message.id, message] as const]
+            : [],
+        ),
+      );
+      if (visible.size) {
+        const actions = await readCancelledActions(
+          prisma,
+          threadId,
+          viewer.botId,
+          viewer.viewerId,
+          [...visible.keys()],
+        );
+        for (const [id, items] of actions) {
+          const message = visible.get(id);
+          if (message && items.length) message.cancelledActions = items;
+        }
+      }
+    }
     return projectMessagingDelivery(prisma, messages);
+  }
+  if (around && "replyChainId" in around) {
+    const { ids, olderCursor } = await replyChainPage(
+      prisma,
+      threadId,
+      around.replyChainId,
+      before,
+      pageSize,
+    );
+    const rows = await prisma.message.findMany({
+      where: { threadId, id: { in: ids.map(({ id }) => id) } },
+      orderBy: { seq: "asc" },
+      include: { replyTo: { select: replySelection } },
+    });
+    const visible = await withoutPeerRunMessages(prisma, rows);
+    const parents = new Set(ids.filter((row) => row.parentVisible).map((row) => row.id));
+    const messages = await present(
+      visible.map((row) =>
+        row.replyToMessageId && !parents.has(row.id)
+          ? { ...row, replyTo: null, replyQuote: null }
+          : row,
+      ),
+    );
+    return { threadId, messages, olderCursor };
   }
   if (around) {
     let targetSeq = around.seq;
@@ -270,6 +362,67 @@ export async function loadMessagePage(
   }
 }
 
+// Only decorate visible source rows. Clear deletes the source and detaches its
+// runs, so even a later completion cannot re-create a message or move the cursor.
+export async function readCancelledActions(
+  prisma: MessageDb,
+  threadId: string,
+  botId: string,
+  userId: string,
+  source: string[] | { runId: string },
+) {
+  const scope = {
+    threadId,
+    userId,
+    botId,
+    origin: "human",
+    trigger: { in: ["user", "follow_up"] },
+    parentRunId: null,
+    memberGrant: null,
+    status: "cancelled",
+  };
+  const runs = await prisma.run.findMany({
+    where: {
+      ...scope,
+      // A stream event can refer to a message outside the latest page. Read
+      // all its actions together and recheck the original author on replay.
+      ...(Array.isArray(source)
+        ? { sourceMessageId: { in: source } }
+        : {
+            sourceMessage: {
+              threadId,
+              role: "user",
+              authorUserId: userId,
+              sourceRuns: { some: { ...scope, id: source.runId } },
+            },
+          }),
+    },
+    select: {
+      sourceMessageId: true,
+      effects: {
+        where: {
+          status: { in: ["executing", "uncertain", "completed"] },
+          approvalReceipt: { path: ["direct"], equals: true },
+        },
+        select: { id: true, status: true, approvalReceipt: true },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      },
+    },
+  });
+  const byMessage = new Map<string, NonNullable<ThreadMessage["cancelledActions"]>>();
+  for (const run of runs) {
+    if (!run.sourceMessageId) continue;
+    const items = byMessage.get(run.sourceMessageId) ?? [];
+    byMessage.set(run.sourceMessageId, items);
+    for (const effect of run.effects) {
+      const receipt = ApprovalReceiptSchema.safeParse(effect.approvalReceipt).data;
+      const state = effect.status === "completed" ? (receipt?.state ?? "unknown") : "unknown";
+      items.push({ effectId: effect.id, state });
+    }
+  }
+  return byMessage;
+}
+
 async function projectMessagingDelivery(prisma: MessageDb, messages: ThreadMessage[]) {
   const status = await readMessagingDelivery(
     prisma,
@@ -294,6 +447,18 @@ export async function loadAllMessages(
     before = page.olderCursor ?? undefined;
   } while (before !== undefined);
   return pages.reverse().flat();
+}
+
+/** Resolve just one persisted reply with the same visibility rules as the transcript. */
+export async function visibleBotReply(prisma: MessageDb, threadId: string, id: string) {
+  const row = await prisma.message.findFirst({
+    where: { id, threadId, role: "bot" },
+    select: { runId: true, blocks: true },
+  });
+  if (!row) return undefined;
+  const [visible] = await withoutPeerRunMessages(prisma, [row]);
+  const blocks = MessageBlockSchema.array().safeParse(visible?.blocks);
+  return blocks.success ? { id, role: "bot" as const, blocks: blocks.data } : undefined;
 }
 
 async function withoutPeerRunMessages<

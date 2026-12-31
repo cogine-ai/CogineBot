@@ -764,6 +764,7 @@ describe("MCP OAuth", () => {
       expect(JSON.parse(storedPayloads.at(-1)!)).toMatchObject({ revision: server.revision });
 
       const second = await broker.begin({
+        mobile: true,
         serverId: "server-1",
         spaceId: "workspace-1",
         userId: "user-1",
@@ -772,6 +773,25 @@ describe("MCP OAuth", () => {
       expect(second.status).toBe("authorization_required");
       if (second.status !== "authorization_required") throw new Error("OAuth was not requested");
       expect(second.sessionId).not.toBe(started.sessionId);
+      expect(second.sessionId).toMatch(/^mobile-/);
+      expect(new URL(second.authorizationUrl).searchParams.get("state")).toBe(second.sessionId);
+      await broker.cancel({
+        sessionId: second.sessionId,
+        spaceId: "workspace-1",
+        userId: "user-1",
+      });
+      expect(tx.mcpOAuthSession.deleteMany).toHaveBeenCalledWith({
+        where: { id: second.sessionId, spaceId: "workspace-1", userId: "user-1" },
+      });
+      await expect(
+        broker.complete({
+          state: second.sessionId,
+          sessionId: second.sessionId,
+          code: "unused",
+          spaceId: "workspace-1",
+          userId: "user-1",
+        }),
+      ).rejects.toThrow("invalid or expired");
 
       await broker.complete({
         sessionId: started.sessionId,

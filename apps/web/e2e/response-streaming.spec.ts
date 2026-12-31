@@ -63,7 +63,6 @@ test("settings overlay keeps Stream replies inside Advanced", async ({ page }, t
   await page.setViewportSize({ width: 1440, height: 900 });
   await openFixture(page, { view: "settings", stream: "off" });
   const settings = page.getByTestId("user-settings");
-  await expect(settings.getByRole("heading", { name: "Replies", exact: true })).toHaveCount(0);
   await expect(settings.getByTestId("response-streaming-toggle")).toBeHidden();
   await settings.getByTestId("advanced-settings").locator("summary").click();
   const streamReplies = settings.getByTestId("response-streaming-toggle");

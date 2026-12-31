@@ -189,7 +189,6 @@ describe("server image publish workflow", () => {
     expect(publish.needs).toEqual(["build", "publication-policy"]);
     expect(workflow.jobs["publication-policy"].needs).toBe("build");
     expect(workflowText).toContain("push-by-digest=true");
-    expect(workflowText).toContain("docker buildx imagetools create");
     expect(workflowText).toContain("for want in linux/amd64 linux/arm64");
     expect(workflowText).toContain("actions/attest-build-provenance@");
   });

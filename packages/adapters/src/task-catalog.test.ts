@@ -499,6 +499,7 @@ describe("task catalog", () => {
         where: {
           spaceId: "space-1",
           botId: "bot-1",
+          memberThreadId: null,
           status: "saved",
         },
       }),

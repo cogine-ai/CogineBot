@@ -31,6 +31,29 @@ export function isOneShotRoutineCrons(crons: string[]): boolean {
   return crons.length === 1 && isOneShotRoutineCron(crons[0] ?? "");
 }
 
+/**
+ * True when a routine is currently paused due to consecutive failures rather than a manual pause.
+ * `failurePaused` tracks the active pause reason independently from `failurePausedAt` (the
+ * failure-streak boundary), so resuming and manually pausing before the next run clears the
+ * failure-pause badge without discarding the streak boundary. Falls back to the timestamp
+ * heuristic when older servers omit `failurePaused`.
+ */
+export function isRoutineFailurePaused(routine: {
+  active: boolean;
+  failurePaused?: boolean;
+  failurePausedAt?: string | null;
+  lastRunAt?: string | null;
+}): boolean {
+  if (routine.active) return false;
+  if (typeof routine.failurePaused === "boolean") return routine.failurePaused;
+  if (!routine.failurePausedAt) return false;
+  const pausedMs = Date.parse(routine.failurePausedAt);
+  if (!Number.isFinite(pausedMs)) return false;
+  if (!routine.lastRunAt) return true;
+  const lastRunMs = Date.parse(routine.lastRunAt);
+  return !Number.isFinite(lastRunMs) || lastRunMs <= pausedMs;
+}
+
 // True when @once is combined with any other schedule — never valid, since
 // the one-shot slot has no "next run" to compute and would sit inert
 // forever. Callers that persist crons must reject this rather than let
@@ -110,6 +133,14 @@ export function cronFromPreset(input: CronPresetInput): string {
 }
 
 export function presetFromCron(cron: string): CronPreset {
+  const preset = parseCronPreset(cron);
+  if (preset.freq === "Interval" && preset.n > CRON_INTERVAL_MAX[preset.unit]) {
+    return { ...defaultCronPreset(), freq: "Advanced", cron: cron.trim() };
+  }
+  return preset;
+}
+
+function parseCronPreset(cron: string): CronPreset {
   const base = defaultCronPreset();
   const trimmed = cron.trim();
   if (isOneShotRoutineCron(trimmed)) {
@@ -191,14 +222,18 @@ export function formatSchedule(preset: CronPreset): string {
   return [lead, detail].filter(Boolean).join(" ");
 }
 
+// The editor presets only represent Monday; cron also aliases Sunday as 7.
+export function weeklyCronTime(cron: string) {
+  const weekly = /^(\d+)\s+(\d+)\s+\*\s+\*\s+([0-7])$/.exec(cron.trim());
+  if (!weekly || !isCronClock(weekly[1] ?? "", weekly[2] ?? "")) return null;
+  return { weekday: Number(weekly[3]) % 7, hour: Number(weekly[2]), minute: Number(weekly[1]) };
+}
+
 export function formatCron(cron: string): string {
   if (isOneShotRoutineCron(cron)) return "One-time";
-  // The editor presets only represent Monday; cron also aliases Sunday as 7.
-  const weekly = /^(\d+)\s+(\d+)\s+\*\s+\*\s+([0-7])$/.exec(cron.trim());
-  if (weekly && isCronClock(weekly[1] ?? "", weekly[2] ?? "")) {
-    const time = formatClock(Number(weekly[2]), Number(weekly[1]));
-    const weekday = Number(weekly[3]) % 7;
-    return `Every ${WEEKDAY_NAMES[weekday]} at ${time}`;
+  const weekly = weeklyCronTime(cron);
+  if (weekly) {
+    return `Every ${WEEKDAY_NAMES[weekly.weekday]} at ${formatClock(weekly.hour, weekly.minute)}`;
   }
   return formatSchedule(presetFromCron(cron));
 }
@@ -246,7 +281,8 @@ export function nextRoutineDateFrom(
 }
 
 function intervalPreset(cron: string): CronPreset | undefined {
-  const preset = presetFromCron(cron);
+  // Saved intervals can exceed the picker limits. Keep their scheduling semantics.
+  const preset = parseCronPreset(cron);
   return preset.freq === "Interval" && cronFromPreset(preset) === cron.trim() ? preset : undefined;
 }
 

@@ -15,8 +15,6 @@ import {
   activeRunStatuses,
   loadThreadAttention,
   loadThreadPreviews,
-  previewFromBlocks,
-  SIDEBAR_PREVIEW_MESSAGE_WINDOW,
 } from "./thread-listing.js";
 import { withTransactionRetry } from "./transaction-retry.js";
 
@@ -30,6 +28,13 @@ export class GroupCreationConflictError extends Error {
   constructor(message = "This group creation request has already been used") {
     super(message);
     this.name = "GroupCreationConflictError";
+  }
+}
+
+export class GroupArchiveConflictError extends Error {
+  constructor() {
+    super("Group archive changed. Refresh and try again.");
+    this.name = "GroupArchiveConflictError";
   }
 }
 
@@ -56,12 +61,11 @@ type GroupRecord = {
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
-  preview?: string;
+  preview: string;
   attentionMessageId?: string | null;
   thread: {
     id: string;
     unread: boolean;
-    messages: Array<{ blocks: unknown; runId?: string | null; seq?: number }>;
   } | null;
   members: Array<{
     bot: {
@@ -84,13 +88,8 @@ type SpaceGroupRecord = Pick<
   | "members"
   | "preview"
   | "attentionMessageId"
-> & {
-  thread: {
-    id: string;
-    unread: boolean;
-    messages: Array<{ blocks: unknown; runId?: string | null; seq?: number }>;
-  } | null;
-};
+  | "thread"
+>;
 
 function mapGroupMembers(members: GroupRecord["members"]): GroupMember[] {
   return members.map((member) => ({
@@ -103,7 +102,6 @@ function mapGroupMembers(members: GroupRecord["members"]): GroupMember[] {
 
 function mapGroup(group: GroupRecord): Group {
   if (!group.thread) throw new IsolationError("Group is missing its thread");
-  const preview = group.preview ?? previewFromBlocks(group.thread.messages[0]?.blocks);
   return {
     id: group.id,
     spaceId: group.spaceId,
@@ -113,7 +111,7 @@ function mapGroup(group: GroupRecord): Group {
     archivedAt: group.archivedAt?.toISOString() ?? null,
     members: mapGroupMembers(group.members),
     threadId: group.thread.id,
-    preview,
+    preview: group.preview,
     unread: group.thread.unread,
     attentionMessageId: group.attentionMessageId ?? null,
     updatedAt: group.updatedAt.toISOString(),
@@ -130,7 +128,7 @@ function mapSpaceGroup(group: SpaceGroupRecord): SpaceGroup {
     pinned: group.pinned,
     sectionId: group.sectionId,
     members: mapGroupMembers(group.members),
-    preview: group.preview ?? previewFromBlocks(group.thread.messages[0]?.blocks),
+    preview: group.preview,
     unread: group.thread.unread,
     attentionMessageId: group.attentionMessageId ?? null,
     updatedAt: group.updatedAt.toISOString(),
@@ -185,11 +183,7 @@ function memberRowsInOrder(groupId: string, botIds: string[], base = Date.now())
 }
 
 const groupInclude = {
-  thread: {
-    include: {
-      messages: { orderBy: { seq: "desc" as const }, take: SIDEBAR_PREVIEW_MESSAGE_WINDOW },
-    },
-  },
+  thread: { select: { id: true, unread: true } },
   members: {
     where: { bot: { archivedAt: null } },
     include: {
@@ -307,17 +301,10 @@ export function createGroupRepos(prisma: PrismaClient) {
     groups: T[],
     includeAttention = false,
   ) {
+    const threadIds = groups.flatMap((group) => (group.thread ? [group.thread.id] : []));
     const [previews, attention] = await Promise.all([
-      loadThreadPreviews(
-        prisma,
-        groups.map((group) => group.thread),
-      ),
-      includeAttention
-        ? loadThreadAttention(
-            prisma,
-            groups.flatMap((group) => (group.thread ? [group.thread.id] : [])),
-          )
-        : Promise.resolve(new Map()),
+      loadThreadPreviews(prisma, threadIds),
+      includeAttention ? loadThreadAttention(prisma, threadIds) : Promise.resolve(new Map()),
     ]);
     return groups.map((group) => ({
       ...group,
@@ -341,17 +328,7 @@ export function createGroupRepos(prisma: PrismaClient) {
         pinned: true,
         sectionId: true,
         updatedAt: true,
-        thread: {
-          select: {
-            id: true,
-            unread: true,
-            messages: {
-              orderBy: { seq: "desc" },
-              take: SIDEBAR_PREVIEW_MESSAGE_WINDOW,
-              select: { blocks: true, runId: true, seq: true },
-            },
-          },
-        },
+        thread: groupInclude.thread,
         members: groupInclude.members,
       },
       orderBy: [{ pinned: "desc" }, { updatedAt: "desc" }],
@@ -644,13 +621,14 @@ export function createGroupRepos(prisma: PrismaClient) {
       if (restored.count !== 1) throw new IsolationError();
     },
 
-    async removeGroup(actor: Actor, groupId: string) {
+    async removeGroup(actor: Actor, groupId: string, expectedArchivedAt?: string) {
       return withTransactionRetry(() =>
         prisma.$transaction(async (tx) => {
           await lockOwnedGroup(tx, actor, groupId);
           const group = await tx.chatGroup.findUnique({
             where: { id: groupId },
             select: {
+              archivedAt: true,
               artifacts: { select: { storageKey: true } },
               members: { orderBy: groupMemberOrderBy, take: 1, select: { botId: true } },
               thread: { select: { id: true } },
@@ -658,6 +636,12 @@ export function createGroupRepos(prisma: PrismaClient) {
           });
           const contextBotId = group?.members[0]?.botId;
           if (!contextBotId) throw new IsolationError();
+          if (
+            expectedArchivedAt !== undefined &&
+            group.archivedAt?.getTime() !== Date.parse(expectedArchivedAt)
+          ) {
+            throw new GroupArchiveConflictError();
+          }
           // Run and event rows cascade, but computer leases can survive the group.
           let cancelledRunIds: string[] = [];
           let teardowns: GroupRunTeardownKey[] = [];

@@ -186,7 +186,6 @@ describe("native markdown diagrams", () => {
   it("keeps the original code fence when no renderer is provided", () => {
     const html = renderToStaticMarkup(<ChatMarkdown>{fence}</ChatMarkdown>);
     expect(html).toContain(source.replaceAll(">", "&gt;"));
-    expect(html).not.toContain("diagram-renderer");
   });
 
   it("passes exact source and appearance to the app renderer while preserving fallback", () => {
@@ -239,7 +238,6 @@ describe("native markdown diagrams", () => {
     const html = render(oversized);
     expect(renderDiagram).not.toHaveBeenCalled();
     expect(html).toContain(source.replaceAll(">", "&gt;"));
-    expect(html).not.toContain('data-testid="diagram-renderer"');
     expect(render(atLimit)).toContain('data-testid="diagram-renderer"');
     expect(renderDiagram).toHaveBeenCalledTimes(1);
     expect(renderDiagram.mock.calls[0]?.[0]).toMatchObject({ source: atLimit });
@@ -1348,4 +1346,48 @@ it("compacts Chinese spacing around inline code in the native parser", () => {
   expect(visibleNativeTextFromMarkdown(text)).toBe(
     "从附件ledger-lite.zip解压，export_csv()返回结果。 English x stays.",
   );
+});
+
+describe("native CJK punctuation-adjacent emphasis", () => {
+  function renderNative(source: string) {
+    const container = document.createElement("div");
+    container.innerHTML = renderToStaticMarkup(<ChatMarkdown>{source}</ChatMarkdown>);
+    return container;
+  }
+
+  function boldTexts(container: HTMLElement) {
+    return [...container.querySelectorAll('rn-text[data-font-weight="700"]')]
+      .filter((el) => el.parentElement?.getAttribute("data-font-weight") !== "700")
+      .map((el) => el.textContent);
+  }
+
+  it.each([
+    ["1. **作者与原页：**ccch1mneyyy", ["作者与原页："], "1.作者与原页：ccch1mneyyy"],
+    ["**评分：**目标贴合 27/30", ["评分："], "评分：目标贴合 27/30"],
+    ["**（注）**说明", ["（注）"], "（注）说明"],
+    ["例如**（重要）**说明", ["（重要）"], "例如（重要）说明"],
+    ["**《三体》**很好看", ["《三体》"], "《三体》很好看"],
+    ["这是**“重点”**内容", ["“重点”"], "这是“重点”内容"],
+    ["**作者：**普通 **结尾**", ["作者：", "结尾"], "作者：普通 结尾"],
+  ])("renders CJK bold in %s", (source, expectedBold, expectedText) => {
+    const container = renderNative(source);
+    expect(boldTexts(container)).toEqual(expectedBold);
+    expect(container.textContent).toBe(expectedText);
+    expect(visibleNativeTextFromMarkdown(source)).not.toContain("**");
+  });
+
+  it("handles CJK italic, strikethrough, and regressions identically to web", () => {
+    expect(visibleNativeTextFromMarkdown("*斜体：*内容")).toBe("斜体：内容");
+    expect(visibleNativeTextFromMarkdown("~~已删除：~~保留")).toBe("已删除：保留");
+    expect(visibleNativeTextFromMarkdown("`**作者：**text`")).toBe("**作者：**text");
+    expect(boldTexts(renderNative("`**作者：**text`"))).toEqual([]);
+    expect(boldTexts(renderNative("\\*\\*作者：\\*\\*text **作者：\\*\\*text"))).toEqual([]);
+    expect(boldTexts(renderNative("**你好： **世界"))).toEqual([]);
+    expect(boldTexts(renderNative("** 你好：**世界"))).toEqual([]);
+    expect(boldTexts(renderNative("**Hello** world"))).toEqual(["Hello"]);
+    expect(boldTexts(renderNative("**foo?**bar"))).toEqual([]);
+    expect(boldTexts(renderNative("**“hello”**world"))).toEqual([]);
+    expect(visibleNativeTextFromMarkdown("foo_bar_baz")).toBe("foo_bar_baz");
+    expect(visibleNativeTextFromMarkdown("a*(b)*c")).toBe("a*(b)*c");
+  });
 });

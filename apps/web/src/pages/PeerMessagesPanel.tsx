@@ -9,7 +9,15 @@ import {
   timeSeparatorIds,
 } from "@rakazo/core";
 import { BotAvatar, Button } from "@rakazo/ui-web";
-import { ArrowDown, ArrowRight, ChevronLeft, ExternalLink, TriangleAlert, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowRight,
+  ChevronLeft,
+  ExternalLink,
+  Lock,
+  TriangleAlert,
+  X,
+} from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -401,6 +409,15 @@ function PeerMessagesContent({
                   {clock.format(new Date(peerMessage.createdAt))}
                 </time>
               );
+              const confidentialBadge = peerMessage.confidential ? (
+                <span
+                  data-testid="peer-confidential-badge"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-background px-1.5 py-0.5 text-[11px] font-medium leading-none text-muted-foreground"
+                >
+                  <Lock size={10} strokeWidth={1.75} aria-hidden="true" />
+                  <Trans context="peer confidential">Private</Trans>
+                </span>
+              ) : null;
               return (
                 <Fragment key={peerMessage.id}>
                   {separatorIds.has(peerMessage.id) ? (
@@ -412,6 +429,7 @@ function PeerMessagesContent({
                       className="flex flex-col items-end gap-1.5"
                     >
                       <div className="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
+                        {confidentialBadge}
                         <span className="truncate" dir="auto">
                           {botName}
                         </span>
@@ -440,6 +458,7 @@ function PeerMessagesContent({
                           >
                             {peerBotName}
                           </span>
+                          {confidentialBadge}
                           {time}
                         </div>
                         <div className="text-sm leading-relaxed" dir="auto">

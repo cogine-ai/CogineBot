@@ -30,6 +30,8 @@ import {
   resizeDesktopCommand,
   screenPorts,
   shellQuote,
+  stopAllDesktopBrowsersCommand,
+  stopBrowserProfileCommand,
   stopExtraScreenCommand,
   stopScreenTransportsCommand,
   terminalCommand,
@@ -898,5 +900,114 @@ describe("shared Linux desktop lifecycle", () => {
     );
     expect(url.searchParams.get("_token")).toBe("provider-key");
     expect(url.searchParams.get("path")).toBe("websockify?_token=provider-key&token=view-key");
+  });
+
+  it("bounds xdpyinfo probes with timeout and wall-clock deadlines so grabbed Xvfb displays cannot hang", () => {
+    const ensurePrimary = ensureScreenCommand(0, "bot-a", "view-token", {
+      ...DEFAULT_DESKTOP_ENV,
+      preservePrimaryDisplay: true,
+    });
+    expect(ensurePrimary).toContain("timeout -k 1 2 xdpyinfo -display :1");
+    expect(ensurePrimary).toContain("deadline=$((SECONDS + 10))");
+    expect(ensurePrimary).toContain("import|*/import");
+
+    const ensureExtra = ensureScreenCommand(1, "bot-b", "view-token", {
+      ...DEFAULT_DESKTOP_ENV,
+      preservePrimaryDisplay: true,
+    });
+    expect(ensureExtra).toContain("timeout -k 1 2 xdpyinfo -display :2");
+    expect(ensureExtra).toContain("deadline=$((SECONDS + 10))");
+    expect(ensureExtra).toContain("import|*/import");
+
+    const syntaxPrimary = spawnSync("bash", ["-n", "-c", ensurePrimary], { encoding: "utf8" });
+    expect(syntaxPrimary.status, syntaxPrimary.stderr).toBe(0);
+    const syntaxExtra = spawnSync("bash", ["-n", "-c", ensureExtra], { encoding: "utf8" });
+    expect(syntaxExtra.status, syntaxExtra.stderr).toBe(0);
+
+    const stopExtra = stopExtraScreenCommand(1, "bot-b", {
+      ...DEFAULT_DESKTOP_ENV,
+      preservePrimaryDisplay: true,
+    });
+    expect(stopExtra).toContain("timeout -k 1 2 xdpyinfo -display :2");
+    expect(stopExtra).toContain("deadline=$((SECONDS + 3))");
+  });
+
+  it("signals all matching profile browser PIDs and waits for SIGKILL reap before failing", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "stop-browser-multi-"));
+    try {
+      const profile = path.join(root, "chromium-bot-test");
+      const pidFile = path.join(root, "browser-pid-test");
+      mkdirSync(profile, { recursive: true });
+      const script = stopBrowserProfileCommand(profile, pidFile);
+      const stopAll = stopAllDesktopBrowsersCommand({
+        ...DEFAULT_DESKTOP_ENV,
+        browserProfilesDir: root,
+      });
+
+      const syntaxOne = spawnSync("bash", ["-n", "-c", script], { encoding: "utf8" });
+      expect(syntaxOne.status, syntaxOne.stderr).toBe(0);
+      const syntaxAll = spawnSync("bash", ["-n", "-c", stopAll], { encoding: "utf8" });
+      expect(syntaxAll.status, syntaxAll.stderr).toBe(0);
+      expect(script).toContain("signal_browsers -TERM");
+      expect(script).toContain("signal_browsers -KILL");
+
+      // Simulate 3 orphan browser PIDs where Browser.close and SIGTERM fail, and each PID
+      // exits only after SIGKILL + a brief reap delay.
+      const killedLog = path.join(root, "killed.log");
+      const mocked = [
+        "set -eu",
+        `KILLED_LOG=${shellQuote(killedLog)}`,
+        `STATE_DIR=${shellQuote(path.join(root, "state"))}`,
+        'mkdir -p "$STATE_DIR"',
+        'for p in 1001 1002 1003; do printf 2 > "$STATE_DIR/$p"; done',
+        "python3() { return 1; }",
+        "sleep() { return 0; }",
+        "browser_running() {",
+        '  for f in "$STATE_DIR"/*; do',
+        '    [ -f "$f" ] || continue',
+        '    case "$f" in *.killed) continue ;; esac',
+        '    p=$(basename -- "$f")',
+        '    left=$(cat "$f")',
+        '    if [ "$left" -gt 0 ]; then',
+        '      pid="$p"',
+        '      if [ -f "$STATE_DIR/$p.killed" ]; then',
+        '        printf "%s" "$((left - 1))" > "$f"',
+        "      fi",
+        "      return 0",
+        "    fi",
+        "  done",
+        "  return 1",
+        "}",
+        "signal_browsers() {",
+        '  sig="$1"',
+        '  for f in "$STATE_DIR"/*; do',
+        '    [ -f "$f" ] || continue',
+        '    case "$f" in *.killed) continue ;; esac',
+        '    p=$(basename -- "$f")',
+        '    left=$(cat "$f")',
+        '    if [ "$left" -gt 0 ]; then',
+        '      printf "%s %s\\n" "$sig" "$p" >> "$KILLED_LOG"',
+        '      if [ "$sig" = "-KILL" ]; then touch "$STATE_DIR/$p.killed"; fi',
+        "    fi",
+        "  done",
+        "}",
+        ...script
+          .split("\n")
+          .slice(
+            script.split("\n").findIndex((line) => line.startsWith("if browser_running; then")),
+          ),
+      ].join("\n");
+      const run = spawnSync("bash", ["-c", mocked], { encoding: "utf8", timeout: 5_000 });
+      expect(run.status, run.stderr).toBe(0);
+      const log = readFileSync(killedLog, "utf8");
+      expect(log).toContain("-TERM 1001");
+      expect(log).toContain("-TERM 1002");
+      expect(log).toContain("-TERM 1003");
+      expect(log).toContain("-KILL 1001");
+      expect(log).toContain("-KILL 1002");
+      expect(log).toContain("-KILL 1003");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

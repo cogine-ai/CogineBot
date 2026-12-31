@@ -497,7 +497,7 @@ it("composes exactly the native X actions and executes the selected account thro
     auth,
   } as never);
   try {
-    const tools = await provider.discoverTools(actor);
+    const tools = await provider.discoverCatalogTools(actor);
     expect(tools).toHaveLength(12);
     expect(tools.every((tool) => tool.route?.connectionId === selected.id)).toBe(true);
     const tool = tools.find((tool) => tool.route?.toolName === "coginex.entities.list")!;

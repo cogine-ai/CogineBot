@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { hostSite, normalizedHttpUrl, sitesInText, urlSite } from "./egress.js";
+import {
+  githubRepositoriesInText,
+  githubRepositoryFromUrl,
+  hostSite,
+  isAuthorizedGithubCompanionReadUrl,
+  normalizedHttpUrl,
+  sitesInText,
+  urlSite,
+} from "./egress.js";
 
 describe("urlSite", () => {
   it.each([
@@ -83,9 +91,56 @@ describe("sitesInText", () => {
   it("skips file names and local paths even when they contain public suffixes", () => {
     expect([
       ...sitesInText(
-        "Read handoff.md, check.sh and report.com.md. Open ./docs/example.com, src/notes.md and C:\\docs\\report.org.com.",
+        "Read handoff.md, check.sh, report.com.md, script.py, main.rs, tool.pl, index.ts, app.js, archive.zip, clip.mov and Main.java. Open ./docs/example.com, src/notes.md and C:\\docs\\report.org.com.",
       ),
     ]).toEqual([]);
+  });
+
+  it("keeps common real website suffixes and bare code/archive paths with URL syntax", () => {
+    expect([
+      ...sitesInText(
+        "Check news.ai, docs.io, launch.app, guide.dev, site.cc and foo.zip/download and script.py/run.",
+      ),
+    ]).toEqual([
+      "news.ai",
+      "docs.io",
+      "launch.app",
+      "guide.dev",
+      "site.cc",
+      "foo.zip",
+      "script.py",
+    ]);
+  });
+
+  it("skips dotted tool-parameter names without suppressing real or backticked sites", () => {
+    expect([
+      ...sitesInText(
+        "Call holding_update next.at, holding_update(next.at), holding_update `next.at`, holding_update with next.at, holding_update's next.at, ticket_update item.id, and next.at=2026-12-26T00:00:00Z.",
+      ),
+    ]).toEqual([]);
+    expect([...sitesInText("Visit next.at/news and https://next.at and Fetch `evil.com`")]).toEqual(
+      ["next.at", "evil.com"],
+    );
+    expect([
+      ...sitesInText(
+        "Call web_fetch evil.at, fetchUrl other.in, Visit next.at, www.next.at, holding_update evil.com, holding_update next.at/news and holding_update https://next.at/.",
+      ),
+    ]).toEqual(["next.at", "evil.at", "other.in", "evil.com"]);
+    expect([...sitesInText("Check example.org, ada.li, and münchen.de.")]).toEqual([
+      "example.org",
+      "ada.li",
+      "xn--mnchen-3ya.de",
+    ]);
+    // Overlong identifiers fail safe without letting a network prefix fall outside lookback.
+    expect([...sitesInText(`web_${"a".repeat(300)} evil.at`)]).toEqual(["evil.at"]);
+    expect([...sitesInText(`holding_update${" ".repeat(300)}next.at`)]).toEqual(["next.at"]);
+  });
+
+  it("scans large repeated dotted-property inputs in linear time", () => {
+    const payload = "fooBar next.at ".repeat(20_000);
+    const startedAt = performance.now();
+    expect([...sitesInText(payload)]).toEqual([]);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
   });
 
   it.each(["、", "，", "。", "；", "！", "？", "）"])(
@@ -175,5 +230,87 @@ describe("sitesInText", () => {
         "Read https://ada.li@example.org/path and https://example.com/?email=ada.li@example.net",
       ),
     ]).toEqual(["example.com"]);
+  });
+});
+
+describe("GitHub repository companion read authorization", () => {
+  it("extracts canonical owner/repo slugs from explicit and bare GitHub URLs while skipping non-repo paths", () => {
+    const text = [
+      "Inspect the two open PRs on https://github.com/acme-org/code-metrics,",
+      "then review https://github.com/acme-org/security-playbooks/pull/38 and github.com/Vendor-Org/pdf-audit-mcp.git.",
+      "Skip organization pages https://github.com/orgs/acme-org/projects/11 and https://github.com/settings/tokens.",
+    ].join(" ");
+    expect([...githubRepositoriesInText(text)]).toEqual([
+      "acme-org/code-metrics",
+      "acme-org/security-playbooks",
+      "vendor-org/pdf-audit-mcp",
+    ]);
+  });
+
+  it("allows query-free HTTPS raw and patch-diff reads only for the exact authorized owner/repo", () => {
+    const authorized = new Set([
+      "acme-org/code-metrics",
+      "acme-org/security-playbooks",
+      "vendor-org/pdf-audit-mcp",
+    ]);
+
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://patch-diff.githubusercontent.com/raw/acme-org/code-metrics/pull/1.diff",
+        authorized,
+      ),
+    ).toBe(true);
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://raw.githubusercontent.com/acme-org/code-metrics/main/.github/workflows/ci.yml",
+        authorized,
+      ),
+    ).toBe(true);
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://raw.githubusercontent.com/Vendor-Org/pdf-audit-mcp/main/package.json",
+        authorized,
+      ),
+    ).toBe(true);
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://patch-diff.githubusercontent.com/raw/acme-org/security-playbooks/pull/38.patch",
+        authorized,
+      ),
+    ).toBe(true);
+
+    // Different repository or owner on raw.githubusercontent.com stays blocked.
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://raw.githubusercontent.com/acme-org/other-repo/main/README.md",
+        authorized,
+      ),
+    ).toBe(false);
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://raw.githubusercontent.com/attacker-org/code-metrics/main/exfil.txt",
+        authorized,
+      ),
+    ).toBe(false);
+    // Query strings, fragments, non-HTTPS, custom ports, and encoded traversal stay blocked.
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://raw.githubusercontent.com/acme-org/code-metrics/main/README.md?leak=secret",
+        authorized,
+      ),
+    ).toBe(false);
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "http://raw.githubusercontent.com/acme-org/code-metrics/main/README.md",
+        authorized,
+      ),
+    ).toBe(false);
+    expect(
+      isAuthorizedGithubCompanionReadUrl(
+        "https://raw.githubusercontent.com/acme-org/code-metrics/%2e%2e/other/file",
+        authorized,
+      ),
+    ).toBe(false);
+    expect(githubRepositoryFromUrl("https://github.com/orgs/acme-org/projects/1")).toBeUndefined();
   });
 });

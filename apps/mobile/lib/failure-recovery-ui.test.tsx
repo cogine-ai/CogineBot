@@ -2,7 +2,7 @@
 
 import type { RoutineHistory } from "@rakazo/contracts";
 import type { ReactNode } from "react";
-import { act, createElement } from "react";
+import { act, createElement, useEffect } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -18,7 +18,10 @@ vi.mock("react-native", () => ({
   Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) =>
     createElement("span", { role: accessibilityRole }, children),
 }));
-vi.mock("expo-router", () => ({ useRouter: () => ({ push: state.push }) }));
+vi.mock("expo-router", () => ({
+  useRouter: () => ({ push: state.push }),
+  useFocusEffect: (effect: () => undefined | (() => void)) => useEffect(effect, [effect]),
+}));
 vi.mock("./api", () => ({ rpc: state.rpc }));
 vi.mock("./mobile-scope", () => ({ isMobileScopeCurrent: () => state.current }));
 vi.mock("./space-request-context", () => ({
@@ -205,6 +208,36 @@ it("pages history without duplicating rows or inventing links for silent runs", 
   });
 });
 
+it("refreshes a running result and stops reading when it completes", async () => {
+  vi.useFakeTimers();
+  try {
+    state.rpc
+      .mockResolvedValueOnce({ runs: [row("a", { status: "running" })], nextCursor: null })
+      .mockResolvedValueOnce({
+        runs: [row("a", { status: "completed", messageId: "result" })],
+        nextCursor: null,
+      });
+    await render(
+      <RoutineRunHistory
+        routineId="routine-a"
+        owner={owner}
+        spaceId="space-a"
+        isCurrent={() => true}
+      />,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(container.textContent).toContain("View chat");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(state.rpc).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("aborts a closed history read and ignores its late response", async () => {
   let resolve!: (history: RoutineHistory) => void;
   state.rpc.mockImplementationOnce(
@@ -302,6 +335,22 @@ it("keeps current Run diagnostics open when send recovery is removed", async () 
   await render(<ThreadErrorNotices scopeKey="account/space/thread" sendError={null} run={run} />);
   expect(container.querySelector("section")?.textContent).toContain("later Run unavailable");
   expect(container.textContent).not.toContain("Add API key");
+});
+
+it("presents image guidance once and keeps extra diagnostics on demand", async () => {
+  await render(
+    <RunErrorNotice error="This model cannot read images. Choose a model that supports images." />,
+  );
+  expect(container.textContent).toBe(
+    "This model cannot read images. Choose a model that supports images.",
+  );
+  await render(<RunErrorNotice error="400: This model requires at most 4 images." />);
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    "Too many images for this model. Send fewer images or switch models.",
+  );
+  expect(container.textContent).not.toContain("at most 4");
+  await press("Details");
+  expect(container.querySelector("section")?.textContent).toContain("at most 4");
 });
 
 it("deduplicates the same policy error while retaining the current Run identity", async () => {

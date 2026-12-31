@@ -121,6 +121,9 @@ beforeEach(() => {
     if (url.endsWith("/im/v1/messages")) {
       return { code: 0, data: { message_id: "om-reply" } };
     }
+    if (url.endsWith("/im/v1/chats/oc-group")) {
+      return { code: 0, data: { name: "Product Group" } };
+    }
     if (url.endsWith("/im/v1/chats")) {
       return { code: 0, data: { chat_id: "oc-test" } };
     }
@@ -234,14 +237,126 @@ describe("Lark messaging conformance", () => {
   });
 
   it.each([
-    ["group", "ou-test"],
-    ["p2p", "ou-bot"],
-  ])("ignores %s messages from %s", async (chatType, sender) => {
+    ["group without bot mention", message("group", "ou-test")],
+    [
+      "group mentioning someone else",
+      (() => {
+        const payload = message("group", "ou-test");
+        payload.event.message.content = JSON.stringify({ text: "@_user_1 hello" });
+        Object.assign(payload.event.message, {
+          mentions: [{ key: "@_user_1", name: "Colleague", id: { open_id: "ou-other" } }],
+        });
+        return payload;
+      })(),
+    ],
+    [
+      "group @all announcement",
+      (() => {
+        const payload = message("group", "ou-test");
+        payload.event.message.content = JSON.stringify({ text: "@_all release notes" });
+        Object.assign(payload.event.message, {
+          mentions: [{ key: "@_all", name: "all" }],
+        });
+        return payload;
+      })(),
+    ],
+    ["p2p from self", message("p2p", "ou-bot")],
+    [
+      "group from another bot app",
+      (() => {
+        const payload = message("group", "ou-other-bot");
+        payload.event.sender.sender_type = "app";
+        payload.event.message.content = JSON.stringify({ text: "@_user_1 ping" });
+        Object.assign(payload.event.message, {
+          mentions: [{ key: "@_user_1", name: "Test bot", id: { open_id: "ou-bot" } }],
+        });
+        return payload;
+      })(),
+    ],
+  ])("ignores %s", async (_label, payload) => {
     const { surface, events } = createSurface();
-    expect((await surface.handleWebhook("lark", webhook(message(chatType, sender))))?.status).toBe(
-      200,
-    );
+    expect((await surface.handleWebhook("lark", webhook(payload)))?.status).toBe(200);
     expect(events).toEqual([]);
+  });
+
+  it("rejects webhooks whose header app_id does not match the configured app", async () => {
+    const { surface, events } = createSurface();
+    const payload = message("p2p", "ou-test");
+    Object.assign(payload.header, { app_id: "cli-other-app" });
+    expect((await surface.handleWebhook("lark", webhook(payload)))?.status).toBe(403);
+    expect(events).toEqual([]);
+  });
+
+  it.each([false, true])(
+    "delivers @-mentioned group messages with group name and posts replies to the group (encrypted: %s)",
+    async (encrypted) => {
+      const { surface, events } = createSurface(encrypted);
+      const payload = message("group", "ou-test");
+      payload.event.message.chat_id = "oc-group";
+      payload.event.message.content = JSON.stringify({ text: "@_user_1 check build status" });
+      Object.assign(payload.event.message, {
+        mentions: [{ key: "@_user_1", name: "Test bot", id: { open_id: "ou-bot" } }],
+      });
+      const response = await surface.handleWebhook(
+        "lark",
+        encrypted ? encryptedWebhook(payload) : webhook(payload),
+      );
+      expect(response?.status).toBe(200);
+      const expectedThreadId = encodeThreadId({ chatId: "oc-group" });
+      expect(events).toEqual([
+        expect.objectContaining({
+          type: "message",
+          provider: "lark",
+          isDirect: false,
+          threadId: expectedThreadId,
+          channelName: "Product Group",
+          from: "ou-test",
+          fromLabel: "Test user",
+          handle: "om-test",
+          content: "@Test bot check build status",
+        }),
+      ]);
+      expect(
+        await surface.sendToThread(
+          { threadId: expectedThreadId, body: "Build is green." },
+          context,
+        ),
+      ).toEqual({ handle: "om-reply" });
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "POST",
+          params: { receive_id_type: "chat_id" },
+          data: {
+            receive_id: "oc-group",
+            msg_type: "post",
+            content: JSON.stringify({
+              zh_cn: { content: [[{ tag: "md", text: "Build is green." }]] },
+            }),
+          },
+        }),
+      );
+    },
+  );
+
+  it("normalizes group topic replies to the stable group channel threadId and tolerates missing chat-read permission", async () => {
+    const { surface, events } = createSurface();
+    const payload = message("group", "ou-test");
+    payload.event.message.chat_id = "oc-no-perm";
+    payload.event.message.content = JSON.stringify({ text: "@_user_1 topic follow-up" });
+    Object.assign(payload.event.message, {
+      thread_id: "omt-topic-1",
+      mentions: [{ key: "@_user_1", name: "Test bot", id: { open_id: "ou-bot" } }],
+    });
+    const response = await surface.handleWebhook("lark", webhook(payload));
+    expect(response?.status).toBe(200);
+    expect(events).toEqual([
+      expect.objectContaining({
+        isDirect: false,
+        threadId: encodeThreadId({ chatId: "oc-no-perm" }),
+        channelName: null,
+        content: "@Test bot topic follow-up",
+      }),
+    ]);
   });
 
   it("returns a retryable failure when inbound persistence fails", async () => {
@@ -786,5 +901,145 @@ describe("Lark messaging conformance", () => {
       expect.objectContaining({ url: "https://open.larksuite.com/open-apis/im/v1/chats" }),
     );
     expect(adapter.isDM(encodeThreadId({ chatId: "oc-test" }))).toBe(true);
+  });
+
+  it("answers encrypted url_verification without X-Lark-Signature headers while still guarding events", async () => {
+    const { surface } = createSurface(true);
+    const iv = Buffer.alloc(16, 2);
+    const key = createHash("sha256").update(encryptKey).digest();
+    const cipher = createCipheriv("aes-256-cbc", key, iv);
+    const encrypt = Buffer.concat([
+      iv,
+      cipher.update(JSON.stringify({ type: "url_verification", token, challenge: "ok-nosig" })),
+      cipher.final(),
+    ]).toString("base64");
+
+    // Real Feishu Open Platform omits X-Lark-Signature on encrypted url_verification.
+    const ok = await surface.handleWebhook("lark", webhook({ encrypt }));
+    expect(ok?.status).toBe(200);
+    expect(await ok?.json()).toEqual({ challenge: "ok-nosig" });
+
+    // Unencrypted url_verification when encryptKey is set must still be rejected.
+    const plain = await surface.handleWebhook(
+      "lark",
+      webhook({ type: "url_verification", token, challenge: "bad-plain" }),
+    );
+    expect(plain?.status).toBe(403);
+
+    // Invalid signature header on url_verification must still be rejected.
+    const badSig = await surface.handleWebhook(
+      "lark",
+      encryptedWebhook({ type: "url_verification", token, challenge: "bad-sig" }, false),
+    );
+    expect(badSig?.status).toBe(403);
+  });
+
+  it("enables websocket mode only when pollInboundMessages is true and blocks unsigned webhooks", async () => {
+    const [apiPlatform] = messagingPlatformsFromEnv(
+      {
+        larkAppId: "cli-ws",
+        larkAppSecret: "secret-ws",
+        larkMode: "websocket",
+      },
+      { pollInboundMessages: true, larkTransport: httpInstance },
+    );
+    const [workerPlatform] = messagingPlatformsFromEnv(
+      {
+        larkAppId: "cli-ws",
+        larkAppSecret: "secret-ws",
+        larkMode: "websocket",
+      },
+      { pollInboundMessages: false, larkTransport: httpInstance },
+    );
+    expect((apiPlatform!.adapter as LazyLarkAdapter).incomingConfig.events).toBe("ws");
+    expect((workerPlatform!.adapter as LazyLarkAdapter).incomingConfig.events).toBe("webhook");
+
+    const surface = new ChatSdkMessagingSurface([workerPlatform!]);
+    const res = await surface.handleWebhook(
+      "lark",
+      webhook({ type: "url_verification", token: "", challenge: "forged" }),
+    );
+    expect(res?.status).toBe(403);
+  });
+
+  it("rejects HTTP webhooks in websocket mode even when verificationToken is configured", async () => {
+    const adapter = new LazyLarkAdapter({
+      appId: "cli_0123456789abcdef",
+      appSecret: "secret-ws",
+      verificationToken: token,
+      encryptKey: "",
+      domain: Domain.Feishu,
+      mode: "websocket",
+      httpInstance,
+    });
+    const res = await adapter.handleWebhook(
+      webhook({ type: "url_verification", token, challenge: "should-be-blocked" }),
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it("awaits persistence in websocket mode and clears dedupe key on failure so retries succeed", async () => {
+    let capturedHandler: ((data: unknown) => Promise<void>) | undefined;
+    const wsClose = vi.fn();
+    const { LarkAdapter } = await import("./lark/lark-adapter.js");
+    const sdk = await import("@larksuiteoapi/node-sdk");
+    const fakeSdk = {
+      ...sdk,
+      EventDispatcher: class {
+        register(handlers: Record<string, (data: unknown) => Promise<void>>) {
+          capturedHandler = handlers["im.message.receive_v1"];
+          return this;
+        }
+      },
+      WSClient: class {
+        private readonly onReady?: () => void;
+        constructor(params: { onReady?: () => void }) {
+          this.onReady = params.onReady;
+        }
+        async start() {
+          this.onReady?.();
+        }
+        close = wsClose;
+      },
+    } as unknown as typeof sdk;
+
+    const adapter = new LarkAdapter(
+      {
+        appId: "cli_0123456789abcdef",
+        appSecret: "secret-ws",
+        verificationToken: "",
+        encryptKey: "",
+        domain: Domain.Feishu,
+        mode: "websocket",
+        httpInstance,
+      },
+      fakeSdk,
+    );
+    const surface = new ChatSdkMessagingSurface([
+      {
+        provider: "lark",
+        capabilities: { direct: true, groups: true, typing: false },
+        adapter,
+      },
+    ]);
+    let attempts = 0;
+    const delivered: string[] = [];
+    surface.onInbound(async (event) => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("transient DB failure");
+      if (event.type === "message") delivered.push(event.content);
+    });
+    await surface.initialize();
+    expect(capturedHandler).toBeTypeOf("function");
+
+    const payload = message("p2p").event;
+    // First attempt rejects so WSClient returns 500 to Feishu (and clears dedupe cache).
+    await expect(capturedHandler!(payload)).rejects.toThrow("transient DB failure");
+    // Retry with the exact same message_id succeeds instead of being dropped by dedupe.
+    await capturedHandler!(payload);
+    expect(delivered).toEqual(["hello"]);
+
+    await surface.shutdown();
+    expect(wsClose).toHaveBeenCalledWith({ force: true });
   });
 });

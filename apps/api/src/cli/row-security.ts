@@ -5,6 +5,9 @@ import {
   createDb,
   databaseUrls,
   describeRowSecurityPolicies,
+  hasUnconfirmedComputerStops,
+  Prisma,
+  requiresT3ControlRecovery,
   requiresTeamAccess,
   runAsSystem,
   verifyRealtimeDatabase,
@@ -32,7 +35,9 @@ async function main(): Promise<void> {
   loadRootEnv();
   const [command = "status", ...extra] = process.argv.slice(2);
   const plan = extra[0] === "--plan-rollback";
-  const sharedTarget = extra[0] === "--shared-chat-rollback";
+  const toolsTarget = extra[0] === "--member-tools-rollback";
+  const t3Target = toolsTarget || extra[0] === "--t3-control-rollback";
+  const sharedTarget = t3Target || extra[0] === "--shared-chat-rollback";
   const teamTarget = sharedTarget || extra[0] === "--team-access-rollback";
   const memberChatTarget = teamTarget || extra[0] === "--member-chat-rollback";
   const rollback =
@@ -67,35 +72,58 @@ async function main(): Promise<void> {
       const status = await verifyRuntimeDatabase(prisma, options);
       if (status.problems.includes("runtime-not-prepared"))
         throw new Error("Runtime role preparation failed");
-      let requireSharedWriter = false;
+      let writers = "standard";
+      let requireT3Writer = false;
       if (rollback) {
-        const [schema] = await prisma.$queryRaw<Array<{ present: boolean; teams: boolean }>>`
+        const [schema] = await prisma.$queryRaw<
+          Array<{
+            present: boolean;
+            teams: boolean;
+            tools: boolean;
+            controls: boolean;
+            policy: boolean;
+            wakeRevision: boolean;
+          }>
+        >`
           SELECT EXISTS (
             SELECT FROM pg_catalog.pg_attribute WHERE attrelid = 'public.computers'::pg_catalog.regclass
               AND attname = 'stopRequestedAt' AND NOT attisdropped
           ) AS present, EXISTS (
             SELECT FROM pg_catalog.pg_attribute WHERE attrelid = 'public.bots'::pg_catalog.regclass
               AND attname = 'teamRestricted' AND NOT attisdropped
-          ) AS teams`;
+          ) AS teams, EXISTS (
+            SELECT FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('public.routines')
+              AND attname = 'memberThreadId' AND NOT attisdropped
+          ) AS tools, (
+            SELECT count(*) = 5 FROM pg_catalog.pg_attribute
+            WHERE attrelid = pg_catalog.to_regclass('public.t3_thread_bindings')
+              AND attname IN ('controlSequence', 'appliedControlSequence', 'controlLeaseUntil',
+                              'pendingSend', 'interruptedRunId')
+              AND NOT attisdropped
+          ) AS controls, (
+            SELECT count(*) = 2 FROM pg_catalog.pg_attribute
+            WHERE attrelid = pg_catalog.to_regclass('public.mcp_servers')
+              AND attname IN ('t3PolicyFrom', 't3PolicyThrough') AND NOT attisdropped
+          ) AS policy, EXISTS (
+            SELECT FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('public.runs')
+              AND attname = 't3WakeServerRevision' AND NOT attisdropped
+          ) AS "wakeRevision"`;
+        // Planning can detect pending work before the final recovery migration commits.
+        // Only admit a target once all columns used by this writer are present.
+        if (t3Target && (!schema?.controls || !schema.policy || !schema.wakeRevision))
+          throw new Error("T3 control migrations are missing");
+        if (schema?.controls && !t3Target && (await requiresT3ControlRecovery(prisma))) {
+          if (!plan) throw new Error("T3 controls require a compatible rollback target");
+          requireT3Writer = true;
+        }
         // Earlier readers expose all shared bots to the whole Space and use the
         // original creator's live instructions, even when row policies are active.
         if (schema?.teams && !teamTarget && (await requiresTeamAccess(prisma))) {
           if (!plan) throw new Error("Team access requires a compatible rollback target");
-          requireSharedWriter = true;
+          writers = "shared-chat";
         }
-        if (schema?.present) {
-          const [computer] = await runAsSystem(
-            "verify rollback-safe computer state",
-            () =>
-              prisma.$queryRaw<Array<{ pending: boolean }>>`
-              SELECT EXISTS (
-                SELECT FROM public.computers
-                WHERE state IN ('quarantined', 'needs_recovery', 'restoring') OR "stopRequestedAt" IS NOT NULL
-              ) AS pending`,
-          );
-          if (computer?.pending) {
-            throw new Error("Resolve unconfirmed computer stops before starting an older runtime");
-          }
+        if (schema?.present && (await hasUnconfirmedComputerStops(prisma, schema.tools))) {
+          throw new Error("Resolve unconfirmed computer stops before starting an older runtime");
         }
         // With no tenant policies, an old release can pass startup verification
         // while ignoring withdrawn member grants. The cached target is unknown.
@@ -113,7 +141,28 @@ async function main(): Promise<void> {
           );
           if (chats?.present) {
             if (!plan) throw new Error("Private chats require a compatible rollback target");
-            requireSharedWriter = true;
+            writers = "shared-chat";
+          }
+        }
+        if (requireT3Writer) writers = "t3-control";
+        // A previous scheduler interprets a private routine as an ordinary bot routine.
+        // Even without row policies, both returning writers must understand these rows.
+        if (schema?.tools && !toolsTarget) {
+          // PostgreSQL resolves every referenced table before evaluating the OR branches.
+          const cleanup = status.tables.some(
+            (table) => table.model === "ComputerAllocationCleanup",
+          );
+          const [tools] = await runAsSystem(
+            "check for private tools before rollback",
+            () => prisma.$queryRaw<Array<{ present: boolean }>>`
+              SELECT EXISTS (SELECT FROM public.routines WHERE "memberThreadId" IS NOT NULL)
+                OR EXISTS (SELECT FROM public.taught_skills WHERE "memberThreadId" IS NOT NULL)
+                OR ${cleanup ? Prisma.sql`EXISTS (SELECT FROM public.computer_allocation_cleanups)` : false}
+                OR EXISTS (SELECT FROM public.computers WHERE scope = 'member') AS present`,
+          );
+          if (tools?.present) {
+            if (!plan) throw new Error("Private tools require a compatible rollback target");
+            writers = "member-tools";
           }
         }
       }
@@ -121,9 +170,7 @@ async function main(): Promise<void> {
       if (realtimeUrl && realtimeUrl !== urls.url)
         await verifyRealtimeDatabase(realtimeUrl, status.connectionEnforced, true, options);
       if (plan) {
-        process.stdout.write(
-          `rollback-writers=${requireSharedWriter ? "shared-chat" : "standard"}\n`,
-        );
+        process.stdout.write(`rollback-writers=${writers}\n`);
         return;
       }
       process.stdout.write(
@@ -144,6 +191,15 @@ async function main(): Promise<void> {
 }
 
 const commandHints = new Map([
+  ["T3 control migrations are missing", "T3 control migrations are missing."],
+  [
+    "T3 controls require a compatible rollback target",
+    "T3 controls require a compatible rollback target. Run db:row-security verify --t3-control-rollback with both target writers.",
+  ],
+  [
+    "Private tools require a compatible rollback target",
+    "Run db:row-security verify --member-tools-rollback on both target writers before manual recovery.",
+  ],
   [
     "Team access requires a compatible rollback target",
     "Team access requires a compatible rollback target. Run db:row-security verify --shared-chat-rollback with the target release before manual recovery.",

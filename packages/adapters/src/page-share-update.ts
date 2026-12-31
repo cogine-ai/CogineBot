@@ -11,10 +11,12 @@ import {
 import { containsSecret, redactSecrets, textBoundary } from "@rakazo/core";
 import { stableJsonValue } from "@rakazo/core/node/approval-effect-key";
 import type { PrismaClient } from "@rakazo/db";
+import { refreshPageSources } from "@rakazo/page-kit/compile";
 import { checkPageSource } from "@rakazo/page-kit/validate";
 import {
   MAX_PAGE_EDITS,
   pageToolSecretError,
+  parsePageData,
   preparePageToolRequest,
 } from "./page-tool-request.js";
 import type { PageToolContext } from "./page-tools.js";
@@ -81,12 +83,16 @@ export function readPageToolInput(args: Record<string, unknown>) {
   // Serializers send unused optional fields blank, an empty list included.
   const hasEdits = Array.isArray(args.edits) ? args.edits.length > 0 : argumentGiven(args.edits);
   if (hasSource && hasEdits) return { error: "Send either source or edits, not both." };
+  const data = parsePageData(args.data);
+  if (args.data != null && (!pageId || hasEdits || hasSource || !data))
+    return { error: "Refresh a page with pageId and data keyed by source id.", unchanged: true };
   const title = argumentGiven(args.title) ? PageTitleSchema.safeParse(args.title) : undefined;
   if (title && !title.success) return { error: "title must be 1 to 200 characters." };
   return {
     pageId,
     source: hasSource ? String(args.source) : undefined,
     edits: hasEdits ? args.edits : undefined,
+    data,
     title: title?.data,
   };
 }
@@ -123,9 +129,23 @@ export function loadToolPage(
 export function compilePageCandidate(
   input: PageToolInput,
   current: string,
-  { secrets, shared }: { secrets: string[]; shared: boolean },
+  { secrets, shared, run }: { secrets: string[]; shared: boolean; run: PageToolContext["run"] },
 ): PageCandidate | { result: PageToolError } {
   let source = input.source ?? current;
+  if (input.data) {
+    if (containsSecret(input.data, secrets)) return { result: pageToolSecretError() };
+    try {
+      source = refreshPageSources(current, input.data, run.createdAt.toISOString());
+    } catch (error) {
+      return {
+        result: {
+          error:
+            error instanceof Error ? redactSecrets(error.message, secrets) : "Invalid Page data.",
+          unchanged: true,
+        },
+      };
+    }
+  }
   if (input.edits !== undefined) {
     const edits = parseEdits(input.edits);
     if (typeof edits === "string") return { result: { error: edits, unchanged: true } };
@@ -297,6 +317,7 @@ export async function prepareSharedPageUpdate(
   const candidate = compilePageCandidate(input, current.source, {
     secrets: ctx.secrets,
     shared: true,
+    run: ctx.run,
   });
   if ("result" in candidate) return { result: candidate.result };
   const title = input.title === undefined ? undefined : redactPageTitle(input.title, ctx.secrets);

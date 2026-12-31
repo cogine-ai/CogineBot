@@ -12,6 +12,7 @@ export interface PeerMessage {
   peerBotName: string;
   text: string;
   createdAt: string;
+  confidential?: boolean;
   replyToMessageId?: string;
   replyDeliveryStatus?: SentBlock["deliveryStatus"];
 }
@@ -57,6 +58,17 @@ export function peerSentDeliveryStatus(block: SentBlock): SentBlock["deliverySta
     : block.deliveryStatus;
 }
 
+/** Delivery can finish even when the responding Bot has no verified result. */
+export function peerReceiptStatus(block: PeerBlock) {
+  if (block.kind === "bot_message_sent" && block.deliveryStatus === "policy_disabled") {
+    return block.deliveryStatus;
+  }
+  if (block.outcomeUnknown) return "outcome_unknown";
+  if (block.kind === "bot_message_received" || !block.deliveryStatus) return undefined;
+  // A notification can be delivered without ever expecting a reply.
+  return peerSentDeliveryStatus(block) ?? "completed";
+}
+
 export function peerMessagesFrom(
   messages: readonly ThreadMessage[],
   botId?: string,
@@ -77,6 +89,7 @@ export function peerMessagesFrom(
               peerBotName: block.toBotName,
               text: block.text,
               createdAt: message.createdAt,
+              ...(block.confidential ? { confidential: true } : {}),
               ...(block.deliveryStatus && {
                 replyDeliveryStatus: peerSentDeliveryStatus(block),
               }),
@@ -89,6 +102,7 @@ export function peerMessagesFrom(
               peerBotName: block.fromBotName,
               text: block.text,
               createdAt: message.createdAt,
+              ...(block.confidential ? { confidential: true } : {}),
               ...(message.replyToMessageId && { replyToMessageId: message.replyToMessageId }),
             },
       );
@@ -152,4 +166,23 @@ export function peerConversations(
     });
   }
   return [...byPeer.values()].sort((a, b) => b.lastAt.localeCompare(a.lastAt));
+}
+
+/** A live update wins a slower historical copy; history and SSE can cover the same row. */
+export function mergePeerHistory(
+  history: readonly ThreadMessage[],
+  incoming: readonly ThreadMessage[],
+): ThreadMessage[] {
+  const messages = new Map<string, ThreadMessage>();
+  for (const message of [...history, ...incoming]) {
+    const key = `${message.threadId}:${message.id}`;
+    const previous = messages.get(key);
+    if (!previous || message.seq >= previous.seq) messages.set(key, message);
+  }
+  return [...messages.values()].sort(
+    (a, b) =>
+      (a.createdAt ?? "").localeCompare(b.createdAt ?? "") ||
+      a.seq - b.seq ||
+      a.id.localeCompare(b.id),
+  );
 }

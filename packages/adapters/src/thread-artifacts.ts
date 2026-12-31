@@ -19,9 +19,10 @@ import {
   messageBlockForArtifact,
   validateAttachmentMimeType,
 } from "@rakazo/core";
-import type { PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
-import { withResolvedArtifactVersion } from "@rakazo/db";
+import type { Prisma, PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
+import { assertRunCanWriteHistory, lockMemberGrant, withResolvedArtifactVersion } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { requireComputerProvider } from "./computer-power.js";
 import { resolveBotWorkspacePath } from "./computer-support.js";
 import { persistMessageInTransaction } from "./run-messages.js";
 
@@ -47,8 +48,9 @@ export async function readWorkspaceFile(
   if (!deps.artifacts) return { error: "artifact storage unavailable" };
   let bytes: Uint8Array;
   try {
-    bytes = await deps.sandbox.readFile(
-      await input.computer(),
+    const ref = await input.computer();
+    bytes = await requireComputerProvider(deps.sandbox, ref).readFile(
+      ref,
       resolveBotWorkspacePath(input.computerMode, input.botId, input.filePath),
       input.context,
       { maxBytes: ATTACHMENT_MAX_BYTES },
@@ -65,12 +67,14 @@ export async function attachWorkspaceFileToThread(
     prisma: PrismaClient;
     artifacts: ArtifactStore;
     publish?: { threadId: string; lease?: RunLease; notify: ThreadEvents["notify"] };
+    inTransaction?: (tx: Prisma.TransactionClient) => Promise<void>;
   },
   input: {
     spaceId: string;
     userId: string;
     botId: string;
     groupId?: string;
+    member?: { threadId: string; grant: string; lease: RunLease; authorize: () => Promise<void> };
     runId: string;
     filePath: string;
     bytes: Uint8Array;
@@ -78,8 +82,13 @@ export async function attachWorkspaceFileToThread(
     operationId: string;
     name?: string;
     description?: string;
+    clientNonce?: string;
   },
-): Promise<{ artifactId: string; block: Extract<MessageBlock, { kind: "image" | "file" }> }> {
+): Promise<{
+  artifactId: string;
+  version: number;
+  block: Extract<MessageBlock, { kind: "image" | "file" }>;
+}> {
   const fileName = path.basename(input.filePath) || input.filePath;
   const mimeType = input.mimeType ?? inferAttachmentMimeType(fileName);
   if (!mimeType) {
@@ -99,25 +108,34 @@ export async function attachWorkspaceFileToThread(
     botId: input.botId,
     signal: new AbortController().signal,
   };
-  const stored = await deps.artifacts.put({ name, mimeType, bytes: input.bytes }, context);
+  const stored = await deps.artifacts.put(
+    { name, mimeType, bytes: input.bytes, authorizeMemberUpload: input.member?.authorize },
+    context,
+  );
   const hash = createHash("sha256").update(input.bytes).digest("hex");
   const publish = deps.publish;
-  const { artifactId, block, committed } = await withResolvedArtifactVersion(
+  const { artifactId, version, block, committed } = await withResolvedArtifactVersion(
     deps.prisma,
     {
       spaceId: input.spaceId,
       userId: input.userId,
       botId: input.botId,
       groupId: input.groupId,
+      memberThreadId: input.member?.threadId,
       name,
     },
     async (tx, { rootArtifactId, version }) => {
+      if (input.member) {
+        await lockMemberGrant(tx, input, input.member.threadId, input.member.grant);
+        await assertRunCanWriteHistory(tx, input.runId, { lease: input.member.lease });
+      }
       const row = await tx.artifact.create({
         data: {
           spaceId: input.spaceId,
           userId: input.userId,
           botId: input.botId,
           groupId: input.groupId,
+          memberThreadId: input.member?.threadId,
           runId: input.runId,
           name,
           description: input.description?.trim().slice(0, ARTIFACT_DESCRIPTION_MAX_LENGTH) || null,
@@ -127,6 +145,7 @@ export async function attachWorkspaceFileToThread(
           storageKey: stored.id,
           rootArtifactId,
           version,
+          ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}),
         },
       });
       const block = messageBlockForArtifact({
@@ -149,11 +168,12 @@ export async function attachWorkspaceFileToThread(
           "bot",
           [block],
           undefined,
-          undefined,
+          input.clientNonce ? `${input.clientNonce}:msg` : undefined,
           false,
           publish.lease,
         ));
-      return { artifactId: row.id, block, committed };
+      await deps.inTransaction?.(tx);
+      return { artifactId: row.id, version: row.version, block, committed };
     },
   ).catch(async (error) => {
     await deps.artifacts.remove(stored.id, context).catch(() => undefined);
@@ -164,7 +184,7 @@ export async function attachWorkspaceFileToThread(
       .notify(publish.threadId, committed.eventSeq, committed.firstResponseRunId)
       .catch((error) => getLogger().error("thread message realtime notification", error));
   }
-  return { artifactId, block };
+  return { artifactId, version, block };
 }
 
 export async function materializeCurrentTurnFiles(

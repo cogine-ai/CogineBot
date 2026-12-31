@@ -1,6 +1,7 @@
 import type { ComputerMode, ComputerStatus as ContractComputerStatus } from "@rakazo/contracts";
 import { abortableDelay } from "@rakazo/core";
 import { t } from "./i18n";
+import { memberAccessDenied } from "./user-error";
 
 export const COMPUTER_HEARTBEAT_MS = 60_000;
 /**
@@ -31,6 +32,7 @@ export async function readScreenUrl(
   request: () => Promise<{ url: string | null }>,
   options: {
     attempts?: number;
+    member?: boolean;
     delayMs?: number;
     sleep?: (ms: number) => Promise<void>;
     signal?: AbortSignal;
@@ -49,6 +51,7 @@ export async function readScreenUrl(
       lastError = undefined;
     } catch (error) {
       if (options.signal?.aborted) return null;
+      if (options.member && memberAccessDenied(error)) throw error;
       lastError = error;
     }
     if (attempt < attempts) await sleep(delayMs);
@@ -169,7 +172,7 @@ export function previewPlaceholder(
   if (state === "stopping") return t("Saving or stopping computer…");
   if (state === "booting" || booting) return t("Booting live desktop…");
   if (state === "running") return computerLabel(mode, name);
-  if (state === "suspended") return t("Computer is asleep. Take control to wake it.");
+  if (state === "suspended") return t("Computer is asleep. Tap to wake it.");
   if (state === "error") return t("Computer failed to boot");
   return t("Computer is stopped");
 }

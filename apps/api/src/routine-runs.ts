@@ -2,37 +2,46 @@ import { ORPCError } from "@orpc/server";
 import type { Actor, RoutineHistory, RoutineRun, RoutineRunCursor } from "@rakazo/contracts";
 import { runFailureError, sanitizeRunErrorDetails } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import { Prisma } from "@rakazo/db";
+import { Prisma, privateToolScope } from "@rakazo/db";
 
 export async function listRoutineRuns(
   prisma: PrismaClient,
   actor: Actor,
   routineId: string,
   before?: RoutineRunCursor,
+  memberGrant?: string,
 ): Promise<RoutineHistory> {
-  const routine = await prisma.routine.findFirst({
-    where: {
-      id: routineId,
-      spaceId: actor.spaceId,
-      userId: actor.userId,
-      bot: { archivedAt: null },
+  const where = {
+    id: routineId,
+    ...privateToolScope(actor, memberGrant),
+    spaceId: actor.spaceId,
+    userId: actor.userId,
+    bot: {
+      archivedAt: null,
+      ...(memberGrant && { sharedChat: false, teamAccessKey: { not: null } }),
     },
-    select: { botId: true },
+  };
+  const routine = await prisma.routine.findFirst({
+    where,
+    select: { botId: true, memberThreadId: true },
   });
   if (!routine) throw new ORPCError("NOT_FOUND");
 
   const rows = await prisma.run.findMany({
     where: {
-      routineId,
+      OR: [{ routineId }, { inboundRoutineIds: { has: routineId } }],
       botId: routine.botId,
       spaceId: actor.spaceId,
       userId: actor.userId,
+      ...(routine.memberThreadId && { threadId: routine.memberThreadId }),
       ...(before
         ? {
-            OR: [
-              { createdAt: { lt: new Date(before.createdAt) } },
-              { createdAt: new Date(before.createdAt), id: { lt: before.id } },
-            ],
+            AND: {
+              OR: [
+                { createdAt: { lt: new Date(before.createdAt) } },
+                { createdAt: new Date(before.createdAt), id: { lt: before.id } },
+              ],
+            },
           }
         : {}),
     },
@@ -68,6 +77,13 @@ export async function listRoutineRuns(
         ORDER BY m."runId", m."createdAt" DESC, m.id DESC
       `)
     : [];
+  if (memberGrant) {
+    const current = await prisma.routine.findFirst({
+      where,
+      select: { id: true },
+    });
+    if (!current) throw new ORPCError("NOT_FOUND");
+  }
   const replyByRun = new Map(messages.map((message) => [message.runId, message.id]));
   return {
     nextCursor,

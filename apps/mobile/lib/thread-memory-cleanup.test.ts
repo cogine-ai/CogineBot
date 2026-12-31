@@ -182,6 +182,7 @@ function fixture(
     currentSpaceSelectionGeneration: () => 1,
     activeGroupId: { current: undefined },
     replyEventObserver: { current: vi.fn() },
+    notifyPageSave: vi.fn(),
     applyMobileThreadEvent,
     isRunTerminalEvent: () => false,
     refreshDelegatedApprovals: { current: vi.fn() },

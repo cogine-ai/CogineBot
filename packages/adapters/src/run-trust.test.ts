@@ -11,6 +11,7 @@ import {
   connectorBatchActions,
   connectorTrustKeys,
   createRunTrust,
+  formatWebsiteAccessInstruction,
   loadCallEndOwnerWords,
   loadWaitingAnswer,
 } from "./run-trust.js";
@@ -80,11 +81,26 @@ describe("website trust across Bot assignments", () => {
   }
 
   it("only inherits the original authenticated message on a multi-hop assignment", async () => {
+    const rootWithGithub = {
+      ...owner(),
+      sourceMessage: {
+        ...owner().sourceMessage,
+        blocks: [
+          {
+            kind: "text",
+            text: "Read https://canvas.example.com/contour and review https://github.com/acme-org/security-playbooks/pull/38 plus https://github.com/Vendor-Org/pdf-audit-mcp",
+          },
+        ],
+      },
+    };
     const { trust } = fixture(assignment("tester", "developer"), [
       assignment("developer", "root"),
-      owner(),
+      rootWithGithub,
     ]);
-    expect(await trust.loadOwnerWebsiteSites()).toEqual(new Set(["example.com"]));
+    expect(await trust.loadOwnerWebsiteSites()).toEqual(new Set(["example.com", "github.com"]));
+    expect(await trust.loadAuthorizedGithubRepos()).toEqual(
+      new Set(["acme-org/security-playbooks", "vendor-org/pdf-audit-mcp"]),
+    );
     expect(await trust.loadOwnerWords()).toBe("");
     expect(await trust.mayUseSpaceWebsiteAccess()).toBe(true);
   });
@@ -155,6 +171,34 @@ describe("website trust across Bot assignments", () => {
     expect(await cycle.trust.loadOwnerWebsiteSites()).toEqual(new Set());
     expect(await cycle.trust.mayUseSpaceWebsiteAccess()).toBe(false);
     expect(cycle.findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports honestly when Space website access does not apply to the current run", () => {
+    const trusted = formatWebsiteAccessInstruction({
+      allowAllWebsites: true,
+      mayUseSpaceWebsiteAccess: true,
+      ownerWebsiteSites: ["example.com"],
+    });
+    expect(trusted).toContain("Space setting “Allow access to all websites” is on.");
+    expect(trusted).not.toContain("does not apply");
+
+    const peerOrSignal = formatWebsiteAccessInstruction({
+      allowAllWebsites: true,
+      mayUseSpaceWebsiteAccess: false,
+      ownerWebsiteSites: [],
+    });
+    expect(peerOrSignal).toContain(
+      "does not apply to this delegated, peer, webhook, or signal run",
+    );
+    expect(peerOrSignal).toContain("pause for owner review or be denied");
+    expect(peerOrSignal).not.toContain("scheduled routine");
+
+    const disabled = formatWebsiteAccessInstruction({
+      allowAllWebsites: false,
+      mayUseSpaceWebsiteAccess: false,
+      ownerWebsiteSites: [],
+    });
+    expect(disabled).toContain("Space setting “Allow access to all websites” is off.");
   });
 });
 
@@ -513,6 +557,20 @@ describe("run destination trust", () => {
     await expect(loadWaitingAnswer(prisma, run)).resolves.toMatchObject({
       includesPage: true,
       ownerWords: raw,
+    });
+    // External IM DM answers (messaging:* clientNonce) must NEVER be promoted into ownerWords.
+    findMany.mockResolvedValueOnce([{ payload: ordinary }]);
+    findFirst.mockResolvedValueOnce({
+      id: "page-answer",
+      threadId: run.threadId,
+      role: "user",
+      authorUserId: run.userId,
+      clientNonce: "messaging:feishu:msg-1",
+      blocks: [{ kind: "text", pageContext: page, text: withPageReplyContext(raw, page) }],
+    } as never);
+    await expect(loadWaitingAnswer(prisma, run)).resolves.toMatchObject({
+      includesPage: true,
+      ownerWords: undefined,
     });
     expect(findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { threadId: run.threadId, id: "page-answer" } }),

@@ -28,7 +28,12 @@ import { createApp } from "./app.js";
 
 const itPostgres = process.env.VERIFY_DATABASE === "1" && process.env.DATABASE_URL ? it : it.skip;
 
-const EXPECTED_WORK_POOL_TOOLS = ["work_pool_list", "work_pool_read", "work_pool_comment"];
+const EXPECTED_WORK_POOL_TOOLS = [
+  "work_pool_list",
+  "work_pool_read",
+  "work_pool_comment",
+  "work_pool_submit_verdict",
+];
 
 itPostgres(
   "shares board tools across worker and API without starting polling in the API process",
@@ -108,7 +113,7 @@ itPostgres(
       let item700: WorkPoolItem = {
         id: "700",
         title: "Cross-process handoff fixture",
-        body: "Move to decision, ask owner, then resume in API and move to development",
+        body: "Ask the owner to decide, then record the decision from the API.",
         repository: "example-org/example-repo",
         url: "https://github.com/example-org/example-repo/issues/700",
         stage: config.stages.product,
@@ -154,7 +159,7 @@ itPostgres(
         },
       };
 
-      const apiOfferedByRun = new Map<string, { tools: string[]; moveTargets: string[] }>();
+      const apiOfferedByRun = new Map<string, string[]>();
       const apiToolResults: Array<{ runId: string; name: string; result: unknown }> = [];
       let apiTurnCount = 0;
       const apiRuntime: AgentRuntime = {
@@ -170,7 +175,7 @@ itPostgres(
           const wpTools = request.tools
             .map((tool) => tool.name)
             .filter((name) => name.startsWith("work_pool_"));
-          apiOfferedByRun.set(request.runId, { tools: wpTools, moveTargets: [] });
+          apiOfferedByRun.set(request.runId, wpTools);
           const callTool = async (
             name: string,
             args: Record<string, unknown>,
@@ -337,7 +342,7 @@ itPostgres(
         runtime: workerRuntime,
       });
 
-      // Turn 1 runs in the worker process: claims #700, moves to decision, pauses on ask_user.
+      // The worker posts a comment and pauses for the owner to decide.
       const task1 = await runAsTenant(owner, () =>
         prisma.task.create({
           data: { ...owner, botId: bot.id, threadId, status: "queued", prompt: "Handle #700" },
@@ -382,7 +387,7 @@ itPostgres(
       );
 
       // 4. Switch active logger back to API and answer the ask_user card through the real API RPC.
-      //    RunStarter resumes run1 in-process inside the API (fence: 2) and moves #700 to development.
+      //    The API resumes the same run with fence 2 and posts the decision.
       installLogger(createLogger({ service: SERVICE_NAMES.api, sinks: [apiLogs] }));
       const askMessage = await runAsTenant(owner, () =>
         prisma.message.findFirstOrThrow({
@@ -416,12 +421,13 @@ itPostgres(
         },
         { timeout: 10_000 },
       );
-      expect(apiOfferedByRun.get(run1.id)).toEqual({
-        tools: EXPECTED_WORK_POOL_TOOLS,
-        moveTargets: [],
-      });
+      expect(apiOfferedByRun.get(run1.id)).toEqual(EXPECTED_WORK_POOL_TOOLS);
       expect(item700.stage).toBe(config.stages.product);
       expect(item700.owner).toBeNull();
+      expect(comments).toEqual([
+        expect.stringContaining("Waiting for the owner to choose an option."),
+        expect.stringContaining("Owner confirmed option A."),
+      ]);
       expect(
         apiToolResults.find(
           (entry) => entry.runId === run1.id && entry.name === "work_pool_comment",
@@ -446,22 +452,20 @@ itPostgres(
       });
       expect(sentUser.status).toBe(200);
       const { runId: userRunId } = (await sentUser.json()).json;
-      await vi.waitFor(
-        async () => {
-          const row = await runAsTenant(owner, () =>
-            prisma.run.findUniqueOrThrow({
-              where: { id: userRunId },
-              select: { status: true },
-            }),
-          );
-          expect(row.status).toBe("completed");
-        },
-        { timeout: 10_000 },
-      );
-      expect(apiOfferedByRun.get(userRunId)).toEqual({
-        tools: EXPECTED_WORK_POOL_TOOLS,
-        moveTargets: [],
-      });
+      // Finishing the previous run can dispatch a queued peer first. In that case
+      // the direct call returns without owning the run, before its tools are read.
+      const expectCompleted = (runId: string) =>
+        vi.waitFor(
+          async () => {
+            const row = await runAsTenant(owner, () =>
+              prisma.run.findUniqueOrThrow({ where: { id: runId }, select: { status: true } }),
+            );
+            expect(row.status).toBe("completed");
+          },
+          { timeout: 10_000 },
+        );
+      await expectCompleted(userRunId);
+      expect(apiOfferedByRun.get(userRunId)).toEqual(EXPECTED_WORK_POOL_TOOLS);
       expect(apiLogs.events).toContainEqual(
         expect.objectContaining({
           message: "run.work_pool_tools",
@@ -493,10 +497,8 @@ itPostgres(
         }),
       );
       await runAsTenant(owner, () => handles!.executor.continueRun(botMsgRun.id, "api-proc:1"));
-      expect(apiOfferedByRun.get(botMsgRun.id)).toEqual({
-        tools: EXPECTED_WORK_POOL_TOOLS,
-        moveTargets: [],
-      });
+      await expectCompleted(botMsgRun.id);
+      expect(apiOfferedByRun.get(botMsgRun.id)).toEqual(EXPECTED_WORK_POOL_TOOLS);
       expect(apiLogs.events).toContainEqual(
         expect.objectContaining({
           message: "run.work_pool_tools",
@@ -535,10 +537,8 @@ itPostgres(
         }),
       );
       await runAsTenant(owner, () => handles!.executor.continueRun(holdingRun.id, "api-proc:1"));
-      expect(apiOfferedByRun.get(holdingRun.id)).toEqual({
-        tools: EXPECTED_WORK_POOL_TOOLS,
-        moveTargets: [],
-      });
+      await expectCompleted(holdingRun.id);
+      expect(apiOfferedByRun.get(holdingRun.id)).toEqual(EXPECTED_WORK_POOL_TOOLS);
       expect(apiLogs.events).toContainEqual(
         expect.objectContaining({
           message: "run.work_pool_tools",

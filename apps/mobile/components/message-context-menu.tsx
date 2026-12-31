@@ -8,6 +8,7 @@ import type { MessageMenuEntry, MessageMenuSymbol } from "../lib/message-context
 const symbols = {
   reply: "arrowshape.turn.up.left",
   copy: "doc.on.doc",
+  page: "square.and.arrow.up",
   react: "face.smiling",
   quote: "text.quote",
   speak: "speaker.wave.2",
@@ -19,6 +20,7 @@ export function MessageContextMenu({
   children,
   colorScheme,
   maxWidth,
+  stretch,
   onAction,
   onLongPress,
 }: {
@@ -26,15 +28,17 @@ export function MessageContextMenu({
   children: ReactNode;
   colorScheme: ColorSchemeName;
   maxWidth: number;
+  stretch?: boolean;
   onAction: (id: string) => void;
   onLongPress?: (event: GestureResponderEvent) => void;
 }) {
+  if (actions.length === 0) return <>{children}</>;
   if (Platform.OS !== "ios") {
     return (
       <Pressable
         accessible={false}
         onLongPress={onLongPress}
-        style={{ maxWidth: "100%", flexShrink: 1 }}
+        style={{ maxWidth: "100%", width: stretch ? "100%" : undefined, flexShrink: 1 }}
       >
         {children}
       </Pressable>
@@ -49,7 +53,9 @@ export function MessageContextMenu({
       style={{ maxWidth: "100%", flexShrink: 1 }}
     >
       {/* The SwiftUI bridge measures its trigger without a horizontal constraint. */}
-      <View style={{ maxWidth, flexShrink: 1 }}>{children}</View>
+      <View style={{ maxWidth, width: stretch ? maxWidth : undefined, flexShrink: 1 }}>
+        {children}
+      </View>
     </MenuView>
   );
 }

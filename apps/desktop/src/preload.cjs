@@ -2,6 +2,21 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("rakazoDesktop", {
   platform: process.platform,
+  pointAndAsk: {
+    pick: () =>
+      navigator.userActivation?.isActive
+        ? ipcRenderer.invoke("desktop.screen.pick")
+        : Promise.resolve({ status: "cancelled" }),
+    onRequest: (listener) => {
+      const handler = (_, pick) => listener(pick);
+      ipcRenderer.on("desktop.screen.request", handler);
+      ipcRenderer.send("desktop.screen.available", true);
+      return () => {
+        ipcRenderer.off("desktop.screen.request", handler);
+        ipcRenderer.send("desktop.screen.available", false);
+      };
+    },
+  },
   localSettings: {
     request: (pathname, body) =>
       ipcRenderer.invoke("desktop.localSettings.request", pathname, body),

@@ -17,6 +17,7 @@ export const SearchHitSchema = z
     seq: z.number().int().nonnegative().optional(),
     artifactId: Id.optional(),
     routineId: Id.optional(),
+    memberGrant: Id.optional(),
     url: z.string().optional(),
   })
   .superRefine((input, ctx) => {

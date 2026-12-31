@@ -16,8 +16,8 @@ const transcriptText = "从附件ledger-lite.zip解压，export_csv()会按日�
 test("single Bot chat aligns grouped messages and follows the avatar accent", async ({
   page,
 }, testInfo) => {
-  // The full light/dark avatar matrix renders 21 screenshots across repeated navigations.
-  test.setTimeout(180_000);
+  // This matrix reloads both themes for every avatar and captures each color.
+  test.setTimeout(240_000);
   const databaseUrl = process.env.DATABASE_URL;
   const isolatedDatabase = process.env.VERIFY_ISOLATED_DATABASE;
   test.skip(
@@ -168,6 +168,22 @@ test("single Bot chat aligns grouped messages and follows the avatar accent", as
   await expect(rail).toHaveCSS("opacity", "1");
   await expect(rail.getByRole("button", { name: "More" })).toBeInViewport({ ratio: 1 });
   expect(await transcript.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+
+  await page.setViewportSize({ width: 320, height: 740 });
+  const botSettings = page.getByTestId("bot-settings-trigger");
+  await expect(botSettings.getByText("Coding-1", { exact: true })).toBeVisible();
+  for (const control of [
+    page.getByRole("button", { name: "Open navigation" }),
+    botSettings,
+    page.getByRole("button", { name: "Bot messages", exact: true }),
+    page.getByRole("button", { name: /^On hand/ }),
+    page.getByRole("button", { name: "Pages", exact: true }),
+    page.getByTitle("Agent computer", { exact: true }),
+  ]) {
+    await expect(control).toBeInViewport({ ratio: 1 });
+    await control.click({ trial: true });
+  }
+  await captureLayout("chat-layout-narrow-header");
   await page.setViewportSize({ width: 1300, height: 1050 });
 
   const blue = await background(bubble(0));

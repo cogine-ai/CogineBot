@@ -56,6 +56,7 @@ describe("browser notifications", () => {
       "{name} failed": "Chief failed",
       "{name} finished": "Chief finished",
       "{name} stopped": "Chief stopped",
+      "New notification": "New notification",
       "Failed.": "Failed.",
       "Stopped.": "Stopped.",
       "Finished.": "Finished.",
@@ -172,6 +173,45 @@ describe("browser notifications", () => {
     expect(notify([page, { ...fallback, text: "User-facing prose." }])).toBe("User-facing prose.");
   });
 
+  it("masks messages and run outcomes at delivery without changing replay or focus rules", () => {
+    const show = vi.fn();
+    const context = {
+      enabled: true,
+      pageVisible: false,
+      windowFocused: false,
+      permission: "granted" as const,
+      hideDetails: true,
+      notifiedEventIds: new Set<string>(),
+      show,
+    };
+    const name = "Private project";
+    expect(deliverBrowserNotification(event(), name, { ...context, permission: "default" })).toBe(
+      "pending",
+    );
+    expect(deliverBrowserNotification(event(), name, { ...context, permission: "denied" })).toBe(
+      "discarded",
+    );
+    expect(
+      deliverBrowserNotification(event(), name, {
+        ...context,
+        pageVisible: true,
+        windowFocused: true,
+      }),
+    ).toBe("discarded");
+    expect(show).not.toHaveBeenCalled();
+    for (const type of ["thread.message.created", "run.failed", "run.cancelled"] as const) {
+      const next = event({ id: type, type });
+      expect(deliverBrowserNotification(next, name, context)).toBe("delivered");
+      expect(show).toHaveBeenLastCalledWith("New notification", "", "thread-1");
+      expect(deliverBrowserNotification(next, name, context)).toBe("discarded");
+    }
+    expect(show).toHaveBeenCalledTimes(3);
+    expect(deliverBrowserNotification(event(), name, { ...context, hideDetails: false })).toBe(
+      "delivered",
+    );
+    expect(show).toHaveBeenLastCalledWith(name, "The pool is balanced.", "thread-1");
+  });
+
   it("dedupes a replay but delivers another message from the same run", () => {
     const notifiedEventIds = new Set<string>();
     const show = vi.fn().mockImplementationOnce(() => {
@@ -180,6 +220,7 @@ describe("browser notifications", () => {
     const delivery = (permission: "default" | "granted", nextEvent = event()) =>
       deliverBrowserNotification(nextEvent, "Chief", {
         enabled: true,
+        hideDetails: false,
         pageVisible: false,
         windowFocused: false,
         permission,

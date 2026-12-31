@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { pageViewerCode } from "./compile.js";
+import { pageViewerCode, refreshPageSources } from "./compile.js";
 import { useSource } from "./kit/theme.js";
 import { checkPageSource } from "./validate.js";
 
@@ -15,6 +15,35 @@ function run(code: string) {
 const sources = (globalThis as { __rakazoPageSources?: unknown }).__rakazoPageSources;
 afterEach(() => {
   (globalThis as { __rakazoPageSources?: unknown }).__rakazoPageSources = sources;
+});
+
+describe("refreshPageSources", () => {
+  const stamp = "2026-01-05T00:00:00.000Z";
+  const layout = "\r\nexport default function App() { return 1; }\r\n";
+  const header =
+    '\uFEFF /* page-sources\r\n{"sales":{"value":1,"widget":"total"},"stock":{"snapshot":[2],"asOf":"old"},"manual":false}\r\n*/';
+
+  it("replaces only requested snapshots, retaining metadata and the exact layout", () => {
+    const snapshot = ["*/\nthrow new Error(); /*", "$&", null, { value: 3 }];
+    const next = refreshPageSources(header + layout, { sales: snapshot, manual: null }, stamp);
+    expect(next.startsWith("\uFEFF /* page-sources\r\n")).toBe(true);
+    expect(next.slice(next.indexOf("*/") + 2)).toBe(layout);
+    expect(run(pageViewerCode(next)).default!()).toBe(1);
+    expect(useSource("sales")).toMatchObject({ value: snapshot, asOf: stamp });
+    expect(useSource("manual")).toMatchObject({ value: null, asOf: stamp });
+    expect(useSource("stock")).toMatchObject({ value: [2], asOf: "old" });
+    expect(next).toContain('"widget":"total"');
+  });
+
+  it("rejects missing declarations, invalid JSON and any unknown id before saving", () => {
+    expect(() => refreshPageSources(layout, { sales: 2 }, stamp)).toThrow(/page-sources/);
+    expect(() => refreshPageSources("/* page-sources\n{bad}\n*/", { sales: 2 }, stamp)).toThrow(
+      /JSON/,
+    );
+    for (const id of ["typo", "__proto__", "constructor"]) {
+      expect(() => refreshPageSources(header, { sales: 2, [id]: 1 }, stamp)).toThrow(/declared/);
+    }
+  });
 });
 
 describe("pageViewerCode", () => {

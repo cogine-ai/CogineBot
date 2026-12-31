@@ -1,6 +1,13 @@
 import { useLingui } from "@lingui/react/macro";
-import type { MessageBlock, PageDetail } from "@rakazo/contracts";
-import { PAGE_RUNTIME_PATH, pageReply, pageReplyText, pageViewerDocument } from "@rakazo/core";
+import type { MessageBlock, PageCommentTarget, PageDetail } from "@rakazo/contracts";
+import type { PageCitation, PageSelection } from "@rakazo/core";
+import {
+  isPageSaveEvent,
+  PAGE_RUNTIME_PATH,
+  pageReply,
+  pageReplyText,
+  pageViewerDocument,
+} from "@rakazo/core";
 import {
   createContext,
   useCallback,
@@ -58,6 +65,8 @@ export function createPageSession() {
   let dock: Dock = { node: null, page: null };
   const dockListeners = new Set<() => void>();
   const replyListeners = new Set<(text: string) => void>();
+  const savedListeners = new Set<(target: PageCommentTarget) => void>();
+  const citationListeners = new Set<(entry: PageCitation) => void>();
   return {
     rememberOpener() {
       const element = document.activeElement;
@@ -100,6 +109,27 @@ export function createPageSession() {
       replyListeners.add(listener);
       return () => {
         replyListeners.delete(listener);
+      };
+    },
+    annotationSaved(target: PageCommentTarget) {
+      for (const listener of savedListeners) listener(target);
+    },
+    subscribeSaved(listener: (target: PageCommentTarget) => void) {
+      savedListeners.add(listener);
+      return () => {
+        savedListeners.delete(listener);
+      };
+    },
+    offerCitation(selection: PageSelection, page: PageDetail) {
+      if (dock.page?.id !== page.id) return;
+      const { id, title, version } = page;
+      const entry = { ...selection, page: { id, title, version }, comment: "" };
+      for (const listener of citationListeners) listener(entry);
+    },
+    subscribeCitations(listener: (entry: PageCitation) => void) {
+      citationListeners.add(listener);
+      return () => {
+        citationListeners.delete(listener);
       };
     },
     /** From the open page: reply to its card, or name the page if this chat has none. */
@@ -145,6 +175,7 @@ export function usePageDocument(
   reply = false,
   bottomInset = 0,
   documentKey?: string,
+  runRoutine = false,
 ) {
   const { t, i18n } = useLingui();
   const theme = useSyncExternalStore(subscribeTheme, readTheme, () => "dark" as const);
@@ -184,13 +215,15 @@ export function usePageDocument(
             code,
             theme,
             errorTitle: t`This page couldn't be shown.`,
+            citeLabel: t`Annotate`,
             surface,
             touch,
             reply,
+            runRoutine,
             bottomInset,
             lang: i18n.locale,
           }),
-    [runtimeText, code, theme, t, surface, touch, reply, bottomInset, i18n.locale],
+    [runtimeText, code, theme, t, surface, touch, reply, runRoutine, bottomInset, i18n.locale],
   );
   return {
     document,
@@ -203,15 +236,41 @@ export function usePageDocument(
 export function createPageStore(client: RpcClient, isCurrent: () => boolean) {
   const reads = new Map<string, Promise<PageDetail>>();
   const controllers = new Set<AbortController>();
+  const deferred = new Map<string, { dirty: boolean }>();
   const listeners = new Set<() => void>();
   let revision = 0;
   const notify = () => {
     revision += 1;
     for (const listener of listeners) listener();
   };
+  const invalidate = (pageId?: string) => {
+    if (pageId) {
+      for (const key of reads.keys()) {
+        if (JSON.parse(key)[0] === pageId) reads.delete(key);
+      }
+    } else reads.clear();
+    notify();
+  };
   return {
     client,
     isCurrent,
+    invalidate,
+    // Keep a fast save from unmounting the confirmation or its "View chat" action.
+    deferPageSaves(pageId: string) {
+      const pending = { dirty: false };
+      deferred.set(pageId, pending);
+      return () => {
+        if (deferred.get(pageId) !== pending) return;
+        deferred.delete(pageId);
+        if (pending.dirty && isCurrent()) invalidate(pageId);
+      };
+    },
+    onPageSave(pageId: string | undefined, event: Parameters<typeof isPageSaveEvent>[0]) {
+      if (!pageId || !isCurrent() || !isPageSaveEvent(event)) return;
+      const pending = deferred.get(pageId);
+      if (pending) pending.dirty = true;
+      else invalidate(pageId);
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -243,15 +302,8 @@ export function createPageStore(client: RpcClient, isCurrent: () => boolean) {
       }
       return read;
     },
-    invalidate(pageId?: string) {
-      if (pageId)
-        for (const key of reads.keys()) {
-          if (JSON.parse(key)[0] === pageId) reads.delete(key);
-        }
-      else reads.clear();
-      notify();
-    },
     dispose() {
+      deferred.clear();
       for (const controller of controllers) controller.abort();
       controllers.clear();
       reads.clear();

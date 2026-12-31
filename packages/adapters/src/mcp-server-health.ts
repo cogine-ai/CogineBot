@@ -42,7 +42,7 @@ export function mcpHealthError(
   };
 }
 
-type HealthServer = Pick<McpServer, "id" | "spaceId" | "userId" | "revision"> &
+type HealthServer = Pick<McpServer, "id" | "spaceId" | "userId" | "revision" | "secretId"> &
   Partial<Pick<McpServer, "installId">>;
 
 /** Reject old configurations and observations older than the recorded status.
@@ -53,7 +53,9 @@ export async function recordMcpServerHealth(
   update: McpHealthUpdate,
   checkedAt: Date,
   force = false,
+  options?: { observedGuidanceHash?: string },
 ): Promise<void> {
+  const observedGuidanceHash = options?.observedGuidanceHash;
   const staleRevision: Prisma.McpServerWhereInput[] = [
     { healthRevision: null },
     { healthRevision: { not: server.revision } },
@@ -66,6 +68,7 @@ export async function recordMcpServerHealth(
         spaceId: server.spaceId,
         userId: server.userId,
         revision: server.revision,
+        secretId: server.secretId,
         enabled: true,
         ...(server.installId
           ? {
@@ -81,7 +84,9 @@ export async function recordMcpServerHealth(
             }
           : {}),
         AND: [
-          { OR: [...staleRevision, { healthCheckedAt: { lt: checkedAt } }] },
+          {
+            OR: [...staleRevision, { healthCheckedAt: { lt: checkedAt } }],
+          },
           ...(force
             ? []
             : [
@@ -90,6 +95,12 @@ export async function recordMcpServerHealth(
                     ...staleRevision,
                     { healthStatus: { not: update.status } },
                     { healthCheckedAt: { lte: new Date(checkedAt.getTime() - REWRITE_MS) } },
+                    ...(observedGuidanceHash !== undefined
+                      ? [
+                          { observedGuidanceHash: null },
+                          { observedGuidanceHash: { not: observedGuidanceHash } },
+                        ]
+                      : []),
                   ],
                 },
               ]),
@@ -102,6 +113,7 @@ export async function recordMcpServerHealth(
         healthCode: update.code,
         healthToolCount: update.toolCount,
         healthCheckedAt: checkedAt,
+        ...(observedGuidanceHash === undefined ? {} : { observedGuidanceHash }),
       },
     });
   } catch {

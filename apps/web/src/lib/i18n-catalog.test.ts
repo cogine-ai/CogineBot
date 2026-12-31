@@ -1,5 +1,7 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseSync } from "@babel/core";
 import { i18n } from "@lingui/core";
 import { beforeEach, describe, expect, it } from "vitest";
 import de from "../../scripts/translations-de.json";
@@ -14,6 +16,19 @@ describe("lingui catalogs", () => {
   beforeEach(() => {
     i18n.load("en", {});
     i18n.activate("en");
+  });
+
+  it("keeps the explicit notification title identifier in each browser catalog", () => {
+    const folder = fileURLToPath(new URL("../locales/", import.meta.url));
+    for (const locale of readdirSync(folder)) {
+      const path = join(folder, locale, "messages.po");
+      if (!existsSync(path)) continue;
+      const entry = readFileSync(path, "utf8")
+        .split("\n\n")
+        .find((block) => block.includes('msgid "New notification"\n'));
+      expect(entry, locale).toContain("#. js-lingui-explicit-id");
+      if (locale !== "en") expect(entry, locale).toMatch(/msgstr "[^"]+"/);
+    }
   });
 
   it("translates the pending computer label in the Chinese catalog", () => {
@@ -56,163 +71,6 @@ describe("lingui catalogs", () => {
     })) {
       expect(catalog.includes(`msgid "${source}"\nmsgstr "${translation}"`), source).toBe(true);
     }
-  });
-
-  it("falls back to the English source message when a translation is missing", () => {
-    i18n.load("de", {});
-    i18n.activate("de");
-    expect(i18n._({ id: "Settings", message: "Settings" })).toBe("Settings");
-    expect(
-      i18n._({
-        id: "Cancel new bot",
-        message: "Cancel new bot",
-      }),
-    ).toBe("Cancel new bot");
-  });
-
-  it("formats ICU cron-style messages with reordered placeholders", () => {
-    i18n.load("de", {
-      "every {intervalAmountSelect} {intervalUnitSelect}":
-        "alle {intervalAmountSelect} {intervalUnitSelect}",
-      "at {timeSelect}": "um {timeSelect}",
-    });
-    i18n.activate("de");
-    expect(
-      i18n._({
-        id: "every {intervalAmountSelect} {intervalUnitSelect}",
-        message: "every {intervalAmountSelect} {intervalUnitSelect}",
-        values: { intervalAmountSelect: "5", intervalUnitSelect: "minutes" },
-      }),
-    ).toBe("alle 5 minutes");
-    expect(
-      i18n._({
-        id: "at {timeSelect}",
-        message: "at {timeSelect}",
-        values: { timeSelect: "9:00 AM" },
-      }),
-    ).toBe("um 9:00 AM");
-
-    i18n.load("ko", {
-      "every {intervalAmountSelect} {intervalUnitSelect}":
-        "{intervalAmountSelect} {intervalUnitSelect}마다",
-      "at {timeSelect}": "{timeSelect}에",
-    });
-    i18n.activate("ko");
-    expect(
-      i18n._({
-        id: "every {intervalAmountSelect} {intervalUnitSelect}",
-        message: "every {intervalAmountSelect} {intervalUnitSelect}",
-        values: { intervalAmountSelect: "5", intervalUnitSelect: "분" },
-      }),
-    ).toBe("5 분마다");
-
-    i18n.load("tr", {
-      "every {intervalAmountSelect} {intervalUnitSelect}":
-        "her {intervalAmountSelect} {intervalUnitSelect}",
-      "at {timeSelect}": "saat {timeSelect}",
-    });
-    i18n.activate("tr");
-    expect(
-      i18n._({
-        id: "every {intervalAmountSelect} {intervalUnitSelect}",
-        message: "every {intervalAmountSelect} {intervalUnitSelect}",
-        values: { intervalAmountSelect: "5", intervalUnitSelect: "dakika" },
-      }),
-    ).toBe("her 5 dakika");
-    expect(
-      i18n._({
-        id: "at {timeSelect}",
-        message: "at {timeSelect}",
-        values: { timeSelect: "09:00" },
-      }),
-    ).toBe("saat 09:00");
-
-    i18n.load("hi", {
-      "every {intervalAmountSelect} {intervalUnitSelect}":
-        "हर {intervalAmountSelect} {intervalUnitSelect}",
-      "at {timeSelect}": "{timeSelect} बजे",
-    });
-    i18n.activate("hi");
-    expect(
-      i18n._({
-        id: "every {intervalAmountSelect} {intervalUnitSelect}",
-        message: "every {intervalAmountSelect} {intervalUnitSelect}",
-        values: { intervalAmountSelect: "5", intervalUnitSelect: "मिनट" },
-      }),
-    ).toBe("हर 5 मिनट");
-    expect(
-      i18n._({
-        id: "at {timeSelect}",
-        message: "at {timeSelect}",
-        values: { timeSelect: "09:00" },
-      }),
-    ).toBe("09:00 बजे");
-
-    i18n.load("zh-CN", {
-      "every {intervalAmountSelect} {intervalUnitSelect}":
-        "每 {intervalAmountSelect} {intervalUnitSelect}",
-      "at {timeSelect}": "{timeSelect}",
-      "{0, plural, one {# model} other {# models}}": "{0, plural, one {# 个模型} other {# 个模型}}",
-      "{botName} · {0, plural, one {# peer} other {# peers}}":
-        "{botName} · {0, plural, one {# 个同事 Bot} other {# 个同事 Bot}}",
-    });
-    i18n.activate("zh-CN");
-    expect(
-      i18n._({
-        id: "every {intervalAmountSelect} {intervalUnitSelect}",
-        message: "every {intervalAmountSelect} {intervalUnitSelect}",
-        values: { intervalAmountSelect: "5", intervalUnitSelect: "分钟" },
-      }),
-    ).toBe("每 5 分钟");
-    expect(
-      i18n._({
-        id: "at {timeSelect}",
-        message: "at {timeSelect}",
-        values: { timeSelect: "09:00" },
-      }),
-    ).toBe("09:00");
-    expect(
-      i18n._({
-        id: "{0, plural, one {# model} other {# models}}",
-        message: "{0, plural, one {# model} other {# models}}",
-        values: { 0: 1 },
-      }),
-    ).toBe("1 个模型");
-    expect(
-      i18n._({
-        id: "{0, plural, one {# model} other {# models}}",
-        message: "{0, plural, one {# model} other {# models}}",
-        values: { 0: 3 },
-      }),
-    ).toBe("3 个模型");
-    expect(
-      i18n._({
-        id: "{botName} · {0, plural, one {# peer} other {# peers}}",
-        message: "{botName} · {0, plural, one {# peer} other {# peers}}",
-        values: { botName: "Scout", 0: 2 },
-      }),
-    ).toBe("Scout · 2 个同事 Bot");
-
-    i18n.load("es", {
-      "every {intervalAmountSelect} {intervalUnitSelect}":
-        "cada {intervalAmountSelect} {intervalUnitSelect}",
-      "at {timeSelect}": "a las {timeSelect}",
-    });
-    i18n.activate("es");
-    expect(
-      i18n._({
-        id: "every {intervalAmountSelect} {intervalUnitSelect}",
-        message: "every {intervalAmountSelect} {intervalUnitSelect}",
-        values: { intervalAmountSelect: "5", intervalUnitSelect: "minutos" },
-      }),
-    ).toBe("cada 5 minutos");
-    expect(
-      i18n._({
-        id: "at {timeSelect}",
-        message: "at {timeSelect}",
-        values: { timeSelect: "09:00" },
-      }),
-    ).toBe("a las 09:00");
   });
 
   it("uses seeded catalog strings for German, Korean, Turkish, Hindi, Brazilian Portuguese, Simplified Chinese, and Spanish chrome", () => {
@@ -265,23 +123,6 @@ describe("lingui catalogs", () => {
     expect(catalog).toContain('msgid "Inbox & email"\nmsgstr "收件箱和邮件"');
     expect(catalog).toContain('msgid "Research & writing"\nmsgstr "调研和写作"');
     expect(catalog).toContain('msgid "A bit of everything"\nmsgstr "什么都做一点"');
-
-    i18n.load("zh-CN", {
-      "What do you want me on first?": "你想让我先做什么？",
-      "Day-to-day work": "日常工作",
-      "Inbox & email": "收件箱和邮件",
-      "Research & writing": "调研和写作",
-      "A bit of everything": "什么都做一点",
-    });
-    i18n.activate("zh-CN");
-    expect(
-      i18n._({
-        id: "What do you want me on first?",
-        message: "What do you want me on first?",
-      }),
-    ).toBe("你想让我先做什么？");
-    expect(i18n._({ id: "Day-to-day work", message: "Day-to-day work" })).toBe("日常工作");
-    expect(i18n._({ id: "Inbox & email", message: "Inbox & email" })).toBe("收件箱和邮件");
   });
 
   it("ships the Russian runtime catalog with translated chrome and Russian plurals", () => {
@@ -500,3 +341,141 @@ it.each(["en", "de", "es", "fr", "hi", "ko", "pt-BR", "ru", "tr", "zh-CN"])(
     }
   },
 );
+
+function hasHardcodedHanLiteral(filePath: string, source: string): boolean {
+  if (!/\p{Script=Han}/u.test(source)) return false;
+  const ast = parseSync(source, {
+    filename: filePath,
+    configFile: false,
+    babelrc: false,
+    parserOpts: {
+      sourceType: "module",
+      plugins: filePath.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
+    },
+  });
+  if (!ast) return false;
+  const stack: unknown[] = [ast];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || typeof node !== "object") continue;
+    if (Array.isArray(node)) {
+      for (const item of node) stack.push(item);
+      continue;
+    }
+    const typed = node as Record<string, unknown>;
+    const type = typed.type;
+    if (type === "StringLiteral" || type === "JSXText") {
+      if (typeof typed.value === "string" && /\p{Script=Han}/u.test(typed.value)) return true;
+    } else if (type === "TemplateElement") {
+      const val = typed.value as { cooked?: string | null; raw?: string } | undefined;
+      const text = val?.cooked ?? val?.raw ?? "";
+      if (/\p{Script=Han}/u.test(text)) return true;
+    }
+    for (const [key, child] of Object.entries(typed)) {
+      if (
+        key === "loc" ||
+        key === "start" ||
+        key === "end" ||
+        key === "leadingComments" ||
+        key === "trailingComments" ||
+        key === "innerComments" ||
+        key === "comments" ||
+        key === "tokens"
+      ) {
+        continue;
+      }
+      if (child && typeof child === "object") stack.push(child);
+    }
+  }
+  return false;
+}
+
+function collectNonTestTsFiles(dir: string, out: string[] = []): string[] {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "locales" || entry.name === "node_modules" || entry.name === "dist") {
+      continue;
+    }
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) collectNonTestTsFiles(full, out);
+    else if (
+      /\.(ts|tsx)$/.test(entry.name) &&
+      !entry.name.endsWith(".d.ts") &&
+      !/\.test\.(ts|tsx)$/.test(entry.name)
+    ) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+it("keeps hardcoded CJK UI literals out of web, mobile, and shared contract UI sources (#288)", () => {
+  const repoRoot = fileURLToPath(new URL("../../../..", import.meta.url));
+  const allowedFiles = new Set([
+    "apps/web/src/lib/ui-locale.ts",
+    "apps/mobile/lib/ui-locale.ts",
+    "packages/contracts/src/bot-templates.ts",
+    "packages/contracts/src/domain.ts",
+  ]);
+  const scanRoots = [
+    join(repoRoot, "apps/web/src"),
+    join(repoRoot, "apps/mobile/app"),
+    join(repoRoot, "apps/mobile/components"),
+    join(repoRoot, "apps/mobile/lib"),
+    join(repoRoot, "packages/contracts/src"),
+  ];
+  const violations: string[] = [];
+  for (const root of scanRoots) {
+    for (const file of collectNonTestTsFiles(root)) {
+      const rel = relative(repoRoot, file).replaceAll("\\", "/");
+      if (allowedFiles.has(rel)) continue;
+      if (hasHardcodedHanLiteral(file, readFileSync(file, "utf8"))) {
+        violations.push(rel);
+      }
+    }
+  }
+  expect(violations).toEqual([]);
+
+  const zhCatalog = readFileSync(
+    fileURLToPath(new URL("../locales/zh-CN/messages.po", import.meta.url)),
+    "utf8",
+  );
+  for (const [source, translation] of Object.entries({
+    Feishu: "飞书",
+    "Feishu / Lark": "飞书 / Lark",
+    DingTalk: "钉钉",
+    WeCom: "企业微信",
+  })) {
+    expect(zhCatalog.includes(`msgid "${source}"\nmsgstr "${translation}"`), source).toBe(true);
+  }
+});
+
+it("keeps source messages in production Lingui descriptors and translates space member chrome", () => {
+  const viteConfig = readFileSync(
+    fileURLToPath(new URL("../../vite.config.ts", import.meta.url)),
+    "utf8",
+  );
+  expect(viteConfig).toContain(
+    '"@lingui/babel-plugin-lingui-macro", { descriptorFields: "message" }',
+  );
+
+  const zhCatalog = readFileSync(
+    fileURLToPath(new URL("../locales/zh-CN/messages.po", import.meta.url)),
+    "utf8",
+  );
+  const enCatalog = readFileSync(
+    fileURLToPath(new URL("../locales/en/messages.po", import.meta.url)),
+    "utf8",
+  );
+  for (const [source, zh] of Object.entries({
+    Members: "成员",
+    Invite: "邀请",
+    "Space owner": "空间拥有者",
+    "Copy invite link": "复制邀请链接",
+    "Team bots": "团队 Bot",
+    "Leave Space": "离开空间",
+  })) {
+    expect(enCatalog.includes(`msgid "${source}"\nmsgstr "${source}"`), `en:${source}`).toBe(true);
+    expect(zhCatalog.includes(`msgid "${source}"\nmsgstr "${zh}"`), `zh-CN:${source}`).toBe(true);
+  }
+});

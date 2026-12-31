@@ -7,6 +7,7 @@ import {
   SandboxNotFoundError,
   TimeoutError,
 } from "@e2b/desktop";
+import type { ComputerRef } from "@rakazo/adapter-kit";
 import { describe, expect, it, vi } from "vitest";
 import { cancelComputerRunWorkArgv } from "./computer-idle.js";
 import { shouldSkipPortableWorkspaceFile } from "./computer-workspace.js";
@@ -23,6 +24,120 @@ const context = {
 };
 
 describe("E2B computer backend", () => {
+  it("retains a lost private allocation until it appears in the provider listing", async () => {
+    const record = vi.fn<(_ref?: ComputerRef) => Promise<void>>().mockResolvedValue(undefined);
+    const create = vi.fn<E2BSandboxSdk["create"]>().mockRejectedValue(new Error("lost receipt"));
+    const sdk = { create, pause: vi.fn(), connect: vi.fn() };
+    const request = {
+      botId: "member-home",
+      homePath: "/unused",
+      isolatedOnly: true,
+      beforeWorkspaceReplacement: record,
+    };
+    await expect(new E2BSandboxProvider("test", sdk).provision(request, context)).rejects.toThrow(
+      "lost receipt",
+    );
+    expect(record).toHaveBeenCalledBefore(create);
+    const pending = record.mock.calls[0]![0]!;
+    const { metadata } = create.mock.calls[0]![0];
+    expect(metadata.allocation).toBeTruthy();
+    await withRetainedE2BServer({ allocation: metadata }, async (requests, restarted) => {
+      await expect(restarted.stop(pending, context)).rejects.toThrow(/allocation/);
+      await expect(restarted.stop(pending, context)).resolves.toBe("gone");
+      const filter = requests[0]!.path.split("?")[1];
+      const tags = new URLSearchParams(filter).get("metadata")!;
+      expect(Object.fromEntries(new URLSearchParams(tags))).toEqual(metadata);
+      expect(requests.map(({ method, path }) => [method, path.split("?")[0]])).toEqual([
+        ["GET", "/v2/sandboxes"],
+        ["GET", "/v2/sandboxes"],
+        ["GET", "/v2/sandboxes"],
+        ["DELETE", "/sandboxes/lost"],
+      ]);
+    });
+  });
+
+  it.each([
+    { envdVersion: "0.3.0", deletion: 204 },
+    { envdVersion: "0.3.0", deletion: "lost" },
+    { envdVersion: "0.0.9", deletion: 429 },
+  ] as const)(
+    "remembers the sandbox before SDK cleanup on failed startup ($envdVersion, $deletion)",
+    async ({ envdVersion, deletion }) => {
+      await withRetainedE2BServer(
+        { createStatus: 201, execFails: true, envdVersion, deletion },
+        async (requests, provider) => {
+          let pending: ComputerRef | undefined;
+          let recordedAfter: string[] = [];
+          await expect(
+            provider.provision(
+              {
+                botId: "member-home",
+                homePath: "/unused",
+                isolatedOnly: true,
+                beforeWorkspaceReplacement: async (ref) => {
+                  pending = ref;
+                },
+                onAllocationResolved: async (reference, cleanupRef) => {
+                  if (pending && pending.providerRef === reference) {
+                    recordedAfter = requests.map((r) => r.path);
+                    pending = cleanupRef ? { ...pending, providerRef: cleanupRef } : undefined;
+                  }
+                },
+              },
+              context,
+            ),
+          ).rejects.toThrow();
+          expect(requests.filter((r) => r.path === "/sandboxes")).toHaveLength(1);
+          expect(
+            requests.some((r) => r.method === "DELETE" && r.path === "/sandboxes/started"),
+          ).toBe(true);
+          expect(pending).toBeDefined();
+          const kill = vi.fn().mockResolvedValue(false);
+          const list = vi.fn().mockReturnValue({ hasNext: false });
+          const restarted = new E2BSandboxProvider("test-key", {
+            create: vi.fn(),
+            connect: vi.fn(),
+            pause: vi.fn(),
+            kill,
+            list,
+          });
+          await expect(restarted.stop(pending!, context)).resolves.toBe("gone");
+          expect(kill).toHaveBeenCalledExactlyOnceWith("started", expect.anything());
+          expect(list).not.toHaveBeenCalled();
+          expect(recordedAfter).toEqual(["/sandboxes"]);
+        },
+      );
+    },
+  );
+
+  it.each([401, 403, 404, 429, 500])(
+    "only clears a private allocation on a definitive create rejection (%i)",
+    async (createStatus) => {
+      await withRetainedE2BServer({ createStatus }, async (requests, provider) => {
+        const record = vi.fn();
+        const clear = vi.fn();
+        await expect(
+          provider.provision(
+            {
+              botId: "member-home",
+              homePath: "/unused",
+              isolatedOnly: true,
+              beforeWorkspaceReplacement: record,
+              onAllocationResolved: clear,
+            },
+            context,
+          ),
+        ).rejects.toThrow();
+        expect(requests.map((r) => r.path)).toEqual(
+          createStatus === 404 ? ["/sandboxes", "/sandboxes"] : ["/sandboxes"],
+        );
+        if (createStatus < 500)
+          expect(clear).toHaveBeenCalledExactlyOnceWith(record.mock.calls[0]![0].providerRef, null);
+        else expect(clear).not.toHaveBeenCalled();
+      });
+    },
+  );
+
   it("creates a new computer with the deployment template and existing lifecycle options", async () => {
     const create = vi.spyOn(Sandbox, "create").mockResolvedValue({
       sandboxId: "new-computer",
@@ -1673,6 +1788,10 @@ interface RetainedE2BRequest {
 
 async function withRetainedE2BServer(
   options: {
+    allocation?: Record<string, string>;
+    createStatus?: number;
+    envdVersion?: string;
+    deletion?: 204 | 429 | "lost";
     state?: string;
     autoResume?: boolean;
     execFails?: boolean;
@@ -1699,6 +1818,68 @@ async function withRetainedE2BServer(
             ? request.headers["x-access-token"]
             : undefined,
       });
+      if (options.createStatus && request.method === "POST" && request.url === "/sandboxes") {
+        response.writeHead(options.createStatus, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify(
+            options.createStatus === 201
+              ? {
+                  sandboxID: "started",
+                  envdVersion: options.envdVersion,
+                  envdAccessToken: "test-envd-token",
+                }
+              : { code: options.createStatus, message: "Creation rejected" },
+          ),
+        );
+        return;
+      }
+      if (options.deletion && request.method === "DELETE" && request.url === "/sandboxes/started") {
+        if (options.deletion === "lost") {
+          response.destroy();
+          return;
+        }
+        response.writeHead(options.deletion, {
+          "content-type": "application/json",
+          "retry-after": "0",
+        });
+        response.end(
+          options.deletion === 204
+            ? undefined
+            : JSON.stringify({ code: options.deletion, message: "Busy" }),
+        );
+        return;
+      }
+      if (
+        options.allocation &&
+        request.method === "GET" &&
+        request.url?.startsWith("/v2/sandboxes?")
+      ) {
+        if (requests.length === 1) {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end("[]");
+          return;
+        }
+        const last = request.url.includes("nextToken=second");
+        const metadata = options.allocation;
+        if (!last) response.setHeader("x-next-token", "second");
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify(
+            last
+              ? [{ sandboxID: "lost", metadata }]
+              : [
+                  { sandboxID: "other", metadata: { ...metadata, botId: "other-home" } },
+                  { sandboxID: "later", metadata: { ...metadata, allocation: "later" } },
+                ],
+          ),
+        );
+        return;
+      }
+      if (options.allocation && request.method === "DELETE" && request.url === "/sandboxes/lost") {
+        response.writeHead(204);
+        response.end();
+        return;
+      }
       if (request.method === "GET" && request.url === "/sandboxes/existing") {
         if (options.holdLookup) {
           options.holdLookup(new Promise((resolve) => response.once("close", resolve)));

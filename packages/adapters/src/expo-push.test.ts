@@ -286,7 +286,7 @@ describe("expo push", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const push = new ExpoPushProvider(dataDir);
-    await push.send(
+    const outcome = await push.send(
       { kind: "completion", title: "done", body: "ok", botId: "b", threadId: "t" },
       {
         operationId: "n",
@@ -297,6 +297,7 @@ describe("expo push", () => {
       },
     );
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(outcome).toBe("undeliverable");
     await expect(push.hasPushRecipient("missing")).resolves.toBe(false);
     await expect(
       push.deliver(
@@ -618,6 +619,19 @@ flock(fd, 8);
         notifyContext,
       ),
     ).rejects.toThrow("boom");
+  });
+
+  it("requires a positive ticket even on HTTP success", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "rakazo-push-"));
+    dirs.push(dataDir);
+    await savePushToken(dataDir, "user-1", "ExponentPushToken[test]");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ data: [] })));
+    await expect(
+      new ExpoPushProvider(dataDir).send(
+        { kind: "completion", title: "done", body: "ok", botId: "b", threadId: "t" },
+        notifyContext,
+      ),
+    ).rejects.toThrow("invalid response");
   });
 
   it("rejects and cancels a declared oversized response", async () => {

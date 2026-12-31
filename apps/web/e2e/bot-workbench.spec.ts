@@ -1,6 +1,6 @@
 import type { Locator } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import type { Bot, ScratchpadItem } from "@rakazo/contracts";
+import type { Bot, HoldingListItem, ScratchpadItem } from "@rakazo/contracts";
 import { GAZE_BOT_COLORS, GAZE_SHAPE_KEYS } from "@rakazo/core";
 import { activeBotId, captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
 
@@ -192,13 +192,20 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await questions.getByRole("button", { name: /Vera/ }).click();
   await expect(page.getByRole("slider")).toHaveCount(0);
   const panel = page.getByRole("complementary");
-  await expect(panel.getByText("Vera", { exact: true })).toBeVisible();
+  await expect(panel.getByText("Vera", { exact: true }).first()).toBeVisible();
+  await expect(panel).toContainText("ask me which city to use");
+  await expect(panel.getByRole("link", { name: "Open chat" })).toHaveAttribute(
+    "href",
+    /\/app\/[^?]+\?m=.+/,
+  );
+  await captureScreenshot(page, testInfo, "bot-workbench-context");
   await panel.getByRole("button", { name: "Edit first" }).click();
   await panel.getByRole("textbox", { name: "Answer" }).fill("Paris");
   await captureScreenshot(page, testInfo, "bot-workbench-answer");
   await panel.getByRole("button", { name: "Send answer" }).click();
   const remaining = page.getByRole("button", { name: "Needs you · Noah" });
   await expect(remaining).toBeVisible();
+  await expect(panel.getByText("Noah", { exact: true }).first()).toBeVisible();
   await page.reload();
   await expect(remaining).toBeVisible();
   // A sky-blue avatar needs a visible edge even while waiting for an answer.
@@ -209,9 +216,28 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await expect(cat).not.toHaveCSS("stroke", "none");
   await captureScreenshot(page, testInfo, "bot-workbench-remaining");
   await remaining.click();
-  await expect(panel.getByText("Noah", { exact: true })).toBeVisible();
+  await expect(panel.getByText("Noah", { exact: true }).first()).toBeVisible();
   await panel.getByRole("button", { name: "Send it" }).click();
   await expect(remaining).toHaveCount(0);
+  await expect(page.getByText("All caught up", { exact: true })).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  await rpc(page, "threads/send", {
+    botId: bots[1]!.id,
+    text: "ask about destination and travel dates",
+  });
+  const trip = page.getByRole("button", { name: "Needs you · Vera" });
+  await trip.click();
+  await expect(panel.getByText("Which days work for you?")).toBeVisible();
+  await panel.getByRole("button", { name: "Stop", exact: true }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Stop this run?" });
+  await expect(confirm).toContainText("Which days work for you?");
+  await captureScreenshot(page, testInfo, "bot-workbench-stop-question");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(trip).toBeVisible();
+  await panel.getByRole("button", { name: "Stop", exact: true }).click();
+  await confirm.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(trip).toHaveCount(0);
+  await expect(page.getByText("All caught up", { exact: true })).toBeVisible();
   await expect(panel).toHaveCount(0);
   for (const name of ["Iris", "Otto", "Spark", "Juno"]) await addBot(name);
   await page.getByRole("button", { name: "10 Bots", exact: true }).click();
@@ -225,4 +251,29 @@ test("Bots shows the owner's desks, item focus and a recorded reassignment", asy
   await page.getByRole("button", { name: "Replay today" }).click();
   await page.getByRole("button", { name: "Back to live" }).click();
   await expect(target.getByText("Pin messages")).toBeVisible();
+});
+
+test("Bots shows a stopped session instead of a failed run", async ({ page }, testInfo) => {
+  await signup(page, `desks-session-${Date.now()}@example.test`, "password12", "Studio");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const title = "Review the release notes";
+  await rpc(page, "scratchpad/create", { botId, title });
+  const rows = await rpc<HoldingListItem[]>(page, "holdings/list", { botId });
+  const item = rows.find((row) => row.title === title);
+  if (!item) throw new Error("Missing release task");
+  item.t3Session = {
+    id: "review",
+    title: "Release review",
+    status: "failed",
+    stopped: true,
+    startedAt: new Date().toISOString(),
+    durationMs: 1000,
+    session: null,
+  };
+  await page.route("**/rpc/holdings/list", (route) => route.fulfill({ json: { json: rows } }));
+  await page.getByTestId("bot-workbench").click();
+  await page.getByRole("button", { name: title }).click();
+  await expect(page.getByRole("complementary")).toContainText("T3 · Release review · Stopped");
+  await captureScreenshot(page, testInfo, "bot-workbench-stopped-session");
 });

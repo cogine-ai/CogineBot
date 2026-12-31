@@ -9,6 +9,7 @@ import { PageView } from "./PageView";
 const frame = vi.hoisted(() => ({
   drawn: undefined as (() => void) | undefined,
   committed: undefined as ((drawn: boolean) => void) | undefined,
+  routine: undefined as ((id: string) => void) | undefined,
   key: undefined as string | undefined,
 }));
 
@@ -16,18 +17,24 @@ vi.mock("@lingui/react/macro", () => ({
   useLingui: () => ({ i18n: { locale: "en" }, t: String.raw }),
   Trans: ({ children }: { children: ReactNode }) => children,
 }));
+vi.mock("./PageRoutineDialog", () => ({
+  PageRoutineDialog: ({ routineId }: { routineId: string }) => <div>Confirm {routineId}</div>,
+}));
 vi.mock("./PageFrame", () => ({
   PageFrame: ({
     onHeight,
     onPageDrawn,
+    onRoutine,
     documentKey,
   }: {
     onHeight: () => void;
     onPageDrawn: (drawn: boolean) => void;
+    onRoutine?: (id: string) => void;
     documentKey?: string;
   }) => {
     frame.drawn = onHeight;
     frame.committed = onPageDrawn;
+    frame.routine = onRoutine;
     frame.key = documentKey;
     return <iframe title="page" />;
   },
@@ -45,6 +52,7 @@ function mount(props: {
   notice?: ReactNode;
   onOpenChange?: (open: boolean) => void;
   share?: (drawn: boolean) => ReactNode;
+  routinePage?: { id: string; version: number };
 }) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -59,11 +67,29 @@ function mount(props: {
           documentKey={next.documentKey}
           notice={next.notice}
           share={next.share}
+          routinePage={next.routinePage}
         />,
       ),
     );
   return { render, unmount: () => act(() => root.unmount()) };
 }
+
+it("drops a confirmation when the originating page stops drawing", async () => {
+  const props = { document: "<p>Plan</p>", routinePage: { id: "plan", version: 1 } };
+  const view = mount(props);
+  await view.render(props);
+  await act(async () => frame.drawn?.());
+  expect(frame.routine).toBeUndefined();
+  await act(async () => frame.committed?.(true));
+  await act(async () => frame.routine?.("stock"));
+  expect(document.body.textContent).toContain("Confirm stock");
+  expect(frame.routine).toBeUndefined();
+  await act(async () => frame.committed?.(false));
+  await act(async () => frame.committed?.(true));
+  expect(document.body.textContent).not.toContain("Confirm stock");
+  expect(frame.routine).toBeTypeOf("function");
+  await view.unmount();
+});
 
 it("waits for an updated page to draw, and offers a retry when it never does", async () => {
   vi.useFakeTimers();

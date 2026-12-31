@@ -1,5 +1,5 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CORE_BUILTIN_TOOL_NAMES,
   FIND_TOOL,
@@ -9,8 +9,11 @@ import {
   USE_TOOL,
 } from "./builtin-tool-bridge.js";
 import { agentConnectionTools, BUILTIN_AGENT_TOOL_NAMES } from "./builtin-tools.js";
+import { ComposioEmulator } from "./composio-emulator.js";
+import { createAppDiscovery } from "./connect-app.js";
 import { selectBuiltinToolsForRun } from "./executor.js";
 import { lazyCatalogTools, parseConnectorToolArgs } from "./lazy-tool-catalog.js";
+import { toAgentTools } from "./pi-agent-tools.js";
 import { describeToolActivity } from "./pi-runtime.js";
 
 const ownerOptions = {
@@ -93,6 +96,62 @@ describe("built-in tool bridge", () => {
     expect(
       selectBuiltinToolsForRun({ ...options, disabledBuiltinTools: ["connect_app"] }),
     ).not.toContainEqual(expect.objectContaining({ name: "connect_app" }));
+  });
+
+  it("suggests available apps by capability without exposing an executable tool", async () => {
+    const provider = new ComposioEmulator();
+    const catalog = vi.spyOn(provider, "catalog");
+    const context = {
+      userId: "user",
+      spaceId: "space",
+      botId: "bot",
+      operationId: "run",
+      traceId: "run",
+      signal: new AbortController().signal,
+    };
+    const discoverApps = createAppDiscovery(() => [provider], context, []);
+    const tools = selectBuiltinToolsForRun({ ...ownerOptions, appConnectionsEnabled: true });
+    const executeTool = vi.fn();
+    const find = (depth = 0, offered = true) =>
+      toAgentTools(tools, {
+        depth,
+        signal: context.signal,
+        request: {
+          runId: "run",
+          discoverApps,
+          executeTool,
+          availableToolNames: async () => (offered ? tools.map((t) => t.name) : []),
+        },
+        queue: { push: vi.fn() },
+        toolCallBudget: { count: 0, inFlight: 0, limit: 30 },
+      } as never).find((tool) => tool.name === FIND_TOOL)!;
+    const search = find();
+    expect(search.description).toContain("connectable_apps");
+    await search.execute("files", { query: "list local files" });
+    await search.execute("lookup", { names: ["connect_app"], query: "email" });
+    await search.execute("group", { group: "skills", query: "email" });
+    await find(1).execute("helper", { query: "email" });
+    await find(0, false).execute("disabled", { query: "email" });
+    expect(catalog).not.toHaveBeenCalled();
+    const { details } = await search.execute("mail", { query: "查找昨天的未读邮件", names: [] });
+    expect(details).toMatchObject({
+      connectable_apps: [{ app: "gmail", name: "Gmail" }],
+      hint: expect.stringContaining("connect_app"),
+    });
+    expect(details).toMatchObject({
+      tools: findTools(partitionTools(tools).deferred, { query: "查找昨天的未读邮件" }).tools,
+    });
+    expect(
+      (await search.execute("calendar", { query: "schedule meetings" })).details,
+    ).toMatchObject({
+      connectable_apps: [{ app: "google-calendar", name: "Google Calendar" }],
+      hint: expect.stringMatching(/connect_app.*authorization/),
+    });
+    expect(catalog).toHaveBeenCalledTimes(1);
+    expect(catalog).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: "user", spaceId: "space" }),
+    );
+    expect(executeTool).not.toHaveBeenCalled();
   });
 
   it("exports an app-name pattern compatible with the runtime tool schema", () => {
@@ -274,5 +333,69 @@ describe("built-in tool bridge", () => {
     expect(
       describeToolActivity(USE_TOOL, { name: "create_space", arguments: { name: "Finance" } }),
     ).toBe("Creating space: Finance");
+  });
+
+  it("discovers matching skills alongside deferred tools via findTools (CJK + group='skills')", () => {
+    const { deferred } = partitionTools(ownerChat);
+    const skills = [
+      {
+        id: "skill-feishu",
+        name: "飞书多维表格指南",
+        description: "如何创建和更新飞书多维表格记录与字段",
+        source: "plugin",
+      },
+      {
+        id: "skill-k8s",
+        name: "Kubernetes Rollout",
+        description: "Safe canary deployment steps for production clusters",
+        source: "user",
+      },
+    ];
+    const queried = findTools(deferred, { query: "飞书 多维表格" }, skills) as {
+      tools: unknown[];
+      skills?: Array<{ skillId: string; name: string; invoke: string }>;
+    };
+    expect(queried.skills?.[0]).toMatchObject({
+      skillId: "skill-feishu",
+      name: "飞书多维表格指南",
+    });
+    expect(queried.skills?.[0]?.invoke).toContain("skill_read");
+
+    const browsed = findTools(deferred, { group: "skills" }, skills) as {
+      tools: Array<{ name: string }>;
+      group?: string;
+      skillsTotalCount?: number;
+      skills?: Array<{ skillId: string }>;
+    };
+    expect(browsed.group).toBe("skills");
+    expect(browsed.tools.map((item) => item.name)).toContain("skill_create");
+    expect(browsed.skillsTotalCount).toBe(2);
+    expect(browsed.skills?.map((item) => item.skillId)).toEqual(["skill-feishu", "skill-k8s"]);
+
+    // Scoped group="skills" + query filters skills instead of dumping unfiltered catalog.
+    const filtered = findTools(deferred, { group: "skills", query: "Kubernetes" }, skills) as {
+      skills?: Array<{ skillId: string }>;
+    };
+    expect(filtered.skills?.map((item) => item.skillId)).toEqual(["skill-k8s"]);
+
+    // Unrelated group queries do not leak skills.
+    const otherGroup = findTools(deferred, { group: "schedules", query: "Kubernetes" }, skills) as {
+      skills?: unknown;
+    };
+    expect(otherGroup.skills).toBeUndefined();
+
+    // Catalogs larger than 200 skills remain fully searchable before results are capped.
+    const largeCatalog = Array.from({ length: 225 }, (_, index) => ({
+      id: `skill-${index}`,
+      name: index === 215 ? "Needle Deployment Runbook" : `Routine Skill ${index}`,
+      description: index === 215 ? "Unique marker alpha-215-zeta" : `Standard procedure ${index}`,
+      source: "user",
+    }));
+    const deepMatch = findTools(
+      deferred,
+      { group: "skills", query: "alpha-215-zeta" },
+      largeCatalog,
+    ) as { skills?: Array<{ skillId: string }> };
+    expect(deepMatch.skills?.map((item) => item.skillId)).toEqual(["skill-215"]);
   });
 });

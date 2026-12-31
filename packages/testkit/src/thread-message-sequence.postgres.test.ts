@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ComposioEmulator, InMemoryRealtimeFanout } from "@rakazo/adapters";
-import type { Actor, ProductEvent, ThreadSnapshot } from "@rakazo/contracts";
+import type { Actor, ProductEvent, ThreadMessagePage, ThreadSnapshot } from "@rakazo/contracts";
 import {
   appendEvent,
   createDb,
@@ -13,7 +13,7 @@ import {
   RunHistoryWriteError,
   sendUserMessage,
 } from "@rakazo/db";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { createApp } from "../../../apps/api/src/app.js";
 import { sessionCookieHeader } from "./index.js";
 
@@ -113,6 +113,94 @@ describe.skipIf(!enabled)("message sequence metadata through the authenticated t
     const thread = await handles.prisma.thread.findUniqueOrThrow({ where: { botId: bot.id } });
     return { thread, target: { spaceId: actor.spaceId, threadId: thread.id, botId: bot.id } };
   }
+
+  it("follows references and all group answers across pages, stopping at the chat boundary", async () => {
+    const { prisma } = handles;
+    const first = await createTestThread();
+    const second = await createTestThread();
+    const botIds = [first.target.botId, second.target.botId];
+    const group = await createGroupRepos(prisma).createGroup(actor, { name: "Design", botIds });
+    const threadId = group.threadId;
+    onTestFinished(async () => {
+      await prisma.chatGroup.delete({ where: { id: group.id } });
+    });
+    const message = (seq: number) => ({
+      threadId,
+      seq,
+      role: "user",
+      blocks: [{ kind: "text", text: `Comment ${seq}` }],
+    });
+    const root = await prisma.message.create({ data: message(0) });
+    await prisma.message.create({ data: message(1) });
+    const answers = [];
+    for (const [i, botId] of [...botIds, first.target.botId].entries()) {
+      const scope = {
+        threadId,
+        userId: actor.userId,
+        spaceId: actor.spaceId,
+        botId,
+        status: "completed",
+      };
+      const task = await prisma.task.create({ data: { ...scope, prompt: "Design" } });
+      const run = await prisma.run.create({
+        data: {
+          ...scope,
+          taskId: task.id,
+          trigger: i === 2 ? "bot_message" : "user",
+          sourceMessageId: root.id,
+        },
+      });
+      answers.push(
+        await prisma.message.create({
+          data: { ...message(i + 2), role: "bot", botId, runId: run.id },
+        }),
+      );
+    }
+    const quote = await prisma.message.create({
+      data: { ...message(5), replyToMessageId: answers[0]!.id },
+    });
+    await prisma.message.createMany({
+      data: Array.from({ length: 100 }, (_, i) => ({
+        ...message(6 + i),
+        replyToMessageId: quote.id,
+      })),
+    });
+    const read = (messageId: string, before?: number) =>
+      rpc<ThreadMessagePage>("threads/replyChain", { groupId: group.id, messageId, before });
+    const receipt = await prisma.message.create({
+      data: {
+        ...message(106),
+        role: "bot",
+        replyToMessageId: quote.id,
+        blocks: [{ kind: "bot_message_sent" }],
+      },
+    });
+    const isolated = await prisma.message.create({
+      data: {
+        ...message(107),
+        replyToMessageId: receipt.id,
+        replyQuote: "Internal note",
+      },
+    });
+    const hiddenParent = await read(isolated.id);
+    expect(hiddenParent.messages).toMatchObject([{ id: isolated.id, replyPreview: null }]);
+    expect(JSON.stringify(hiddenParent)).not.toContain("Internal note");
+    const latest = await read(quote.id);
+    expect(latest.messages).toHaveLength(100);
+    expect(latest.olderCursor).toBe(6);
+    const earlier = await read(quote.id, latest.olderCursor!);
+    expect(earlier.messages.map((m) => m.seq)).toEqual([0, 2, 3, 5]);
+    expect(earlier.olderCursor).toBeNull();
+    expect((await read(answers[2]!.id)).messages).toEqual([]);
+    expect(
+      (
+        await rpc<ThreadMessagePage>("threads/replyChain", {
+          botId: first.target.botId,
+          messageId: quote.id,
+        })
+      ).messages,
+    ).toEqual([]);
+  });
 
   it("replays a client nonce without creating a second message or event", async () => {
     const { target } = await createTestThread();
@@ -312,5 +400,87 @@ describe.skipIf(!enabled)("message sequence metadata through the authenticated t
     const after = await rpc<ThreadSnapshot>("threads/get", { botId: bot.id });
     expect(after.messages.find((message) => message.id === card.id)?.seq).toBe(0);
     expect(await handles.prisma.run.count()).toBe(0);
+  });
+
+  it("projects only the visible stopped action across live, paged and replayed reads", async () => {
+    const { prisma } = handles;
+    const { target } = await createTestThread();
+    const { botId, threadId } = target;
+    const { messageId } = await sendUserMessage(prisma, {
+      ...target,
+      userId: actor.userId,
+      clientNonce: "stopped-action",
+      trigger: "user",
+      prompt: "Write",
+      blocks: [{ kind: "text", text: "Write" }],
+      createRun: false,
+    });
+    const scope = { ...target, userId: actor.userId, status: "cancelled" };
+    const task = await prisma.task.create({ data: { ...scope, prompt: "Write" } });
+    onTestFinished(async () => {
+      await prisma.task.delete({ where: { id: task.id } });
+    });
+    const { id: runId } = await prisma.run.create({
+      data: { ...scope, taskId: task.id, trigger: "user", sourceMessageId: messageId },
+    });
+    const { id: effectId } = await prisma.externalEffect.create({
+      data: {
+        spaceId: actor.spaceId,
+        runId,
+        idempotencyKey: runId,
+        kind: "mcp__test__write",
+        status: "executing",
+        request: { text: "Private" },
+        approvalReceipt: { direct: true, state: "unknown" },
+      },
+    });
+    const terminal = await appendEvent(prisma, {
+      ...target,
+      type: "run.cancelled",
+      runId,
+      payload: {},
+    });
+    const pending = await firstEvent({ botId }, terminal.seq - 1);
+    expect(pending.payload).toEqual({
+      messageId,
+      cancelledActions: [{ effectId, state: "unknown" }],
+    });
+    await prisma.message.createMany({
+      data: Array.from({ length: 100 }, (_, i) => ({
+        threadId,
+        botId,
+        seq: i + 1,
+        role: "bot",
+        blocks: [{ kind: "text", text: "Later" }],
+      })),
+    });
+    const latest = await rpc<ThreadSnapshot>("threads/get", { botId });
+    expect(latest.messages).toHaveLength(100);
+    expect(latest.messages.some((m) => m.id === messageId)).toBe(false);
+    await prisma.externalEffect.update({
+      where: { id: effectId },
+      data: {
+        status: "completed",
+        result: { text: "Private result" },
+        approvalReceipt: { direct: true, state: "succeeded", url: "https://example.test/private" },
+      },
+    });
+    const marker = { type: "thread.meta" as const, payload: { cancelledActionRunId: runId } };
+    const update = await appendEvent(prisma, { ...target, ...marker });
+    const confirmed = { messageId, cancelledActions: [{ effectId, state: "succeeded" }] };
+    const live = await firstEvent({ botId }, terminal.seq);
+    expect(live.seq).toBe(update.seq);
+    expect(live.payload).toEqual(confirmed);
+    expect((await firstEvent({ botId }, terminal.seq - 1)).payload).toEqual(confirmed);
+    const page = await rpc<ThreadMessagePage>("threads/messages", { botId, around: { messageId } });
+    expect(page.messages.find((m) => m.id === messageId)?.cancelledActions).toEqual(
+      confirmed.cancelledActions,
+    );
+
+    // The internal pointer cannot expose a receipt in another chat.
+    const { target: other } = await createTestThread();
+    const hidden = await appendEvent(prisma, { ...other, ...marker });
+    const next = await appendEvent(prisma, { ...other, type: "thread.meta", payload: {} });
+    expect((await firstEvent({ botId: other.botId }, hidden.seq - 1)).seq).toBe(next.seq);
   });
 });

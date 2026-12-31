@@ -101,6 +101,57 @@ describe("skill tools", () => {
     prisma = makePrisma();
   });
 
+  it("limits discovery, named reads and direct actions to the selected IDs", async () => {
+    const item = await skillCreateFromTool(prisma as never, owner, {
+      name: "Briefing",
+      description: "Daily news",
+      body: "Read the feed",
+    });
+    const id = String(item.id);
+    const limited = { ...owner, skillIds: [id] };
+    const none = { ...owner, skillIds: [] };
+    expect(
+      (await listAgentSkillRecords(prisma as never, limited)).map((skill) => skill.id),
+    ).toEqual([id]);
+    expect(await listAgentSkillRecords(prisma as never, none)).toEqual([]);
+    expect(await skillReadFromTool(prisma as never, limited, { name: "Briefing" })).toHaveProperty(
+      "content",
+    );
+    for (const input of [
+      { name: "Briefing" },
+      { skillId: id },
+      { skillId: id, file: "guide.md" },
+    ]) {
+      expect(await skillReadFromTool(prisma as never, none, input)).toMatchObject({
+        error: "Skill not found.",
+      });
+    }
+    expect(await skillDeleteFromTool(prisma as never, none, { skillId: id })).toHaveProperty(
+      "error",
+    );
+    expect(await skillReadFromTool(prisma as never, owner, { skillId: id })).toHaveProperty(
+      "content",
+    );
+  });
+
+  it("reserves names outside a bot's selected skills when renaming", async () => {
+    const created = await skillCreateFromTool(prisma as never, owner, {
+      name: "Briefing",
+      description: "Daily news",
+      body: "Check headlines",
+    });
+    const skillId = String(created.id);
+    const scoped = { ...owner, skillIds: [skillId] };
+    expect(
+      await skillUpdateFromTool(prisma as never, scoped, { skillId, newName: "Interrogate" }),
+    ).toMatchObject({
+      error: expect.stringContaining("already exists"),
+    });
+    expect(await skillReadFromTool(prisma as never, scoped, { name: "Briefing" })).toHaveProperty(
+      "content",
+    );
+  });
+
   it("creates, reads, updates, and deletes user skills", async () => {
     const created = await skillCreateFromTool(prisma as never, owner, {
       name: "Daily standup",

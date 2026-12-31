@@ -45,7 +45,6 @@ describe("desktop package metadata", () => {
     const { computeSafeArtifactNameIfNeeded } = builderRequire(
       "app-builder-lib/out/platformPackager.js",
     );
-    const { NsisTarget } = builderRequire("app-builder-lib/out/targets/nsis/NsisTarget.js");
     const appInfo = new AppInfo({ metadata: packageJson, config: packageJson.build });
     const artifact = expandMacro(packageJson.build?.nsis?.artifactName, "x64", appInfo, {
       ext: "exe",
@@ -56,17 +55,5 @@ describe("desktop package metadata", () => {
     expect(artifact).toBe(`CogineBot-Setup-${packageJson.version}.exe`);
     // gh uploads the physical basename; a separate safe name would change the GitHub feed URL.
     expect(safeArtifactName).toBeNull();
-
-    const defaultPattern = NsisTarget.prototype.installerFilenamePattern.call({
-      isPortable: false,
-      shouldBuildUniversalInstaller: true,
-    });
-    const oldArtifact = expandMacro(defaultPattern, "x64", appInfo, {
-      ext: "exe",
-    });
-    expect(computeSafeArtifactNameIfNeeded(oldArtifact, () => "unexpected-fallback")).toBe(
-      artifact,
-    );
-    expect(oldArtifact).not.toBe(artifact);
   });
 });

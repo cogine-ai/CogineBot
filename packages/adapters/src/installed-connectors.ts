@@ -32,9 +32,9 @@ import {
   CATALOG_EXECUTE,
   catalogEntries,
   catalogGroupLabel,
-  DIRECT_TOOL_LIMIT,
   disambiguateInstalledToolNames,
   executeLazyCatalogControl,
+  fitsDirectToolBudget,
   isLazyCatalogControlRoute,
   lazyCatalogTools,
   MAX_DESCRIPTION_LENGTH,
@@ -157,7 +157,7 @@ export class InstalledConnectorProvider implements ConnectorProvider {
 
   async discoverTools(context: AdapterContext): Promise<ConnectorTool[]> {
     const tools = await this.authorizedTools(context);
-    if (tools.length <= DIRECT_TOOL_LIMIT) return tools;
+    if (fitsDirectToolBudget(tools)) return tools;
     return lazyCatalogTools("installed", "installed", "API", catalogEntries(tools));
   }
 

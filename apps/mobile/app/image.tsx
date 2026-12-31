@@ -1,9 +1,10 @@
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import * as ScreenOrientation from "expo-screen-orientation";
-import { useEffect } from "react";
+import { useContext, useEffect, useState } from "react";
 import { initialWindowMetrics, SafeAreaProvider } from "react-native-safe-area-context";
 import { ImageArtifactViewer } from "../components/image-artifact-viewer";
 import type { MobileArtifactTarget } from "../lib/artifact-open";
+import { ImagePreviewContext } from "../lib/image-preview";
 
 function first(value: string | string[] | undefined): string {
   return (Array.isArray(value) ? value[0] : value) ?? "";
@@ -15,14 +16,26 @@ let viewerGeneration = 0;
 /** Full-screen image viewer opened from a thread; a stack screen so the share sheet can sit on top of it. */
 export default function ImageScreen() {
   const router = useRouter();
+  const navigation = useNavigation();
   const params = useLocalSearchParams<{
     artifactId?: string | string[];
+    previewKey?: string | string[];
     name?: string | string[];
     mimeType?: string | string[];
     botId?: string | string[];
     groupId?: string | string[];
   }>();
   const groupId = first(params.groupId);
+  const artifactId = first(params.artifactId);
+  const imagePreview = useContext(ImagePreviewContext);
+  const [preview] = useState(() => imagePreview?.current);
+  const source =
+    preview && preview.key === first(params.previewKey) && preview.artifactId === artifactId
+      ? preview
+      : null;
+  useEffect(() => {
+    if (imagePreview && imagePreview.current === preview) imagePreview.current = null;
+  }, [imagePreview, preview]);
 
   useEffect(() => {
     // Most attached images are landscape desktop screenshots: let this screen rotate, like the
@@ -53,11 +66,16 @@ export default function ImageScreen() {
       <ImageArtifactViewer
         threadTarget={threadTarget}
         target={{
-          artifactId: first(params.artifactId),
+          artifactId,
+          messageId: source?.messageId,
+          marks: source?.marks,
           name: first(params.name),
           mimeType: first(params.mimeType) || "image/png",
         }}
-        onClose={() => router.back()}
+        onSent={source?.onSent}
+        onClose={() => {
+          if (navigation.isFocused()) router.back();
+        }}
       />
     </SafeAreaProvider>
   );

@@ -1,5 +1,7 @@
 import type {
+  AgentSkillCatalogEntry,
   BotAudience,
+  BotRole,
   ComputerMode,
   ReadAloudEffective,
   ThinkingLevel,
@@ -11,11 +13,13 @@ import {
   BOT_INSTRUCTIONS_MAX_LENGTH,
   BOT_NAME_MAX_LENGTH,
   BOT_TITLE_MAX_LENGTH,
+  BotSettingsExportSchema,
   isBotInstructionsConflict,
   isReadAloudConflict,
   normalizeCreateBotProfile,
 } from "@rakazo/contracts";
 import {
+  catalogPickerItems,
   connectedModelChoices,
   credentialForModel,
   effectiveDefaultModelCredential,
@@ -23,6 +27,7 @@ import {
   modelOptionKey,
   resolveBotModelOption,
   resolveSelectableModelId,
+  toggleBotSkill,
 } from "@rakazo/core";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import type { Voice } from "expo-speech";
@@ -35,28 +40,39 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { BotAvatar } from "../components/bot-avatar";
 import { BotAvatarFields } from "../components/bot-avatar-fields";
+import { BotRolePicker, botRoleLabels } from "../components/bot-role-picker";
 import { ComputerModePicker } from "../components/computer-mode-picker";
 import { glassHeaderOptions } from "../components/glass-title";
 import type { MenuPickerChoice } from "../components/menu-picker";
 import { MenuPicker, MenuPickerMenu } from "../components/menu-picker";
+import { ModelPicker } from "../components/model-picker";
 import { NativeActionButton } from "../components/native-action-button";
 import { NativeSwitch } from "../components/native-switch";
 import { NativeSymbol } from "../components/native-symbol";
+import { PrivateRemindersSection } from "../components/private-reminders";
 import { Chevron } from "../components/row-accessories";
+import { SettingsRow } from "../components/settings-group";
+import { trailingHeaderOptions } from "../components/sheet-header";
 import { TeamAccessSection } from "../components/space-members";
 import { TeamMemorySection } from "../components/team-memory";
 import type { MobileBot, MobileMe, MobileModel, MobileModelCredential } from "../lib/api";
 import { rpc } from "../lib/api";
+import { artifactShareFileName } from "../lib/artifact-file";
 import { deviceVoices, setVoiceForBot, voiceForBot, voiceLabel } from "../lib/bot-voices";
 import { COMPUTER_LIFECYCLE_TIMEOUT_MS } from "../lib/computer";
 import { loadDeviceVoiceEnabled } from "../lib/device-voice";
+import { shareDocument } from "../lib/document-export";
 import { useI18n } from "../lib/i18n";
+import { mobileScopeKey, subscribeMobileScope } from "../lib/mobile-scope";
 import { thinkingLevelLabel } from "../lib/model-catalog";
 import { native, useMobileTokens } from "../lib/native";
+import { pickBotAvatar } from "../lib/pick-bot-avatar";
+import { useSpaceSettings } from "../lib/space-settings";
 import { errorText } from "../lib/user-error";
 import { stopVoicePlayback } from "../lib/voice";
 
@@ -72,26 +88,56 @@ const NativeDeploymentTransferTools = lazy(() =>
 );
 
 type BotSettingsRecord = MobileBot & {
-  role?: string;
+  role?: BotRole;
   description?: string;
   instructions?: string;
 };
 
 export default function BotSettingsScreen() {
+  const { botId } = useLocalSearchParams<{ botId: string }>();
+  const scope = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  return (
+    <BotSettings
+      key={JSON.stringify([scope, botId])}
+      botId={botId}
+      advancedOpen={advancedOpen}
+      toggleAdvanced={() => setAdvancedOpen((open) => !open)}
+    />
+  );
+}
+
+function BotSettings({
+  botId,
+  advancedOpen,
+  toggleAdvanced,
+}: {
+  botId: string;
+  advancedOpen: boolean;
+  toggleAdvanced: () => void;
+}) {
   const tokens = useMobileTokens();
   const { t } = useI18n();
   const router = useRouter();
-  const { botId } = useLocalSearchParams<{ botId: string }>();
   const [bot, setBot] = useState<BotSettingsRecord | null>(null);
+  const { rpc: settingsRpc, isCurrent: settingsCurrent } = useSpaceSettings(bot?.spaceId);
   const [shared, setShared] = useState(false);
   const [restricted, setRestricted] = useState(false);
   const [name, setName] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [instructions, setInstructions] = useState("");
+  const [roleDraft, setRoleDraft] = useState<BotRole>();
+  const managedTeam = bot?.chatAccess?.kind === "creator" && bot.chatAccess.managed;
+  const role = managedTeam ? bot.role : (roleDraft ?? bot?.role);
   const [color, setColor] = useState<string>(GAZE_BOT_COLORS[0]);
+  const [pickingPhoto, setPickingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState(false);
+  const choosingPhoto = useRef(false);
+  const saving = useRef(false);
+  const [exporting, setExporting] = useState(false);
+  const exportRequest = useRef<symbol | null>(null);
   const [computerMode, setComputerMode] = useState<ComputerMode>("team");
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [packageOpen, setPackageOpen] = useState(false);
   const [modelKey, setModelKey] = useState("");
   const [modelRevision, setModelRevision] = useState<number | undefined>();
@@ -135,6 +181,42 @@ export default function BotSettingsScreen() {
   const savedVoiceId = useRef<string | undefined>(undefined);
   const voiceChoice = useRef(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [skills, setSkills] = useState<AgentSkillCatalogEntry[]>([]);
+  useEffect(() => {
+    setSkills([]);
+    if (!advancedOpen || !bot?.spaceId) return;
+    const controller = new AbortController();
+    void settingsRpc<AgentSkillCatalogEntry[]>(
+      "agentSkills/list",
+      {},
+      { signal: controller.signal },
+    )
+      .then((entries) => {
+        if (!controller.signal.aborted && settingsCurrent()) setSkills(entries);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted && settingsCurrent()) setError(t("Could not load skills."));
+      });
+    return () => controller.abort();
+  }, [advancedOpen, bot?.spaceId, settingsRpc, settingsCurrent, t]);
+  async function changeSkills(skillIds: string[] | null) {
+    if (pending || !bot || saving.current || !settingsCurrent()) return;
+    const lifetime = botLifetime.current;
+    const current = () => lifetime === botLifetime.current && settingsCurrent();
+    setPending(true);
+    setError(null);
+    try {
+      const updated = await settingsRpc<BotSettingsRecord>("bots/update", { botId, skillIds });
+      if (current())
+        setBot((previous) =>
+          previous?.id === updated.id ? { ...previous, skillIds: updated.skillIds } : previous,
+        );
+    } catch (err) {
+      if (current()) setError(errorText(err, t("Could not save")));
+    } finally {
+      if (current()) setPending(false);
+    }
+  }
   const [pending, setPending] = useState(false);
   const botLifetime = useRef(0);
   const accessUnknown = useRef(false);
@@ -149,6 +231,7 @@ export default function BotSettingsScreen() {
     accessUnknown.current = false;
     setBot(next);
     setModelRevision(undefined);
+    setRoleDraft(undefined);
     setName(next.name);
     setTitle(next.title);
     setDescription(next.description ?? "");
@@ -252,20 +335,6 @@ export default function BotSettingsScreen() {
   const spaceDefaultLabel = me?.defaultModel
     ? `${t("Space default")} (${catalogLabel(catalog, me.defaultProvider, me.defaultModel) ?? me.defaultModel})`
     : t("Space default");
-
-  const modelChoices: MenuPickerChoice[] = useMemo(() => {
-    const choices: MenuPickerChoice[] = [{ key: "", label: spaceDefaultLabel }];
-    if (selectedModelKey && !connectedOptions.some((option) => option.key === selectedModelKey)) {
-      choices.push({
-        key: selectedModelKey,
-        label: selectedModel?.modelId ?? selectedModelKey,
-      });
-    }
-    for (const option of connectedOptions) {
-      choices.push({ key: option.key, label: option.label });
-    }
-    return choices;
-  }, [connectedOptions, selectedModel?.modelId, selectedModelKey, spaceDefaultLabel]);
 
   const thinkingChoices: MenuPickerChoice[] = useMemo(
     () => [
@@ -387,8 +456,97 @@ export default function BotSettingsScreen() {
     }
   }
 
+  function changeAvatar(value: string) {
+    if (pending || choosingPhoto.current || saving.current || !settingsCurrent()) return;
+    setPhotoError(false);
+    setColor(value);
+  }
+
+  async function choosePhoto() {
+    if (
+      !bot ||
+      bot.id !== botId ||
+      pending ||
+      choosingPhoto.current ||
+      saving.current ||
+      !settingsCurrent()
+    )
+      return;
+    const lifetime = botLifetime.current;
+    const current = () => lifetime === botLifetime.current && settingsCurrent();
+    choosingPhoto.current = true;
+    setPickingPhoto(true);
+    setPhotoError(false);
+    try {
+      const value = await pickBotAvatar(current);
+      if (value && current()) setColor(value);
+    } catch {
+      if (current()) setPhotoError(true);
+    } finally {
+      choosingPhoto.current = false;
+      if (current()) setPickingPhoto(false);
+    }
+  }
+
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        exportRequest.current = null;
+        setExporting(false);
+      },
+      [],
+    ),
+  );
+
+  async function exportSettings() {
+    if (
+      !bot?.spaceId ||
+      bot.id !== botId ||
+      pending ||
+      choosingPhoto.current ||
+      saving.current ||
+      exportRequest.current ||
+      !settingsCurrent()
+    )
+      return;
+    const request = Symbol();
+    const current = () => exportRequest.current === request && settingsCurrent();
+    exportRequest.current = request;
+    setExporting(true);
+    try {
+      const result = await settingsRpc<unknown>("export/botSettings", { botId });
+      if (!current()) return;
+      const saved = BotSettingsExportSchema.parse(result);
+      const name = saved.bot.name.trim().toLowerCase().replace(/\s+/g, "-");
+      const mimeType = "application/json";
+      await shareDocument(
+        artifactShareFileName(`${name}-export`, mimeType),
+        JSON.stringify(saved, null, 2),
+        mimeType,
+        current,
+      );
+    } catch {
+      if (current()) Alert.alert(t("Could not export settings"));
+    } finally {
+      if (exportRequest.current === request) {
+        exportRequest.current = null;
+        setExporting(false);
+      }
+    }
+  }
+
   async function save(confirmed = false) {
-    if (!botId || !bot || bot.id !== botId || pending) return;
+    if (
+      !botId ||
+      !bot ||
+      bot.id !== botId ||
+      exportRequest.current ||
+      pending ||
+      choosingPhoto.current ||
+      saving.current ||
+      !settingsCurrent()
+    )
+      return;
     if (!instructionsConflict && instructions.length > BOT_INSTRUCTIONS_MAX_LENGTH) {
       setError(
         t("Instructions must be at most {count} characters", {
@@ -398,10 +556,10 @@ export default function BotSettingsScreen() {
       return;
     }
     const lifetime = botLifetime.current;
-    const current = () => lifetime === botLifetime.current;
+    const current = () => lifetime === botLifetime.current && settingsCurrent();
     const refreshAccess = async (reviewProfile: boolean) => {
       accessUnknown.current = true;
-      const latest = await rpc<BotSettingsRecord>("bots/get", { botId }).catch(() => null);
+      const latest = await settingsRpc<BotSettingsRecord>("bots/get", { botId }).catch(() => null);
       if (!current() || latest?.id !== botId) return;
       accessUnknown.current = false;
       if (reviewProfile) loadSettings(latest);
@@ -438,7 +596,7 @@ export default function BotSettingsScreen() {
               profile.name,
               profile.title,
               profile.description,
-              `${t("Role")} · ${bot.role}`,
+              role ? `${t("Role")} · ${botRoleLabels(t)[role] ?? role}` : null,
               `${t("Instructions")}\n${instructions}`,
               t(
                 "Each member gets a private chat, files and memory. Only you and the Space owner can edit the team bot. Your connections and computer stay private.",
@@ -459,6 +617,8 @@ export default function BotSettingsScreen() {
       );
       return;
     }
+    saving.current = true;
+    let profileSaved = false;
     setPending(true);
     setError(null);
     const changeAccess = async (write: () => Promise<unknown>) => {
@@ -480,6 +640,7 @@ export default function BotSettingsScreen() {
         name?: string;
         title?: string;
         description?: string;
+        role?: BotRole;
         instructions?: string;
         expectedInstructions?: string;
         requirePrivate?: true;
@@ -503,6 +664,7 @@ export default function BotSettingsScreen() {
         input.instructions = instructions;
         input.expectedInstructions = bot.instructions ?? "";
       }
+      if (role && role !== bot.role) input.role = role;
       if (color !== bot.color) input.color = color;
       if (
         (!shared || access?.kind !== "creator" || !access.shared) &&
@@ -536,13 +698,13 @@ export default function BotSettingsScreen() {
       // A draft intended to be private must never be saved while the bot is shared.
       if (changing && !shared) {
         await changeAccess(() =>
-          rpc("bots/setTeamAccess", { botId, shared, revision: access.revision }),
+          settingsRpc("bots/setTeamAccess", { botId, shared, revision: access.revision }),
         );
         if (!current()) return;
         setBot({ ...bot, chatAccess: { ...access, shared: false } });
       }
       if (computerMode !== bot.computerMode) {
-        await rpc(
+        await settingsRpc(
           "bots/setComputer",
           { botId, mode: computerMode },
           { timeoutMs: COMPUTER_LIFECYCLE_TIMEOUT_MS },
@@ -555,14 +717,17 @@ export default function BotSettingsScreen() {
       // Use key presence so clearing title/description to "" still persists.
       let saved = bot;
       if (Object.keys(input).length > 1) {
-        saved = await rpc<BotSettingsRecord>("bots/update", input);
+        saved = await settingsRpc<BotSettingsRecord>("bots/update", input);
         if (!current()) return;
-        if (saved?.id === botId)
+        profileSaved = saved?.id === botId;
+        if (profileSaved) {
+          setRoleDraft(undefined);
           setBot(instructionsConflict ? { ...saved, instructions: bot.instructions } : saved);
+        }
       }
       if (changing && shared && current()) {
         // The update response can already include another device's edits.
-        const reviewed = { ...profile, color, role: bot.role };
+        const reviewed = { ...profile, color, role };
         if (
           saved?.id !== botId ||
           saved.chatAccess?.kind !== "creator" ||
@@ -574,15 +739,17 @@ export default function BotSettingsScreen() {
         }
         if (saved.spaceId && saved.chatAccess.managed === false) {
           const target = { spaceId: saved.spaceId, botId };
-          const state = await rpc<BotAudience>("bots/audience", target);
+          const state = await settingsRpc<BotAudience>("bots/audience", target);
           if (!current()) return;
           if (
             state.audience !== "personal" ||
             BOT_CHAT_PROFILE_FIELDS.some((field) => state.profile[field] !== reviewed[field])
-          )
+          ) {
+            await refreshAccess(true);
             throw new Error(t("Bot settings changed. Review them again."));
+          }
           await changeAccess(() =>
-            rpc("bots/changeAudience", {
+            settingsRpc("bots/changeAudience", {
               ...target,
               change: { kind: "audience", audience: restricted ? "selected" : "everyone" },
               revision: state.revision,
@@ -590,13 +757,14 @@ export default function BotSettingsScreen() {
           );
         } else {
           const { revision } = saved.chatAccess;
-          await changeAccess(() => rpc("bots/setTeamAccess", { botId, shared, revision }));
+          await changeAccess(() => settingsRpc("bots/setTeamAccess", { botId, shared, revision }));
         }
       }
       // A successful partial save must leave the unresolved rule draft available.
       if (current() && !instructionsConflict) router.back();
     } catch (err) {
       if (!current()) return;
+      if (!profileSaved && color !== bot.color) setColor(bot.color);
       setError(
         isReadAloudConflict(err)
           ? t("Settings changed elsewhere.")
@@ -607,7 +775,9 @@ export default function BotSettingsScreen() {
         await refreshAccess(false);
       }
       if (isReadAloudConflict(err)) {
-        const latest = await rpc<BotSettingsRecord>("bots/get", { botId }).catch(() => null);
+        const latest = await settingsRpc<BotSettingsRecord>("bots/get", { botId }).catch(
+          () => null,
+        );
         if (current() && latest?.id === botId) {
           setBot((baseline) =>
             baseline?.id === botId
@@ -623,6 +793,7 @@ export default function BotSettingsScreen() {
         }
       }
     } finally {
+      saving.current = false;
       if (current()) setPending(false);
     }
   }
@@ -673,9 +844,25 @@ export default function BotSettingsScreen() {
     </View>
   );
 
+  const avatarChanged = !!bot && color !== bot.color;
+  const saveDisabled = !name.trim() || pending || pickingPhoto || exporting || !bot;
+  const exportLabel = exporting ? t("Exporting…") : t("Export saved settings");
+  const saveLabel = pending
+    ? t("Saving…")
+    : instructionsConflict
+      ? t("Save other settings")
+      : t("Save");
+
   return (
     <>
-      <Stack.Screen options={glassHeaderOptions(t("Chat settings"))} />
+      <Stack.Screen
+        options={{
+          ...glassHeaderOptions(t("Chat settings")),
+          ...((avatarChanged || role !== bot?.role) && !instructionsConflict
+            ? trailingHeaderOptions(saveLabel, () => void save(), saveDisabled)
+            : { headerRight: undefined, unstable_headerRightItems: undefined }),
+        }}
+      />
       <ScrollView
         style={{ flex: 1, backgroundColor: tokens.background }}
         contentContainerStyle={{ padding: 24 }}
@@ -684,8 +871,32 @@ export default function BotSettingsScreen() {
         keyboardDismissMode="on-drag"
       >
         {bot ? (
-          <View style={{ alignItems: "center", marginBottom: 24 }}>
-            <BotAvatar color={color} identity={bot.id} size={64} status={bot.status} />
+          <View style={{ alignItems: "center", marginBottom: 16, gap: 6 }}>
+            <BotAvatar color={color} identity={bot.id} size={72} status={bot.status} />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 16 }}>
+              <NativeActionButton
+                label={t("Choose photo")}
+                prominence="plain"
+                icon={{ ios: "photo", android: "image-outline" }}
+                disabled={pending || pickingPhoto}
+                busy={pickingPhoto}
+                onPress={() => void choosePhoto()}
+              />
+              {avatarChanged ? (
+                <NativeActionButton
+                  label={t("Undo")}
+                  style={{ alignSelf: "center" }}
+                  prominence="quiet"
+                  disabled={pending || pickingPhoto}
+                  onPress={() => changeAvatar(bot.color)}
+                />
+              ) : null}
+            </View>
+            {photoError ? (
+              <Text accessibilityRole="alert" style={{ color: tokens.destructive }}>
+                {t("Could not open image")}
+              </Text>
+            ) : null}
           </View>
         ) : null}
         <Text style={{ color: tokens.mutedForeground, fontSize: 14 }}>{t("Name")}</Text>
@@ -759,7 +970,12 @@ export default function BotSettingsScreen() {
             textAlignVertical: "top",
           }}
         />
-        <BotAvatarFields color={color} setColor={setColor} pending={pending} botId={bot?.id} />
+        <BotAvatarFields
+          color={color}
+          setColor={changeAvatar}
+          pending={pending || pickingPhoto}
+          botId={bot?.id}
+        />
         <ComputerModePicker
           value={computerMode}
           onChange={(mode) => {
@@ -770,6 +986,13 @@ export default function BotSettingsScreen() {
             }
           }}
         />
+        {bot?.spaceId &&
+          bot.id === botId &&
+          (!bot.chatAccess || (bot.chatAccess.kind === "creator" && !bot.chatAccess.shared)) &&
+          !shared &&
+          !managedTeam && (
+            <PrivateRemindersSection botId={botId} rpc={settingsRpc} disabled={pending} />
+          )}
         <View style={[styles.row, { marginTop: 20 }]}>
           <Text style={[styles.rowLabel, { color: tokens.mutedForeground }]}>
             {t("Read replies aloud")}
@@ -856,7 +1079,7 @@ export default function BotSettingsScreen() {
           accessibilityRole="button"
           accessibilityLabel={t("Advanced")}
           accessibilityState={{ expanded: advancedOpen }}
-          onPress={() => setAdvancedOpen((open) => !open)}
+          onPress={toggleAdvanced}
           style={{
             marginTop: 20,
             minHeight: 44,
@@ -870,22 +1093,25 @@ export default function BotSettingsScreen() {
         </Pressable>
         {advancedOpen ? (
           <View>
-            <View
-              style={{
-                marginTop: 8,
-                borderRadius: 14,
-                backgroundColor: native.fill,
-                overflow: "hidden",
-              }}
-            >
-              <MenuPicker
-                choices={modelChoices}
+            <View style={[styles.advancedCard, { backgroundColor: native.fill }]}>
+              <ModelPicker
+                models={[
+                  { id: "", label: spaceDefaultLabel, fixed: true },
+                  ...catalogPickerItems(connectedOptions, catalog),
+                ]}
+                displayValue={
+                  selectedModelKey &&
+                  !connectedOptions.some((option) => option.key === selectedModelKey)
+                    ? (selectedModel?.modelId ?? selectedModelKey)
+                    : undefined
+                }
                 label={t("Model")}
                 onChange={selectModel}
                 value={selectedModelKey}
               />
               {thinkingOptions.length ? (
                 <MenuPicker
+                  fullWidth
                   choices={thinkingChoices}
                   divider
                   label={t("Thinking")}
@@ -897,18 +1123,86 @@ export default function BotSettingsScreen() {
                   value={thinkingLevel}
                 />
               ) : null}
+              {role && !managedTeam ? (
+                <BotRolePicker
+                  divider
+                  disabled={pending}
+                  value={role}
+                  onChange={(next) => setRoleDraft(next === bot?.role ? undefined : next)}
+                />
+              ) : null}
             </View>
+            {bot && (skills.length > 0 || bot.skillIds != null) ? (
+              <View style={[styles.advancedCard, { backgroundColor: native.fill }]}>
+                <View style={styles.row}>
+                  <Text style={[styles.rowLabel, { color: tokens.foreground }]}>
+                    {t("Use all shared skills")}
+                  </Text>
+                  <NativeSwitch
+                    accessibilityLabel={t("Use all shared skills")}
+                    value={bot.skillIds == null}
+                    disabled={pending}
+                    onValueChange={(all) => void changeSkills(all ? null : [])}
+                  />
+                </View>
+                {bot.skillIds != null &&
+                  skills.map((entry) => (
+                    <View key={entry.id} style={styles.row}>
+                      <Text style={[styles.rowLabel, { color: tokens.foreground }]}>
+                        {entry.name}
+                      </Text>
+                      <NativeSwitch
+                        accessibilityLabel={entry.name}
+                        value={bot.skillIds?.includes(entry.id) ?? false}
+                        disabled={pending}
+                        onValueChange={(value) =>
+                          void changeSkills(toggleBotSkill(bot.skillIds ?? [], entry.id, value))
+                        }
+                      />
+                    </View>
+                  ))}
+              </View>
+            ) : null}
             {bot?.spaceId && bot.id === botId ? (
-              <NativeActionButton
-                label={t("Credentials")}
-                prominence="plain"
-                onPress={() =>
-                  router.push({
-                    pathname: "/space-credentials",
-                    params: { spaceId: bot.spaceId, botId },
-                  })
-                }
-              />
+              <View style={[styles.advancedCard, { backgroundColor: native.fill }]}>
+                <SettingsRow
+                  accessibilityRole="button"
+                  title={t("Built-in tools")}
+                  chevron="right"
+                  disabled={pending}
+                  onPress={() =>
+                    router.push({ pathname: "/bot-tools", params: { spaceId: bot.spaceId, botId } })
+                  }
+                />
+                <View style={styles.advancedDivider} />
+                <SettingsRow
+                  accessibilityRole="button"
+                  title={t("Credentials")}
+                  chevron="right"
+                  disabled={pending}
+                  onPress={() =>
+                    router.push({
+                      pathname: "/space-credentials",
+                      params: { spaceId: bot.spaceId, botId },
+                    })
+                  }
+                />
+                <View style={styles.advancedDivider} />
+                <SettingsRow
+                  accessibilityRole="button"
+                  title={exportLabel}
+                  accessibilityLabel={exportLabel}
+                  disabled={pending || pickingPhoto || exporting}
+                  trailing={
+                    <NativeSymbol
+                      ios="square.and.arrow.up"
+                      android="download-outline"
+                      color={native.secondaryLabel}
+                    />
+                  }
+                  onPress={() => void exportSettings()}
+                />
+              </View>
             ) : null}
             {credentials.some((credential) => credential.botModelIds === null) || modelMetaError ? (
               <NativeActionButton
@@ -928,7 +1222,7 @@ export default function BotSettingsScreen() {
         {bot?.chatAccess?.kind === "creator" && bot.chatAccess.shared && bot.spaceId ? (
           <TeamMemorySection key={bot.id} botId={bot.id} spaceId={bot.spaceId} privateChat />
         ) : null}
-        {bot?.chatAccess?.kind === "creator" && bot.chatAccess.managed && bot.spaceId ? (
+        {managedTeam && bot.spaceId ? (
           <TeamAccessSection key={bot.id} spaceId={bot.spaceId} botId={bot.id} />
         ) : bot?.chatAccess?.kind === "creator" ? (
           <MenuPicker
@@ -950,10 +1244,8 @@ export default function BotSettingsScreen() {
           />
         ) : null}
         <NativeActionButton
-          disabled={!name.trim() || pending || !bot}
-          label={
-            pending ? t("Saving…") : instructionsConflict ? t("Save other settings") : t("Save")
-          }
+          disabled={saveDisabled}
+          label={saveLabel}
           onPress={() => void save()}
           style={{ marginTop: 24 }}
         />
@@ -990,6 +1282,12 @@ function catalogLabel(
 }
 
 const styles = StyleSheet.create({
+  advancedCard: { marginTop: 8, borderRadius: 14, overflow: "hidden" },
+  advancedDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: native.separator,
+    marginStart: 16,
+  },
   row: {
     minHeight: 44,
     flexDirection: "row",

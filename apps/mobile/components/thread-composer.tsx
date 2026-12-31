@@ -3,10 +3,11 @@ import { MenuView } from "@expo/ui/community/menu";
 import type { AgentSkillCatalogEntry, ImageHandling } from "@rakazo/contracts";
 import type { buildComposerMentionOptions, ComposerMention, SlashActionId } from "@rakazo/core";
 import {
+  matchingSlashActions,
   mentionChipKey,
-  SLASH_ACTIONS,
   serializeComposerPrompt,
   truncateSlashDescription,
+  USAGE_COMMAND,
 } from "@rakazo/core";
 import type { Ref, SetStateAction } from "react";
 import {
@@ -50,6 +51,7 @@ function useComposerValue<T>(initial: T) {
 type ThreadComposerProps = {
   ref: Ref<ThreadComposerHandle>;
   agentSkills: AgentSkillCatalogEntry[];
+  allowUsageCheck?: boolean;
   composerMentionTargets: ReturnType<typeof buildComposerMentionOptions>;
   composerPrompt: string;
   replyTargetId?: string;
@@ -75,6 +77,7 @@ type ThreadComposerProps = {
 export function ThreadComposer({
   ref,
   agentSkills,
+  allowUsageCheck,
   composerMentionTargets,
   composerPrompt,
   replyTargetId,
@@ -114,6 +117,11 @@ export function ThreadComposer({
   >([]);
   const [selectedSkill, setSelectedSkill, skillValue] =
     useComposerValue<AgentSkillCatalogEntry | null>(null);
+  useLayoutEffect(() => {
+    if (!selectedSkill) return;
+    const latest = agentSkills.find((skill) => skill.id === selectedSkill.id);
+    if (!latest || latest.name !== selectedSkill.name) setSelectedSkill(latest ?? null);
+  }, [agentSkills, selectedSkill, setSelectedSkill]);
   useEffect(() => {
     onImageQuery?.(
       serializeComposerPrompt(draft, selectedSkill, selectedMentions),
@@ -196,7 +204,9 @@ export function ThreadComposer({
     },
     addReply: (text) => {
       const current = draftValue.current;
-      const next = current.trim() ? `${current.trimEnd()} ${text}` : text;
+      const next = current.trim()
+        ? [current.trimEnd(), text].join(text.startsWith("> ") ? "\n\n" : " ")
+        : text;
       setDraft(next);
       requestAnimationFrame(() => {
         input.current?.focus();
@@ -244,14 +254,17 @@ export function ThreadComposer({
       : [];
   const slashActionOptions =
     slashQuery !== null && mentionQuery === null
-      ? SLASH_ACTIONS.filter((action) => {
-          if (!slashQueryNormalized) return true;
-          const label = t(action.label);
-          return (
-            action.label.toLowerCase().includes(slashQueryNormalized) ||
-            label.toLowerCase().includes(slashQueryNormalized)
-          );
-        })
+      ? matchingSlashActions(
+          slashQuery,
+          Boolean(
+            allowUsageCheck &&
+              !onCall &&
+              !replyTargetId &&
+              !attachmentIds.length &&
+              !selectedMentions.length,
+          ),
+          (action) => t(action.label),
+        )
       : [];
   function updateDraft(value: string) {
     setDraft(value);
@@ -286,6 +299,13 @@ export function ThreadComposer({
   }
 
   function runSlashAction(action: SlashActionId) {
+    if (action === "check-usage") {
+      if (sending) return;
+      setDraft(USAGE_COMMAND);
+      setSlashQuery(null);
+      void send();
+      return;
+    }
     setDraft("");
     setSlashQuery(null);
     onSlashAction(action);
@@ -403,7 +423,7 @@ export function ThreadComposer({
           {slashActionOptions.map((action) => (
             <Pressable
               key={action.id}
-              accessibilityLabel={t(action.label)}
+              accessibilityLabel={action.label}
               onPress={() => runSlashAction(action.id)}
               style={{
                 flexDirection: "row",
@@ -414,12 +434,12 @@ export function ThreadComposer({
               }}
             >
               <NativeSymbol
-                ios="gearshape"
-                android="settings-outline"
+                ios={action.id === "check-usage" ? "waveform.path.ecg" : "gearshape"}
+                android={action.id === "check-usage" ? "pulse-outline" : "settings-outline"}
                 size={16}
                 color={tokens.mutedForeground}
               />
-              <Text style={{ color: tokens.foreground, fontSize: 14 }}>{t(action.label)}</Text>
+              <Text style={{ color: tokens.foreground, fontSize: 14 }}>{action.label}</Text>
             </Pressable>
           ))}
         </ScrollView>

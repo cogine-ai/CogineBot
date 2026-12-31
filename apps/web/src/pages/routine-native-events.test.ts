@@ -1,6 +1,5 @@
 import type { Connection, NativeRoutineEventSpec, NativeRoutineTrigger } from "@rakazo/contracts";
 import { CreateRoutineInput, nativeEventApp } from "@rakazo/contracts";
-import { expect, it } from "vitest";
 import {
   draftFromNativeRoutineTrigger,
   emptyNativeRoutineTriggerDraft,
@@ -8,7 +7,8 @@ import {
   nativeEventAppForKind,
   nativeRoutineTriggerInputs,
   resetNativeRoutineTriggerDraft,
-} from "./routine-native-events";
+} from "@rakazo/core";
+import { expect, it } from "vitest";
 
 const PAGE = "11111111-1111-4111-8111-111111111111";
 const specs: NativeRoutineEventSpec[] = [

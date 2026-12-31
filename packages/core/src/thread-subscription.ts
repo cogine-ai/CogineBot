@@ -97,6 +97,8 @@ export async function runThreadSubscription(options: {
   seedSnapshot(initialSnapshot);
   if (signal.aborted) return;
   let streamReady = false;
+  let awaitingFrameAfterIdle = false;
+  let reconnectAfterDrop = false;
   const reportReady = () => {
     if (snapshotHealthy && streamReady && coversHead(options.currentSnapshot())) {
       notify("ready");
@@ -165,10 +167,17 @@ export async function runThreadSubscription(options: {
   if (!snapshotReady) startSnapshotRecovery();
   let retryMs = 250;
   while (!signal.aborted) {
+    let handlingEvent = false;
     try {
       const events = await options.subscribe(cursor);
       const iterator = events[Symbol.asyncIterator]();
       try {
+        if (signal.aborted) return;
+        if (reconnectAfterDrop && !awaitingFrameAfterIdle) {
+          reconnectAfterDrop = false;
+          streamReady = true;
+          reportReady();
+        }
         let pending: Promise<IteratorResult<ProductEvent>> | undefined;
         while (!signal.aborted) {
           pending ??= iterator.next();
@@ -183,18 +192,28 @@ export async function runThreadSubscription(options: {
           // Abandon the iterator, not the caller's signal, so the loop below re-subscribes.
           if (next === "idle" || next.done) {
             streamReady = false;
+            if (next === "idle") {
+              awaitingFrameAfterIdle = true;
+              reconnectAfterDrop = false;
+            } else if (!awaitingFrameAfterIdle) {
+              reconnectAfterDrop = true;
+            }
             notify("recovering");
             break;
           }
           pending = undefined;
           const event = next.value;
           retryMs = 250;
+          awaitingFrameAfterIdle = false;
+          reconnectAfterDrop = false;
           streamReady = true;
           reportReady();
           if (signal.aborted) return;
           // Heartbeats only prove the socket is alive; they carry no state and no cursor.
           if (event.type === "heartbeat") {
+            handlingEvent = true;
             options.onHeartbeat?.();
+            handlingEvent = false;
             continue;
           }
           if (
@@ -205,6 +224,7 @@ export async function runThreadSubscription(options: {
           )
             continue;
           receivedEvent = true;
+          handlingEvent = true;
           options.beforeEvent?.(event);
           if (signal.aborted) return;
           let applied = false;
@@ -218,6 +238,7 @@ export async function runThreadSubscription(options: {
           cursor = Math.max(cursor, event.seq);
           if (applied) consume(event.seq);
           else if (!snapshotReady) pendingSnapshotEvents.push(event);
+          handlingEvent = false;
         }
       } finally {
         // Not awaited: a half-open iterator can take as long to close as it took to go quiet.
@@ -225,6 +246,7 @@ export async function runThreadSubscription(options: {
       }
     } catch (error) {
       streamReady = false;
+      if (!handlingEvent && !awaitingFrameAfterIdle) reconnectAfterDrop = true;
       notify("recovering", error);
       // Reconnect from the last durable event after a transient transport failure.
     }

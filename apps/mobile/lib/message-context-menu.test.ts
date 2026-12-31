@@ -7,6 +7,7 @@ const labels: Record<MessageMenuSymbol, string> = {
   copy: "Copy",
   react: "React",
   quote: "Quote",
+  page: "Share as page",
   speak: "Speak message",
   select: "Select text",
 };
@@ -18,6 +19,13 @@ function ids(entries: readonly MessageMenuEntry[]): string[] {
 }
 
 describe("message context menu", () => {
+  it("offers sharing next to copy only for an eligible bot reply", () => {
+    const include = { quote: false, react: false, speak: false, select: false };
+    expect(ids(buildMessageContextMenu({ labels, reactions, include }))).not.toContain("page");
+    expect(
+      ids(buildMessageContextMenu({ labels, reactions, include: { ...include, page: true } })),
+    ).toEqual(["reply", "copy", "page"]);
+  });
   it("leads with reply, copy, and react, then groups the rest inline", () => {
     const menu = buildMessageContextMenu({
       labels,

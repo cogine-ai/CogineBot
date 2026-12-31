@@ -133,6 +133,9 @@ vi.mock("@rakazo/ui-web", async (importOriginal) => {
     Field: Pass,
     FieldLabel: Pass,
     ModelThinkingOptions: () => null,
+    Popover: actual.Popover,
+    PopoverContent: actual.PopoverContent,
+    PopoverTrigger: actual.PopoverTrigger,
     ModelSettingsFields: actual.ModelSettingsFields,
     Skeleton: actual.Skeleton,
     NativeSelect: (props: ComponentProps<"select">) => <select {...props} />,
@@ -353,7 +356,10 @@ it("uses the edited memory and never publishes a previous target's late save", a
       />,
     );
     await h.click("Shared");
-    expect(h.calls.find((call) => call.path === "memory/setDefaultScope")?.space).toBe("space-b");
+    expect(h.calls.find((call) => call.path === "memory/setDefaultScope")).toMatchObject({
+      space: "space-b",
+      input: { defaultMemoryScope: "shared", expectedUpdatedAt: memory.updatedAt },
+    });
     await h.render(
       <MemorySettingsOverlay
         embedded

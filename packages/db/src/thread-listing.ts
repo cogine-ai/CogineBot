@@ -6,6 +6,8 @@ import {
   isApprovalAskBlock,
   isBackgroundRunTrigger,
   plainTextFromMarkdown,
+  THREAD_HIDDEN_RUN_TRIGGERS,
+  USAGE_COMMAND,
   userVisibleMessages,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "./client.js";
@@ -182,12 +184,10 @@ export async function loadThreadAttention(
   return result;
 }
 
-export const SIDEBAR_PREVIEW_MESSAGE_WINDOW = 16;
+const SIDEBAR_PREVIEW_MESSAGE_WINDOW = 16;
 
 export const activeRunStatuses = [...ACTIVE_RUN_STATUSES];
 const backgroundRunTriggers = [...BACKGROUND_RUN_TRIGGERS];
-const userVisibleBotRunTriggers = ["bot_message", ...BACKGROUND_RUN_TRIGGERS];
-const latestBotRunOrderBy = [{ createdAt: "desc" as const }, { id: "desc" as const }];
 
 /**
  * The newest conversational/foreground run for a bot's sidebar status. Background
@@ -204,12 +204,19 @@ export const activeRunSelection = {
 } as const;
 
 /** Latest user-visible run for a bot roster error signal; later success clears an older failure. */
-export const latestBotRunSelection = {
-  where: { trigger: { notIn: userVisibleBotRunTriggers } },
-  orderBy: latestBotRunOrderBy,
-  take: 1,
-  select: { id: true, status: true },
-} as const;
+export async function loadLatestBotRuns(prisma: PrismaClient, scopedThreadIds: readonly string[]) {
+  type LatestRun = { threadId: string; id: string; status: string };
+  if (!scopedThreadIds.length) return new Map<string, LatestRun>();
+  const rows = await prisma.$queryRaw<LatestRun[]>`
+    SELECT t.id AS "threadId", r.id, r.status
+    FROM unnest(${scopedThreadIds}::text[]) AS t(id)
+    CROSS JOIN LATERAL (
+      SELECT id, status FROM runs
+      WHERE "threadId" = t.id AND trigger <> ALL(${THREAD_HIDDEN_RUN_TRIGGERS}::text[])
+      ORDER BY "createdAt" DESC, id DESC LIMIT 1
+    ) r`;
+  return new Map(rows.map((run) => [run.threadId, run]));
+}
 
 export function previewFromBlocks(blocks: unknown): string {
   const rows = Array.isArray(blocks) ? blocks : [];
@@ -222,6 +229,8 @@ export function previewFromBlocks(blocks: unknown): string {
       "text" in block &&
       typeof (block as { text?: unknown }).text === "string"
     ) {
+      // Keep the numeric, English compatibility fallback out of localized chat lists.
+      if (block.usageCheck) return USAGE_COMMAND;
       return plainTextFromMarkdown((block as { text: string }).text);
     }
   }
@@ -241,81 +250,89 @@ export function previewFromBlocks(blocks: unknown): string {
   return "";
 }
 
-type PreviewMessage = { blocks: unknown; runId?: string | null; seq?: number };
-type PreviewThread = { id: string; messages: PreviewMessage[] };
+type PreviewMessage = { threadId: string; seq: number; runId: string | null; blocks: unknown };
 
-/** Share the timeline's peer visibility rules across Bot and group sidebar rows. */
+/** Callers supply only threads from an authorized bot or group roster. */
 export async function loadThreadPreviews(
   prisma: PrismaClient,
-  threads: readonly (PreviewThread | null)[],
+  scopedThreadIds: readonly string[],
 ): Promise<Map<string, string>> {
-  const initialRunIds = [
-    ...new Set(
-      threads.flatMap((thread) =>
-        (thread?.messages ?? []).flatMap((message) => (message.runId ? [message.runId] : [])),
-      ),
-    ),
-  ];
+  if (!scopedThreadIds.length) return new Map();
+  const ids = [...new Set(scopedThreadIds)];
+  // Nested relation takes can fetch every message before slicing per parent in memory.
+  // Limit each index scan in PostgreSQL, then classify the visible windows together.
+  const rows = await prisma.$queryRaw<PreviewMessage[]>`
+    SELECT m."threadId", m.seq, m."runId", m.blocks
+    FROM unnest(${ids}::text[]) AS t(id)
+    CROSS JOIN LATERAL (
+      SELECT "threadId", seq, "runId", blocks
+      FROM messages WHERE "threadId" = t.id
+      ORDER BY seq DESC LIMIT ${SIDEBAR_PREVIEW_MESSAGE_WINDOW}
+    ) m
+    ORDER BY m."threadId", m.seq DESC`;
+  const windows = new Map(ids.map((id) => [id, [] as PreviewMessage[]]));
+  for (const row of rows) windows.get(row.threadId)!.push(row);
+  const initialRunIds = [...new Set(rows.flatMap((row) => (row.runId ? [row.runId] : [])))];
   const runs = initialRunIds.length
     ? await prisma.run.findMany({
         where: {
           id: { in: initialRunIds },
-          trigger: { in: ["bot_message", ...BACKGROUND_RUN_TRIGGERS] },
+          trigger: { in: [...THREAD_HIDDEN_RUN_TRIGGERS] },
         },
         select: { id: true, trigger: true },
       })
     : [];
   const entries = await Promise.all(
-    threads
-      .filter((thread): thread is PreviewThread => thread !== null)
-      .map(async (thread) => {
-        const checkedRunIds = new Set(initialRunIds);
-        const backgroundRunIds = new Set(
-          runs.filter((run) => isBackgroundRunTrigger(run.trigger)).map((run) => run.id),
-        );
-        const peerRunIds = new Set(
-          runs.filter((run) => !backgroundRunIds.has(run.id)).map((run) => run.id),
-        );
-        let messages = thread.messages;
-        for (let attempt = 0; attempt < 5; attempt++) {
-          const runIds = [
-            ...new Set(messages.flatMap((message) => (message.runId ? [message.runId] : []))),
-          ].filter((id) => !checkedRunIds.has(id));
-          if (runIds.length) {
-            const morePeers = await prisma.run.findMany({
-              where: {
-                id: { in: runIds },
-                trigger: { in: ["bot_message", ...BACKGROUND_RUN_TRIGGERS] },
-              },
-              select: { id: true, trigger: true },
-            });
-            for (const run of morePeers) {
-              if (isBackgroundRunTrigger(run.trigger)) backgroundRunIds.add(run.id);
-              else peerRunIds.add(run.id);
-            }
-            for (const id of runIds) checkedRunIds.add(id);
-          }
-          const visible = userVisibleMessages(
-            messages.map((message) => ({
-              ...message,
-              blocks: (Array.isArray(message.blocks) ? message.blocks : []) as MessageBlock[],
-              runId: message.runId ?? undefined,
-            })),
-            { knownPeerRunIds: peerRunIds, backgroundRunIds },
-          );
-          // A progress/choice-only row must not hide a real sentence in the same page.
-          const preview = visible.map((message) => previewFromBlocks(message.blocks)).find(Boolean);
-          if (preview) return [thread.id, preview] as const;
-          const oldest = messages[messages.length - 1];
-          if (!oldest || oldest.seq === undefined || attempt === 4) break;
-          messages = await prisma.message.findMany({
-            where: { threadId: thread.id, seq: { lt: oldest.seq } },
-            orderBy: { seq: "desc" },
-            take: SIDEBAR_PREVIEW_MESSAGE_WINDOW,
+    ids.map(async (threadId) => {
+      const checkedRunIds = new Set(initialRunIds);
+      const backgroundRunIds = new Set(
+        runs.filter((run) => isBackgroundRunTrigger(run.trigger)).map((run) => run.id),
+      );
+      const peerRunIds = new Set(
+        runs.filter((run) => !backgroundRunIds.has(run.id)).map((run) => run.id),
+      );
+      let messages = windows.get(threadId)!;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const runIds = [
+          ...new Set(messages.flatMap((message) => (message.runId ? [message.runId] : []))),
+        ].filter((id) => !checkedRunIds.has(id));
+        if (runIds.length) {
+          const morePeers = await prisma.run.findMany({
+            where: {
+              id: { in: runIds },
+              trigger: { in: [...THREAD_HIDDEN_RUN_TRIGGERS] },
+            },
+            select: { id: true, trigger: true },
           });
+          for (const run of morePeers) {
+            if (isBackgroundRunTrigger(run.trigger)) backgroundRunIds.add(run.id);
+            else peerRunIds.add(run.id);
+          }
+          for (const id of runIds) checkedRunIds.add(id);
         }
-        return [thread.id, ""] as const;
-      }),
+        const visible = userVisibleMessages(
+          messages.map((message) => ({
+            ...message,
+            blocks: (Array.isArray(message.blocks) ? message.blocks : []) as MessageBlock[],
+            runId: message.runId ?? undefined,
+          })),
+          { knownPeerRunIds: peerRunIds, backgroundRunIds },
+        );
+        // A progress/choice-only row must not hide a real sentence in the same page.
+        for (const message of visible) {
+          const preview = previewFromBlocks(message.blocks);
+          if (preview) return [threadId, preview] as const;
+        }
+        const oldest = messages[messages.length - 1];
+        if (!oldest || attempt === 4) break;
+        messages = await prisma.message.findMany({
+          where: { threadId, seq: { lt: oldest.seq } },
+          orderBy: { seq: "desc" },
+          take: SIDEBAR_PREVIEW_MESSAGE_WINDOW,
+        });
+      }
+      return [threadId, ""] as const;
+    }),
   );
   return new Map(entries);
 }

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { Locator, TestInfo } from "@playwright/test";
 import { expect, test } from "@playwright/test";
-import type { Me, MessageBlock, ThreadSnapshot } from "@rakazo/contracts";
+import type { Me, MessageBlock, RakazoDesktop, ThreadSnapshot } from "@rakazo/contracts";
 import {
   activeBotId,
   captureScreenshot,
@@ -26,6 +26,31 @@ async function cardScreenshot(card: Locator, info: TestInfo, name: string) {
   await card.screenshot({ path, animations: "disabled", caret: "hide" });
   await info.attach(name, { path, contentType: "image/png" });
 }
+
+test("an outgoing approval lets the owner review and edit only the body", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/e2e/fixtures/marketing-shots.html?view=outgoing-approval");
+  const card = page.getByTestId("message-ask-card");
+  const body = card.getByRole("textbox", { name: "Message" });
+  const send = card.getByRole("button", { name: "Approve and send" });
+  await expect(card).toContainText("team@example.test");
+  await expect(card).toContainText("Design review");
+  await expect(card.getByRole("textbox")).toHaveCount(1);
+  await expect(card.getByRole("button")).toHaveCount(2);
+  await expect(body).toHaveValue(/Monday/);
+  await body.fill("  ");
+  await expect(send).toBeDisabled();
+  const revised = "Hi team,\n\nLet's review the new designs on Tuesday at 10.";
+  await body.fill(revised);
+  await cardScreenshot(card, testInfo, "b-outgoing-approval-edit");
+  await send.click();
+  await expect(card.getByText("Approved", { exact: true })).toBeVisible();
+  expect(await card.locator("p").textContent()).toBe(revised);
+  await expect(card.getByRole("textbox")).toHaveCount(0);
+  await expect(card.getByRole("button")).toHaveCount(0);
+  await cardScreenshot(card, testInfo, "b-outgoing-approval-reviewed");
+});
 
 async function seedCards(
   thread: ThreadSnapshot,
@@ -128,6 +153,30 @@ async function seedCards(
       };
       const messages: MessageBlock[][] = [
         [chart],
+        [
+          {
+            kind: "text",
+            text: "Token usage increased in this chat.",
+            usageCheck: {
+              automatic: true,
+              alert: "tokens",
+              runs: 9,
+              failed: 0,
+              tokens: 103400,
+              routineTokens: 26700,
+              missingTokens: 0,
+              queueMs: 1700,
+              firstReplyMs: 4100,
+              longestMs: 48600,
+              recentRuns: 5,
+              recentFailed: 0,
+              recentReplies: 4,
+              recentSlow: 0,
+              recentTokens: 63400,
+              typicalTokens: 10000,
+            },
+          },
+        ],
         [cloud],
         [
           {
@@ -250,6 +299,114 @@ async function seedCards(
   }
 }
 
+test("a confirmed desktop region is ready for typing without a second click", async ({ page }) => {
+  const png = await readFile(new URL("../public/icon-512.png", import.meta.url));
+  await page.addInitScript(
+    (bytes) => {
+      const pointAndAsk: NonNullable<RakazoDesktop["pointAndAsk"]> = {
+        pick: async () => ({ status: "selected", png: new Uint8Array(bytes) }),
+        onRequest: (listener) => {
+          const receive = () => listener({ status: "selected", png: new Uint8Array(bytes) });
+          window.addEventListener("test:screen-selection", receive);
+          return () => window.removeEventListener("test:screen-selection", receive);
+        },
+      };
+      Object.defineProperty(window, "rakazoDesktop", {
+        value: { platform: "darwin", pointAndAsk },
+      });
+    },
+    [...png],
+  );
+  await signup(page, `screen-desktop-${Date.now()}@example.test`, "password12", "Viewer");
+  await completeOnboarding(page);
+  const open = page.getByRole("button", { name: "Point and Ask" });
+  await expect(open).toBeEnabled();
+  const composer = page.getByRole("combobox", { name: "Message Chief" });
+  await composer.fill("A separate draft");
+  const question = page.getByRole("textbox", { name: "Ask about the selection" });
+  await page.evaluate(() => window.dispatchEvent(new Event("test:screen-selection")));
+  await expect(question).toBeFocused();
+  await page.keyboard.type("Which shapes are visible?");
+  await expect(question).toHaveValue("Which shapes are visible?");
+  await page.keyboard.press("Escape");
+  await expect(question).toHaveCount(0);
+  await expect(composer).toHaveValue("A separate draft");
+  await open.click();
+  await page.getByRole("button", { name: "Capture screen" }).click();
+  await expect(question).toBeFocused();
+  await expect(question).toHaveValue("");
+});
+
+test("Point and Ask sends only the chosen region and preserves a separate draft", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signup(page, `screen-${Date.now()}@example.test`, "password12", "Viewer");
+  await completeOnboarding(page);
+  const botId = activeBotId(page);
+  const { threadId } = await rpc<ThreadSnapshot>(page, "threads/get", { botId });
+  const composer = page.getByRole("combobox", { name: "Message Chief" });
+  const draft = "Keep this draft for later";
+  await composer.fill(draft);
+  const open = page.getByRole("button", { name: "Point and Ask" });
+  const dialog = page.getByRole("dialog", { name: "Point and Ask" });
+  const source = await readFile(new URL("../public/icon-512.png", import.meta.url));
+  const load = async () => {
+    await open.click();
+    await dialog.locator('input[type="file"]').setInputFiles({
+      name: "window.png",
+      mimeType: "image/png",
+      buffer: source,
+    });
+    await expect(dialog.getByRole("button", { name: "Select a region" })).toBeVisible();
+  };
+  const writes: string[] = [];
+  page.on("request", (req) => {
+    if (/\/rpc\/(artifacts\/create|threads\/(send|askAboutScreen))$/.test(req.url()))
+      writes.push(new URL(req.url()).pathname);
+  });
+  await load();
+  const send = dialog.getByRole("button", { name: "Send", exact: true });
+  const question = dialog.getByRole("textbox", { name: "Ask about the selection" });
+  const image = dialog.getByRole("button", { name: "Select a region" });
+  await question.fill("Do not send this");
+  await expect(send).toBeDisabled();
+  await image.click();
+  await expect(send).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(composer).toHaveValue(draft);
+  await load();
+  await expect(question).toHaveValue("");
+  await image.hover();
+  const box = await image.boundingBox();
+  if (!box) throw new Error("Missing screen selection surface");
+  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.75);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.25, { steps: 8 });
+  await page.mouse.up();
+  await expect(send).toBeDisabled();
+  await question.fill("Which shapes are visible?");
+  await expect(send).toBeEnabled();
+  await cardScreenshot(dialog, info, "b-point-and-ask");
+  expect(writes).toEqual([]);
+  const posted = page.waitForRequest("**/rpc/threads/askAboutScreen");
+  await send.click();
+  const { json } = (await posted).postDataJSON();
+  expect(json).toMatchObject({ botId, threadId, question: "Which shapes are visible?" });
+  const crop = Buffer.from(json.contentBase64, "base64");
+  for (const offset of [16, 20]) {
+    expect(
+      Math.abs(crop.readUInt32BE(offset) - source.readUInt32BE(offset) / 2),
+    ).toBeLessThanOrEqual(2);
+  }
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("message-image-card").getByRole("img")).toBeVisible();
+  await expect(composer).toHaveValue(draft);
+  expect(writes).toEqual(["/rpc/threads/askAboutScreen"]);
+  await captureScreenshot(page, info, "b-point-and-ask-sent");
+});
+
 for (const theme of ["light", "dark"] as const) {
   test(`conversation card shells in ${theme}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -317,6 +474,16 @@ for (const theme of ["light", "dark"] as const) {
       "https://example.test/agents/order-history",
     );
     await cardScreenshot(chart, testInfo, `b-chart-${theme}`);
+    const usage = page.getByTestId("usage-check-card");
+    await expect(usage).toContainText("6.34×");
+    await expect(usage).not.toContainText("Last 7 days");
+    await cardScreenshot(usage, testInfo, `b-usage-alert-${theme}`);
+    await usage.getByRole("button", { name: "Details" }).click();
+    await expect(usage).toContainText("Last 7 days");
+    await expect(usage).toContainText("103,400");
+    await cardScreenshot(usage, testInfo, `b-usage-report-${theme}`);
+    await usage.getByRole("button", { name: "Collapse" }).click();
+    await expect(usage).not.toContainText("103,400");
     await cardScreenshot(cloud, testInfo, `b-cloud-failed-${theme}`);
     const cards = [
       [
@@ -390,8 +557,127 @@ for (const theme of ["light", "dark"] as const) {
     await page.goBack();
     const uploadedImage = page.getByTestId("message-image-card");
     await uploadedImage.scrollIntoViewIfNeeded();
-    await uploadedImage.getByRole("button").click();
-    await expect(page.getByRole("dialog")).toBeVisible();
+    const preview = uploadedImage.getByRole("button", {
+      name: "Order review artwork",
+      exact: true,
+    });
+    const edit = uploadedImage.getByRole("button", { name: "Edit image" });
+    const actions = uploadedImage.getByTestId("message-image-actions");
+    await preview.press("Tab");
+    await expect(edit).toBeFocused();
+    await expect(actions).toHaveCSS("opacity", "1");
+    await expect(
+      uploadedImage.getByRole("link", { name: "Download Order review artwork" }),
+    ).toBeVisible();
+    await expect(edit).toBeVisible();
+    await cardScreenshot(uploadedImage, testInfo, `b-image-actions-${theme}`);
+    const viewer = page.getByRole("dialog");
+    const canvas = viewer.getByRole("button", { name: "Mark an area" });
+    const sendEdits = viewer.getByRole("button", { name: "Send edits" });
+    const tablet = { width: 901, height: 818 };
+    await page.setViewportSize(tablet);
+    await edit.click();
+    await expect(canvas).toBeVisible();
+    const edits = viewer.getByRole("heading", { name: "Edits" });
+    await expect(edits).toHaveCount(0);
+    await expect(viewer.getByText("Mark the image, then describe each change.")).toBeVisible();
+    await expect(sendEdits).toBeDisabled();
+    await expect
+      .poll(async () => {
+        const [photo, dialog] = await Promise.all([canvas.boundingBox(), viewer.boundingBox()]);
+        return (
+          !!photo &&
+          !!dialog &&
+          photo.height > tablet.height * 0.6 &&
+          photo.width > dialog.width * 0.75
+        );
+      })
+      .toBe(true);
+    await expect(canvas).toBeInViewport({ ratio: 1 });
+    await cardScreenshot(viewer, testInfo, `b-image-edits-empty-${theme}`);
+    await viewer.getByRole("button", { name: "Place pin" }).click();
+    await canvas.click();
+    await expect(edits).toBeVisible();
+    await expect(viewer.getByRole("textbox", { name: "Change 1" })).toBeFocused();
+    await viewer.getByRole("button", { name: "Undo" }).click();
+    await expect(edits).toHaveCount(0);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await viewer.getByRole("button", { name: "Cancel" }).click();
+    await expect(viewer).toBeHidden();
+    await page.mouse.move(0, 0);
+    await expect(actions).toHaveCSS("opacity", "0");
+    await uploadedImage.hover();
+    await expect(actions).toHaveCSS("opacity", "1");
+
+    await preview.click();
+    await expect(viewer.getByRole("img", { name: "Order review artwork" })).toBeVisible();
+    await viewer.getByRole("button", { name: "Edit image" }).click();
+    await expect(canvas).toBeVisible();
+    // The editor starts at 16:9 until the square fixture loads.
+    await expect
+      .poll(() => canvas.evaluate((node) => node.clientWidth / node.clientHeight))
+      .toBeCloseTo(1, 2);
+    const bounds = await canvas.boundingBox();
+    if (!bounds) throw new Error("Missing image bounds");
+    await page.mouse.move(bounds.x + bounds.width / 4, bounds.y + bounds.height / 4);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.up();
+    const note = viewer.getByRole("textbox", { name: "Change 1" });
+    await expect(note).toBeFocused();
+    await expect(sendEdits).toBeDisabled();
+    await note.fill("Lighten the background");
+    await expect(sendEdits).toBeEnabled();
+    await viewer.getByRole("button", { name: "Place pin" }).click();
+    // The first mark opens the edits panel and can resize the canvas.
+    const resized = await canvas.boundingBox();
+    if (!resized) throw new Error("Missing image bounds after the first edit");
+    await canvas.click({ position: { x: resized.width * 0.75, y: resized.height * 0.75 } });
+    const secondNote = viewer.getByRole("textbox", { name: "Change 2" });
+    await secondNote.fill("Round this corner");
+    const firstBadge = viewer.getByRole("button", { name: "Change 1", exact: true });
+    await firstBadge.click();
+    await expect(note).toBeFocused();
+    await expect(firstBadge).toHaveAttribute("aria-current", "true");
+    await expect(viewer.getByRole("textbox")).toHaveCount(2);
+    await cardScreenshot(viewer, testInfo, `b-image-edits-${theme}`);
+    await page.setViewportSize({ width: 780, height: 818 });
+    await expect
+      .poll(async () => {
+        const [photo, first, second] = await Promise.all([
+          canvas.boundingBox(),
+          note.boundingBox(),
+          secondNote.boundingBox(),
+        ]);
+        return (
+          !!photo &&
+          !!first &&
+          !!second &&
+          photo.y + photo.height <= first.y &&
+          first.x + first.width <= second.x
+        );
+      })
+      .toBe(true);
+    await expect(sendEdits).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(sendEdits).toBeInViewport({ ratio: 1 });
+    await expect(canvas).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => viewer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);
+    await cardScreenshot(viewer, testInfo, `b-image-edits-narrow-${theme}`);
+    await page.setViewportSize({ width: 390, height: 510 });
+    await viewer.getByRole("button", { name: "Change 2", exact: true }).click();
+    await expect(secondNote).toBeFocused();
+    await secondNote.fill("Round this corner. ".repeat(12));
+    await expect(secondNote).toBeInViewport({ ratio: 1 });
+    await expect(sendEdits).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 668, height: 375 });
+    await expect(sendEdits).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => canvas.evaluate((node) => node.clientHeight)).toBeGreaterThan(150);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await viewer.getByRole("button", { name: "Undo" }).click();
+    await expect(viewer.getByRole("textbox")).toHaveCount(1);
+    await expect(note).toHaveValue("Lighten the background");
+    await viewer.getByRole("button", { name: "Cancel" }).click();
     await page.getByRole("button", { name: "Close image preview" }).click();
     await chart.getByRole("button", { name: "Expand" }).click();
     await expect(page.getByRole("dialog")).toBeVisible();

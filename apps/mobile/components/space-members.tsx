@@ -5,7 +5,7 @@ import type {
   SpaceMembers,
   TeamProfile,
 } from "@rakazo/contracts";
-import { BOT_ROLES, spaceInviteToken, teamPeople } from "@rakazo/contracts";
+import { spaceInviteToken, teamPeople } from "@rakazo/contracts";
 import { useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { Alert, TextInput } from "react-native";
@@ -14,6 +14,7 @@ import { useI18n } from "../lib/i18n";
 import { useMobileTokens } from "../lib/native";
 import { useSpaceSettings } from "../lib/space-settings";
 import { BotAvatarFields } from "./bot-avatar-fields";
+import { BotRolePicker } from "./bot-role-picker";
 import { MenuPicker } from "./menu-picker";
 import { SettingsGroup, SettingsRow } from "./settings-group";
 
@@ -151,9 +152,23 @@ export function SpaceMembersSection({ spaceId }: { spaceId: string }) {
                   self
                     ? t("Leave {space}?", { space: name })
                     : t("Remove {name}?", { name: p.name }),
-                  t("Active runs will stop. The Space owner takes over team bots."),
+                  [
+                    t("Active runs will stop. The Space owner takes over team bots."),
+                    p.privateComputers
+                      ? t(
+                          "Private computers to delete · {count}. Files stored only there will be lost.",
+                          { count: p.privateComputers },
+                        )
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
                   async () => {
-                    await rpc("spaces/removeMember", { spaceId, userId: p.userId });
+                    await rpc("spaces/removeMember", {
+                      spaceId,
+                      userId: p.userId,
+                      computerRevision: p.computerRevision,
+                    });
                     if (self && isCurrent()) {
                       if (selectedSpaceId() === spaceId) await clearSpace();
                       home();
@@ -369,14 +384,10 @@ export function TeamAccessSection({
             />
           );
         })}
-        <MenuPicker
-          label={t("Role")}
+        <BotRolePicker
           disabled={busy}
           value={draft.profile.role}
-          choices={BOT_ROLES.map((key) => ({ key, label: key }))}
-          onChange={(role) =>
-            setDraft({ ...draft, profile: { ...draft.profile, role: role as TeamProfile["role"] } })
-          }
+          onChange={(role) => setDraft({ ...draft, profile: { ...draft.profile, role } })}
         />
         {draft.revision !== bot.revision ? (
           <SettingsRow
@@ -433,11 +444,24 @@ export function TeamAccessSection({
                               "They’ll see the shared history and files. Private chats stay private.",
                             )
                           : t("The shared chat starts empty. Private chats stay private."),
+                        bot.privateComputers
+                          ? t(
+                              "Private computers to delete · {count}. Files stored only there will be lost. Chat attachments stay.",
+                              { count: bot.privateComputers },
+                            )
+                          : null,
                       ]
                         .filter(Boolean)
                         .join("\n")
                     : t("Each person returns to their own chat. Shared history stays separate."),
-                  save({ kind: "mode", sharedChat }),
+                  save({
+                    kind: "mode",
+                    sharedChat,
+                    ...(sharedChat && bot.privateComputers
+                      ? { deleteComputers: bot.privateComputers }
+                      : {}),
+                  }),
+                  Boolean(sharedChat && bot.privateComputers),
                 );
               }}
             />

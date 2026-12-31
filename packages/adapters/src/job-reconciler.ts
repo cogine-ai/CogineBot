@@ -6,6 +6,7 @@ import {
   routineWakeupJob,
   runContinueJob,
   runQuotaResumeJob,
+  skillTeachingExpireJob,
 } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { runQuotaWaitStateSchema } from "@rakazo/contracts";
@@ -19,7 +20,7 @@ import { settlePeerDelivery } from "./collaboration-policy.js";
 import { scheduleComputerControlExpiry } from "./computer-control.js";
 import { MESSAGING_CLAIM_TTL_MS, MESSAGING_PENDING_STATUSES } from "./messaging-delivery.js";
 import { returnDeferredPeerOutcome } from "./peer-delegations.js";
-import { findRunRecoveryBlockers } from "./run-recovery.js";
+import { findQueuedThreadBlockers, findRunRecoveryBlockers } from "./run-recovery.js";
 import { reconcileStuckWork } from "./stuck-work.js";
 import { reconcileDisplacedWake } from "./t3-thread-binding.js";
 import { T3_WAKE_MAX_ATTEMPTS, t3WakeBindingId } from "./t3-thread-wake.js";
@@ -122,12 +123,18 @@ export function createJobReconciler(
     notifications?: NotificationProvider;
     leadership?: ReconciliationLeadership;
     reconcileComputerUpdates?: () => Promise<void>;
+    reconcileMemberComputers?: () => Promise<void>;
+    reconcileAbandonedBoots?: () => Promise<void>;
     reconcileComputerActiveLimits?: () => Promise<void>;
     reconcileGroupRunTeardowns?: () => Promise<void>;
     reconcileCloudAgents?: () => Promise<void>;
     reconcileT3Watches?: () => Promise<void>;
+    reconcileCloudT3ExternalSessions?: () => Promise<void>;
     reconcileHoldings?: () => Promise<void>;
+    reconcileHoldingPullRequests?: () => Promise<void>;
     reconcileSignalPools?: () => Promise<void>;
+    reconcilePrivateReminders?: () => Promise<void>;
+    reconcileUsageChecks?: () => Promise<void>;
     reconcileNativeEvents?: () => Promise<void>;
     auditRetentionDays?: number;
   },
@@ -145,6 +152,9 @@ export function createJobReconciler(
   let reconciling: Promise<void> | undefined;
   let reconcilingGroupRunTeardowns: Promise<void> | undefined;
   let reconcilingActiveLimits: Promise<void> | undefined;
+  let reconcilingComputerUpdates: Promise<void> | undefined;
+  let reconcilingMemberComputers: Promise<void> | undefined;
+  let reconcilingCloudT3ExternalSessions: Promise<void> | undefined;
   let lastCompletedAt = Date.now();
   let nextAuditPruneAt = 0;
   let stuckCursor: Cursor | undefined;
@@ -154,6 +164,7 @@ export function createJobReconciler(
   let routineCursor: Cursor | undefined;
   let controlCursor: ControlCursor | undefined;
   let controlScanDeadline: Date | undefined;
+  let recordingCursor: string | undefined;
 
   const reconcileRoutineRetries = async (now: Date) => {
     // Finish the due cohort before admitting newly due work. A failed publication
@@ -223,6 +234,22 @@ export function createJobReconciler(
             reconcilingGroupRunTeardowns = undefined;
           });
       }
+      if (!reconcilingComputerUpdates && deps.reconcileComputerUpdates) {
+        reconcilingComputerUpdates = Promise.resolve()
+          .then(deps.reconcileComputerUpdates)
+          .catch((error) => getLogger().error("computer maintenance reconciliation", error))
+          .finally(() => {
+            reconcilingComputerUpdates = undefined;
+          });
+      }
+      if (!reconcilingMemberComputers && deps.reconcileMemberComputers) {
+        reconcilingMemberComputers = Promise.resolve()
+          .then(deps.reconcileMemberComputers)
+          .catch((error) => getLogger().error("private computer cleanup", error))
+          .finally(() => {
+            reconcilingMemberComputers = undefined;
+          });
+      }
       if (!reconcilingActiveLimits && deps.reconcileComputerActiveLimits) {
         reconcilingActiveLimits = Promise.resolve()
           .then(deps.reconcileComputerActiveLimits)
@@ -231,13 +258,24 @@ export function createJobReconciler(
             reconcilingActiveLimits = undefined;
           });
       }
+      if (!reconcilingCloudT3ExternalSessions && deps.reconcileCloudT3ExternalSessions) {
+        reconcilingCloudT3ExternalSessions = Promise.resolve()
+          .then(deps.reconcileCloudT3ExternalSessions)
+          .catch((error) => getLogger().error("Cloud T3 external session reconciliation", error))
+          .finally(() => {
+            reconcilingCloudT3ExternalSessions = undefined;
+          });
+      }
       const auxiliary = await Promise.allSettled(
         [
           deps.reconcileCloudAgents,
           deps.reconcileT3Watches,
           deps.reconcileHoldings,
+          deps.reconcileHoldingPullRequests,
           deps.reconcileSignalPools,
-          deps.reconcileComputerUpdates,
+          deps.reconcileUsageChecks,
+          deps.reconcilePrivateReminders,
+          deps.reconcileAbandonedBoots,
           deps.reconcileNativeEvents,
           async () => {
             const now = Date.now();
@@ -272,6 +310,33 @@ export function createJobReconciler(
         getLogger().error("stuck work reconciliation", error);
       }
       if (!(await reconcileRoutineRetries(now))) return;
+      // A recording can outlive the control lease if either expiry publication was lost.
+      // Page independently so a stuck recording cannot starve later ones.
+      try {
+        const expired = await deps.prisma.taughtSkill.findMany({
+          where: {
+            status: "recording",
+            expiresAt: { lte: now },
+            ...(recordingCursor && { id: { gt: recordingCursor } }),
+          },
+          select: { id: true },
+          orderBy: { id: "asc" },
+          take: batchSize,
+        });
+        recordingCursor = expired.length === batchSize ? expired.at(-1)?.id : undefined;
+        const replaceLockedBefore = new Date(now.getTime() - ABANDONED_QUEUED_LOCK_MS);
+        await publishAll(
+          expired.map(({ id }) =>
+            deps.jobs.enqueue({
+              ...skillTeachingExpireJob(id, now),
+              keepExisting: true,
+              replaceLockedBefore,
+            }),
+          ),
+        );
+      } catch (error) {
+        getLogger().error("teaching expiry reconciliation", error);
+      }
       const runCursorFilter = runCursor
         ? {
             OR: [
@@ -308,6 +373,10 @@ export function createJobReconciler(
             startedAt: true,
             leaseFence: true,
             botId: true,
+            threadId: true,
+            trigger: true,
+            origin: true,
+            holdingId: true,
             bot: { select: { computerId: true } },
           },
         }),
@@ -330,7 +399,13 @@ export function createJobReconciler(
         }),
         deps.prisma.run.findMany({
           where: {
-            trigger: "messaging",
+            OR: [
+              { trigger: "messaging" },
+              {
+                trigger: "routine",
+                routine: { deliverToMessaging: true, groupScoped: false },
+              },
+            ],
             status: { in: ["completed", "failed"] },
             messagingMirroredAt: null,
           },
@@ -538,11 +613,14 @@ export function createJobReconciler(
       // A locked job whose worker died is never unlocked, so it is replaced: any lock
       // for a run whose lease expired, and for a queued run only a lock older than
       // a lease, since a live worker finishing a failed attempt still holds it.
-      const blockers = await findRunRecoveryBlockers(deps.prisma, runs, now);
+      const [blockers, threadBlockers] = await Promise.all([
+        findRunRecoveryBlockers(deps.prisma, runs, now),
+        findQueuedThreadBlockers(deps.prisma, runs, now),
+      ]);
       const abandonedQueuedLockAt = new Date(now.getTime() - ABANDONED_QUEUED_LOCK_MS);
       await publishAll([
         ...runs
-          .filter((run) => !blockers.has(run.id))
+          .filter((run) => !blockers.has(run.id) && !threadBlockers.has(run.id))
           .flatMap((run) => {
             if (run.status === "waiting_limit") {
               const state = runQuotaWaitStateSchema.safeParse(run.quotaWait).data;
@@ -721,7 +799,10 @@ export function createJobReconciler(
       timer = undefined;
       await reconciling?.catch(() => undefined);
       await reconcilingGroupRunTeardowns;
+      await reconcilingComputerUpdates;
+      await reconcilingMemberComputers;
       await reconcilingActiveLimits;
+      await reconcilingCloudT3ExternalSessions;
       await deps.leadership?.release();
     },
   };

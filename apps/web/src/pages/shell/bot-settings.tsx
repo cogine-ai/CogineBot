@@ -1,4 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
+import type { ReminderClient } from "@rakazo/chat-ui/private-reminders";
+import { usePrivateReminders } from "@rakazo/chat-ui/private-reminders";
 import type {
   AgentSkillCatalogEntry,
   Bot,
@@ -19,6 +21,7 @@ import {
   isReadAloudConflict,
 } from "@rakazo/contracts";
 import {
+  catalogPickerItems,
   connectedModelChoices,
   credentialForModel,
   effectiveDefaultModelCredential,
@@ -60,6 +63,7 @@ import {
 import { thinkingLevelLabel } from "../../lib/model-catalog";
 import { currentSpaceSelectionGeneration, rpc } from "../../lib/rpc";
 import { errorCode, errorText } from "../../lib/user-error";
+import { ModelPicker } from "../model-picker";
 import { AvatarStudioPopover } from "./avatar-studio-popover";
 import { BotCredentialsSection } from "./bot-credentials";
 
@@ -87,6 +91,7 @@ type Field =
   | "notifications"
   | "readAloud"
   | "voice"
+  | "skills"
   | "tools";
 type Page = "knowledge" | "credentials" | "tools" | "export" | "receive";
 type Issue = { message: string; action?: () => void; label?: string };
@@ -217,6 +222,101 @@ function SettingRow({
       </div>
       {children}
     </div>
+  );
+}
+
+function PrivateRemindersSection({ botId, spaceId }: { botId: string; spaceId: string }) {
+  const { t, i18n } = useLingui();
+  const id = useId();
+  const client = useMemo<ReminderClient>(
+    () => ({
+      read: async (signal) =>
+        rpc.bots.privateReminders({ botId }, { context: { spaceId }, signal }),
+      save: (input, signal) =>
+        rpc.bots.setPrivateReminders({ botId, ...input }, { context: { spaceId }, signal }),
+    }),
+    [botId, spaceId],
+  );
+  const { settings, pending, failed, reload, change } = usePrivateReminders(client);
+  if (failed)
+    return (
+      <SettingRow label={t`Primary Bot`}>
+        <Button variant="link" onClick={reload}>
+          <Trans>Reload</Trans>
+        </Button>
+      </SettingRow>
+    );
+  if (!settings) return null;
+  return (
+    <>
+      <SettingRow
+        label={t`Primary Bot`}
+        htmlFor={id}
+        detail={
+          settings.replacesReminders ? (
+            <span id={`${id}-warning`}>
+              <Trans>Switching turns off reminders for your previous primary Bot.</Trans>
+            </span>
+          ) : null
+        }
+      >
+        <Switch
+          id={id}
+          className={botSwitchClass}
+          checked={settings.primary}
+          disabled={pending}
+          aria-describedby={settings.replacesReminders ? `${id}-warning` : undefined}
+          onCheckedChange={(value) => void change({ kind: "primary", value })}
+        />
+      </SettingRow>
+      {settings.primary && (
+        <SettingRow
+          label={t`Proactive reminders`}
+          htmlFor={`${id}-enabled`}
+          detail={
+            <span id={`${id}-detail`}>
+              <Trans>
+                Remind me about items idle for a day in this chat. Up to four checks a day.
+              </Trans>
+            </span>
+          }
+        >
+          <Switch
+            id={`${id}-enabled`}
+            className={botSwitchClass}
+            checked={settings.enabled}
+            disabled={pending}
+            aria-describedby={`${id}-detail`}
+            onCheckedChange={(value) =>
+              void change({ kind: "enabled", value, locale: i18n.locale })
+            }
+          />
+        </SettingRow>
+      )}
+      {settings.sources.map(({ key, kind, name, selected }) => {
+        const label = kind === "mail" ? t`Urgent email` : t`Schedule changes`;
+        return (
+          <SettingRow
+            key={key}
+            label={
+              <>
+                {label}{" "}
+                <span className="block break-all text-[12.5px] text-muted-foreground">{name}</span>
+              </>
+            }
+            htmlFor={id + key}
+          >
+            <Switch
+              id={id + key}
+              className={botSwitchClass}
+              checked={selected}
+              disabled={pending}
+              onCheckedChange={(value) => void change({ kind: "source", key, value })}
+            />
+          </SettingRow>
+        );
+      })}
+    </>
   );
 }
 
@@ -777,6 +877,7 @@ function SettingsContent({
     });
   }
 
+  const skillIds = useSettingValue(bot.skillIds ?? null);
   const disabledTools = bot.disabledBuiltinTools ?? emptyTools;
   const tools = useSettingValue(disabledTools);
   const toolServer = useRef(disabledTools);
@@ -985,35 +1086,30 @@ function SettingsContent({
           </div>
           <div className={sectionClass}>
             <SettingRow label={t`Model`} htmlFor={`${ids}-model`}>
-              <NativeSelect
+              <ModelPicker
                 id={`${ids}-model`}
-                className={selectClass}
+                label={t`Model`}
                 {...invalid("model")}
+                models={[
+                  {
+                    id: "",
+                    label: t`Space default` + (defaultModelLabel ? ` (${defaultModelLabel})` : ""),
+                    fixed: true,
+                  },
+                  ...catalogPickerItems(connected, catalog),
+                ]}
+                placeholder={modelId || undefined}
                 disabled={!modelReady || modelRefreshing}
                 value={modelKey}
-                onChange={(event) => {
-                  const key = event.target.value;
+                onChange={(key) =>
                   saveModel(
                     "model",
                     key,
                     null,
                     connected.find((option) => option.key === key)?.connectionRevision,
-                  );
-                }}
-              >
-                <NativeSelectOption value="">
-                  {t`Space default`}
-                  {defaultModelLabel ? ` (${defaultModelLabel})` : ""}
-                </NativeSelectOption>
-                {modelKey && !connected.some((option) => option.key === modelKey) ? (
-                  <NativeSelectOption value={modelKey}>{modelId}</NativeSelectOption>
-                ) : null}
-                {connected.map((option) => (
-                  <NativeSelectOption key={option.key} value={option.key}>
-                    {option.label}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+                  )
+                }
+              />
             </SettingRow>
             {(modelLoadFailed ||
               credentials.some((credential) => credential.botModelIds === null)) && (
@@ -1108,6 +1204,12 @@ function SettingsContent({
               />
             </SettingRow>
             {fieldError("notifications")}
+            {(!bot.chatAccess ||
+              (bot.chatAccess.kind === "creator" &&
+                !bot.chatAccess.shared &&
+                !bot.chatAccess.managed)) && (
+              <PrivateRemindersSection botId={bot.id} spaceId={bot.spaceId} />
+            )}
             <SettingRow
               label={t`Read replies aloud`}
               htmlFor={`${ids}-auto-speak`}
@@ -1247,6 +1349,12 @@ function SettingsContent({
                 <Suspense fallback={null}>
                   <KnowledgeSection
                     botId={bot.id}
+                    selection={{
+                      ids: skillIds.value,
+                      pending: pending.has("skills"),
+                      change: (value) => storeValue("skills", skillIds, value, { skillIds: value }),
+                      error: fieldError("skills"),
+                    }}
                     onSkillsChange={onSkillsChange}
                     packageSkills={packageSkills}
                   />

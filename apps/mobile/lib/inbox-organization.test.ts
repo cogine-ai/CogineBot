@@ -7,6 +7,7 @@ import {
   reorderedSectionIds,
   sectionNameValidationError,
   sectionOrganizationActions,
+  spaceNameValidationError,
 } from "./inbox-organization";
 
 const target = { pinned: false, sectionId: null, unread: false };
@@ -18,6 +19,14 @@ const sections = [
 beforeEach(() => activateUiLocale("en"));
 
 describe("native inbox organization", () => {
+  it("checks space names without reserving localized bot section labels", () => {
+    expect(spaceNameValidationError("  ")).toBe("Enter a name");
+    expect(spaceNameValidationError(" Unassigned ")).toBeNull();
+    expect(spaceNameValidationError(" 未分组 ")).toBeNull();
+    expect(spaceNameValidationError("a".repeat(61))).toBe("Use 60 characters or fewer");
+    expect(spaceNameValidationError(` ${"a".repeat(60)}`)).toBeNull();
+  });
+
   it("validates changed names with the shared rules while accepting unchanged historical names", () => {
     expect(sectionNameValidationError(" Product ", "Projects")).toBeNull();
     for (const name of [
@@ -51,6 +60,31 @@ describe("native inbox organization", () => {
     expect(actions.some((action) => action.id === "unassigned")).toBe(false);
     activateUiLocale("zh-CN");
     expect(chatOrganizationActions(target, [])[0]?.title).toBe("分组");
+  });
+
+  it("only offers available bot moves, using the existing native section labels", () => {
+    activateUiLocale("zh-CN");
+    const actions = chatOrganizationActions(target, sections, { up: "previous" });
+    expect(actions.find((action) => action.id === "up")).toMatchObject({
+      title: "上移",
+      image: "arrow.up",
+    });
+    expect(actions.some((action) => action.id === "down")).toBe(false);
+    expect(
+      chatOrganizationActions(target, []).some(
+        (action) => action.id === "up" || action.id === "down",
+      ),
+    ).toBe(false);
+  });
+
+  it("offers one localized duplicate action with or without sections", () => {
+    activateUiLocale("zh-CN");
+    for (const list of [[], sections]) {
+      const actions = chatOrganizationActions(target, list);
+      expect(actions.filter((action) => action.id === "duplicate")).toEqual([
+        expect.objectContaining({ title: "创建副本" }),
+      ]);
+    }
   });
 
   it("offers actual native destination subactions once a section exists", () => {

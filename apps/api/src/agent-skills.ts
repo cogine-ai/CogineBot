@@ -1,16 +1,17 @@
 import { ORPCError } from "@orpc/server";
-import { BUILTIN_AGENT_SKILLS } from "@rakazo/adapters";
+import { BUILTIN_AGENT_SKILLS } from "@rakazo/adapters/builtin-skills";
 import type { Actor, AgentSkill, AgentSkillSource } from "@rakazo/contracts";
+import type { SkillSource } from "@rakazo/core/agent-skill";
 import {
   buildSkillMd,
   findSkillByName,
   isSkillReadOnly,
   mergeBuiltinSkills,
   parseSkillMd,
-  type SkillSource,
-} from "@rakazo/core";
+} from "@rakazo/core/agent-skill";
 import type { PrismaClient } from "@rakazo/db";
-import { activePluginSkillWhere, IsolationError } from "@rakazo/db";
+import { activePluginSkillWhere } from "@rakazo/db/plugin-installs";
+import { IsolationError } from "@rakazo/db/scope";
 
 type AgentSkillRow = {
   id: string;
@@ -120,6 +121,14 @@ export function resolveSkillContent(input: {
 }
 
 export function createAgentSkillsService(prisma: Pick<PrismaClient, "agentSkill">) {
+  function listRows(actor: Actor) {
+    return prisma.agentSkill.findMany({
+      where: { spaceId: actor.spaceId, userId: actor.userId, ...activePluginSkillWhere },
+      omit: { files: true },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+    });
+  }
+
   async function owned(actor: Actor, skillId: string) {
     const row = await prisma.agentSkill.findFirst({
       where: {
@@ -134,24 +143,43 @@ export function createAgentSkillsService(prisma: Pick<PrismaClient, "agentSkill"
     return row;
   }
 
+  function changedSkill() {
+    return new ORPCError("PRECONDITION_FAILED", {
+      message: "The skill changed. Reopen it before editing.",
+    });
+  }
+
+  async function writable(actor: Actor, skillId: string, expectedUpdatedAt?: string) {
+    const existing = await owned(actor, skillId);
+    if (isSkillReadOnly(asSource(existing.source) as SkillSource)) {
+      throw new ORPCError("BAD_REQUEST", { message: "Builtin and plugin skills are read-only." });
+    }
+    if (
+      expectedUpdatedAt !== undefined &&
+      Date.parse(expectedUpdatedAt) !== existing.updatedAt.getTime()
+    )
+      throw changedSkill();
+    // Even older callers must not overwrite a change between the read and the mutation.
+    const where = {
+      id: existing.id,
+      spaceId: actor.spaceId,
+      userId: actor.userId,
+      source: "user",
+      updatedAt: existing.updatedAt,
+    };
+    return { existing, where };
+  }
+
   return {
     async list(actor: Actor): Promise<Omit<AgentSkill, "content">[]> {
-      const rows = await prisma.agentSkill.findMany({
-        where: { spaceId: actor.spaceId, userId: actor.userId, ...activePluginSkillWhere },
-        omit: { files: true },
-        orderBy: [{ name: "asc" }, { id: "asc" }],
-      });
+      const rows = await listRows(actor);
       return mergeBuiltinSkills(builtinCatalog(), rows.map(mapAgentSkill)).map(
         ({ content: _content, ...entry }) => entry,
       );
     },
 
     async listWithContent(actor: Actor): Promise<AgentSkill[]> {
-      const rows = await prisma.agentSkill.findMany({
-        where: { spaceId: actor.spaceId, userId: actor.userId, ...activePluginSkillWhere },
-        omit: { files: true },
-        orderBy: [{ name: "asc" }, { id: "asc" }],
-      });
+      const rows = await listRows(actor);
       return mergeBuiltinSkills(builtinCatalog(), rows.map(mapAgentSkill));
     },
 
@@ -165,15 +193,7 @@ export function createAgentSkillsService(prisma: Pick<PrismaClient, "agentSkill"
         return mapAgentSkill(await owned(actor, input.skillId));
       }
       const name = input.name?.trim() ?? "";
-      const rows = await prisma.agentSkill.findMany({
-        where: {
-          spaceId: actor.spaceId,
-          userId: actor.userId,
-          ...activePluginSkillWhere,
-        },
-        omit: { files: true },
-        orderBy: [{ name: "asc" }, { id: "asc" }],
-      });
+      const rows = await listRows(actor);
       const row = findSkillByName(rows, name);
       if (row) return mapAgentSkill(row);
       const builtin = findSkillByName(builtinCatalog(), name);
@@ -208,11 +228,9 @@ export function createAgentSkillsService(prisma: Pick<PrismaClient, "agentSkill"
       try {
         const row = await prisma.agentSkill.create({
           data: {
+            ...resolved,
             spaceId: actor.spaceId,
             userId: actor.userId,
-            name: resolved.name,
-            description: resolved.description,
-            content: resolved.content,
             ...(input.files ? { files: input.files } : {}),
             source: "user",
           },
@@ -234,16 +252,14 @@ export function createAgentSkillsService(prisma: Pick<PrismaClient, "agentSkill"
       actor: Actor,
       input: {
         skillId: string;
+        expectedUpdatedAt?: string;
         content?: string;
         name?: string;
         description?: string;
         body?: string;
       },
     ): Promise<AgentSkill> {
-      const existing = await owned(actor, input.skillId);
-      if (isSkillReadOnly(asSource(existing.source) as SkillSource)) {
-        throw new ORPCError("BAD_REQUEST", { message: "Builtin and plugin skills are read-only." });
-      }
+      const { existing, where } = await writable(actor, input.skillId, input.expectedUpdatedAt);
       const resolved = resolveSkillContent({ ...input, prior: existing });
       if (!findSkillByName([existing], resolved.name)) {
         const clash = await prisma.agentSkill.findFirst({
@@ -263,22 +279,18 @@ export function createAgentSkillsService(prisma: Pick<PrismaClient, "agentSkill"
       }
       // Mutate only owner-scoped user rows (never builtin/plugin), even if source was tampered.
       try {
-        const updated = await prisma.agentSkill.updateMany({
-          where: {
-            id: existing.id,
-            spaceId: actor.spaceId,
-            userId: actor.userId,
-            source: "user",
-          },
+        const [updated] = await prisma.agentSkill.updateManyAndReturn({
+          where,
+          omit: { files: true },
           data: {
-            name: resolved.name,
-            description: resolved.description,
-            content: resolved.content,
+            ...resolved,
+            // Ensure two writes in the same millisecond still produce distinct versions.
+            updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)),
           },
         });
-        if (updated.count !== 1) throw new IsolationError();
+        if (!updated) throw changedSkill();
+        return mapAgentSkill(updated);
       } catch (error) {
-        if (error instanceof IsolationError) throw error;
         if (
           error instanceof Error &&
           "code" in error &&
@@ -288,31 +300,12 @@ export function createAgentSkillsService(prisma: Pick<PrismaClient, "agentSkill"
         }
         throw error;
       }
-      const row = await prisma.agentSkill.findFirst({
-        where: {
-          id: existing.id,
-          spaceId: actor.spaceId,
-          userId: actor.userId,
-        },
-      });
-      if (!row) throw new IsolationError();
-      return mapAgentSkill(row);
     },
 
-    async remove(actor: Actor, skillId: string): Promise<{ ok: true }> {
-      const existing = await owned(actor, skillId);
-      if (isSkillReadOnly(asSource(existing.source) as SkillSource)) {
-        throw new ORPCError("BAD_REQUEST", { message: "Builtin and plugin skills are read-only." });
-      }
-      const deleted = await prisma.agentSkill.deleteMany({
-        where: {
-          id: existing.id,
-          spaceId: actor.spaceId,
-          userId: actor.userId,
-          source: "user",
-        },
-      });
-      if (deleted.count !== 1) throw new IsolationError();
+    async remove(actor: Actor, skillId: string, expectedUpdatedAt?: string): Promise<{ ok: true }> {
+      const { where } = await writable(actor, skillId, expectedUpdatedAt);
+      const deleted = await prisma.agentSkill.deleteMany({ where });
+      if (deleted.count !== 1) throw changedSkill();
       return { ok: true };
     },
   };

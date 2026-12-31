@@ -9,6 +9,15 @@ const { startContainer } = vi.hoisted(() => ({
 
 vi.mock("@testcontainers/postgresql", () => ({
   PostgreSqlContainer: class {
+    withPassword() {
+      return this;
+    }
+    withTmpFs() {
+      return this;
+    }
+    withCommand() {
+      return this;
+    }
     start = startContainer;
   },
 }));

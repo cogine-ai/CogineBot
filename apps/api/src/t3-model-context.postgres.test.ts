@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AgentRuntime } from "@rakazo/adapter-kit";
+import { computerSleepJobKey, t3ThreadWatchJobKey } from "@rakazo/adapter-kit";
 import * as adapters from "@rakazo/adapters";
-import { runAsTenant } from "@rakazo/db";
+import { createDb, runAsTenant } from "@rakazo/db";
 import { createLogger, createTestSink, SERVICE_NAMES } from "@rakazo/logging";
 import { expect, it, vi } from "vitest";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.js";
@@ -24,9 +25,35 @@ const modelSelection = {
   options: { reasoning_effort: "high" },
 };
 
+// The watch reconciler scans all Spaces. A fixture that outlives the API can
+// otherwise enqueue a stale watch during a later polling test.
+async function removeFixture(email: string) {
+  const { prisma, pool } = createDb(process.env.DATABASE_URL!);
+  const jobs = new adapters.GraphileJobPublisher(pool);
+  try {
+    const user = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+    if (!user) return;
+    const where = { userId: user.id };
+    for (const binding of await prisma.t3ThreadBinding.findMany({ where, select: { id: true } }))
+      await jobs.cancel(t3ThreadWatchJobKey(binding.id));
+    for (const computer of await prisma.computer.findMany({ where, select: { id: true } }))
+      await jobs.cancel(computerSleepJobKey(computer.id));
+    await prisma.t3ThreadBinding.deleteMany({ where });
+    await prisma.organization.deleteMany({
+      where: { members: { some: where, every: where } },
+    });
+    await prisma.user.delete({ where: { id: user.id } });
+  } finally {
+    await jobs.close();
+    await prisma.$disconnect();
+    await pool.end();
+  }
+}
+
 itPostgres(
   "supplies the T3 catalog to a user turn started by the API before its first launch",
   async () => {
+    const email = `t3-context-${randomUUID()}@example.test`;
     const dataDir = await mkdtemp(join(tmpdir(), "api-t3-model-context-"));
     const startCatalog = vi.spyOn(adapters, "startT3ModelCatalog");
     const ready = Promise.withResolvers<void>();
@@ -185,7 +212,7 @@ itPostgres(
         method: "POST",
         headers: { "content-type": "application/json", origin: webOrigin },
         body: JSON.stringify({
-          email: `t3-context-${randomUUID()}@example.test`,
+          email,
           name: "Fixture",
           password: "offline-password-123",
         }),
@@ -286,6 +313,7 @@ itPostgres(
       await rm(dataDir, { recursive: true, force: true });
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
+      await removeFixture(email);
     }
   },
 );

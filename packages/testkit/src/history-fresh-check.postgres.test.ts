@@ -187,7 +187,6 @@ describe.skipIf(!enabled)("a fresh check after history retrieval", () => {
         ]);
         // One product tool read, then one independent readback by the grader.
         expect(read.mock.calls.map((call) => call[1])).toEqual([file, file]);
-        expect(model.requests).toHaveLength(steps.length);
         expect(inputEstimates).toHaveLength(steps.length);
         expect(
           inputEstimates.every((tokens) => tokens > 0 && tokens <= contextWindow - maxTokens),

@@ -83,7 +83,6 @@ describe("holding context formatting and urgency truncation", () => {
       { now, timeZone: "Asia/Shanghai" },
     );
 
-    expect(text).toBeDefined();
     expect(text).toContain("timezone: Asia/Shanghai");
     expect(text).not.toContain("Current time:");
     expect(text).toContain("[open] Unplanned item (id: h-2)");

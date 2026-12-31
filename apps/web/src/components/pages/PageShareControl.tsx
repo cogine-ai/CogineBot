@@ -40,10 +40,14 @@ export function PageShareControl({
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger
         aria-label={page.sharedByLink ? t`Share, link is on` : t`Share`}
-        className={`${compact ? "size-11 justify-center" : "h-[35px] px-[15px]"} flex items-center gap-1.5 rounded-full border border-foreground/[0.06] text-body text-foreground outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-foreground/[0.06]`}
+        className={`${compact ? "size-11 justify-center" : "h-[35px] px-[15px] max-[520px]:w-[35px] max-[520px]:justify-center max-[520px]:px-0"} flex items-center gap-1.5 rounded-full border border-foreground/[0.06] text-body text-foreground outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-foreground/[0.06]`}
       >
         {page.sharedByLink ? <Globe className="size-4" /> : <Share className="size-4" />}
-        {compact ? null : <Trans>Share</Trans>}
+        {compact ? null : (
+          <span className="max-[520px]:hidden">
+            <Trans>Share</Trans>
+          </span>
+        )}
       </PopoverTrigger>
       {open ? <OpenPageShare page={page} drawn={drawn} /> : null}
     </Popover>
