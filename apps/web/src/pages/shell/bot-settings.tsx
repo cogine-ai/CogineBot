@@ -91,6 +91,7 @@ type Field =
   | "notifications"
   | "readAloud"
   | "voice"
+  | "skills"
   | "tools";
 type Page = "knowledge" | "credentials" | "tools" | "export" | "receive";
 type Issue = { message: string; action?: () => void; label?: string };
@@ -876,6 +877,7 @@ function SettingsContent({
     });
   }
 
+  const skillIds = useSettingValue(bot.skillIds ?? null);
   const disabledTools = bot.disabledBuiltinTools ?? emptyTools;
   const tools = useSettingValue(disabledTools);
   const toolServer = useRef(disabledTools);
@@ -1347,6 +1349,12 @@ function SettingsContent({
                 <Suspense fallback={null}>
                   <KnowledgeSection
                     botId={bot.id}
+                    selection={{
+                      ids: skillIds.value,
+                      pending: pending.has("skills"),
+                      change: (value) => storeValue("skills", skillIds, value, { skillIds: value }),
+                      error: fieldError("skills"),
+                    }}
                     onSkillsChange={onSkillsChange}
                     packageSkills={packageSkills}
                   />

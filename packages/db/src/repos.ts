@@ -55,6 +55,8 @@ export type CreateBotRecordsInput = {
   modelId?: string | null;
   modelCredentialId?: string | null;
   thinkingLevel?: string | null;
+  useAllSkills?: boolean;
+  selectedSkillIds?: string[];
   disabledBuiltinTools?: string[];
   validateModel?: (
     tx: Prisma.TransactionClient,
@@ -154,6 +156,8 @@ export async function createBotRecordsInTransaction(
       modelId,
       modelCredentialId,
       thinkingLevel,
+      useAllSkills: input.useAllSkills,
+      selectedSkillIds: input.selectedSkillIds,
       disabledBuiltinTools,
       autoSpeakInherited: true,
     },
@@ -306,6 +310,8 @@ function mapBot<T extends string | null>(
     teamChatAmbientEnabled?: boolean;
     teamChatRules?: string;
     role?: string;
+    useAllSkills?: boolean;
+    selectedSkillIds?: string[];
     disabledBuiltinTools?: string[];
     webhookSecretId?: string | null;
     spawnKey?: string | null;
@@ -352,6 +358,7 @@ function mapBot<T extends string | null>(
     thinkingLevel: (bot.thinkingLevel as Bot["thinkingLevel"]) ?? null,
     teamChatAmbientEnabled: bot.teamChatAmbientEnabled ?? false,
     teamChatRules: bot.teamChatRules ?? "",
+    skillIds: bot.useAllSkills === false ? (bot.selectedSkillIds ?? []) : null,
     disabledBuiltinTools: bot.disabledBuiltinTools ?? [],
     webhookConfigured: Boolean(bot.webhookSecretId),
     spawnKey: bot.spawnKey ?? null,
@@ -896,6 +903,8 @@ export function createRepos(prisma: PrismaClient) {
               ...bot,
               thread: thread ?? { id: null, unread: false },
               computer: null,
+              useAllSkills: true,
+              selectedSkillIds: [],
               notifyOnFinish: false,
               pinned: false,
               sectionId: null,
@@ -963,6 +972,8 @@ export function createRepos(prisma: PrismaClient) {
           tx: Prisma.TransactionClient,
           binding: { modelProvider: string; modelId: string; modelCredentialId: string },
         ) => Promise<void>;
+        useAllSkills?: boolean;
+        selectedSkillIds?: string[];
         disabledBuiltinTools?: string[];
         initialMessage?: {
           role: "user" | "bot" | "system";
@@ -982,6 +993,7 @@ export function createRepos(prisma: PrismaClient) {
       let modelId = input.modelId ?? null;
       let modelCredentialId = input.modelCredentialId ?? null;
       let thinkingLevel = input.thinkingLevel ?? null;
+      let { useAllSkills, selectedSkillIds } = input;
       let disabledBuiltinTools = input.disabledBuiltinTools ?? [];
       if (input.parentBotId) {
         const parent = await prisma.bot.findFirst({
@@ -998,6 +1010,10 @@ export function createRepos(prisma: PrismaClient) {
           modelCredentialId = parent.modelCredentialId ?? null;
         }
         if (thinkingLevel == null) thinkingLevel = parent.thinkingLevel ?? null;
+        if (useAllSkills === undefined) {
+          useAllSkills = parent.useAllSkills;
+          selectedSkillIds = parent.selectedSkillIds;
+        }
         if (input.disabledBuiltinTools === undefined) {
           disabledBuiltinTools = parent.disabledBuiltinTools;
         }
@@ -1017,6 +1033,8 @@ export function createRepos(prisma: PrismaClient) {
                   modelId,
                   modelCredentialId,
                   thinkingLevel,
+                  useAllSkills,
+                  selectedSkillIds,
                   disabledBuiltinTools,
                 },
                 kind,

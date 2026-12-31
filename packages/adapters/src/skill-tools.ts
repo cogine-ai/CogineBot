@@ -7,6 +7,7 @@ import {
   parseSkillMd,
   type SkillRecord,
   type SkillSource,
+  selectBotSkills,
 } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { activePluginSkillWhere } from "@rakazo/db";
@@ -25,6 +26,7 @@ const MAX_SKILL_NAME_CHARS = 80;
 const MAX_SKILL_DESCRIPTION_CHARS = 2000;
 
 type SkillOwner = {
+  skillIds?: string[] | null;
   spaceId: string;
   userId: string;
 };
@@ -93,7 +95,7 @@ export async function listAgentSkillRecords(
     omit: { files: true },
     orderBy: [{ name: "asc" }, { id: "asc" }],
   });
-  return mergeBuiltinSkills(builtinRecords(), rows.map(toRecord));
+  return selectBotSkills(mergeBuiltinSkills(builtinRecords(), rows.map(toRecord)), owner.skillIds);
 }
 
 async function findOwnedSkill(
@@ -134,7 +136,7 @@ export async function skillReadFromTool(
   if (id === undefined || builtin) {
     const rows = await prisma.agentSkill.findMany({ where, select: { id: true, name: true } });
     const skills = mergeBuiltinSkills<{ id: string; name: string }>(builtins, rows);
-    const matches = skills.filter((skill) =>
+    const matches = selectBotSkills(skills, owner.skillIds).filter((skill) =>
       id !== undefined ? skill.id === id : skill.name.trim().toLowerCase() === name,
     );
     if (id === undefined && matches.length > 1) {
@@ -143,7 +145,8 @@ export async function skillReadFromTool(
     id = matches[0]?.id;
     builtin = builtins.find((skill) => skill.id === id);
   }
-  if (id === undefined) return { error: "Skill not found." };
+  if (id === undefined || (owner.skillIds && !owner.skillIds.includes(id)))
+    return { error: "Skill not found." };
   const row = builtin
     ? null
     : await prisma.agentSkill.findFirst({
@@ -293,7 +296,12 @@ export async function skillUpdateFromTool(
   if (oversized) return { error: oversized };
 
   if (nextName.toLowerCase() !== existing.name.toLowerCase()) {
-    const clash = await findOwnedSkill(prisma, owner, { name: nextName });
+    // A rename must respect the entire shared namespace, including hidden built-ins.
+    const clash = await findOwnedSkill(
+      prisma,
+      { spaceId: owner.spaceId, userId: owner.userId },
+      { name: nextName },
+    );
     if (clash && clash.id !== existing.id) {
       return { error: `A skill named "${clash.name}" already exists.` };
     }

@@ -7,6 +7,24 @@ import { unified } from "unified";
  * Distinct from taught skills (demo/record playbooks on a single bot).
  */
 
+/** Null follows the owner's catalog, including future additions. An empty list opts out. */
+export function botSkillIds(bot: { useAllSkills?: boolean; selectedSkillIds?: string[] }) {
+  return bot.useAllSkills === false ? (bot.selectedSkillIds ?? []) : null;
+}
+
+export function selectBotSkills<T extends { id: string }>(
+  skills: T[],
+  ids?: readonly string[] | null,
+): T[] {
+  if (ids == null) return skills;
+  const selected = new Set(ids);
+  return skills.filter((skill) => selected.has(skill.id));
+}
+
+export function toggleBotSkill(ids: readonly string[], id: string, enabled: boolean) {
+  return enabled ? [...new Set([...ids, id])] : ids.filter((key) => key !== id);
+}
+
 const FRONTMATTER_FENCE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
 const skillMarkdown = unified().use(remarkParse);
 

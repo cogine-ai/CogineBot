@@ -2165,6 +2165,7 @@ export const ES_MESSAGES: Record<string, string> = {
   "Resume import": "Reanudar importación",
   "Retry package settings": "Reintentar ajustes del paquete",
   "Review import": "Revisar importación",
+  "Use all shared skills": "Usar todas las habilidades compartidas",
   "Shared skills": "Habilidades compartidas",
   "My skills": "Mis habilidades",
   "New skill": "Nueva habilidad",

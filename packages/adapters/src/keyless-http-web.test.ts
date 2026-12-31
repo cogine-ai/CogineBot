@@ -76,6 +76,64 @@ describe("keyless HTTP web provider", () => {
     expect(result.text + next.text).toBe(full.text.slice(0, 240));
   });
 
+  it.each([
+    [
+      "application/rss+xml",
+      "<rss><channel><title>News</title><item><title><![CDATA[Release]]></title><description><![CDATA[<b>Added</b> feeds<script>hidden()</script>]]></description><link>https://example.test/post</link></item></channel></rss>",
+    ],
+    [
+      "application/atom+xml",
+      '<feed xmlns="http://www.w3.org/2005/Atom"><title>News</title><entry><title>Release</title><summary type="html">&lt;b&gt;Added&lt;/b&gt; feeds</summary><link href="https://example.test/post"/></entry></feed>',
+    ],
+  ])("reads entries in %s including markup and links", async (mediaType, body) => {
+    const provider = new KeylessHttpWebProvider({
+      fetch: async () => new Response(body, { headers: { "content-type": mediaType } }),
+      resolveHostname: publicResolver,
+    });
+    const result = await provider.fetch({ url: "https://example.test/feed" }, ctx);
+    expect(result.title).toBe("News");
+    expect(result.text).toContain("Release");
+    expect(result.text).toContain("Added feeds");
+    expect(result.text).toContain("https://example.test/post");
+    expect(result.text).not.toMatch(/hidden|CDATA|<b>/);
+  });
+
+  it("keeps namespaced Atom entries in order without navigation links", () => {
+    const { text } = extractReadableText(
+      `<?xml version="1.0"?>
+      <atom:feed xmlns:atom="http://www.w3.org/2005/Atom">
+        <atom:title>News</atom:title>
+        <atom:entry><atom:title>One</atom:title><atom:link href="https://example.test/1"/></atom:entry>
+        <atom:entry><atom:title>Two</atom:title><atom:link rel="self" href="https://example.test/private"/>
+          <atom:link rel="alternate" href="https://example.test/2"/></atom:entry>
+      </atom:feed>`,
+      "https://example.test/feed",
+    );
+    expect(text.split(/\s+/)).toEqual([
+      "News",
+      "One",
+      "https://example.test/1",
+      "Two",
+      "https://example.test/2",
+    ]);
+  });
+
+  it("resolves relative links using the response URL and inherited XML bases", () => {
+    const { text } = extractReadableText(
+      `<feed xml:base="../posts/">
+         <entry xml:base="notes/"><link href="release"/></entry>
+         <entry><link xml:base="https://example.org/" href="index"/></entry>
+         <entry><link href="news"/></entry>
+       </feed>`,
+      "https://example.test/rss/feed.xml",
+    );
+    expect(text.split(/\s+/)).toEqual([
+      "https://example.test/posts/notes/release",
+      "https://example.org/index",
+      "https://example.test/posts/news",
+    ]);
+  });
+
   it.each(["text/plain", "text/markdown"])(
     "reads %s literally and continues without gaps",
     async (mediaType) => {

@@ -76,11 +76,11 @@ export function useComputerTeaching(
       }
       if (isCurrent()) setChecked({ owner, context, rows: owned });
     })().catch((cause) => {
-      if (isCurrent() && memberGrant) errorHandler.current(cause);
+      if (isCurrent()) errorHandler.current(cause);
       if (isCurrent()) setFailure({ owner, message: t("Could not check teaching status") });
     });
     return () => controller.abort();
-  }, [owner, enabled, botId, grant, memberGrant]);
+  }, [owner, enabled, botId, grant]);
 
   useEffect(() => {
     if (!recording?.expiresAt || busy || error) return;
@@ -105,7 +105,7 @@ export function useComputerTeaching(
           },
           { requestContext: context },
         ).catch((cause: unknown) => {
-          if (context.isCurrent?.() && memberGrant && memberComputerAccessDenied(cause))
+          if (context.isCurrent?.() && memberComputerAccessDenied(cause))
             errorHandler.current(cause);
           throw cause;
         });
@@ -116,7 +116,7 @@ export function useComputerTeaching(
           setFailure({ owner, message: t("Input not confirmed. Check the screen.") });
       },
     );
-  }, [botId, owner, recording, context, grant, memberGrant]);
+  }, [botId, owner, recording, context, grant]);
   useEffect(() => () => queue?.close(), [queue]);
 
   async function change(goal?: string, boot = false) {
@@ -147,7 +147,7 @@ export function useComputerTeaching(
       setChecked({ ...active, rows: [next, ...active.rows.filter((row) => row.id !== next.id)] });
       onChange(next);
     } catch (cause) {
-      if (active.context.isCurrent() && memberGrant) errorHandler.current(cause);
+      if (active.context.isCurrent()) errorHandler.current(cause);
       if (active.context.isCurrent())
         setFailure({ owner, message: t("Update not confirmed. Check the current status.") });
     } finally {

@@ -52,14 +52,15 @@ const rootDocuments = new Set([
 // Worker seconds for specs averaging at least two minutes across full runs,
 // rounded to 30s. Generated cases make file size a poor predictor.
 const webTimings = new Map([
+  ["pages", 360],
   ["space-settings", 300],
   ["onboarding-design", 240],
   ["model-settings", 210],
-  ["pages", 210],
   ["group-member-settings", 180],
   ["peer-messages", 180],
   ["choice-card", 150],
   ["onboarding-conversation", 150],
+  ["t3-session", 150],
   ["bot-templates", 120],
   ["group-chat-creation", 120],
   ["page-browser", 120],
