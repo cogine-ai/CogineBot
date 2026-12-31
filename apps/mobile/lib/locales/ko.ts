@@ -151,6 +151,8 @@ export const KO_MESSAGES: Record<string, string> = {
   "Close ticket": "티켓 닫기",
   Comments: "댓글",
   "Add comment": "댓글 추가",
+  "Replied {time}": "{time}에 답변 받음",
+  "Waiting for next reply": "다음 답변 대기 중",
   Replied: "답변 받음",
   "Waiting for {name}": "{name}의 응답 대기 중",
   "Waiting for a teammate": "팀원의 응답 대기 중",

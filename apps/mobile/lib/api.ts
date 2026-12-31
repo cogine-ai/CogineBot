@@ -1669,6 +1669,17 @@ export async function subscribeThread(
   });
 }
 
+export function subscribeGroupReplies(
+  context: ApiRequestContext,
+  input: { groupId: string; sources: { botId: string; cursor: number }[] },
+  signal: AbortSignal,
+  invalidate: (event: ThreadEvent) => void,
+) {
+  return subscribeRpc(context, "threads/subscribeGroupPeerReplies", input, signal, (event) => {
+    if (typeof event === "object" && event?.type && event.type !== "heartbeat") invalidate(event);
+  });
+}
+
 export function subscribeWorkbench(
   context: ApiRequestContext,
   invalidate: () => void,
@@ -1681,7 +1692,7 @@ export function subscribeWorkbench(
 
 async function subscribeRpc(
   context: ApiRequestContext,
-  proc: "threads/subscribe" | "holdings/watchWorkbench",
+  proc: "threads/subscribe" | "threads/subscribeGroupPeerReplies" | "holdings/watchWorkbench",
   input: object,
   signal: AbortSignal,
   receive: (event: ThreadEvent | string) => void,

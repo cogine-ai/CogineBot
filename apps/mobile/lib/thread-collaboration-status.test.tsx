@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
 import type { DelegatedApproval, MessageBlock } from "@rakazo/contracts";
+import { GROUP_PEER_REPLY_BATCH_SIZE } from "@rakazo/contracts";
 import type { ReactNode } from "react";
 import { act, createElement, forwardRef, useEffect, useImperativeHandle, useMemo } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ThreadRoute from "../app/thread";
 import { ToolActivity } from "../components/thread/ToolActivity";
 import type * as Api from "./api";
@@ -14,10 +15,13 @@ import * as calls from "./call-session";
 import { resetI18nForTests } from "./i18n";
 import type { MessageMenuEntry } from "./message-context-menu";
 import { setToolActivityEnabled } from "./tool-activity-preference";
+import { useGroupReplyTimes } from "./use-group-reply-times";
 import * as voice from "./voice-call-entry";
 
 const state = vi.hoisted(() => ({
   platform: "android",
+  active: true,
+  watch: vi.fn(),
   actionSheet: vi.fn(),
   pickDocument: vi.fn(),
   fileInfo: vi.fn(),
@@ -25,7 +29,13 @@ const state = vi.hoisted(() => ({
   rpc: vi.fn(),
   router: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() },
   navigation: { isFocused: () => true, setOptions: vi.fn(), goBack: vi.fn() },
-  params: { botId: "bot-a", spaceId: "space-a", name: "Writer", readOnly: "1" },
+  params: {
+    botId: "bot-a",
+    spaceId: "space-a",
+    name: "Writer",
+    readOnly: "1",
+    groupId: undefined as string | undefined,
+  },
   approvals: [] as DelegatedApproval[],
   files: [] as MessageBlock[],
   openArtifact: vi.fn(async () => undefined),
@@ -58,6 +68,7 @@ vi.mock("./api", async (importOriginal) => {
   return {
     ...actual,
     rpc: state.rpc,
+    subscribeGroupReplies: state.watch,
     subscribeThread: async (...[, , , signal]: Parameters<typeof Api.subscribeThread>) =>
       new Promise<void>((resolve) =>
         signal.addEventListener("abort", () => resolve(), { once: true }),
@@ -264,7 +275,12 @@ vi.mock("react-native", () => {
       select: (values: Record<string, unknown>) => values[state.platform] ?? values.default,
     },
     useWindowDimensions: () => ({ width: 393, height: 852, fontScale: 1 }),
-    AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
+    AppState: {
+      get currentState() {
+        return state.active ? "active" : "background";
+      },
+      addEventListener: () => ({ remove: () => {} }),
+    },
     Keyboard: { addListener: () => ({ remove: () => {} }), dismiss: () => {} },
     AccessibilityInfo: {
       isScreenReaderEnabled: async () => false,
@@ -388,8 +404,18 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   resetI18nForTests("en");
   state.params.botId = "bot-a";
+  state.params.groupId = undefined;
   state.params.readOnly = "1";
   state.platform = "android";
+  state.active = true;
+  state.watch
+    .mockReset()
+    .mockImplementation(
+      async (_context, _target, signal: AbortSignal) =>
+        new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        ),
+    );
   state.actionSheet.mockClear();
   state.pickDocument.mockReset();
   state.fileInfo.mockReset().mockReturnValue({ size: 3 });
@@ -1083,6 +1109,52 @@ for (const { block, origin } of receipts) {
   );
 }
 
+it.each([
+  ["waiting_peer", "Replied 09:42 · Waiting for next reply"],
+  ["completed", "Replied 09:42"],
+  ["policy_disabled", "Automatic collaboration stopped"],
+] as const)("shows the matching group reply time for %s", async (deliveryStatus, label) => {
+  const original = state.rpc.getMockImplementation()!;
+  Object.assign(state.params, { botId: undefined, groupId: "group-a", readOnly: "0" });
+  state.block = {
+    kind: "bot_message_sent",
+    toBotId: "bot-b",
+    toBotName: "Research",
+    text: "Private peer body",
+    deliveryStatus,
+  };
+  state.rpc.mockImplementation(async (procedure, input) => {
+    if (procedure === "threads/head") return { threadId: "direct", cursor: 10 };
+    if (procedure === "threads/groupPeerReplies")
+      return [
+        {
+          messageId: "message-a",
+          peerBotId: "bot-b",
+          repliedAt: new Date(2026, 1, 14, 9, 42).toISOString(),
+        },
+        {
+          messageId: "message-a",
+          peerBotId: "other",
+          repliedAt: new Date(2026, 1, 14, 8, 10).toISOString(),
+        },
+      ];
+    const result = await original(procedure, input);
+    return procedure === "threads/get"
+      ? { ...result, botId: undefined, groupId: "group-a" }
+      : result;
+  });
+  await act(async () => root.render(<ThreadRoute />));
+  expect(container.textContent).toContain(`Messaged Research · ${label}`);
+  expect(container.textContent).not.toContain("Private peer body");
+  if (deliveryStatus !== "policy_disabled") {
+    expect(state.rpc).toHaveBeenCalledWith(
+      "threads/groupPeerReplies",
+      { groupId: "group-a", botId: "bot-a", messageIds: ["message-a"] },
+      expect.anything(),
+    );
+  }
+});
+
 it("marks a confidential receipt without exposing its body to accessibility or routing", async () => {
   state.params.readOnly = "0";
   state.block = {
@@ -1473,4 +1545,220 @@ it("retries Chief's team setup after a model-required receipt", async () => {
   const [blocked, accepted, repeated] = sends.map(([, body]) => body.clientNonce);
   expect(blocked).not.toBe(accepted);
   expect(repeated).toBe(accepted);
+});
+
+describe("group peer receipt lifetime", () => {
+  const scope = {
+    spaceId: "space-a",
+    sessionGeneration: 0,
+    spaceGeneration: 0,
+    selectionSeq: 0,
+    apiGeneration: 0,
+    apiBase: "https://api.example.test",
+  };
+  function send(id: string, botId = "sender"): Api.MobileMessage {
+    return {
+      id,
+      botId,
+      role: "bot",
+      threadId: "thread",
+      blocks: [
+        {
+          kind: "bot_message_sent",
+          toBotId: "peer",
+          toBotName: "Other",
+          text: "",
+          deliveryStatus: "waiting_peer",
+        },
+      ],
+    };
+  }
+  const timestamp = "2026-11-02T01:00:00Z";
+  const reply = { messageId: "one", peerBotId: "peer", repliedAt: timestamp };
+  function Fixture({ group, messages }: { group: string; messages: Api.MobileMessage[] }) {
+    const times = useGroupReplyTimes(scope, group, "thread", messages);
+    return <div data-other={times?.get("two")?.get("peer")}>{times?.get("one")?.get("peer")}</div>;
+  }
+  const render = async (group = "a", messages = [send("one")]) =>
+    act(async () => root.render(<Fixture group={group} messages={messages} />));
+  beforeEach(() => {
+    state.rpc
+      .mockReset()
+      .mockImplementation(async (name) => (name === "threads/head" ? { cursor: 9 } : [reply]));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  it("stops in the background and refreshes on return, clear and subsequent reply", async () => {
+    vi.useFakeTimers();
+    await render();
+    expect(container.textContent).toBe(timestamp);
+    expect(state.watch.mock.calls[0]?.[1]).toEqual({
+      groupId: "a",
+      sources: [{ botId: "sender", cursor: 9 }],
+    });
+    state.active = false;
+    await render();
+    expect(container.textContent).toBe("");
+    expect(state.watch.mock.calls[0]?.[2].aborted).toBe(true);
+    state.active = true;
+    await render();
+    expect(container.textContent).toBe(timestamp);
+    state.rpc.mockImplementation(async (name) => (name === "threads/head" ? { cursor: 10 } : []));
+    await act(async () =>
+      state.watch.mock.calls[1]?.[3]({ type: "thread.cleared", botId: "sender" }),
+    );
+    expect(container.textContent).toBe("");
+    await act(async () => vi.advanceTimersByTimeAsync(200));
+    expect(container.textContent).toBe("");
+    state.rpc.mockImplementation(async (name) =>
+      name === "threads/head" ? { cursor: 11 } : [reply],
+    );
+    await act(async () =>
+      state.watch.mock.calls[2]?.[3]({
+        type: "thread.message.created",
+        botId: "sender",
+        payload: { replyToMessageId: "one" },
+      }),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(200));
+    expect(container.textContent).toBe(timestamp);
+  });
+  it.each([503, "timeout", 403, 404] as const)(
+    "keeps verified replies only through transient read failures (%s)",
+    async (failure) => {
+      vi.useFakeTimers();
+      await render();
+      expect(container.textContent).toBe(timestamp);
+      const error = Object.assign(
+        new Error("Read failed"),
+        failure === "timeout" ? { name: "TimeoutError" } : { status: failure },
+      );
+      state.rpc.mockImplementation(async (name) => {
+        if (name === "threads/head") return { cursor: 10 };
+        throw error;
+      });
+      await act(async () =>
+        state.watch.mock.calls[0]?.[3]({
+          type: "thread.message.created",
+          botId: "sender",
+          payload: { replyToMessageId: "one" },
+        }),
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(200));
+      expect(container.textContent).toBe(failure === 503 || failure === "timeout" ? timestamp : "");
+      state.rpc.mockImplementation(async (name) => (name === "threads/head" ? { cursor: 11 } : []));
+      await act(async () => vi.advanceTimersByTimeAsync(30500));
+      expect(state.watch).toHaveBeenCalledTimes(3);
+      expect(container.textContent).toBe("");
+    },
+  );
+
+  it.each([
+    ["threads/head", 401],
+    ["threads/head", 403],
+    ["threads/groupPeerReplies", 401],
+    ["threads/groupPeerReplies", 403],
+  ] as const)("clears all senders after a scope denial from %s (%s)", async (method, status) => {
+    state.rpc.mockImplementation(async (name, input) => {
+      if (name === method && input.botId === "sender-b")
+        throw Object.assign(new Error("Denied"), {
+          status,
+          data: status === 403 ? { reason: "space_forbidden" } : undefined,
+        });
+      return name === "threads/head" ? { cursor: 9 } : [reply];
+    });
+    await render("a", [send("one"), send("two", "sender-b")]);
+    expect(container.textContent).toBe("");
+    expect(state.watch).not.toHaveBeenCalled();
+    expect(state.rpc.mock.calls.at(-1)?.[0]).toBe(method);
+  });
+
+  it.each([403, 404])(
+    "drops only the denied sender when its snapshot also fails (%s)",
+    async (status) => {
+      vi.useFakeTimers();
+      await render("a", [send("one"), send("two", "sender-b")]);
+      expect(container.textContent).toBe(timestamp);
+      state.rpc.mockImplementation(async (name, input) => {
+        if (input.botId === "sender") {
+          throw Object.assign(new Error("Read failed"), {
+            status: name === "threads/head" ? status : 503,
+          });
+        }
+        return name === "threads/head" ? { cursor: 10 } : [{ ...reply, messageId: "two" }];
+      });
+      await act(async () =>
+        state.watch.mock.calls[0]?.[3]({
+          type: "thread.message.created",
+          botId: "sender",
+          payload: { replyToMessageId: "one" },
+        }),
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(200));
+      expect(container.textContent).toBe("");
+      expect(container.firstElementChild?.getAttribute("data-other")).toBe(timestamp);
+      expect(state.watch.mock.calls[1]?.[1].sources).toEqual([{ botId: "sender-b", cursor: 10 }]);
+    },
+  );
+
+  it("clears verified replies when the stream denies access", async () => {
+    state.watch.mockResolvedValueOnce("denied");
+    await render();
+    expect(state.watch).toHaveBeenCalledOnce();
+    expect(container.textContent).toBe("");
+  });
+
+  it("drops a late response after a group switch and ignores invalid dates", async () => {
+    let resolveLate!: (result: unknown) => void;
+    const late = new Promise<unknown>((resolve) => {
+      resolveLate = resolve;
+    });
+    state.rpc.mockImplementation(async (name, input) =>
+      name === "threads/head"
+        ? { cursor: 9 }
+        : input.groupId === "a"
+          ? late
+          : [{ ...reply, repliedAt: "invalid" }],
+    );
+    await render();
+    await render("b");
+    await act(async () => resolveLate([reply]));
+    expect(container.textContent).toBe("");
+    expect(state.watch).toHaveBeenCalledTimes(1);
+  });
+  it("batches by sender and ignores any reply for a message outside the requested batch", async () => {
+    const messages = Array.from({ length: GROUP_PEER_REPLY_BATCH_SIZE + 1 }, (_, i) =>
+      send(String(i)),
+    );
+    await render("a", [...messages, send("other", "sender-b")]);
+    expect(
+      state.rpc.mock.calls
+        .filter(([name]) => name === "threads/groupPeerReplies")
+        .map(([, input]) => [input.botId, input.messageIds.length]),
+    ).toEqual([
+      ["sender", GROUP_PEER_REPLY_BATCH_SIZE],
+      ["sender", 1],
+      ["sender-b", 1],
+    ]);
+    expect(container.textContent).toBe("");
+  });
+
+  it.each([true, false])(
+    "retains successful reply batches when the first batch fails (%s)",
+    async (firstFails) => {
+      const others = Array.from({ length: GROUP_PEER_REPLY_BATCH_SIZE }, (_, i) => send(String(i)));
+      const messages = firstFails ? [...others, send("one")] : [send("one"), ...others];
+      state.rpc.mockImplementation(async (name, input) => {
+        if (name === "threads/head") return { cursor: 9 };
+        if (input.messageIds.includes("one")) return [reply];
+        throw Object.assign(new Error("Temporary failure"), { status: 503 });
+      });
+      await render("a", messages);
+      expect(container.textContent).toBe(timestamp);
+      expect(
+        state.rpc.mock.calls.filter(([name]) => name === "threads/groupPeerReplies"),
+      ).toHaveLength(2);
+    },
+  );
 });

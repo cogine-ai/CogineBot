@@ -230,6 +230,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Close ticket": "关闭工单",
   Comments: "评论",
   "Add comment": "添加评论",
+  "Replied {time}": "{time} 已回复",
+  "Waiting for next reply": "等待下次回复",
   Replied: "已回复",
   "Waiting for {name}": "等待 {name} 回复",
   "Waiting for a teammate": "等待队友回复",

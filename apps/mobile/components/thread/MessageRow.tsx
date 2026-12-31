@@ -78,6 +78,7 @@ type MessageRowProps = {
   artifactDescriptions: ReadonlyMap<string, string>;
   message: MobileMessage;
   repliedBlocks?: ReadonlySet<MessageBlock>;
+  groupReplyTimes?: ReadonlyMap<string, string>;
   actions: MessageRowActions;
   botId?: string;
   memberGrant?: string;
@@ -136,6 +137,7 @@ export const MessageRow = memo(function MessageRow({
   replyFallbackText,
   messageReactions,
   repliedBlocks,
+  groupReplyTimes,
   activityBotId,
   activityColor,
   activityStatus,
@@ -590,6 +592,7 @@ export const MessageRow = memo(function MessageRow({
                     groupId={groupId}
                     message={message}
                     repliedBlocks={repliedBlocks}
+                    groupReplyTimes={groupReplyTimes}
                     botName={botName}
                     bots={bots}
                     members={members}
