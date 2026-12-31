@@ -243,6 +243,73 @@ describe("generate_image tool discovery and routing", () => {
 });
 
 describe("provider adapters and boundary verification", () => {
+  it("preserves usage when a generated image cannot be downloaded", async () => {
+    const onUsage = vi.fn(async () => undefined);
+    const target = resolveImageTargetFromSecret({
+      provider: "openai",
+      credentialId: "fixture",
+      apiKey: "fixture",
+    })!;
+    await expect(
+      executeImageGeneration({
+        target,
+        prompt: "A forest",
+        references: [],
+        aspectRatio: "1:1",
+        signal: new AbortController().signal,
+        onUsage,
+        fetchImpl: async (url) => {
+          if (String(url).endsWith("/images/generations")) {
+            return Response.json(
+              {
+                data: [{ url: "https://93.184.216.34/generated.png" }],
+                usage: { input_tokens: 2, output_tokens: 20 },
+              },
+              { headers: { "x-request-id": "image-id" } },
+            );
+          }
+          return new Response(null, { status: 404 });
+        },
+      }),
+    ).rejects.toThrow(/HTTP 404/);
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith({
+      providerRequestId: "image-id",
+      inputTokens: 2,
+      outputTokens: 20,
+      totalTokens: 22,
+    });
+  });
+
+  it("keeps an explicit charge on a missing image but never invents one from a refusal", async () => {
+    const onUsage = vi.fn(async () => undefined);
+    const target = resolveImageTargetFromSecret({
+      provider: "openrouter",
+      credentialId: "fixture",
+      apiKey: "fixture",
+      requestedModelId: "black-forest-labs/flux-3-1-image",
+    })!;
+    for (const reply of [
+      { error: { message: "Refused" }, usage: { cost: 0.012 } },
+      { data: [], usage: { prompt_tokens: 3 } },
+      { id: "paid", data: [], usage: { cost: 0.012 } },
+    ]) {
+      await expect(
+        executeImageGeneration({
+          target,
+          prompt: "A forest",
+          references: [],
+          aspectRatio: "1:1",
+          signal: new AbortController().signal,
+          onUsage,
+          fetchImpl: async () => Response.json(reply),
+        }),
+      ).rejects.toThrow(/Refused|no image/);
+    }
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ providerRequestId: "paid", costUsd: 0.012 }),
+    );
+  });
+
   it("generates and edits images over OpenAI /v1/images endpoints and verifies real raster dimensions", async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     const mockFetch: typeof globalThis.fetch = async (input, init) => {
@@ -340,6 +407,7 @@ describe("provider adapters and boundary verification", () => {
       credentialId: "cred-g",
       apiKey: "AIza-test",
     })!;
+    const onUsage = vi.fn(async () => undefined);
     const ok = await executeImageGeneration({
       target,
       prompt: "Coffee cup icon",
@@ -347,6 +415,7 @@ describe("provider adapters and boundary verification", () => {
       aspectRatio: "1:1",
       signal: new AbortController().signal,
       fetchImpl: mockFetch,
+      onUsage,
     });
     expect(ok.image.width).toBe(64);
     expect(ok.usage.totalTokens).toBe(278);
@@ -360,8 +429,14 @@ describe("provider adapters and boundary verification", () => {
         aspectRatio: "1:1",
         signal: new AbortController().signal,
         fetchImpl: mockFetch,
+        onUsage,
       }),
     ).rejects.toThrow(/IMAGE_SAFETY/);
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith({
+      inputTokens: 20,
+      outputTokens: 258,
+      totalTokens: 278,
+    });
   });
 
   it("blocks SSRF cloud metadata URLs returned by OpenAI-compatible image gateways", async () => {

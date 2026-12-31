@@ -11,6 +11,7 @@ import { containsSecret, isBackgroundRunTrigger } from "@rakazo/core";
 import type { PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
 import { Prisma, recordUsage } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { uncertainEffectResult } from "../approval-effect.js";
 import { sanitizeSensitiveText } from "../pi-model-stream.js";
 import { attachWorkspaceFileToThread } from "../thread-artifacts.js";
 import { imageEditGuide, imageEditPrompt } from "./edit-guide.js";
@@ -59,7 +60,8 @@ async function withRunSlotLock<T>(runKey: string, fn: () => Promise<T>): Promise
 async function reserveRunImageSlot(
   ctx: GenerateImageToolContext,
 ): Promise<
-  { reserved: true; release: (succeeded: boolean) => Promise<void> } | { reserved: false }
+  | { reserved: true; release: (providerReturned: boolean) => Promise<void> }
+  | { reserved: false; duplicate?: boolean }
 > {
   const runKey = `${ctx.run.spaceId}:${ctx.run.id}`;
   const slotKey = ctx.effectId ?? ctx.executionId;
@@ -74,6 +76,7 @@ async function reserveRunImageSlot(
       runImageSlotStates.set(runKey, state);
     }
 
+    if (state.inFlightKeys.has(slotKey)) return { reserved: false, duplicate: true };
     const excludedEffectIds = [...(ctx.effectId ? [ctx.effectId] : []), ...state.inFlightEffectIds];
     const countCompletedOrReserved = async (
       client: Pick<PrismaClient, "externalEffect">,
@@ -112,21 +115,24 @@ async function reserveRunImageSlot(
         }
         const usedFromDb = await countCompletedOrReserved(tx);
         if (usedFromDb + state.inFlightKeys.size >= IMAGE_GENERATION_MAX_PER_RUN) {
-          return false;
+          return "limit";
         }
-        await tx.externalEffect.updateMany({
+        // A second worker must not submit an already reserved or settled paid call.
+        const claimed = await tx.externalEffect.updateMany({
           where: {
             id: ctx.effectId,
             spaceId: ctx.run.spaceId,
+            runId: ctx.run.id,
             status: "executing",
+            result: { equals: Prisma.DbNull },
           },
           data: {
             result: { slotReserved: true },
           },
         });
-        return true;
+        return claimed.count === 1 ? "reserved" : "duplicate";
       });
-      if (!admitted) return { reserved: false };
+      if (admitted !== "reserved") return { reserved: false, duplicate: admitted === "duplicate" };
     } else {
       const usedFromDb = await countCompletedOrReserved(ctx.deps.prisma);
       if (usedFromDb + state.inFlightKeys.size >= IMAGE_GENERATION_MAX_PER_RUN) {
@@ -139,7 +145,7 @@ async function reserveRunImageSlot(
     let released = false;
     return {
       reserved: true,
-      release: async (succeeded: boolean) => {
+      release: async (providerReturned: boolean) => {
         if (released) return;
         released = true;
         await withRunSlotLock(runKey, async () => {
@@ -149,7 +155,7 @@ async function reserveRunImageSlot(
             if (ctx.effectId) current.inFlightEffectIds.delete(ctx.effectId);
           }
           if (
-            !succeeded &&
+            !providerReturned &&
             ctx.effectId &&
             typeof ctx.deps.prisma.externalEffect?.updateMany === "function"
           ) {
@@ -511,27 +517,64 @@ export async function runGenerateImageTool(
 
   const slot = await reserveRunImageSlot(ctx);
   if (!slot.reserved) {
+    if (slot.duplicate) {
+      const recovered =
+        ctx.effectId &&
+        (await recoverCommittedGeneratedImage(ctx.deps.prisma, ctx.run, ctx.effectId, rawArgs));
+      return recovered || uncertainEffectResult("generate_image");
+    }
     return {
       error: `Reached the limit of ${IMAGE_GENERATION_MAX_PER_RUN} generated images per turn. Show the current options to the user before generating more.`,
     };
   }
 
-  let succeeded = false;
+  const target = ctx.target;
+  let providerReturned = false;
   try {
     let generated: Awaited<ReturnType<typeof executeImageGeneration>>;
+    let recordingUsage = false;
     try {
       const refs = await loadReferenceImages(ctx, references);
       if ("error" in refs) return refs;
       const guide = marks && (await imageEditGuide(refs.ok[0]!, marks));
       generated = await executeImageGeneration({
-        target: ctx.target,
+        target,
         prompt,
         references: guide ? [...refs.ok, guide.reference] : refs.ok,
         aspectRatio: guide?.aspectRatio ?? input.aspectRatio,
         signal: ctx.context.signal,
         fetchImpl: ctx.deps.fetchImpl,
+        onUsage: async (usage) => {
+          // Keep the reservation until the executor settles the effect, even on delivery failure.
+          providerReturned = true;
+          recordingUsage = true;
+          await recordUsage(
+            ctx.deps.prisma,
+            {
+              type: "usage",
+              provider: target.provider,
+              model: target.modelId,
+              modelCredentialId: target.modelCredentialId ?? undefined,
+              costOwner: target.costOwner,
+              ...usage,
+              usageSource: "generate_image",
+              callId: `generate_image:${ctx.effectId ?? ctx.executionId}`,
+            },
+            {
+              spaceId: ctx.run.spaceId,
+              userId: ctx.run.userId,
+              botId: ctx.bot.id,
+              runId: ctx.run.id,
+              parentRunId: ctx.run.parentRunId ?? undefined,
+              operationId: ctx.executionId,
+            },
+          );
+          recordingUsage = false;
+        },
       });
     } catch (error) {
+      // A ledger error must not be returned to the model as a provider rejection.
+      if (recordingUsage) throw error;
       const rawMessage =
         error instanceof ImageGenerationError
           ? error.message
@@ -559,7 +602,6 @@ export async function runGenerateImageTool(
     }
 
     const shouldPublishToChat = input.attach !== false && !isBackgroundRunTrigger(ctx.run.trigger);
-    const target = ctx.target;
     const attached = await attachWorkspaceFileToThread(
       {
         prisma: ctx.deps.prisma,
@@ -573,33 +615,6 @@ export async function runGenerateImageTool(
               },
             }
           : {}),
-        inTransaction: async (tx) => {
-          await recordUsage(
-            tx,
-            {
-              type: "usage",
-              provider: target.provider,
-              model: target.modelId,
-              modelCredentialId: target.modelCredentialId ?? undefined,
-              costOwner: target.costOwner,
-              providerRequestId: generated.usage.providerRequestId,
-              inputTokens: generated.usage.inputTokens,
-              outputTokens: generated.usage.outputTokens,
-              totalTokens: generated.usage.totalTokens,
-              costUsd: generated.usage.costUsd,
-              usageSource: "generate_image",
-              callId: `generate_image:${ctx.effectId ?? ctx.executionId}`,
-            },
-            {
-              spaceId: ctx.run.spaceId,
-              userId: ctx.run.userId,
-              botId: ctx.bot.id,
-              runId: ctx.run.id,
-              parentRunId: ctx.run.parentRunId ?? undefined,
-              operationId: ctx.executionId,
-            },
-          );
-        },
       },
       {
         spaceId: ctx.run.spaceId,
@@ -628,7 +643,6 @@ export async function runGenerateImageTool(
       }
     }
 
-    succeeded = true;
     return {
       ok: true,
       artifactId: attached.artifactId,
@@ -641,6 +655,6 @@ export async function runGenerateImageTool(
       attached: shouldPublishToChat,
     };
   } finally {
-    await slot.release(succeeded);
+    await slot.release(providerReturned);
   }
 }

@@ -54,6 +54,23 @@ export interface ExecuteImageGenerationInput {
   signal: AbortSignal;
   fetchImpl?: typeof globalThis.fetch;
   allowPublicCompatibleUrl?: boolean;
+  onUsage?: (usage: ImageGenerationUsage) => Promise<void>;
+}
+
+type ImageSource = Uint8Array | { url: string; transport: typeof globalThis.fetch };
+
+// Provider spend is independent of whether we can download, decode or publish the image.
+async function receiveImage(
+  input: ExecuteImageGenerationInput,
+  usage: ImageGenerationUsage,
+  source: ImageSource,
+): Promise<ImageGenerationProviderResult> {
+  await input.onUsage?.(usage);
+  const bytes =
+    source instanceof Uint8Array
+      ? source
+      : await downloadBoundedImageBytes(source.url, source.transport, input.signal);
+  return { image: await verifyGeneratedRasterBytes(bytes), usage };
 }
 
 export async function executeImageGeneration(
@@ -196,10 +213,7 @@ async function generateViaOpenAiImages(
     });
   }
 
-  const providerRequestId =
-    response.headers.get("x-request-id") ??
-    response.headers.get("openai-processing-ms") ??
-    undefined;
+  const providerRequestId = response.headers.get("x-request-id") ?? undefined;
   let body: unknown;
   try {
     body = await readBoundedJsonResponse(response, MAX_IMAGE_API_JSON_BYTES);
@@ -222,20 +236,17 @@ async function generateViaOpenAiImages(
       ? ((body as { data: Array<{ b64_json?: unknown; url?: unknown }> }).data ?? [])
       : [];
   const first = entries[0];
-  let rawBytes: Uint8Array | null = null;
+  let source: ImageSource | undefined;
   if (first && typeof first.b64_json === "string" && first.b64_json.trim()) {
-    rawBytes = new Uint8Array(Buffer.from(first.b64_json.replace(/\s+/g, ""), "base64"));
+    source = new Uint8Array(Buffer.from(first.b64_json.replace(/\s+/g, ""), "base64"));
   } else if (first && typeof first.url === "string" && first.url.trim()) {
-    const dataDecoded = decodeDataImageUri(first.url);
-    rawBytes =
-      dataDecoded ?? (await downloadBoundedImageBytes(first.url.trim(), downloadTransport, signal));
+    source = decodeDataImageUri(first.url) ?? {
+      url: first.url.trim(),
+      transport: downloadTransport,
+    };
   }
+  if (!source) throw new ImageGenerationError("Image server returned no image data.");
 
-  if (!rawBytes) {
-    throw new ImageGenerationError("Image server returned no image data.");
-  }
-
-  const verified = await verifyGeneratedRasterBytes(rawBytes);
   const rawUsage =
     body &&
     typeof body === "object" &&
@@ -254,15 +265,7 @@ async function generateViaOpenAiImages(
   const outputTokens = Number(rawUsage?.output_tokens ?? rawUsage?.completion_tokens ?? 0) || 0;
   const totalTokens = Number(rawUsage?.total_tokens ?? inputTokens + outputTokens) || 0;
 
-  return {
-    image: verified,
-    usage: {
-      providerRequestId,
-      inputTokens,
-      outputTokens,
-      totalTokens,
-    },
-  };
+  return receiveImage(input, { providerRequestId, inputTokens, outputTokens, totalTokens }, source);
 }
 
 async function generateViaGoogleGemini(
@@ -306,13 +309,11 @@ async function generateViaGoogleGemini(
     if (typeof b64 !== "string" || !b64.trim()) {
       throw new ImageGenerationError("Imagen returned no image output.");
     }
-    const verified = await verifyGeneratedRasterBytes(
-      new Uint8Array(Buffer.from(b64.replace(/\s+/g, ""), "base64")),
+    return receiveImage(
+      input,
+      { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      Buffer.from(b64.replace(/\s+/g, ""), "base64"),
     );
-    return {
-      image: verified,
-      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-    };
   }
 
   const parts: Array<Record<string, unknown>> = [
@@ -381,7 +382,6 @@ async function generateViaGoogleGemini(
   const rawBytes = new Uint8Array(
     Buffer.from(inlinePart.inlineData.data.replace(/\s+/g, ""), "base64"),
   );
-  const verified = await verifyGeneratedRasterBytes(rawBytes);
   const usageMeta =
     body.usageMetadata && typeof body.usageMetadata === "object"
       ? (body.usageMetadata as {
@@ -394,14 +394,7 @@ async function generateViaGoogleGemini(
   const outputTokens = Number(usageMeta?.candidatesTokenCount ?? 0) || 0;
   const totalTokens = Number(usageMeta?.totalTokenCount ?? inputTokens + outputTokens) || 0;
 
-  return {
-    image: verified,
-    usage: {
-      inputTokens,
-      outputTokens,
-      totalTokens,
-    },
-  };
+  return receiveImage(input, { inputTokens, outputTokens, totalTokens }, rawBytes);
 }
 
 async function generateViaOpenRouter(
@@ -532,13 +525,13 @@ async function generateViaChatOrOpenRouterImages(
   const upstreamError = catalogModel && parseOpenRouterError(body?.error);
   if (upstreamError) throw new ImageGenerationError(sanitizeSensitiveText(upstreamError));
 
-  let rawBytes: Uint8Array | null = null;
+  let source: ImageSource | undefined;
   if (imagesApi) {
     const first = Array.isArray(body?.data) ? body.data[0] : undefined;
     const encoded = first?.b64_json;
     if (typeof encoded === "string" && encoded.trim()) {
-      rawBytes = encoded.startsWith("data:")
-        ? decodeDataImageUri(encoded)
+      source = encoded.startsWith("data:")
+        ? (decodeDataImageUri(encoded) ?? undefined)
         : Buffer.from(encoded, "base64");
     }
   } else {
@@ -546,16 +539,12 @@ async function generateViaChatOrOpenRouterImages(
       ? (body.choices as Array<{ message?: Record<string, unknown> }>)
       : [];
     const message = choices[0]?.message;
-    if (!message) throw new ImageGenerationError("Compatible chat endpoint returned no message.");
-    const extracted = extractImageFromChatChoiceMessage(message);
-    rawBytes = extracted.dataBytes ?? null;
-    if (!rawBytes && extracted.remoteUrl) {
-      rawBytes = await downloadBoundedImageBytes(extracted.remoteUrl, downloadTransport, signal);
+    const extracted = extractImageFromChatChoiceMessage(message ?? {});
+    source = extracted.dataBytes;
+    if (!source && extracted.remoteUrl) {
+      source = { url: extracted.remoteUrl, transport: downloadTransport };
     }
   }
-  if (!rawBytes) throw new ImageGenerationError("Image provider returned no image output.");
-
-  const verified = await verifyGeneratedRasterBytes(rawBytes);
   const reported =
     catalogModel &&
     parseOpenRouterImageUsage(body.usage, catalogModel, { allowDirectCostWithoutByok: imagesApi });
@@ -572,16 +561,19 @@ async function generateViaChatOrOpenRouterImages(
   const totalTokens =
     reported?.totalTokens ?? (Number(rawUsage?.total_tokens ?? inputTokens + outputTokens) || 0);
 
-  return {
-    image: verified,
-    usage: {
-      providerRequestId: typeof body.id === "string" ? body.id : undefined,
-      inputTokens,
-      outputTokens,
-      totalTokens,
-      ...(reported && (reported.cost.totalFromProvider || reported.cost.total > 0)
-        ? { costUsd: reported.cost.total }
-        : {}),
-    },
+  const usage: ImageGenerationUsage = {
+    providerRequestId: typeof body.id === "string" ? body.id : undefined,
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    ...(reported && (reported.cost.totalFromProvider || reported.cost.total > 0)
+      ? { costUsd: reported.cost.total }
+      : {}),
   };
+  if (!source) {
+    // A provider may explicitly bill a response without a usable output. Never infer a charge here.
+    if (reported?.cost.totalFromProvider) await input.onUsage?.(usage);
+    throw new ImageGenerationError("Image provider returned no image output.");
+  }
+  return receiveImage(input, usage, source);
 }
