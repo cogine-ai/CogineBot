@@ -303,6 +303,7 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
     routineUpdate?: (body: Record<string, unknown>) => Response | Promise<Response>;
     artifactCreate?: (body: Record<string, unknown>) => Response | Promise<Response>;
     computerStatus?: (body: Record<string, unknown>) => Response | Promise<Response>;
+    computerScreenUrl?: (body: Record<string, unknown>) => Response | Promise<Response>;
   }) {
     let subscribeAttempts = 0;
     let bootstrapAttempts = 0;
@@ -357,7 +358,10 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
           : jsonResp(boot.thread?.computer ?? null);
       }
       if (path === "/rpc/computer/screenUrl") {
-        return jsonResp({ url: null });
+        const body = await readBodyJson(input, init);
+        return handlers.computerScreenUrl
+          ? handlers.computerScreenUrl(body)
+          : jsonResp({ url: null });
       }
       if (path === "/rpc/threads/get") {
         const body = await readBodyJson(input, init);
@@ -1593,5 +1597,74 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
       ),
     ).toEqual([]);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("shows screen error alert and maintenance menu on 409 computer/screenUrl and recovers on Retry screen", async () => {
+    let failScreen = true;
+    const runningComputer: ComputerStatus = {
+      botId: "chief",
+      mode: "dedicated",
+      kind: "docker",
+      state: "running",
+      controlHolder: "user",
+      controlBotId: "chief",
+      takeoverRequested: false,
+      screenAvailable: true,
+      screenWidth: 1280,
+      screenHeight: 720,
+      homeRevision: "rev-1",
+      busyBotName: null,
+      canUpdate: false,
+      terminalAvailable: true,
+    };
+
+    installFetch({
+      bootstrap: () => makeBootstrap({ computer: runningComputer }),
+      computerStatus: () => jsonResp(runningComputer),
+      computerScreenUrl: () =>
+        failScreen
+          ? new Response(
+              JSON.stringify({
+                json: {
+                  defined: false,
+                  code: "CONFLICT",
+                  status: 409,
+                  message: "The computer screen is temporarily busy. Retry in a moment.",
+                },
+              }),
+              { status: 409, headers: { "content-type": "application/json" } },
+            )
+          : jsonResp({ url: "https://screen.example/vnc.html" }),
+    });
+
+    mountShell();
+    await flush(12);
+
+    const computerBtn = container.querySelector<HTMLButtonElement>(
+      'button[title="Agent computer"]',
+    );
+    expect(computerBtn).not.toBeNull();
+    await act(async () => computerBtn!.click());
+    await flush(12);
+
+    const preview = container.querySelector('[data-testid="computer-preview"]');
+    expect(preview).not.toBeNull();
+    expect(preview!.querySelector('[role="alert"]')?.textContent).toContain("temporarily busy");
+    // Maintenance menu MUST stay accessible during screen connection error on a running computer.
+    expect(container.querySelector('[data-testid="computer-more-button"]')).not.toBeNull();
+
+    failScreen = false;
+    const retryBtn = [...preview!.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Retry screen",
+    );
+    expect(retryBtn).toBeDefined();
+    await act(async () => retryBtn!.click());
+    await flush(12);
+
+    expect(preview!.querySelector("iframe")?.getAttribute("src")).toBe(
+      "https://screen.example/vnc.html",
+    );
+    expect(preview!.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[data-testid="computer-more-button"]')).toBeNull();
   });
 });
