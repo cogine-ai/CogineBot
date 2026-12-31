@@ -123,17 +123,21 @@ export function T3SessionPanel({
     "denied" | "connection" | ReturnType<typeof offlineT3Computer>
   >();
   const [retrying, setRetrying] = useState(false);
-  const [steerInput, setSteerInput] = useState("");
-  const [steering, setSteering] = useState(false);
-  const [interrupting, setInterrupting] = useState(false);
-  const [controlError, setControlError] = useState<string | null>(null);
+  const [steerDrafts, setSteerDrafts] = useState<Record<string, string>>({});
+  const [steeringKeys, setSteeringKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [interruptingKeys, setInterruptingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [controlErrors, setControlErrors] = useState<Record<string, string | null>>({});
   const retry = useRef<() => void>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
   const { environmentId, threadId } = session;
+  const activeKey = t3SessionKey(session);
+  const activeKeyRef = useRef(activeKey);
+  activeKeyRef.current = activeKey;
+  const canSwitchSessions = Boolean(onSelectSession);
 
   useEffect(() => {
-    if (!botId || !onSelectSession || !rpc.holdings?.unattachedSessions) {
+    if (!botId || !canSwitchSessions || !rpc.holdings?.unattachedSessions) {
       setUnattachedSessions([]);
       return;
     }
@@ -147,12 +151,11 @@ export function T3SessionPanel({
         if (!controller.signal.aborted) setUnattachedSessions([]);
       });
     return () => controller.abort();
-  }, [botId, onSelectSession, spaceId]);
+  }, [botId, canSwitchSessions, spaceId]);
 
-  const switchableSessions = onSelectSession
+  const switchableSessions = canSwitchSessions
     ? orderSwitchableT3Sessions(session, [...(sessions ?? []), ...unattachedSessions], page)
     : [];
-  const activeKey = t3SessionKey(session);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -164,7 +167,6 @@ export function T3SessionPanel({
     setError(undefined);
     setPage(undefined);
     setRetrying(false);
-    setControlError(null);
     followOutput.current = true;
 
     function scheduleRead(delayMs: number) {
@@ -271,42 +273,75 @@ export function T3SessionPanel({
   const live = phase === "running" || phase === "blocked";
   const labels = useT3SessionLabels();
 
+  const steerInput = steerDrafts[activeKey] ?? "";
+  const steering = steeringKeys.has(activeKey);
+  const interrupting = interruptingKeys.has(activeKey);
+  const controlError = controlErrors[activeKey] ?? null;
+
+  const setSteerInput = (next: string) => {
+    setSteerDrafts((current) => ({ ...current, [activeKey]: next }));
+  };
+
   const handleSteerSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    const message = steerInput.trim();
-    if (!message || steering) return;
-    setSteering(true);
-    setControlError(null);
+    const targetKey = activeKey;
+    const targetEnv = environmentId;
+    const targetThread = threadId;
+    const message = (steerDrafts[targetKey] ?? "").trim();
+    if (!message || steeringKeys.has(targetKey)) return;
+    setSteeringKeys((current) => new Set(current).add(targetKey));
+    setControlErrors((current) => ({ ...current, [targetKey]: null }));
     try {
-      await rpc.mcp.t3SessionSend({ environmentId, threadId, message }, { context: { spaceId } });
-      setSteerInput("");
-      retry.current?.();
-    } catch (cause) {
-      setControlError(
-        cause instanceof ORPCError && cause.message
-          ? cause.message
-          : t`Could not send steering message to T3.`,
+      await rpc.mcp.t3SessionSend(
+        { environmentId: targetEnv, threadId: targetThread, message },
+        { context: { spaceId } },
       );
+      setSteerDrafts((current) => ({ ...current, [targetKey]: "" }));
+      if (activeKeyRef.current === targetKey) retry.current?.();
+    } catch (cause) {
+      setControlErrors((current) => ({
+        ...current,
+        [targetKey]:
+          cause instanceof ORPCError && cause.message
+            ? cause.message
+            : t`Could not send steering message to T3.`,
+      }));
     } finally {
-      setSteering(false);
+      setSteeringKeys((current) => {
+        const next = new Set(current);
+        next.delete(targetKey);
+        return next;
+      });
     }
   };
 
   const handleInterrupt = async () => {
-    if (interrupting) return;
-    setInterrupting(true);
-    setControlError(null);
+    const targetKey = activeKey;
+    const targetEnv = environmentId;
+    const targetThread = threadId;
+    if (interruptingKeys.has(targetKey)) return;
+    setInterruptingKeys((current) => new Set(current).add(targetKey));
+    setControlErrors((current) => ({ ...current, [targetKey]: null }));
     try {
-      await rpc.mcp.t3SessionInterrupt({ environmentId, threadId }, { context: { spaceId } });
-      retry.current?.();
-    } catch (cause) {
-      setControlError(
-        cause instanceof ORPCError && cause.message
-          ? cause.message
-          : t`Could not stop the T3 session.`,
+      await rpc.mcp.t3SessionInterrupt(
+        { environmentId: targetEnv, threadId: targetThread },
+        { context: { spaceId } },
       );
+      if (activeKeyRef.current === targetKey) retry.current?.();
+    } catch (cause) {
+      setControlErrors((current) => ({
+        ...current,
+        [targetKey]:
+          cause instanceof ORPCError && cause.message
+            ? cause.message
+            : t`Could not stop the T3 session.`,
+      }));
     } finally {
-      setInterrupting(false);
+      setInterruptingKeys((current) => {
+        const next = new Set(current);
+        next.delete(targetKey);
+        return next;
+      });
     }
   };
 

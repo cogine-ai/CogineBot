@@ -159,5 +159,119 @@ describe("T3SessionPanel multi-session switcher", () => {
       buttons[0]?.click();
     });
     expect(onSelect).toHaveBeenCalledWith({ environmentId: "env-1", threadId: "t-2" });
+
+    // Re-rendering with a fresh onSelectSession callback identity must not reload unattachedSessions.
+    await act(async () => {
+      mountedRoot?.render(
+        <T3SessionPanel
+          session={current}
+          spaceId="space-1"
+          botId="bot-2"
+          sessions={[makeSession("s1", "Alpha task", "running", "2026-12-31T01:00:00.000Z", "t-1")]}
+          onSelectSession={vi.fn()}
+          onOpenComputer={vi.fn(async () => true)}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    await act(async () => {});
+    expect(unattachedCall).toBe(2);
+  });
+
+  it("isolates steering drafts, in-flight sends, and errors per session when switching in place", async () => {
+    const sessionA: T3SessionRef = { environmentId: "env-1", threadId: "t-a" };
+    const sessionB: T3SessionRef = { environmentId: "env-1", threadId: "t-b" };
+    let resolveSendA: ((response: Response) => void) | undefined;
+    const sentPayloads: Array<{ threadId?: string; message?: string }> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/holdings/unattachedSessions")) return rpcJsonResponse([]);
+      if (url.includes("/mcp/t3SessionSend")) {
+        const body =
+          input instanceof Request
+            ? ((await input.clone().json()) as { json?: { threadId?: string; message?: string } })
+            : init?.body
+              ? (JSON.parse(String(init.body)) as {
+                  json?: { threadId?: string; message?: string };
+                })
+              : {};
+        sentPayloads.push(body.json ?? {});
+        if (body.json?.threadId === "t-a") {
+          return await new Promise<Response>((resolve) => {
+            resolveSendA = resolve;
+          });
+        }
+        return rpcJsonResponse({ ok: true });
+      }
+      if (url.includes("/mcp/t3Session")) {
+        return rpcJsonResponse({
+          title: "Live task",
+          status: "running",
+          botName: "Chief",
+          startedAt: "2026-12-31T01:00:00.000Z",
+          nextPosition: null,
+          entries: [],
+        } satisfies T3SessionPage);
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const sessions = [
+      makeSession("s-a", "Session A", "running", "2026-12-31T01:00:00.000Z", "t-a"),
+      makeSession("s-b", "Session B", "running", "2026-12-31T01:01:00.000Z", "t-b"),
+    ];
+    const renderPanel = (session: T3SessionRef) => (
+      <T3SessionPanel
+        session={session}
+        spaceId="space-1"
+        botId="bot-1"
+        sessions={sessions}
+        onSelectSession={vi.fn()}
+        onOpenComputer={vi.fn(async () => true)}
+        onClose={vi.fn()}
+      />
+    );
+    const host = mount(renderPanel(sessionA));
+    await act(async () => {});
+
+    const setNativeInput = (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    const inputA = host.querySelector<HTMLInputElement>('input[type="text"]');
+    expect(inputA).not.toBeNull();
+    act(() => {
+      if (inputA) setNativeInput(inputA, "Only for A");
+    });
+
+    // Submit send on session A (stays in flight), then switch to session B before it resolves.
+    const form = host.querySelector("form");
+    await act(async () => {
+      form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(sentPayloads).toEqual([
+      { environmentId: "env-1", threadId: "t-a", message: "Only for A" },
+    ]);
+
+    await act(async () => {
+      mountedRoot?.render(renderPanel(sessionB));
+    });
+    await act(async () => {});
+
+    const inputB = host.querySelector<HTMLInputElement>('input[type="text"]');
+    expect(inputB?.value).toBe("");
+    expect(inputB?.disabled).toBe(false);
+
+    // Type draft in B while A's send resolves — A's completion must NOT clear B's draft!
+    act(() => {
+      if (inputB) setNativeInput(inputB, "Draft for B");
+    });
+    await act(async () => {
+      resolveSendA?.(rpcJsonResponse({ ok: true }));
+    });
+    expect(host.querySelector<HTMLInputElement>('input[type="text"]')?.value).toBe("Draft for B");
   });
 });
