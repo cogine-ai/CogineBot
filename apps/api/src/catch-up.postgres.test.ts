@@ -331,6 +331,38 @@ postgres("private catch-up snapshots", () => {
     }
   });
 
+  it("stops counting an automatic pause after reactivation even when the failure boundary remains", async () => {
+    const target = await fixture(actor);
+    const routine = await db.prisma.routine.create({
+      data: {
+        spaceId,
+        userId: actor.userId,
+        botId: target.botId,
+        threadId: target.threadId,
+        name: "Scheduled check",
+        prompt: "check",
+        crons: ["0 * * * *"],
+      },
+    });
+    const failed = await db.prisma.run.create({
+      data: { ...target, routineId: routine.id, status: "failed", completedAt: new Date() },
+    });
+    const where = { id: routine.id };
+    await db.prisma.routine.update({
+      where,
+      data: {
+        active: false,
+        failurePaused: true,
+        failurePausedAt: new Date(),
+        latestRunId: failed.id,
+      },
+    });
+    const card = async () => (await get(actor)).needsYou.find((item) => item.runId === failed.id);
+    expect(await card()).toMatchObject({ pausedRoutineCount: 1 });
+    await db.prisma.routine.update({ where, data: { active: true, failurePaused: false } });
+    expect(await card()).toMatchObject({ pausedRoutineCount: 0 });
+  });
+
   it("groups only a linked retry on the verified attempt connection and reviews exactly its members", async () => {
     const scope = await fixture(actor);
     const routine = await db.prisma.routine.create({

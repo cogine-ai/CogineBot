@@ -134,7 +134,7 @@ export async function readCatchUpFacts(
           attemptModel: true,
           leaseFence: true,
           routine: {
-            select: { spaceId: true, userId: true, failurePausedAt: true, latestRunId: true },
+            select: { spaceId: true, userId: true, failurePaused: true, latestRunId: true },
           },
           effects: {
             where: uncertain,
@@ -374,7 +374,7 @@ export async function readCatchUpFacts(
       title: r.bot.name,
       groupId: r.thread.groupId ?? undefined,
       paused:
-        !!r.routine?.failurePausedAt &&
+        r.routine?.failurePaused === true &&
         r.routine.spaceId === spaceId &&
         r.routine.userId === userId &&
         r.routine.latestRunId === r.id,
