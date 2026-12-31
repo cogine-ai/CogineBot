@@ -47,7 +47,7 @@ export function peerVisibleMessageBlocks(
     return blocks;
   const visible = blocks.filter(
     (block) =>
-      block.kind === "mcp_approval" ||
+      isBackgroundInputBlock(block) ||
       (includeText && (block.kind === "file" || block.kind === "image")),
   );
   return visible.length ? visible : null;
