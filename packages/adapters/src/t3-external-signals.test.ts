@@ -1452,6 +1452,37 @@ describe("external T3 sessions -> signal-pool", () => {
     expect(timeoutRes).toEqual({ enqueued: 0, skippedBound: 0, retryableReadFailure: true });
     expect(h.signals).toHaveLength(0);
 
+    const unavailable503Res = await handleExternalT3PushObservation(
+      {
+        ...h,
+        readThread: vi.fn(async () => ({
+          ok: false as const,
+          reason: "HTTP 503 Service Unavailable",
+        })),
+      },
+      { serverIds: ["srv-1"] },
+      "demo-503",
+      completedObs("demo-503"),
+      baseOpts,
+    );
+    expect(unavailable503Res).toEqual({ enqueued: 0, skippedBound: 0, retryableReadFailure: true });
+    expect(h.signals).toHaveLength(0);
+
+    const computerUnavailableRes = await handleExternalT3PushObservation(
+      {
+        ...h,
+        readThread: vi.fn(async () => ({
+          ok: false as const,
+          reason: "The dedicated T3 computer is unavailable.",
+        })),
+      },
+      { serverIds: ["srv-1"] },
+      "demo-computer-unavailable",
+      completedObs("demo-computer-unavailable"),
+      baseOpts,
+    );
+    expect(computerUnavailableRes).toEqual({ enqueued: 0, skippedBound: 0 });
+
     const thrownRes = await handleExternalT3PushObservation(
       {
         ...h,

@@ -42,7 +42,7 @@ const T3_EXTERNAL_SCAN_MAX_PASS_MS = 25_000;
 
 const WAITING_EXTERNAL_STATUSES = new Set(["waiting_input", "waiting", "blocked"]);
 const NON_RETRYABLE_EXTERNAL_READ_REASON_RE =
-  /\b(?:unauthorized|forbidden|permission|access denied|not found|not registered|disabled|unavailable|changed)\b|\b(?:401|403|404)\b/i;
+  /\b(?:unauthorized|forbidden|permission|access denied|not found|not registered|disabled|dedicated t3 computer (?:is unavailable|changed))\b|\b(?:401|403|404)\b/i;
 
 /**
  * Verify that a follow-up `t3_thread_read` enrichment belongs to the exact same run and status
