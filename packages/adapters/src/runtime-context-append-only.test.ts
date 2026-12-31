@@ -759,4 +759,67 @@ describe("append-only run transcript boundaries", () => {
     expect(rewrites(sent)).toEqual([18]);
     expect(imageCount(sent[18]!)).toBe(2);
   });
+
+  it("caps whole retained tool results on 256k+ models so long web/shell runs trigger cache-optimal rebuilds instead of growing monotonically", () => {
+    const largeWindowModel: Model<Api> = { ...model, contextWindow: 256_000, maxTokens: 8_192 };
+    const payload = `fetched-payload ${"x".repeat(12_000)}`;
+    const run = driver(
+      request(
+        {
+          contextStrategy: "retrieval",
+          model: { provider: "synthetic-provider", id: "synthetic-model", contextWindow: 256_000 },
+        },
+        0,
+      ),
+    );
+    const sent: Context[] = [];
+    for (let step = 0; step < 36; step += 1) {
+      const ctx = run.send(undefined, largeWindowModel);
+      sent.push(ctx);
+      expect(staleThinking(ctx)).toEqual([]);
+      run.act(ctx, `fetch-${step}`, payload);
+    }
+    const finalCtx = run.send(undefined, largeWindowModel);
+    sent.push(finalCtx);
+    expect(staleThinking(finalCtx)).toEqual([]);
+
+    const rebuildSteps = rewrites(sent);
+    // Must stay append-only on short prefix, then trigger a coarse cache-optimal rebuild well before 256k.
+    expect(rebuildSteps.length).toBeGreaterThanOrEqual(1);
+    expect(rebuildSteps.length).toBeLessThanOrEqual(3);
+    expect(rebuildSteps[0]!).toBeGreaterThan(8);
+    expect(extendsPrevious(sent[rebuildSteps[0]!]!, sent[rebuildSteps[0]! + 1]!)).toBe(true);
+
+    const firstRebuilt = sent[rebuildSteps[0]!]!;
+    const oldestResult = firstRebuilt.messages.find(
+      (message) => message.role === "toolResult" && message.toolCallId === "fetch-0",
+    );
+    const newestResult = firstRebuilt.messages.find(
+      (message) =>
+        message.role === "toolResult" && message.toolCallId === `fetch-${rebuildSteps[0]! - 1}`,
+    );
+    expect(JSON.stringify(oldestResult)).toContain("Earlier result shortened after you read it");
+    expect(JSON.stringify(newestResult)).not.toContain(
+      "Earlier result shortened after you read it",
+    );
+
+    // Unbounded diagnostic strategy ("current") preserves proportional allowance without early rebuilds.
+    const diagnosticRun = driver(
+      request(
+        {
+          contextStrategy: "current",
+          model: { provider: "synthetic-provider", id: "synthetic-model", contextWindow: 256_000 },
+        },
+        0,
+      ),
+    );
+    const diagnosticSent: Context[] = [];
+    for (let step = 0; step < 20; step += 1) {
+      const ctx = diagnosticRun.send(undefined, largeWindowModel);
+      diagnosticSent.push(ctx);
+      diagnosticRun.act(ctx, `diag-${step}`, payload);
+    }
+    diagnosticSent.push(diagnosticRun.send(undefined, largeWindowModel));
+    expect(rewrites(diagnosticSent)).toEqual([]);
+  });
 });
