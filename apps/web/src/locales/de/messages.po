@@ -11255,7 +11255,7 @@ msgstr "Eingabetokens"
 
 #: src/pages/RoutineRunHistory.tsx
 msgid "Cache reads"
-msgstr "Cache-Treffer"
+msgstr "Aus dem Cache gelesene Token"
 
 #: src/pages/RoutineRunHistory.tsx
 msgid "Output tokens"
