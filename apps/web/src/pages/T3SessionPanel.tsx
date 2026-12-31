@@ -1,7 +1,7 @@
 import { useLingui } from "@lingui/react/macro";
 import { ORPCError } from "@orpc/client";
 import { useExternalLinkOpener } from "@rakazo/chat-ui/web";
-import type { T3SessionPage, T3SessionRef } from "@rakazo/contracts";
+import type { BotT3Session, T3SessionPage, T3SessionRef } from "@rakazo/contracts";
 import { offlineT3Computer, t3SessionLink } from "@rakazo/contracts";
 import { createT3Timeline, t3SessionPhase } from "@rakazo/core";
 import { Button, cn, Input } from "@rakazo/ui-web";
@@ -23,14 +23,94 @@ const statusColor: Record<ReturnType<typeof t3SessionPhase>, string> = {
   failed: "bg-destructive",
 };
 
+type T3SessionPhase = ReturnType<typeof t3SessionPhase>;
+
+const statusPriority: Record<T3SessionPhase, number> = {
+  blocked: 0,
+  running: 1,
+  failed: 2,
+  completed: 3,
+  idle: 4,
+  stopped: 5,
+};
+
+export type SwitchableT3Session = {
+  key: string;
+  session: T3SessionRef;
+  title: string;
+  phase: T3SessionPhase;
+  startedAt: string;
+};
+
+export function t3SessionKey(ref: T3SessionRef): string {
+  return `${ref.environmentId}:${ref.threadId}`;
+}
+
+export function orderSwitchableT3Sessions(
+  current: T3SessionRef,
+  sessions: readonly BotT3Session[],
+  currentPage?: Pick<T3SessionPage, "title" | "status" | "startedAt" | "entries">,
+): SwitchableT3Session[] {
+  const byKey = new Map<string, SwitchableT3Session>();
+  for (const item of sessions) {
+    if (!item.session) continue;
+    const key = t3SessionKey(item.session);
+    const existing = byKey.get(key);
+    const nextStartedMs = Date.parse(item.startedAt);
+    const prevStartedMs = existing ? Date.parse(existing.startedAt) : -Infinity;
+    if (!existing || (Number.isFinite(nextStartedMs) && nextStartedMs >= prevStartedMs)) {
+      byKey.set(key, {
+        key,
+        session: item.session,
+        title: item.title.trim(),
+        phase: t3SessionPhase(item),
+        startedAt: item.startedAt,
+      });
+    }
+  }
+  const currentKey = t3SessionKey(current);
+  const existingCurrent = byKey.get(currentKey);
+  if (currentPage) {
+    byKey.set(currentKey, {
+      key: currentKey,
+      session: current,
+      title: currentPage.title.trim() || existingCurrent?.title || "",
+      phase: t3SessionPhase(currentPage),
+      startedAt: currentPage.startedAt || existingCurrent?.startedAt || "",
+    });
+  } else if (!existingCurrent) {
+    byKey.set(currentKey, {
+      key: currentKey,
+      session: current,
+      title: "",
+      phase: "running",
+      startedAt: "",
+    });
+  }
+  return [...byKey.values()].sort((a, b) => {
+    const rankDiff = statusPriority[a.phase] - statusPriority[b.phase];
+    if (rankDiff !== 0) return rankDiff;
+    const bMs = Date.parse(b.startedAt);
+    const aMs = Date.parse(a.startedAt);
+    if (Number.isFinite(bMs) && Number.isFinite(aMs) && bMs !== aMs) return bMs - aMs;
+    return a.key.localeCompare(b.key);
+  });
+}
+
 export function T3SessionPanel({
   session,
   spaceId,
+  botId,
+  sessions,
+  onSelectSession,
   onOpenComputer,
   onClose,
 }: {
   session: T3SessionRef;
   spaceId: string;
+  botId?: string;
+  sessions?: readonly BotT3Session[];
+  onSelectSession?: (session: T3SessionRef) => void;
   onOpenComputer: (botId: string) => Promise<boolean>;
   onClose: () => void;
 }) {
@@ -38,6 +118,7 @@ export function T3SessionPanel({
   const { open, dialog } = useExternalLinkOpener();
   const titleId = useId();
   const [page, setPage] = useState<T3SessionPage>();
+  const [unattachedSessions, setUnattachedSessions] = useState<BotT3Session[]>([]);
   const [error, setError] = useState<
     "denied" | "connection" | ReturnType<typeof offlineT3Computer>
   >();
@@ -50,6 +131,28 @@ export function T3SessionPanel({
   const scroll = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
   const { environmentId, threadId } = session;
+
+  useEffect(() => {
+    if (!botId || !onSelectSession || !rpc.holdings?.unattachedSessions) {
+      setUnattachedSessions([]);
+      return;
+    }
+    const controller = new AbortController();
+    void rpc.holdings
+      .unattachedSessions({ botId }, { signal: controller.signal, context: { spaceId } })
+      .then((rows) => {
+        if (!controller.signal.aborted) setUnattachedSessions(rows);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setUnattachedSessions([]);
+      });
+    return () => controller.abort();
+  }, [botId, onSelectSession, spaceId]);
+
+  const switchableSessions = onSelectSession
+    ? orderSwitchableT3Sessions(session, [...(sessions ?? []), ...unattachedSessions], page)
+    : [];
+  const activeKey = t3SessionKey(session);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -242,6 +345,42 @@ export function T3SessionPanel({
             </Button>
           </div>
         </div>
+        {switchableSessions.length > 1 && onSelectSession ? (
+          <nav
+            aria-label={t`T3 sessions`}
+            data-testid="t3-session-switcher"
+            className="rk-scroll flex items-center gap-1.5 overflow-x-auto border-t border-border px-5 py-2"
+          >
+            {switchableSessions.map((item) => {
+              const isCurrent = item.key === activeKey;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  aria-current={isCurrent ? "page" : undefined}
+                  title={item.title || t`T3 session`}
+                  onClick={() => {
+                    if (!isCurrent) onSelectSession(item.session);
+                  }}
+                  className={cn(
+                    "inline-flex max-w-[180px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                    isCurrent
+                      ? "border-border bg-accent font-medium text-foreground"
+                      : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn("size-1.5 shrink-0 rounded-full", statusColor[item.phase])}
+                  />
+                  <span className="truncate" dir="auto">
+                    {item.title || t`T3 session`}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+        ) : null}
         {page ? (
           <div className="flex h-9 min-w-0 items-center gap-2.5 border-t border-border px-5 text-xs text-muted-foreground">
             <span
