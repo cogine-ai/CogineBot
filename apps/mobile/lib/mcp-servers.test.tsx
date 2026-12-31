@@ -1157,6 +1157,56 @@ it.each(["Selected bots", "Connect OAuth"])(
     expect(node.textContent).not.toContain("75% successful");
   },
 );
+it.each(["Refresh servers", "Save tool access"])(
+  "ignores usage from %s started before a concurrent access denial",
+  async (action) => {
+    server = {
+      ...server,
+      botScope: "selected",
+      botIds: ["one"],
+      telemetry: {
+        calls24h: 4,
+        succeeded24h: 3,
+        failed24h: 1,
+        avgLatencyMs: null,
+        lastCalledAt: null,
+      },
+    };
+    let deny!: (error: Error) => void;
+    let finish!: (rows: unknown) => void;
+    listScopeBots(
+      () =>
+        new Promise((_, reject) => {
+          deny = reject;
+        }),
+    );
+    await render({ serverId: "one" });
+    state.rpc.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await press(action);
+    const saving = action === "Save tool access";
+    expect(calls(saving ? "mcp/servers/setTools" : "mcp/servers/list")).toHaveLength(
+      saving ? 1 : 2,
+    );
+    expect(node.textContent).toContain("75% successful");
+    await act(async () =>
+      deny(
+        Object.assign(new Error("Denied"), { status: 403, data: { reason: "space_forbidden" } }),
+      ),
+    );
+    expect(node.textContent).not.toContain("75% successful");
+    const saved = { ...server, revision: 5 };
+    delete saved.telemetry;
+    await act(async () => finish(saving ? saved : [server]));
+    expect(node.textContent).not.toContain("75% successful");
+    await press("Refresh servers");
+    expect(node.textContent).toContain("75% successful");
+  },
+);
 it("keeps rare failures visible in Chinese and clears statistics on a server switch", async () => {
   resetI18nForTests("zh-CN");
   try {

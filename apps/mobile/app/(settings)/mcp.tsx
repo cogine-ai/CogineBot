@@ -164,10 +164,11 @@ function McpPage({
   const [catalog, setCatalog] = useState<McpServerToolCatalog>();
   const [stale, setStale] = useState(false);
   // Invalidate usage separately so the tool editor keeps unsaved selections.
+  const [usage, setUsage] = useState<McpServerTelemetry>();
+  const usageRevision = useRef(0);
   const discardStats = useCallback(() => {
-    setRows((current) =>
-      current?.map((row) => (row.telemetry ? { ...row, telemetry: undefined } : row)),
-    );
+    usageRevision.current++;
+    setUsage(undefined);
   }, []);
   const discardDeniedStats = useCallback(
     (error: unknown) => {
@@ -188,13 +189,16 @@ function McpPage({
   );
   const load = useCallback(
     async (signal?: AbortSignal) => {
+      const revision = usageRevision.current;
       const list = await rpc<unknown[]>("mcp/servers/list", {}, { signal });
-      if (!isCurrent() || signal?.aborted) return;
-      setRows(list.map(readMcpServer).filter((row) => row.spaceId === spaceId));
+      if (!isCurrent() || signal?.aborted || revision !== usageRevision.current) return;
+      const next = list.map(readMcpServer).filter((row) => row.spaceId === spaceId);
+      setRows(next);
+      setUsage(next.find((row) => row.id === id)?.telemetry);
       setStale(false);
       setCatalog(undefined);
     },
-    [rpc, isCurrent, spaceId],
+    [rpc, isCurrent, spaceId, id],
   );
 
   useEffect(() => {
@@ -470,9 +474,7 @@ function McpPage({
                 value={transportLabel(server)}
                 detail={statusText(server, checkTime)}
               />
-              {!stale && server.telemetry && server.telemetry.calls24h > 0 ? (
-                <CallStats usage={server.telemetry} />
-              ) : null}
+              {!stale && usage && usage.calls24h > 0 ? <CallStats usage={usage} /> : null}
               {available && server.enabled && server.oauthStatus !== "unknown"
                 ? button(
                     server.oauthStatus === "none" ? t("Connect OAuth") : t("Reconnect OAuth"),
