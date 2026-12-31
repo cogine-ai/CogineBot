@@ -11193,6 +11193,18 @@ msgstr "लगातार त्रुटियों के बाद अप�
 msgid "Show full message"
 msgstr "पूरा संदेश दिखाएं"
 
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "इनपुट टोकन"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "कैश से पढ़े"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "आउटपुट टोकन"
+
 #: src/pages/UsageSettingsPanel.tsx
 msgid "Top bots · last {days} days"
 msgstr "शीर्ष बॉट · पिछले {days} दिन"

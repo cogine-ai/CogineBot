@@ -509,6 +509,12 @@ test("routine test-run completes and survives reload", async ({ page }, testInfo
     "true",
   );
   await expect(history.getByTestId("routine-run-row")).toHaveCount(1);
+  await history.getByText("Token usage", { exact: true }).click();
+  await expect(history.getByText("Input tokens", { exact: true })).toBeVisible();
+  await expect(history.getByText("Output tokens", { exact: true })).toBeVisible();
+  const counts = history.locator("details[open] dd");
+  await expect(counts).toHaveText(["12", "0", "40"]);
+  await expect(counts.last()).toBeInViewport({ ratio: 1 });
   await captureScreenshot(page, testInfo, "36-routine-run-history");
   await history.getByRole("link", { name: "View chat" }).click();
   await expect(page.getByText(/routine-run-now-ok/i).first()).toBeVisible();

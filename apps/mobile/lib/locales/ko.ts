@@ -61,6 +61,9 @@ export const KO_MESSAGES: Record<string, string> = {
     "지난 24시간 동안 {total}회 실행 중 {failed}회 실패했어요. 재시도하기 전에 최근 실패 원인을 확인하세요.",
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "지난 24시간 동안 첫 응답 {total}회 중 {slow}회에 30초 이상 걸렸어요. 대기 시간을 확인하세요.",
+  "Input tokens": "입력 토큰",
+  "Cache reads": "캐시 읽기",
+  "Output tokens": "출력 토큰",
   "Token usage": "토큰 사용량",
   "{count} total": "총 {count}회",
   "{count} failed": "실패 {count}회",

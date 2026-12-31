@@ -11249,6 +11249,18 @@ msgstr "Автоматически приостановлена после по�
 msgid "Show full message"
 msgstr "Показать сообщение полностью"
 
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "Ввод"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "Из кеша"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "Вывод"
+
 #: src/pages/UsageSettingsPanel.tsx
 msgid "Top bots · last {days} days"
 msgstr "Топ ботов · последние {days} дн."

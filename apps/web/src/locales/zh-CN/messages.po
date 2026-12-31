@@ -11471,6 +11471,18 @@ msgstr "因连续失败已自动暂停。请查看运行记录或模型设置，
 msgid "Show full message"
 msgstr "展开全文"
 
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "输入"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "缓存读取"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "输出"
+
 #: src/pages/UsageSettingsPanel.tsx
 msgid "Top bots · last {days} days"
 msgstr "最近 {days} 天消耗最高的 Bot"

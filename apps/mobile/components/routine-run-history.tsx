@@ -13,6 +13,42 @@ import { memberAccessDenied } from "../lib/user-error";
 import { NativeActionButton } from "./native-action-button";
 import { RunErrorNotice } from "./run-error-notice";
 
+function RunUsage({ usage }: { usage: NonNullable<RoutineHistory["runs"][number]["usage"]> }) {
+  const [open, setOpen] = useState(false);
+  const { t, locale } = useI18n();
+  const tokens = useMobileTokens();
+  const count = (value: number | null) => value?.toLocaleString(locale) ?? "—";
+  return (
+    <View style={{ gap: 6 }}>
+      <NativeActionButton
+        label={t("Token usage")}
+        prominence="plain"
+        fill={false}
+        icon={{
+          ios: open ? "chevron.down" : "chevron.right",
+          android: open ? "chevron-down" : "chevron-forward",
+          size: 14,
+        }}
+        onPress={() => setOpen((current) => !current)}
+      />
+      {open
+        ? usage.map((item) => (
+            <View key={JSON.stringify([item.provider, item.model])} style={{ gap: 4 }}>
+              <Text style={{ color: tokens.foreground, fontWeight: "600" }}>
+                {item.provider !== item.model ? `${item.provider} / ` : ""}
+                {item.model}
+              </Text>
+              <Text style={{ color: tokens.mutedForeground, fontVariant: ["tabular-nums"] }}>
+                {t("Input tokens")} {count(item.inputTokens)} · {t("Cache reads")}{" "}
+                {count(item.cacheReadTokens)} · {t("Output tokens")} {count(item.outputTokens)}
+              </Text>
+            </View>
+          ))
+        : null}
+    </View>
+  );
+}
+
 /** An existing Routine's history is read-only, including its failure diagnostics. */
 export function RoutineRunHistory({
   routineId,
@@ -150,6 +186,7 @@ export function RoutineRunHistory({
           >
             {activityStatusLabel(run.status)}
           </Text>
+          {run.usage?.length ? <RunUsage usage={run.usage} /> : null}
           {run.error ? <RunErrorNotice key={`${ownerKey}:${run.id}`} error={run.error} /> : null}
           {run.messageId ? (
             <NativeActionButton

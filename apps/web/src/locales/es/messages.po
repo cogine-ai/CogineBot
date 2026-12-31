@@ -11193,6 +11193,18 @@ msgstr "Se pausó automáticamente tras fallos repetidos. Revisa el historial de
 msgid "Show full message"
 msgstr "Mostrar mensaje completo"
 
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "Entrada"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "Lectura de caché"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "Salida"
+
 #: src/pages/UsageSettingsPanel.tsx
 msgid "Top bots · last {days} days"
 msgstr "Bots con más uso · últimos {days} días"

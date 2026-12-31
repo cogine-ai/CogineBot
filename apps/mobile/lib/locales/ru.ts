@@ -56,6 +56,9 @@ export const RU_MESSAGES: Record<string, string> = {
     "За 24 часа запусков с ошибкой — {failed} из {total}. Перед повтором проверьте последнюю ошибку.",
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "За 24 часа ожидание первого ответа заняло не менее 30 секунд в {slow} случаях из {total}. Проверьте время в очереди.",
+  "Input tokens": "Ввод",
+  "Cache reads": "Из кеша",
+  "Output tokens": "Вывод",
   "Token usage": "Расход токенов",
   "{count} total": "Всего {count}",
   "{count} failed": "Ошибок {count}",

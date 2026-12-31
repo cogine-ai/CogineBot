@@ -29,6 +29,7 @@ export function RoutineRunHistory(props: HistoryProps) {
 
 function RunHistory({ routineId, onAddKey, memberGrant }: HistoryProps & { memberGrant?: string }) {
   const { i18n } = useLingui();
+  const count = (value: number | null) => value?.toLocaleString(i18n.locale || "en") ?? "—";
   const [denied, setDenied] = useState(false);
   const [history, setHistory] = useState<RoutineHistory | null>(null);
   const [failed, setFailed] = useState(false);
@@ -263,6 +264,59 @@ function RunHistory({ routineId, onAddKey, memberGrant }: HistoryProps & { membe
                     </Link>
                   ) : null}
                 </div>
+                {run.usage?.length ? (
+                  <details
+                    className="group mt-2 scroll-mb-4"
+                    onToggle={({ currentTarget }) => {
+                      if (currentTarget.open) currentTarget.scrollIntoView({ block: "nearest" });
+                    }}
+                  >
+                    <summary className="flex w-fit cursor-pointer list-none items-center gap-1 hover:text-foreground">
+                      <ChevronDown
+                        aria-hidden
+                        size={13}
+                        className="-rotate-90 group-open:rotate-0"
+                      />
+                      <Trans>Token usage</Trans>
+                    </summary>
+                    <div className="mt-2 divide-y divide-border rounded-lg bg-muted px-3">
+                      {run.usage.map((item) => (
+                        <div key={JSON.stringify([item.provider, item.model])} className="py-2">
+                          <div className="break-all font-medium text-foreground" dir="auto">
+                            {item.provider !== item.model ? `${item.provider} / ` : ""}
+                            {item.model}
+                          </div>
+                          <dl className="mt-1 grid grid-cols-3 gap-2 text-xs">
+                            <div>
+                              <dt>
+                                <Trans>Input tokens</Trans>
+                              </dt>
+                              <dd className="tabular-nums text-foreground">
+                                {count(item.inputTokens)}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt>
+                                <Trans>Cache reads</Trans>
+                              </dt>
+                              <dd className="tabular-nums text-foreground">
+                                {count(item.cacheReadTokens)}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt>
+                                <Trans>Output tokens</Trans>
+                              </dt>
+                              <dd className="tabular-nums text-foreground">
+                                {count(item.outputTokens)}
+                              </dd>
+                            </div>
+                          </dl>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                ) : null}
                 {run.error ? (
                   <div className="mt-2 text-destructive">
                     <RunErrorDetails key={run.id} error={run.error} onAddKey={onAddKey} />

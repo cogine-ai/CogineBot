@@ -11193,6 +11193,18 @@ msgstr "Mise en pause automatiquement après des échecs répétés. Vérifiez l
 msgid "Show full message"
 msgstr "Afficher le message complet"
 
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "Entrée"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "Lecture du cache"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "Sortie"
+
 #: src/pages/UsageSettingsPanel.tsx
 msgid "Top bots · last {days} days"
 msgstr "Bots les plus actifs · {days} derniers jours"
