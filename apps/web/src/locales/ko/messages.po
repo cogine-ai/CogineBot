@@ -11192,3 +11192,15 @@ msgstr "반복된 오류로 자동 일시 중지되었습니다. 실행 기록 �
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "전체 메시지 보기"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "입력 토큰"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "캐시 읽기"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "출력 토큰"

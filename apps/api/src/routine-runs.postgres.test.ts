@@ -228,6 +228,43 @@ describePostgres("routine runs and history HTTP acceptance", () => {
     return RoutineHistorySchema.parse(value);
   }
 
+  it("reports only the caller's per-model tokens on the owning run, including child calls", async () => {
+    const owner = await fixture();
+    const other = await account();
+    const run = await seedRun(owner, { status: "completed" });
+    const empty = await seedRun(owner, { status: "failed" });
+    const base = {
+      spaceId: owner.actor.spaceId,
+      userId: owner.actor.userId,
+      botId: owner.bot.id,
+      provider: "fixture",
+      model: "small",
+      inputTokens: 20,
+      cacheReadTokens: 4,
+      outputTokens: 10,
+    };
+    await database.prisma.usageRecord.createMany({
+      data: [
+        { ...base, runId: run.id, parentRunId: run.id },
+        { ...base, parentRunId: run.id, cacheReadTokens: null },
+        { ...base, runId: run.id, model: "large", inputTokens: 0 },
+        { ...base, runId: run.id, userId: other.actor.userId, model: "private" },
+        { ...base, runId: run.id, spaceId: other.actor.spaceId, model: "other-space" },
+      ],
+    });
+    const { runs } = await history(owner);
+    expect(runs.find((r) => r.id === run.id)).toMatchObject({
+      usage: [
+        { model: "large", inputTokens: 0, cacheReadTokens: 4, outputTokens: 10 },
+        { model: "small", inputTokens: 40, cacheReadTokens: null, outputTokens: 20 },
+      ],
+    });
+    expect(runs.find((r) => r.id === empty.id)?.usage).toEqual([]);
+    expect(
+      (await raw(other.cookie, "routines/history", { routineId: owner.routine.id })).status,
+    ).toBe(404);
+  });
+
   function webhookRoutine(owner: Awaited<ReturnType<typeof fixture>>, name: string, active = true) {
     return rpc<Routine>(owner.cookie, "routines/create", {
       botId: owner.bot.id,
@@ -379,7 +416,27 @@ describePostgres("routine runs and history HTTP acceptance", () => {
     const later = await webhookRoutine(owner, "Later");
     expect(await deliver()).toEqual(sent);
     await handles.awaitIdle!();
+    await database.prisma.usageRecord.create({
+      data: {
+        spaceId: owner.actor.spaceId,
+        userId: owner.actor.userId,
+        runId: sent.runId,
+        provider: "fixture",
+        model: "shared-call",
+        inputTokens: 9,
+        outputTokens: 2,
+      },
+    });
     const shared = await history({ ...owner, routine: first });
+    expect(shared.runs[0]?.usage?.filter((item) => item.model === "shared-call")).toEqual([
+      {
+        provider: "fixture",
+        model: "shared-call",
+        inputTokens: 9,
+        outputTokens: 2,
+        cacheReadTokens: null,
+      },
+    ]);
     expect(shared.runs).toMatchObject([
       { id: sent.runId, status: "completed", messageId: expect.any(String) },
     ]);

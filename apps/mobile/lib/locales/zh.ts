@@ -141,6 +141,9 @@ export const ZH_MESSAGES: Record<string, string> = {
     "过去 24 小时，我运行了 {total} 次，其中 {failed} 次失败。建议先查看最近一次失败的原因再重试。",
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "过去 24 小时，我的 {total} 次首次回复中，有 {slow} 次耗时至少 30 秒。建议先查看排队时间。",
+  "Input tokens": "输入",
+  "Cache reads": "缓存读取",
+  "Output tokens": "输出",
   "Token usage": "Token 用量",
   "{count} total": "共 {count} 次",
   "{count} failed": "失败 {count} 次",

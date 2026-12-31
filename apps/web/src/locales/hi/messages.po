@@ -11192,3 +11192,15 @@ msgstr "लगातार त्रुटियों के बाद अप�
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "पूरा संदेश दिखाएं"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "इनपुट टोकन"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "कैश से पढ़े"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "आउटपुट टोकन"

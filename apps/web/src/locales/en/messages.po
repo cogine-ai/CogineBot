@@ -11647,3 +11647,15 @@ msgstr "Paused automatically after repeated failures. Check Run history or model
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Show full message"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "Input tokens"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "Cache reads"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "Output tokens"
