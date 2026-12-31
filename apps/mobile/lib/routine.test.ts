@@ -400,11 +400,22 @@ describe("routine profile rows", () => {
       lastRunAt: "2026-12-31T02:00:00.000Z",
       failurePausedAt: "2026-12-31T00:44:10.000Z",
     });
+    const manuallyRepausedBeforeNextRun = routine({
+      active: false,
+      crons: ["0 9 * * *"],
+      failurePaused: false,
+      lastRunAt: "2026-12-31T00:44:00.000Z",
+      failurePausedAt: "2026-12-31T00:44:10.000Z",
+    });
     expect(routineStatusLine(failurePaused)).toContain("Paused after failures");
     expect(routineRowDetail(failurePaused, "UTC")).toContain("Paused after failures");
     expect(routineStatusLine(manualPaused)).toContain("Paused");
     expect(routineStatusLine(manualPaused)).not.toContain("Paused after failures");
     expect(routineRowDetail(manualPaused, "UTC")).toContain("Paused");
     expect(routineRowDetail(manualPaused, "UTC")).not.toContain("Paused after failures");
+    expect(routineStatusLine(manuallyRepausedBeforeNextRun)).not.toContain("Paused after failures");
+    expect(routineRowDetail(manuallyRepausedBeforeNextRun, "UTC")).not.toContain(
+      "Paused after failures",
+    );
   });
 });

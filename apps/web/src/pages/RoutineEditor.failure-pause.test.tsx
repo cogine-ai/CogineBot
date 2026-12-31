@@ -107,6 +107,19 @@ describe("failure-paused routine visibility", () => {
       ),
     ).toBe(false);
 
+    // Resumed, then manually paused again BEFORE the next scheduled run -> normal Paused
+    // because failurePaused tracks the current pause reason independently from failurePausedAt.
+    expect(
+      isRoutineFailurePaused(
+        baseRoutine({
+          active: false,
+          failurePaused: false,
+          lastRunAt: "2026-12-31T00:44:00.000Z",
+          failurePausedAt: "2026-12-31T00:44:10.000Z",
+        }),
+      ),
+    ).toBe(false);
+
     // Manually paused routine with no failurePausedAt -> normal Paused.
     expect(isRoutineFailurePaused(baseRoutine({ active: false, failurePausedAt: null }))).toBe(
       false,

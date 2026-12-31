@@ -994,6 +994,7 @@ export function mapRoutine(
     lastRunAt: Date | null;
     nextRunAt: Date | null;
     failurePausedAt?: Date | null;
+    failurePaused?: boolean;
     startAt?: Date | null;
     intervalBased?: boolean;
     groupScoped?: boolean;
@@ -1030,6 +1031,7 @@ export function mapRoutine(
     lastRunAt: row.lastRunAt?.toISOString() ?? null,
     nextRunAt: row.nextRunAt?.toISOString() ?? null,
     failurePausedAt: row.failurePausedAt?.toISOString() ?? null,
+    failurePaused: row.failurePaused ?? false,
     startAt: row.startAt?.toISOString() ?? null,
     intervalBased: row.intervalBased ?? false,
     groupScoped: row.groupScoped ?? false,

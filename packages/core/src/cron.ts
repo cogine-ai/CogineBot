@@ -33,15 +33,20 @@ export function isOneShotRoutineCrons(crons: string[]): boolean {
 
 /**
  * True when a routine is currently paused due to consecutive failures rather than a manual pause.
- * Active routines retain `failurePausedAt` as their streak boundary, and routines that later ran
- * after resuming and were subsequently paused manually have `lastRunAt > failurePausedAt`.
+ * `failurePaused` tracks the active pause reason independently from `failurePausedAt` (the
+ * failure-streak boundary), so resuming and manually pausing before the next run clears the
+ * failure-pause badge without discarding the streak boundary. Falls back to the timestamp
+ * heuristic when older servers omit `failurePaused`.
  */
 export function isRoutineFailurePaused(routine: {
   active: boolean;
+  failurePaused?: boolean;
   failurePausedAt?: string | null;
   lastRunAt?: string | null;
 }): boolean {
-  if (routine.active || !routine.failurePausedAt) return false;
+  if (routine.active) return false;
+  if (typeof routine.failurePaused === "boolean") return routine.failurePaused;
+  if (!routine.failurePausedAt) return false;
   const pausedMs = Date.parse(routine.failurePausedAt);
   if (!Number.isFinite(pausedMs)) return false;
   if (!routine.lastRunAt) return true;

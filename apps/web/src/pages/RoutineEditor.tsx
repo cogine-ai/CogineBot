@@ -312,6 +312,7 @@ export function RoutineEditor({
   liveTiming?: Pick<
     Routine,
     | "active"
+    | "failurePaused"
     | "failurePausedAt"
     | "startAt"
     | "nextRunAt"

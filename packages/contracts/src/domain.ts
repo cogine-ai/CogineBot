@@ -609,6 +609,7 @@ export const RoutineSchema = z.object({
   lastRunAt: z.string().nullable(),
   nextRunAt: z.string().nullable(),
   failurePausedAt: IsoDate.nullable().optional(),
+  failurePaused: z.boolean().optional(),
   startAt: IsoDate.nullable().optional(),
   intervalBased: z.boolean().optional(),
   groupScoped: z.boolean().optional(),

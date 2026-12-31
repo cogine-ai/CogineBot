@@ -1581,6 +1581,8 @@ model Routine {
   nextRunAt      DateTime?
   /// Only an automatic failure pause starts a new streak.
   failurePausedAt DateTime?
+  /// True only while currently paused by an automatic consecutive-failure pause.
+  failurePaused  Boolean   @default(false)
   /// Optional earliest occurrence of a repeat, including while paused.
   startAt        DateTime?
   /// True only for a single recurring interval explicitly selected by its author.

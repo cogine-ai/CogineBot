@@ -26,9 +26,21 @@ describe("routine timing edits", () => {
       nextRunAt: null,
       failurePausedAt: new Date(at.getTime() - 60_000),
     };
-    expect(patchRoutineTiming(paused, { active: true }, at).data.nextRunAt).toEqual(
-      new Date("2027-03-04T08:07:00Z"),
-    );
+    const resumed = patchRoutineTiming(paused, { active: true }, at).data;
+    expect(resumed.nextRunAt).toEqual(new Date("2027-03-04T08:07:00Z"));
+    expect(resumed.failurePaused).toBe(false);
+
+    // Editing a failure-paused routine while it remains paused does not clear failurePaused.
+    const editedWhilePaused = patchRoutineTiming(paused, { timezone: "America/Chicago" }, at).data;
+    expect("failurePaused" in editedWhilePaused).toBe(false);
+
+    // Manually pausing again before the next scheduled run keeps failurePaused false.
+    const manuallyRepaused = patchRoutineTiming(
+      { ...paused, ...resumed, active: true },
+      { active: false },
+      at,
+    ).data;
+    expect(manuallyRepaused.failurePaused).toBe(false);
   });
 
   it("never schedules before the moved first date across multiple cron slots", () => {

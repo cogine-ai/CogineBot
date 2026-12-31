@@ -202,7 +202,18 @@ export function patchRoutineTiming(
   return {
     awaitingRun,
     changed,
-    data: { crons, timezone, active, nextRunAt, startAt, intervalBased, intervalAnchorAt },
+    data: {
+      crons,
+      timezone,
+      active,
+      nextRunAt,
+      startAt,
+      intervalBased,
+      intervalAnchorAt,
+      // Any user/bot activation or manual pause clears the automatic-failure pause badge
+      // while leaving `failurePausedAt` untouched as the consecutive-failure streak boundary.
+      ...(active !== current.active ? { failurePaused: false } : {}),
+    },
   };
 }
 
