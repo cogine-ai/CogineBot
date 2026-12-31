@@ -68,8 +68,9 @@ vi.mock("./voice", () => ({ stopVoicePlayback: mocks.stopVoicePlayback }));
 vi.mock("expo-speech", () => ({ stop: mocks.stop, speak: mocks.speak }));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
 vi.mock("./document-export", () => ({ shareDocument: vi.fn() }));
+const spaceSettingsCurrent = () => true;
 vi.mock("./space-settings", () => ({
-  useSpaceSettings: () => ({ rpc: mocks.rpc, isCurrent: () => true }),
+  useSpaceSettings: () => ({ rpc: mocks.rpc, isCurrent: spaceSettingsCurrent }),
 }));
 vi.mock("./api", () => ({ rpc: mocks.rpc }));
 vi.mock("./pick-bot-avatar", () => ({ pickBotAvatar: vi.fn() }));

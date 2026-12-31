@@ -56,8 +56,9 @@ vi.mock("expo-speech", () => ({ stop: mocks.stop, speak: mocks.speak }));
 vi.mock("./appearance", () => ({ mobileTokens: () => ({}) }));
 vi.mock("../components/memory-documents", () => ({ MemoryDocumentsRow: () => null }));
 vi.mock("./document-export", () => ({ shareDocument: mocks.share }));
+const spaceSettingsCurrent = () => true;
 vi.mock("./space-settings", () => ({
-  useSpaceSettings: () => ({ rpc: mocks.rpc, isCurrent: () => true }),
+  useSpaceSettings: () => ({ rpc: mocks.rpc, isCurrent: spaceSettingsCurrent }),
 }));
 vi.mock("./api", () => ({
   rpc: mocks.rpc,
