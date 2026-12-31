@@ -1,4 +1,4 @@
-import type { Bot, McpServer, McpServerToolCatalog } from "@rakazo/contracts";
+import type { Bot, McpServer, McpServerTelemetry, McpServerToolCatalog } from "@rakazo/contracts";
 import { McpServerToolCatalogSchema } from "@rakazo/contracts";
 import { mcpServerStatus } from "@rakazo/core";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
@@ -70,6 +70,38 @@ export default function McpSettings() {
 
 function transportLabel(server: McpServer) {
   return server.transport === "streamable_http" ? "HTTP" : server.transport.toUpperCase();
+}
+
+function CallStats({ usage }: { usage: McpServerTelemetry }) {
+  const { t, locale } = useI18n();
+  const { calls24h, succeeded24h, failed24h, avgLatencyMs } = usage;
+  const language = dateLocaleForUi(locale);
+  const success = succeeded24h / calls24h;
+  const formatRate = (rate: number) => rate.toLocaleString(language, { style: "percent" });
+  // Keep rare failures and successes visible when rounding to whole percentages.
+  const percent =
+    success > 0 && success < 0.005
+      ? `<${formatRate(0.01)}`
+      : success < 1 && success >= 0.995
+        ? `>${formatRate(0.99)}`
+        : formatRate(success);
+  const detail = [t("{count} total", { count: calls24h.toLocaleString(language) })];
+  if (failed24h > 0)
+    detail.push(t("{count} failed", { count: failed24h.toLocaleString(language) }));
+  if (avgLatencyMs !== null) {
+    const time =
+      avgLatencyMs < 1000
+        ? `${avgLatencyMs.toLocaleString(language)} ms`
+        : `${(avgLatencyMs / 1000).toLocaleString(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+    detail.push(t("Avg. {time}", { time }));
+  }
+  return (
+    <SettingsRow
+      title={[t("Tool calls"), t("Last 24 hours")].join(" · ")}
+      value={t("{rate} successful", { rate: percent })}
+      detail={detail.join(" · ")}
+    />
+  );
 }
 
 function statusText(server: McpServer, checkTime: Intl.DateTimeFormat) {
@@ -414,6 +446,9 @@ function McpPage({
                 value={transportLabel(server)}
                 detail={statusText(server, checkTime)}
               />
+              {!stale && server.telemetry && server.telemetry.calls24h > 0 ? (
+                <CallStats usage={server.telemetry} />
+              ) : null}
               {available && server.enabled && server.oauthStatus !== "unknown"
                 ? button(
                     server.oauthStatus === "none" ? t("Connect OAuth") : t("Reconnect OAuth"),

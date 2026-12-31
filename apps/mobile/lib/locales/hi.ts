@@ -61,6 +61,10 @@ export const HI_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "पिछले 24 घंटों में {total} में से {slow} पहले जवाबों में कम से कम 30 सेकंड लगे। कतार में प्रतीक्षा का समय जाँचें।",
   "Token usage": "टोकन उपयोग",
+  "{count} total": "कुल {count}",
+  "{count} failed": "{count} विफल",
+  "Avg. {time}": "औसत {time}",
+  "{rate} successful": "{rate} सफल",
   "Last 24 hours": "पिछले 24 घंटे",
   "Avg. per active day": "प्रति सक्रिय दिन औसत",
   "This prompt is no longer awaiting an answer": "इस अनुरोध पर अब जवाब का इंतज़ार नहीं है",

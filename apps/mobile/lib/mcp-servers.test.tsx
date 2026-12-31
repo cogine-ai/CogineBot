@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import IntegrationSetup from "../app/(settings)/integration-setup";
 import McpSettings from "../app/(settings)/mcp";
+import { resetI18nForTests } from "./i18n";
 
 type ExitHandler = (event: { data: { action: typeof exitAction } }) => void;
 
@@ -1047,6 +1048,72 @@ it.each([null, "invalid"])(
   },
 );
 
+it.each([
+  [3, 1, 1200, "4 total · 1 failed · Avg. 1.2 s", "75% successful"],
+  [2, 0, 0, "2 total · Avg. 0 ms", "100% successful"],
+  [0, 3, null, "3 total · 3 failed", "0% successful"],
+  [1, 999, null, "1,000 total · 999 failed", "<1% successful"],
+  [2, 1, 340, "3 total · 1 failed · Avg. 340 ms", "67% successful"],
+] as const)(
+  "shows the selected server's actual calls independently of health (%s, %s)",
+  async (succeeded24h, failed24h, avgLatencyMs, detail, rate) => {
+    server = {
+      ...server,
+      health: { ...unchecked, status: "ok", toolCount: 7 },
+      telemetry: {
+        calls24h: succeeded24h + failed24h,
+        succeeded24h,
+        failed24h,
+        avgLatencyMs,
+        lastCalledAt: null,
+      },
+    };
+    await render();
+    expect(node.textContent).not.toContain("Last 24 hours");
+    await render({ serverId: "one" });
+    expect(node.textContent).toContain("Reachable");
+    expect(node.textContent).toContain("Last 24 hours");
+    expect(node.textContent).toContain(detail);
+    expect(node.textContent).toContain(rate);
+    if (avgLatencyMs === null) expect(node.textContent).not.toContain("Avg.");
+    if (!failed24h) expect(node.textContent).not.toContain("0 failed");
+    expect(calls("mcp/servers/check")).toHaveLength(0);
+  },
+);
+it.each([
+  undefined,
+  { calls24h: 0, succeeded24h: 0, failed24h: 0, avgLatencyMs: null, lastCalledAt: null },
+])("keeps servers with no usage quiet (%j)", async (telemetry) => {
+  server = { ...server, telemetry };
+  await render({ serverId: "one" });
+  expect(node.textContent).not.toContain("Last 24 hours");
+  expect(node.textContent).not.toContain("successful");
+});
+it("keeps rare failures visible in Chinese and clears statistics on a server switch", async () => {
+  resetI18nForTests("zh-CN");
+  try {
+    server = {
+      ...server,
+      telemetry: {
+        calls24h: 1000,
+        succeeded24h: 999,
+        failed24h: 1,
+        avgLatencyMs: 1500,
+        lastCalledAt: null,
+      },
+    };
+    await render({ serverId: "one" });
+    expect(node.textContent).toContain("工具调用 · 近 24 小时");
+    expect(node.textContent).toContain("失败 1 次");
+    expect(node.textContent).toContain("平均 1.5 s");
+    expect(node.textContent).toContain("成功率 >99%");
+    server = { ...row, id: "two", name: "Other" };
+    await render({ serverId: "two" });
+    expect(node.textContent).not.toContain("近 24 小时");
+  } finally {
+    resetI18nForTests();
+  }
+});
 it("distinguishes an unchecked configuration and replaces the time after a manual test", async () => {
   server = { ...server, health: unchecked };
   await render({ serverId: "one" });
