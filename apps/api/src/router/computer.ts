@@ -70,7 +70,7 @@ import {
   MAX_COMPUTER_TEXT_FILE_BYTES,
 } from "@rakazo/contracts";
 import { COMPUTER_ACTIVE_RUN_STATUSES } from "@rakazo/core";
-import type { Computer, PrismaClient } from "@rakazo/db";
+import type { Computer, Prisma, PrismaClient } from "@rakazo/db";
 import {
   appendEventInTransaction,
   bindWaitingTakeoverControl,
@@ -95,6 +95,7 @@ import {
 import { readComputerDiskUsage, workspaceFullRecovery } from "../computer-storage.js";
 import { addScreenProxyCapability } from "../screen-proxy.js";
 import type { RouterBindings } from "./context.js";
+import { withIsolationNotFound } from "./context.js";
 import type { RouterDeps } from "./shared.js";
 import { computerContext, computerSuspensionClaim, mapComputerCheckpointError } from "./shared.js";
 
@@ -564,14 +565,11 @@ export function createComputerRoutes({
     cancelCleanup: authed.computer.cancelCleanup.handler(({ context, input }) =>
       cancelComputerCleanup(input, context, computerStorageDeps),
     ),
-    status: authed.computer.status.use(memberAccess).handler(async ({ context, input }) => {
-      try {
-        return await computerStatus(deps, context.actor, input.botId, input.memberGrant);
-      } catch (error) {
-        if (error instanceof IsolationError) throw new ORPCError("NOT_FOUND");
-        throw error;
-      }
-    }),
+    status: withIsolationNotFound(authed)
+      .computer.status.use(memberAccess)
+      .handler(({ context, input }) =>
+        computerStatus(deps, context.actor, input.botId, input.memberGrant),
+      ),
     boot: newWork.computer.boot.use(memberAccess).handler(async ({ context, input }) => {
       const bot = await computerBot(deps, context.actor, input);
       if (!bot.computer) throw new IsolationError();
@@ -1032,89 +1030,100 @@ export function createComputerRoutes({
         throw new ORPCError("BAD_REQUEST", { message: "computer must be running" });
       }
 
-      const executionLease = await deps.prisma.computerExecutionLease.findUnique({
-        where: { computerId_botId: { computerId: bot.computer.id, botId: bot.id } },
-      });
-      const executionRun = executionLease
-        ? await deps.prisma.run.findUnique({
-            where: { id: executionLease.runId },
-            select: { botId: true, status: true },
-          })
-        : null;
-      // Dedicated computers do not hold Team execution leases. Preserve the pending
-      // request recorded by pauseRunForTakeover instead of clearing its run binding.
-      const dedicatedTakeoverRun =
-        bot.computer.scope !== "team" && bot.computer.controlRunId
-          ? await deps.prisma.run.findFirst({
-              where: {
-                id: bot.computer.controlRunId,
-                spaceId: context.actor.spaceId,
-                botId: bot.id,
-                status: "waiting_takeover",
-              },
-              select: { id: true },
-            })
-          : null;
-      const waitingForTakeover =
-        Boolean(dedicatedTakeoverRun) ||
-        (executionRun?.botId === bot.id &&
-          (executionRun.status === "waiting_takeover" ||
-            bot.computer.controlRunId === executionLease?.runId));
-      if (
-        executionBlocksUserTakeover({
-          hasLease: Boolean(executionLease),
-          leaseExpiresAt: executionLease?.expiresAt,
-          runStatus: executionRun?.status,
-          takeoverRequested: waitingForTakeover,
-        })
-      ) {
-        throw new ORPCError("CONFLICT", { message: "Stop the bot first" });
-      }
-      // Keep an inactive lease as a fencing tombstone. The next run reclaims it
-      // with a higher fence, even if this user's screen remains connected.
-
-      const leaseId = randomUUID();
-      const expiresAt = new Date(Date.now() + takeoverLeaseMs());
-      // Grant control only for the original provider and the desktop we checked.
-      if (memberGrant) requireComputerProvider(deps.sandbox, toControlRef(bot.computer));
+      const computer = bot.computer;
       const memberScope = memberGrant
         ? {
-            kind: bot.computer.kind,
-            providerRef: bot.computer.providerRef,
-            providerAuthority: bot.computer.providerAuthority,
+            kind: computer.kind,
+            providerRef: computer.providerRef,
+            providerAuthority: computer.providerAuthority,
             stopRequestedAt: null,
             memberCleanup: null,
-            memberThread: { memberGrant: input.memberGrant, memberBotId: bot.id },
+            memberThread: { memberGrant, memberBotId: botId },
           }
         : {};
-      const granted = await deps.prisma.computer.updateMany({
-        where: {
-          id: bot.computer.id,
-          state: "running",
-          restorePending: false,
-          maintenanceId: null,
-          ...memberScope,
-          ...(memberGrant && { screenGeneration: bot.computer.screenGeneration }),
-          controlHolder: { not: "user" },
-          controlLeaseId: null,
-          // A Dedicated run may request takeover after the snapshot above.
-          // Retry rather than overwrite that newly recorded pending binding.
-          ...(bot.computer.scope !== "team" ? { controlRunId: bot.computer.controlRunId } : {}),
-        },
-        data: {
-          controlHolder: "user",
-          controlLeaseId: leaseId,
-          ...advanceControlGeneration(input.memberGrant),
-          controlLeaseExpiresAt: expiresAt,
-          controlBotId: bot.id,
-          controlRunId:
-            dedicatedTakeoverRun?.id ?? (waitingForTakeover ? executionLease?.runId : null),
-          state: "running",
-        },
-      });
-      if (granted.count !== 1) {
+      const grantControl = async (tx: Prisma.TransactionClient) => {
+        if (memberGrant) {
+          if (!computer.memberThreadId) throw new IsolationError();
+          // Use the same lock order as private screen acquisition. A routine can
+          // claim the screen between the initial desktop lookup and this transaction.
+          await lockMemberGrant(tx, actor, computer.memberThreadId, memberGrant);
+          await tx.$executeRaw`SELECT id FROM computers WHERE id = ${computer.id} FOR UPDATE`;
+        }
+        const executionLease = await tx.computerExecutionLease.findUnique({
+          where: { computerId_botId: { computerId: computer.id, botId } },
+        });
+        const executionRun = executionLease
+          ? await tx.run.findUnique({
+              where: { id: executionLease.runId },
+              select: { botId: true, status: true },
+            })
+          : null;
+        // Dedicated computers do not hold Team execution leases. Preserve the pending
+        // request recorded by pauseRunForTakeover instead of clearing its run binding.
+        const dedicatedTakeoverRun =
+          computer.scope !== "team" && computer.controlRunId
+            ? await tx.run.findFirst({
+                where: {
+                  id: computer.controlRunId,
+                  spaceId: actor.spaceId,
+                  botId,
+                  status: "waiting_takeover",
+                },
+                select: { id: true },
+              })
+            : null;
+        const waitingForTakeover =
+          Boolean(dedicatedTakeoverRun) ||
+          (executionRun?.botId === botId &&
+            (executionRun.status === "waiting_takeover" ||
+              computer.controlRunId === executionLease?.runId));
+        if (
+          executionBlocksUserTakeover({
+            hasLease: Boolean(executionLease),
+            leaseExpiresAt: executionLease?.expiresAt,
+            runStatus: executionRun?.status,
+            takeoverRequested: waitingForTakeover,
+          })
+        ) {
+          throw new ORPCError("CONFLICT", { message: "Stop the bot first" });
+        }
+        // Preserve expired execution leases so the next worker gets a higher fence.
+        if (memberGrant) requireComputerProvider(deps.sandbox, toControlRef(computer));
+        const leaseId = randomUUID();
+        const expiresAt = new Date(Date.now() + takeoverLeaseMs());
+        const { count } = await tx.computer.updateMany({
+          where: {
+            id: computer.id,
+            state: "running",
+            restorePending: false,
+            maintenanceId: null,
+            ...memberScope,
+            ...(memberGrant && { screenGeneration: computer.screenGeneration }),
+            controlHolder: { not: "user" },
+            controlLeaseId: null,
+            // A Dedicated run may request takeover after the snapshot above.
+            // Retry rather than overwrite that newly recorded pending binding.
+            ...(computer.scope !== "team" ? { controlRunId: computer.controlRunId } : {}),
+          },
+          data: {
+            controlHolder: "user",
+            controlLeaseId: leaseId,
+            ...advanceControlGeneration(memberGrant),
+            controlLeaseExpiresAt: expiresAt,
+            controlBotId: botId,
+            controlRunId:
+              dedicatedTakeoverRun?.id ?? (waitingForTakeover ? executionLease?.runId : null),
+            state: "running",
+          },
+        });
+        return count === 1 ? { leaseId, expiresAt, takeoverRequested: waitingForTakeover } : null;
+      };
+      const granted = memberGrant
+        ? await deps.prisma.$transaction(grantControl)
+        : await grantControl(deps.prisma);
+      if (!granted) {
         const current = await deps.prisma.computer.findUnique({
-          where: { id: bot.computer.id, ...memberScope },
+          where: { id: computer.id, ...memberScope },
         });
         if (!current) {
           if (!memberGrant) throw new IsolationError();
@@ -1131,10 +1140,10 @@ export function createComputerRoutes({
         }
         return reuseTakeover(current);
       }
-      const result = await confirmTakeover(bot.computer.id, leaseId, expiresAt, {
-        takeoverRequested: waitingForTakeover,
+      const result = await confirmTakeover(computer.id, granted.leaseId, granted.expiresAt, {
+        takeoverRequested: granted.takeoverRequested,
       });
-      scheduleComputerSleep(deps.jobs, bot.computer.id);
+      scheduleComputerSleep(deps.jobs, computer.id);
       return result;
     }),
     release: authed.computer.release.use(memberAccess).handler(async ({ context, input }) => {

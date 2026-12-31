@@ -53,6 +53,7 @@ import {
 import { buildPlaybookFromRecording } from "@rakazo/core";
 import { containerNameFor } from "@rakazo/core/node/desktop-runtime";
 import { SCREEN_TARGET_ENDPOINT } from "@rakazo/core/node/screen-capability";
+import type { Prisma } from "@rakazo/db";
 import {
   createThreadEvents,
   hasUnconfirmedComputerStops,
@@ -1486,6 +1487,34 @@ describePostgres("Space collaboration through authenticated application HTTP", (
         runtime.mockRestore();
       }
     };
+    const takeoverDuring = async (
+      target: Awaited<ReturnType<typeof openPrivate>>,
+      write: (tx: Prisma.TransactionClient, computerId: string) => Promise<unknown>,
+    ) => {
+      const { id } = await machine();
+      const { response } = await handles.prisma.$transaction(async (tx) => {
+        const [writer] = await tx.$queryRaw<{ pid: number }[]>`
+          SELECT pg_backend_pid() AS pid FROM computers WHERE id = ${id} FOR UPDATE`;
+        await write(tx, id);
+        const response = request("computer/takeover", target, cookie, spaceId);
+        // Commit only after takeover has read the old desktop and is waiting for the writer.
+        await expect
+          .poll(
+            async () => {
+              const [row] = await handles.prisma.$queryRaw<{ waiting: boolean }[]>`
+                SELECT EXISTS (
+                  SELECT 1 FROM pg_stat_activity
+                  WHERE datname = current_database() AND ${writer!.pid} = ANY(pg_blocking_pids(pid))
+                ) AS waiting`;
+              return row?.waiting;
+            },
+            { timeout: 3500 },
+          )
+          .toBe(true);
+        return { response };
+      });
+      return response;
+    };
     const openTerminal = async (target: Awaited<ReturnType<typeof openPrivate>>) => {
       await call("computer/boot", target, cookie, spaceId);
       await call("computer/takeover", target, cookie, spaceId);
@@ -1523,6 +1552,7 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       machine,
       runPrivateTurn,
       runPrivateRoutine,
+      takeoverDuring,
       openTerminal,
     };
   }
@@ -2905,9 +2935,15 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       }) as typeof result;
     });
     try {
-      const response = await request("computer/status", target, cookie, spaceId);
+      const pending = await request("computer/status", target, cookie, spaceId);
       expect(read).toHaveBeenCalled();
-      expect(response.status).toBe(404);
+      const next = await request("computer/status", target, cookie, spaceId);
+      for (const response of [pending, next]) {
+        expect(response.status).toBe(404);
+        expect(await response.json()).toMatchObject({
+          json: { data: { memberAccessDenied: true } },
+        });
+      }
     } finally {
       read.mockRestore();
     }
@@ -3105,28 +3141,62 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     }
   });
 
+  it("keeps a late takeover from displacing a private routine that acquired the screen first", async () => {
+    const { openPrivate, machine, runPrivateRoutine, takeoverDuring } =
+      await memberComputerFixture();
+    const target = await openPrivate();
+    const observe = vi.spyOn(handles.sandbox, "observe");
+    let status: number | undefined;
+    try {
+      await runPrivateRoutine(target, async function* ({ runId }) {
+        yield { type: "tool", name: "list_files", args: { path: "" }, executionId: "list" };
+        const result = await takeoverDuring(target, (tx, computerId) =>
+          tx.computerExecutionLease.create({
+            data: {
+              computerId,
+              botId: target.botId,
+              runId,
+              fence: 1,
+              expiresAt: new Date(Date.now() + 60_000),
+            },
+          }),
+        );
+        status = result.status;
+        yield { type: "tool", name: "computer_observe", args: {}, executionId: "look" };
+        yield { type: "text", text: "Checked." };
+      });
+      expect(status).toBe(409);
+      expect((await machine()).controlLeaseId).toBeNull();
+      expect(
+        await handles.prisma.event.count({
+          where: { botId: target.botId, type: "computer.takeover.granted" },
+        }),
+      ).toBe(0);
+      expect(observe).toHaveBeenCalledOnce();
+    } finally {
+      observe.mockRestore();
+    }
+  });
+
   it("reports a concurrent stop as a takeover conflict without hiding the private chat", async () => {
-    const { spaceId, cookie, openPrivate, machine } = await memberComputerFixture();
+    const { spaceId, cookie, openPrivate, machine, takeoverDuring } = await memberComputerFixture();
     const target = await openPrivate();
     await call("computer/boot", target, cookie, spaceId);
     const { id } = await machine();
-    const computers = handles.prisma.computer;
-    const update = computers.updateMany.bind(computers);
-    const grant = vi.spyOn(computers, "updateMany").mockImplementationOnce((args) => {
-      const result = update(args);
-      return computers
-        .update({ where: { id }, data: { state: "suspending", stopRequestedAt: new Date() } })
-        .then(() => result) as typeof result;
-    });
     try {
-      expect((await request("computer/takeover", target, cookie, spaceId)).status).toBe(409);
+      const result = await takeoverDuring(target, (tx, computerId) =>
+        tx.computer.update({
+          where: { id: computerId },
+          data: { state: "suspending", stopRequestedAt: new Date() },
+        }),
+      );
+      expect(result.status).toBe(409);
       expect(await machine()).toMatchObject({ controlLeaseId: null });
       expect(await call("computer/status", target, cookie, spaceId)).toMatchObject({
         powerState: "stopping",
       });
     } finally {
-      grant.mockRestore();
-      await computers.deleteMany({ where: { id } });
+      await handles.prisma.computer.deleteMany({ where: { id } });
     }
   });
 
@@ -3134,9 +3204,10 @@ describePostgres("Space collaboration through authenticated application HTTP", (
     const { spaceId, cookie, change, openPrivate, machine } = await memberComputerFixture();
     const target = await openPrivate();
     await call("computer/boot", target, cookie, spaceId);
-    const computers = handles.prisma.computer;
-    const update = computers.updateMany.bind(computers);
-    const renew = async () => {
+    const sandbox: SandboxProvider = handles.sandbox;
+    const original = sandbox.provisionKind;
+    sandbox.provisionKind = async () => {
+      sandbox.provisionKind = original;
       await change({ kind: "pause" });
       await reconcilePrivateComputers();
       await change({ kind: "resume" });
@@ -3148,17 +3219,14 @@ describePostgres("Space collaboration through authenticated application HTTP", (
       const current = await call<{ leaseId: string }>("computer/takeover", next, cookie, spaceId);
       expect(current.leaseId).toBeTruthy();
       expect(await call("computer/takeover", next, cookie, spaceId)).toEqual(current);
+      return "fake";
     };
-    const grant = vi.spyOn(computers, "updateMany").mockImplementationOnce((args) => {
-      const result = update(args);
-      return renew().then(() => result) as typeof result;
-    });
     try {
       const response = await request("computer/takeover", target, cookie, spaceId);
       expect(response.status).toBe(404);
       expect(await machine()).toMatchObject({ controlHolder: "user" });
     } finally {
-      grant.mockRestore();
+      sandbox.provisionKind = original;
     }
   });
 
