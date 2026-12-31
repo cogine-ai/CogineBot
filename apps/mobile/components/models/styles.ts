@@ -97,6 +97,19 @@ export function createModelsStyles() {
       fontSize: 12,
       marginTop: 2,
     },
+    backupWarningCard: {
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: tokens.warning,
+      backgroundColor: tokens.card,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+    },
+    backupWarningText: {
+      color: tokens.warning,
+      fontSize: 13,
+      lineHeight: 18,
+    },
     backupActions: {
       flexDirection: "row",
       alignItems: "center",

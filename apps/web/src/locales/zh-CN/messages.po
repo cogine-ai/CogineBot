@@ -11470,3 +11470,11 @@ msgstr "因连续失败已自动暂停。请查看运行记录或模型设置，
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "展开全文"
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
+msgstr "当前所有备用模型都与默认模型属于同一服务商。建议添加一个来自 {providers} 的模型，以便额度用尽或限流时自动切换。"
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
+msgstr "当前所有备用模型都与默认模型属于同一服务商。建议再连接其他服务商，以便额度用尽或限流时自动切换。"

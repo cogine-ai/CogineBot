@@ -758,3 +758,26 @@ it("ignores an own-save receipt from before a same-ID Space reselection", async 
     },
   ]);
 });
+
+it("warns when all configured backups share the default provider and clears once a cross-provider backup is added", async () => {
+  backupApi.backups.mockResolvedValue([{ provider: "anthropic", modelId: "claude-sonnet" }]);
+  await act(async () => {
+    root.render(
+      <ModelBackupsSettings
+        {...scope}
+        catalog={catalog}
+        credentials={credentials}
+        defaultProvider="anthropic"
+      />,
+    );
+  });
+  await flush();
+
+  const warning = container.querySelector('[data-testid="same-provider-backup-warning"]');
+  expect(warning?.textContent).toContain("same provider");
+  expect(warning?.textContent).toContain("OpenAI");
+
+  await pickConnectedModel("OpenAI · GPT test");
+  await clickButton("Add");
+  expect(container.querySelector('[data-testid="same-provider-backup-warning"]')).toBeNull();
+});

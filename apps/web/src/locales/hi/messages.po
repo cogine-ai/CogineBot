@@ -11192,3 +11192,11 @@ msgstr "लगातार त्रुटियों के बाद अप�
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "पूरा संदेश दिखाएं"
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
+msgstr "सभी बैकअप मॉडल आपके डिफ़ॉल्ट मॉडल वाले ही प्रदाता का उपयोग करते हैं। कोटा या सीमा समाप्त होने पर फेलओवर के लिए {providers} से एक मॉडल जोड़ें।"
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
+msgstr "सभी बैकअप मॉडल आपके डिफ़ॉल्ट मॉडल वाले ही प्रदाता का उपयोग करते हैं। कोटा या सीमा समाप्त होने पर फेलओवर के लिए एक अन्य प्रदाता कनेक्ट करें।"

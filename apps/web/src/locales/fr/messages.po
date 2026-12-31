@@ -11192,3 +11192,11 @@ msgstr "Mise en pause automatiquement après des échecs répétés. Vérifiez l
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Afficher le message complet"
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
+msgstr "Tous les modèles de secours utilisent le même fournisseur que votre modèle par défaut. Ajoutez un modèle de {providers} pour basculer si le quota ou les limites sont atteints."
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
+msgstr "Tous les modèles de secours utilisent le même fournisseur que votre modèle par défaut. Connectez un autre fournisseur pour basculer si le quota ou les limites sont atteints."

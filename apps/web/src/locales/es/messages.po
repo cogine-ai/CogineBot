@@ -11192,3 +11192,11 @@ msgstr "Se pausó automáticamente tras fallos repetidos. Revisa el historial de
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Mostrar mensaje completo"
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
+msgstr "Todos los modelos de respaldo usan el mismo proveedor que tu modelo predeterminado. Agrega un modelo de {providers} para conmutar si se agota la cuota o los límites."
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
+msgstr "Todos los modelos de respaldo usan el mismo proveedor que tu modelo predeterminado. Conecta otro proveedor para conmutar si se agota la cuota o los límites."

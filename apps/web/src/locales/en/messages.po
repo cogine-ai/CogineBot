@@ -11647,3 +11647,11 @@ msgstr "Paused automatically after repeated failures. Check Run history or model
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Show full message"
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
+msgstr "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
+msgstr "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."

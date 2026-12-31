@@ -203,3 +203,67 @@ export function modelSettingsRequest(input: {
   }
   return { status: "ready", settings };
 }
+
+export type SameProviderBackupWarning = {
+  provider: string;
+  alternateProviders: string[];
+};
+
+function failoverPoolKey(provider: string, credentialId?: string | null): string {
+  const canonical = canonicalPiProviderId(provider.trim());
+  if (canonical === OPENAI_COMPATIBLE_PROVIDER_ID && credentialId) {
+    return `${canonical}:${credentialId}`;
+  }
+  return canonical;
+}
+
+/**
+ * Returns a warning when every connected backup model shares the same failover pool as the
+ * default model (so hitting that provider's quota or rate limit stops both primary and backup),
+ * along with any other connected providers available as cross-provider fallbacks.
+ */
+export function sameProviderBackupWarning(input: {
+  defaultProvider?: string | null;
+  defaultCredentialId?: string | null;
+  backups: readonly { provider: string; modelId: string; modelCredentialId?: string | null }[];
+  connectedOptions: readonly {
+    provider: string;
+    modelId: string;
+    providerName?: string;
+    modelCredentialId?: string | null;
+  }[];
+}): SameProviderBackupWarning | null {
+  const rawDefault = input.defaultProvider?.trim();
+  if (!rawDefault || input.backups.length === 0) return null;
+  const defaultKey = failoverPoolKey(rawDefault, input.defaultCredentialId);
+  const connectedBackups = input.backups.filter((backup) =>
+    input.connectedOptions.some(
+      (option) =>
+        canonicalPiProviderId(option.provider) === canonicalPiProviderId(backup.provider) &&
+        option.modelId === backup.modelId &&
+        (backup.modelCredentialId == null ||
+          (option.modelCredentialId ?? null) === backup.modelCredentialId),
+    ),
+  );
+  if (connectedBackups.length === 0) return null;
+  if (
+    connectedBackups.some(
+      (backup) => failoverPoolKey(backup.provider, backup.modelCredentialId) !== defaultKey,
+    )
+  ) {
+    return null;
+  }
+  const alternateProviders: string[] = [];
+  const seenAlternatePools = new Set<string>();
+  for (const option of input.connectedOptions) {
+    const poolKey = failoverPoolKey(option.provider, option.modelCredentialId);
+    if (poolKey === defaultKey || seenAlternatePools.has(poolKey)) continue;
+    seenAlternatePools.add(poolKey);
+    const label = option.providerName?.trim() || option.provider;
+    if (!alternateProviders.includes(label)) alternateProviders.push(label);
+  }
+  return {
+    provider: canonicalPiProviderId(rawDefault),
+    alternateProviders,
+  };
+}
