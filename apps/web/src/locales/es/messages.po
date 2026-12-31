@@ -11204,3 +11204,11 @@ msgstr "Lectura de caché"
 #: src/pages/RoutineRunHistory.tsx
 msgid "Output tokens"
 msgstr "Salida"
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
+msgstr "Todos los modelos de respaldo usan el mismo proveedor que tu modelo predeterminado. Agrega un modelo de {providers} para conmutar si se agota la cuota o los límites."
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
+msgstr "Todos los modelos de respaldo usan el mismo proveedor que tu modelo predeterminado. Conecta otro proveedor para conmutar si se agota la cuota o los límites."

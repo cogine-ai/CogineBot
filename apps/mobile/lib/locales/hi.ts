@@ -2358,4 +2358,8 @@ export const HI_MESSAGES: Record<string, string> = {
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "लगातार त्रुटियों के बाद अपने आप रुक गया। रन इतिहास या मॉडल सेटिंग्स जांचें, फिर फिर से शुरू करने के लिए सक्रिय चालू करें।",
   "Show full message": "पूरा संदेश दिखाएं",
+  "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out.":
+    "सभी बैकअप मॉडल आपके डिफ़ॉल्ट मॉडल वाले ही प्रदाता का उपयोग करते हैं। कोटा या सीमा समाप्त होने पर फेलओवर के लिए {providers} से एक मॉडल जोड़ें।",
+  "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
+    "सभी बैकअप मॉडल आपके डिफ़ॉल्ट मॉडल वाले ही प्रदाता का उपयोग करते हैं। कोटा या सीमा समाप्त होने पर फेलओवर के लिए एक अन्य प्रदाता कनेक्ट करें।",
 };

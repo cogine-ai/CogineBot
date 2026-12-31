@@ -2383,4 +2383,8 @@ export const KO_MESSAGES: Record<string, string> = {
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "반복된 오류로 자동 일시 중지되었습니다. 실행 기록 또는 모델 설정을 확인한 뒤 활성화를 다시 켜서 재개하세요.",
   "Show full message": "전체 메시지 보기",
+  "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out.":
+    "모든 백업 모델이 기본 모델과 동일한 제공업체를 사용합니다. 할당량이나 한도가 소진될 때 전환할 수 있도록 {providers}의 모델을 추가하세요.",
+  "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
+    "모든 백업 모델이 기본 모델과 동일한 제공업체를 사용합니다. 할당량이나 한도가 소진될 때 전환할 수 있도록 다른 제공업체를 연결하세요.",
 };

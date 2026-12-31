@@ -2452,4 +2452,8 @@ export const FR_MESSAGES: Record<string, string> = {
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "Mise en pause automatiquement après des échecs répétés. Vérifiez l’historique des exécutions ou les paramètres du modèle, puis réactivez-la pour reprendre.",
   "Show full message": "Afficher le message complet",
+  "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out.":
+    "Tous les modèles de secours utilisent le même fournisseur que votre modèle par défaut. Ajoutez un modèle de {providers} pour basculer si le quota ou les limites sont atteints.",
+  "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
+    "Tous les modèles de secours utilisent le même fournisseur que votre modèle par défaut. Connectez un autre fournisseur pour basculer si le quota ou les limites sont atteints.",
 };

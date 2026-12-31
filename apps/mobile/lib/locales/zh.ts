@@ -2421,4 +2421,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "因连续失败已自动暂停。请查看运行记录或模型设置，确认无误后重新打开「启用」即可恢复。",
   "Show full message": "展开全文",
+  "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out.":
+    "当前所有备用模型都与默认模型属于同一服务商。建议添加一个来自 {providers} 的模型，以便额度用尽或限流时自动切换。",
+  "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
+    "当前所有备用模型都与默认模型属于同一服务商。建议再连接其他服务商，以便额度用尽或限流时自动切换。",
 };

@@ -2543,6 +2543,10 @@ export function ModelSettingsOverlay({
                 spaceId={me.spaceId}
                 catalog={catalog}
                 credentials={credentials}
+                defaultProvider={me.defaultModelUnavailable ? null : me.defaultProvider}
+                defaultCredentialId={
+                  me.defaultModelUnavailable ? null : me.defaultModelCredentialId
+                }
                 connectionSave={connectionSave}
                 onCountChange={setBackupCount}
               />

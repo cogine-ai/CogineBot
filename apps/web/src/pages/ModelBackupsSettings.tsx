@@ -7,7 +7,7 @@ import {
   moveBackupChoice,
   sameBackupChoices,
 } from "@rakazo/contracts";
-import { catalogPickerItems } from "@rakazo/core";
+import { catalogPickerItems, sameProviderBackupWarning } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { currentSpaceSelectionGeneration, selectedSpaceId } from "../lib/rpc";
@@ -67,11 +67,15 @@ export function ModelBackupsSettings({
   spaceId,
   catalog,
   credentials,
+  defaultProvider,
+  defaultCredentialId,
   connectionSave,
   onCountChange,
 }: Scope & {
   catalog: ModelCatalogEntry[];
   credentials: ModelCredential[];
+  defaultProvider?: string | null;
+  defaultCredentialId?: string | null;
   connectionSave?: ModelConnectionSave | null;
   onCountChange?: (count: number) => void;
 }) {
@@ -131,6 +135,16 @@ export function ModelBackupsSettings({
   const draftKeys = new Set(currentState?.draft.map(backupChoiceKey) ?? []);
   const addableOptions = options.filter((option) => !draftKeys.has(backupChoiceKey(option)));
   const addableKey = currentState?.selectedKey ?? "";
+  const sameProviderWarning = useMemo(
+    () =>
+      sameProviderBackupWarning({
+        defaultProvider,
+        defaultCredentialId,
+        backups: currentState?.draft ?? [],
+        connectedOptions: options,
+      }),
+    [currentState?.draft, defaultCredentialId, defaultProvider, options],
+  );
   const editable = Boolean(
     currentState?.ready && !currentState.loading && !currentState.saving && selectedSpaceMatches,
   );
@@ -448,6 +462,28 @@ export function ModelBackupsSettings({
             <p className="mt-2 text-[12px] text-muted-foreground">
               <Trans>Maximum of 10 backup models.</Trans>
             </p>
+          ) : null}
+          {sameProviderWarning ? (
+            <div
+              role="note"
+              data-testid="same-provider-backup-warning"
+              className="mt-3 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2.5 text-[12.5px] leading-[1.5] text-warning"
+            >
+              {(() => {
+                const providers = sameProviderWarning.alternateProviders.slice(0, 3).join(", ");
+                return providers ? (
+                  <Trans>
+                    All backup models use the same provider as your default model. Add a model from{" "}
+                    {providers} to fail over if quota or limits run out.
+                  </Trans>
+                ) : (
+                  <Trans>
+                    All backup models use the same provider as your default model. Connect another
+                    provider to fail over if quota or limits run out.
+                  </Trans>
+                );
+              })()}
+            </div>
           ) : null}
           <div className="mt-3 flex flex-wrap items-end gap-2">
             <div className="min-w-0 flex-1 text-[13px] text-muted-foreground">

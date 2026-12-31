@@ -1,5 +1,6 @@
 import type { ModelBackupChoice } from "@rakazo/contracts";
 import { backupChoiceKey, MAX_MODEL_BACKUPS } from "@rakazo/contracts";
+import type { SameProviderBackupWarning } from "@rakazo/core";
 import { ActivityIndicator, Text, View } from "react-native";
 import type { t as translate } from "../../lib/i18n";
 import { native } from "../../lib/native";
@@ -18,6 +19,7 @@ type BackupModelListProps = {
   backupSaving: boolean;
   backupError: string | null;
   backupNotice: string | null;
+  sameProviderWarning?: SameProviderBackupWarning | null;
   addableCount: number;
   moveChoice: (key: string, direction: -1 | 1) => void;
   removeChoice: (key: string) => void;
@@ -38,6 +40,7 @@ export function BackupModelList({
   backupSaving,
   backupError,
   backupNotice,
+  sameProviderWarning,
   addableCount,
   moveChoice,
   removeChoice,
@@ -101,6 +104,20 @@ export function BackupModelList({
       )}
       {backupModels.length >= MAX_MODEL_BACKUPS ? (
         <Text style={styles.backupUnavailable}>{t("Maximum of 10 backup models.")}</Text>
+      ) : null}
+      {sameProviderWarning ? (
+        <View testID="same-provider-backup-warning" style={styles.backupWarningCard}>
+          <Text style={styles.backupWarningText}>
+            {sameProviderWarning.alternateProviders.length > 0
+              ? t(
+                  "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out.",
+                  { providers: sameProviderWarning.alternateProviders.slice(0, 3).join(", ") },
+                )
+              : t(
+                  "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.",
+                )}
+          </Text>
+        </View>
       ) : null}
       <NativeActionButton
         accessibilityLabel={t("Add connected model")}

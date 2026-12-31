@@ -2406,4 +2406,8 @@ export const TR_MESSAGES: Record<string, string> = {
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "Tekrarlanan hataların ardından otomatik olarak duraklatıldı. Çalıştırma geçmişini veya model ayarlarını kontrol edin, ardından devam etmek için Etkin seçeneğini yeniden açın.",
   "Show full message": "Tüm mesajı göster",
+  "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out.":
+    "Tüm yedek modeller varsayılan modelinizle aynı sağlayıcıyı kullanıyor. Kota veya limitler dolduğunda geçiş yapabilmek için {providers} üzerinden bir model ekleyin.",
+  "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
+    "Tüm yedek modeller varsayılan modelinizle aynı sağlayıcıyı kullanıyor. Kota veya limitler dolduğunda geçiş yapabilmek için başka bir sağlayıcı bağlayın.",
 };

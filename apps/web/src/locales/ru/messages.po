@@ -11260,3 +11260,11 @@ msgstr "Из кеша"
 #: src/pages/RoutineRunHistory.tsx
 msgid "Output tokens"
 msgstr "Вывод"
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
+msgstr "Все резервные модели используют того же провайдера, что и модель по умолчанию. Добавьте модель от {providers} для переключения при исчерпании квоты или лимитов."
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
+msgstr "Все резервные модели используют того же провайдера, что и модель по умолчанию. Подключите другого провайдера для переключения при исчерпании квоты или лимитов."
