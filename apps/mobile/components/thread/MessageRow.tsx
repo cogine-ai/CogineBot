@@ -78,9 +78,11 @@ type MessageRowProps = {
   artifactDescriptions: ReadonlyMap<string, string>;
   message: MobileMessage;
   repliedBlocks?: ReadonlySet<MessageBlock>;
+  groupReplyTimes?: ReadonlyMap<string, string>;
   actions: MessageRowActions;
   botId?: string;
   memberGrant?: string;
+  sharedChat?: boolean;
   bubbleBotId: string;
   groupId?: string;
   botName?: string;
@@ -106,6 +108,7 @@ type MessageRowProps = {
   windowWidth: number;
   enableJump: boolean;
   index: number;
+  isLatestBotMessage?: boolean;
 };
 
 export const MessageRow = memo(function MessageRow({
@@ -117,6 +120,7 @@ export const MessageRow = memo(function MessageRow({
   actions,
   botId,
   memberGrant,
+  sharedChat,
   bubbleBotId,
   groupId,
   botName,
@@ -136,6 +140,7 @@ export const MessageRow = memo(function MessageRow({
   replyFallbackText,
   messageReactions,
   repliedBlocks,
+  groupReplyTimes,
   activityBotId,
   activityColor,
   activityStatus,
@@ -143,6 +148,7 @@ export const MessageRow = memo(function MessageRow({
   windowWidth,
   enableJump,
   index,
+  isLatestBotMessage,
 }: MessageRowProps) {
   const tokens = useMobileTokens();
   const stopTarget = !readOnly && subagentStopTarget(message);
@@ -586,10 +592,12 @@ export const MessageRow = memo(function MessageRow({
                         : undefined
                     }
                     botId={bubbleBotId}
-                    memberChat={Boolean(memberGrant)}
+                    memberGrant={memberGrant}
+                    sharedChat={sharedChat}
                     groupId={groupId}
                     message={message}
                     repliedBlocks={repliedBlocks}
+                    groupReplyTimes={groupReplyTimes}
                     botName={botName}
                     bots={bots}
                     members={members}
@@ -602,6 +610,8 @@ export const MessageRow = memo(function MessageRow({
                     onPreviewDocumentArtifact={actions.previewDocumentArtifact}
                     onPreviewImage={actions.previewImage}
                     actionProps={actionProps}
+                    isLatestBotMessage={isLatestBotMessage}
+                    revealExpanded={highlighted}
                   />
                 </PagePreviewRowBounds.Provider>
               </NewestPageCards.Provider>

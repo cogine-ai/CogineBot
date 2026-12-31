@@ -7,7 +7,7 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageCaption } from "../components/message-caption";
-import { MessageTextCard } from "../components/thread/MessageTextCard";
+import { CollapsibleBotCaption, MessageTextCard } from "../components/thread/MessageTextCard";
 import type { MobileMessage } from "./api";
 import { activateUiLocale } from "./i18n";
 
@@ -27,8 +27,45 @@ vi.mock("./api", () => ({
 }));
 
 vi.mock("react-native", () => {
-  function View({ children }: { children?: ReactNode }) {
-    return createElement("div", null, children);
+  function View({
+    children,
+    testID,
+    style,
+  }: {
+    children?: ReactNode;
+    testID?: string;
+    style?: unknown;
+  }) {
+    const flat = Array.isArray(style) ? Object.assign({}, ...style) : style;
+    return createElement("div", { "data-testid": testID, style: flat }, children);
+  }
+  function Pressable({
+    children,
+    testID,
+    accessibilityRole,
+    accessibilityState,
+    onPress,
+    style,
+  }: {
+    children?: ReactNode;
+    testID?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { expanded?: boolean };
+    onPress?: (event: { stopPropagation?: () => void }) => void;
+    style?: unknown;
+  }) {
+    const flat = Array.isArray(style) ? Object.assign({}, ...style) : style;
+    return createElement(
+      "div",
+      {
+        "data-testid": testID,
+        role: accessibilityRole,
+        "aria-expanded": accessibilityState?.expanded,
+        onClick: onPress ? () => onPress({ stopPropagation: () => undefined }) : undefined,
+        style: flat,
+      },
+      children,
+    );
   }
   function Text(props: {
     children?: ReactNode;
@@ -47,7 +84,7 @@ vi.mock("react-native", () => {
     View,
     Text,
     ScrollView: View,
-    Pressable: View,
+    Pressable,
     TextInput: Text,
     Image: () => createElement("img"),
     Animated: { View, createAnimatedComponent: (component: unknown) => component },
@@ -174,5 +211,46 @@ describe("message captions", () => {
     await act(async () => links[0]?.click());
     expect(linking.openPage).toHaveBeenCalledWith("page-1");
     expect(linking.openURL).not.toHaveBeenCalled();
+  });
+
+  it("collapses long historical bot messages and toggles expand/collapse", () => {
+    const longText = "Long bot analysis paragraph. ".repeat(80);
+    const message: MobileMessage = {
+      id: "hist-bot",
+      role: "bot",
+      blocks: [{ kind: "text", text: longText }],
+    };
+    act(() => {
+      root.render(
+        <MessageTextCard message={message} actionProps={{}} isLatestBotMessage={false} />,
+      );
+    });
+    const toggle = container.querySelector<HTMLElement>('[data-testid="toggle-long-bot-message"]');
+    expect(toggle?.textContent).toBe("Show full message");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+
+    act(() => toggle?.click());
+    expect(toggle?.textContent).toBe("Show less");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+
+    act(() => {
+      root.render(<MessageTextCard message={message} actionProps={{}} isLatestBotMessage={true} />);
+    });
+    expect(container.querySelector('[data-testid="toggle-long-bot-message"]')).toBeNull();
+
+    const botRole = "bot" as const;
+    act(() => {
+      root.render(
+        <CollapsibleBotCaption
+          role={botRole}
+          text={longText}
+          isStreaming={false}
+          isLatestBotMessage={false}
+        />,
+      );
+    });
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="toggle-long-bot-message"]')?.textContent,
+    ).toBe("Show full message");
   });
 });

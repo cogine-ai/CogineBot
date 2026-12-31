@@ -61,6 +61,10 @@ export const HI_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "पिछले 24 घंटों में {total} में से {slow} पहले जवाबों में कम से कम 30 सेकंड लगे। कतार में प्रतीक्षा का समय जाँचें।",
   "Token usage": "टोकन उपयोग",
+  "{count} total": "कुल {count}",
+  "{count} failed": "{count} विफल",
+  "Avg. {time}": "औसत {time}",
+  "{rate} successful": "{rate} सफल",
   "Last 24 hours": "पिछले 24 घंटे",
   "Avg. per active day": "प्रति सक्रिय दिन औसत",
   "This prompt is no longer awaiting an answer": "इस अनुरोध पर अब जवाब का इंतज़ार नहीं है",
@@ -146,6 +150,8 @@ export const HI_MESSAGES: Record<string, string> = {
   "Close ticket": "टिकट बंद करें",
   Comments: "टिप्पणियाँ",
   "Add comment": "टिप्पणी जोड़ें",
+  "Replied {time}": "{time} पर जवाब मिला",
+  "Waiting for next reply": "अगले जवाब का इंतज़ार है",
   Replied: "जवाब मिला",
   "Waiting for {name}": "{name} के जवाब का इंतज़ार है",
   "Waiting for a teammate": "टीम के साथी के जवाब का इंतज़ार है",
@@ -2345,4 +2351,8 @@ export const HI_MESSAGES: Record<string, string> = {
     "इस नियम के तहत अब पुष्टि नहीं माँगी जाएगी। बाकी नियम लागू रहेंगे।",
   "This rule will no longer block the action. Other rules still apply.":
     "यह नियम अब इस कार्रवाई को नहीं रोकेगा। बाकी नियम लागू रहेंगे।",
+  "Paused after failures": "त्रुटियों के बाद रुका हुआ",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "लगातार त्रुटियों के बाद अपने आप रुक गया। रन इतिहास या मॉडल सेटिंग्स जांचें, फिर फिर से शुरू करने के लिए सक्रिय चालू करें।",
+  "Show full message": "पूरा संदेश दिखाएं",
 };

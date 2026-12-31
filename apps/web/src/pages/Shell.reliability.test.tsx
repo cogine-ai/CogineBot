@@ -23,7 +23,7 @@ import {
   rememberVerifiedComposerRecoveryTarget,
   restoreRejectedComposerDraft,
 } from "../lib/composer-rejected-draft";
-import { currentSpaceSelectionGeneration } from "../lib/rpc";
+import { currentSpaceSelectionGeneration, selectedSpaceId } from "../lib/rpc";
 
 const authMock = vi.hoisted(() => ({
   signOut: vi.fn(async () => ({ data: { success: true }, error: null })),
@@ -282,6 +282,7 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
     for (const s of openStreams) s.close();
     act(() => root.unmount());
     container.remove();
+    window.localStorage.clear();
     clearComposerDrafts();
     discardRejectedComposerDraft();
     authMock.signOut.mockReset().mockResolvedValue({ data: { success: true }, error: null });
@@ -299,8 +300,10 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
     clear?: (body: Record<string, unknown>) => Response | Promise<Response>;
     threadGet?: (body: Record<string, unknown>) => ThreadSnapshot | Promise<ThreadSnapshot>;
     routineTestRun?: (body: Record<string, unknown>) => Response | Promise<Response>;
+    routineUpdate?: (body: Record<string, unknown>) => Response | Promise<Response>;
     artifactCreate?: (body: Record<string, unknown>) => Response | Promise<Response>;
     computerStatus?: (body: Record<string, unknown>) => Response | Promise<Response>;
+    computerScreenUrl?: (body: Record<string, unknown>) => Response | Promise<Response>;
   }) {
     let subscribeAttempts = 0;
     let bootstrapAttempts = 0;
@@ -343,6 +346,10 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
         const body = await readBodyJson(input, init);
         return handlers.routineTestRun ? handlers.routineTestRun(body) : jsonResp({ ok: true });
       }
+      if (path === "/rpc/routines/update") {
+        const body = await readBodyJson(input, init);
+        return handlers.routineUpdate ? handlers.routineUpdate(body) : jsonResp({ ok: true });
+      }
       if (path === "/rpc/computer/status") {
         computerStatusCalls += 1;
         const body = await readBodyJson(input, init);
@@ -351,7 +358,10 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
           : jsonResp(boot.thread?.computer ?? null);
       }
       if (path === "/rpc/computer/screenUrl") {
-        return jsonResp({ url: null });
+        const body = await readBodyJson(input, init);
+        return handlers.computerScreenUrl
+          ? handlers.computerScreenUrl(body)
+          : jsonResp({ url: null });
       }
       if (path === "/rpc/threads/get") {
         const body = await readBodyJson(input, init);
@@ -1416,5 +1426,245 @@ describe("ShellPage reliability contracts (real fetch boundary, zero internal vi
     });
     await flush(12);
     expect(getComputerStatusCalls()).toBeGreaterThan(callsBefore);
+  });
+
+  it("omits nativeTriggers on ordinary Routine rename so unavailable native bindings are preserved", async () => {
+    const updatePayloads: Array<Record<string, unknown>> = [];
+    const existingRoutine = {
+      id: "routine-unavail-1",
+      botId: "chief",
+      name: "Original routine",
+      prompt: "Watch repo issues",
+      crons: ["0 9 * * *"],
+      timezone: "UTC",
+      active: true,
+      notify: false,
+      webhookEnabled: false,
+      githubEnabled: false,
+      messageProvider: null,
+      modelProvider: null,
+      modelId: null,
+      thinkingLevel: null,
+      lastRunAt: null,
+      nextRunAt: null,
+      createdAt: STAMP,
+      nativeTriggers: [
+        {
+          id: "nt-unavail-1",
+          version: 1,
+          routineId: "routine-unavail-1",
+          connectionId: "conn-revoked-gone",
+          spec: { kind: "drive.file_changed" as const, fileId: "file-revoked-1" },
+          armedAt: STAMP,
+        },
+      ],
+    };
+
+    installFetch({
+      bootstrap: () => ({
+        ...makeBootstrap(),
+        routines: [existingRoutine],
+      }),
+      routineUpdate: (body) => {
+        updatePayloads.push(body);
+        return jsonResp({
+          ...existingRoutine,
+          name: String(body.name ?? existingRoutine.name),
+        });
+      },
+    });
+
+    act(() => {
+      root.render(
+        <MemoryRouter initialEntries={["/app/chief?routine=routine-unavail-1"]}>
+          <Routes>
+            <Route path="/app/:botId" element={<ShellPage />} />
+            <Route path="*" element={<div>other</div>} />
+          </Routes>
+        </MemoryRouter>,
+      );
+    });
+    await flush(14);
+
+    // Rename the routine without editing its native triggers.
+    const nameInput = [...container.querySelectorAll<HTMLInputElement>("input")].find(
+      (i) => i.value === "Original routine",
+    );
+    expect(nameInput).toBeDefined();
+    act(() => {
+      const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setVal.call(nameInput!, "Renamed routine");
+      nameInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush(4);
+
+    const saveBtn = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Save",
+    );
+    expect(saveBtn).toBeDefined();
+    await act(async () => saveBtn!.click());
+    await flush(12);
+
+    expect(updatePayloads).toHaveLength(1);
+    expect(updatePayloads[0]!.name).toBe("Renamed routine");
+    expect("nativeTriggers" in updatePayloads[0]!).toBe(false);
+  });
+
+  it("defers opening Messaging Settings until the requested Slack installation spaceId is verified", async () => {
+    installFetch({
+      bootstrap: () => makeBootstrap(),
+    });
+    const fetchSpy = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+
+    act(() => {
+      root.render(
+        <MemoryRouter
+          initialEntries={["/app/chief?slackInstallation=settings&spaceId=space-inaccessible"]}
+        >
+          <Routes>
+            <Route path="/app/:botId" element={<ShellPage />} />
+            <Route path="*" element={<div>other</div>} />
+          </Routes>
+        </MemoryRouter>,
+      );
+    });
+    // Allow lazy overlays (if erroneously opened) to resolve and fire their initial RPCs.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    await flush(14);
+
+    // Must NEVER open MessagingSettingsOverlay or fire installation/connection RPCs under the active Space
+    // when the target spaceId from ?slackInstallation=settings&spaceId=... is inaccessible.
+    const requestedPaths = fetchSpy.mock.calls.map(([input]) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      return new URL(url, "http://localhost").pathname;
+    });
+    expect(
+      requestedPaths.filter(
+        (p) => p.startsWith("/rpc/messaging/") && p !== "/rpc/messaging/status",
+      ),
+    ).toEqual([]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("switches to the requested authorized Space instead of opening Slack settings in the current Space", async () => {
+    const boot = makeBootstrap();
+    installFetch({
+      bootstrap: () => ({
+        ...boot,
+        spaces: [
+          ...boot.spaces,
+          {
+            id: "space-2",
+            name: "Team Space",
+            isDefault: false,
+            hasContent: true,
+            bots: [],
+            groups: [],
+            externalConversations: [],
+            botSections: [],
+          },
+        ],
+      }),
+    });
+    const fetchSpy = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+
+    act(() => {
+      root.render(
+        <MemoryRouter initialEntries={["/app/chief?slackInstallation=settings&spaceId=space-2"]}>
+          <Routes>
+            <Route path="/app/:botId" element={<ShellPage />} />
+            <Route path="*" element={<div>other</div>} />
+          </Routes>
+        </MemoryRouter>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    await flush(14);
+
+    // Must switch the selected Space to space-2 and MUST NOT open MessagingSettingsOverlay under space-1.
+    expect(selectedSpaceId()).toBe("space-2");
+    const requestedPaths = fetchSpy.mock.calls.map(([input]) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      return new URL(url, "http://localhost").pathname;
+    });
+    expect(
+      requestedPaths.filter(
+        (p) => p.startsWith("/rpc/messaging/") && p !== "/rpc/messaging/status",
+      ),
+    ).toEqual([]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("shows screen error alert and maintenance menu on 409 computer/screenUrl and recovers on Retry screen", async () => {
+    let failScreen = true;
+    const runningComputer: ComputerStatus = {
+      botId: "chief",
+      mode: "dedicated",
+      kind: "docker",
+      state: "running",
+      controlHolder: "user",
+      controlBotId: "chief",
+      takeoverRequested: false,
+      screenAvailable: true,
+      screenWidth: 1280,
+      screenHeight: 720,
+      homeRevision: "rev-1",
+      busyBotName: null,
+      canUpdate: false,
+      terminalAvailable: true,
+    };
+
+    installFetch({
+      bootstrap: () => makeBootstrap({ computer: runningComputer }),
+      computerStatus: () => jsonResp(runningComputer),
+      computerScreenUrl: () =>
+        failScreen
+          ? new Response(
+              JSON.stringify({
+                json: {
+                  defined: false,
+                  code: "CONFLICT",
+                  status: 409,
+                  message: "The computer screen is temporarily busy. Retry in a moment.",
+                },
+              }),
+              { status: 409, headers: { "content-type": "application/json" } },
+            )
+          : jsonResp({ url: "https://screen.example/vnc.html" }),
+    });
+
+    mountShell();
+    await flush(12);
+
+    const computerBtn = container.querySelector<HTMLButtonElement>(
+      'button[title="Agent computer"]',
+    );
+    expect(computerBtn).not.toBeNull();
+    await act(async () => computerBtn!.click());
+    await flush(12);
+
+    const preview = container.querySelector('[data-testid="computer-preview"]');
+    expect(preview).not.toBeNull();
+    expect(preview!.querySelector('[role="alert"]')?.textContent).toContain("temporarily busy");
+    // Maintenance menu MUST stay accessible during screen connection error on a running computer.
+    expect(container.querySelector('[data-testid="computer-more-button"]')).not.toBeNull();
+
+    failScreen = false;
+    const retryBtn = [...preview!.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Retry screen",
+    );
+    expect(retryBtn).toBeDefined();
+    await act(async () => retryBtn!.click());
+    await flush(12);
+
+    expect(preview!.querySelector("iframe")?.getAttribute("src")).toBe(
+      "https://screen.example/vnc.html",
+    );
+    expect(preview!.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[data-testid="computer-more-button"]')).toBeNull();
   });
 });

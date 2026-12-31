@@ -11179,3 +11179,16 @@ msgstr "हटाए जाने वाले निजी कंप्यू�
 #: src/pages/KnowledgeSection.tsx
 msgid "Use all shared skills"
 msgstr "सभी साझा कौशल इस्तेमाल करें"
+
+#: src/pages/RoutineEditor.tsx
+#: src/pages/shell/on-hand.tsx
+msgid "Paused after failures"
+msgstr "त्रुटियों के बाद रुका हुआ"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume."
+msgstr "लगातार त्रुटियों के बाद अपने आप रुक गया। रन इतिहास या मॉडल सेटिंग्स जांचें, फिर फिर से शुरू करने के लिए सक्रिय चालू करें।"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "पूरा संदेश दिखाएं"

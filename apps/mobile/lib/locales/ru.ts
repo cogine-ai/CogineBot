@@ -57,6 +57,10 @@ export const RU_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "За 24 часа ожидание первого ответа заняло не менее 30 секунд в {slow} случаях из {total}. Проверьте время в очереди.",
   "Token usage": "Расход токенов",
+  "{count} total": "Всего {count}",
+  "{count} failed": "Ошибок {count}",
+  "Avg. {time}": "В среднем {time}",
+  "{rate} successful": "Успешно {rate}",
   "Last 24 hours": "За 24 часа",
   "Avg. per active day": "В среднем за активный день",
   "This prompt is no longer awaiting an answer": "Ответ на этот вопрос больше не требуется",
@@ -143,6 +147,8 @@ export const RU_MESSAGES: Record<string, string> = {
   "Close ticket": "Закрыть задачу",
   Comments: "Комментарии",
   "Add comment": "Добавить комментарий",
+  "Replied {time}": "Ответ в {time}",
+  "Waiting for next reply": "Ожидание следующего ответа",
   Replied: "Ответ получен",
   "Waiting for {name}": "Ждём ответа от {name}",
   "Waiting for a teammate": "Ждём ответа от коллеги",
@@ -2401,4 +2407,8 @@ export const RU_MESSAGES: Record<string, string> = {
     "Это правило больше не будет требовать подтверждения. Остальные правила продолжат действовать.",
   "This rule will no longer block the action. Other rules still apply.":
     "Это правило больше не будет блокировать действие. Остальные правила продолжат действовать.",
+  "Paused after failures": "Приостановлена из-за ошибок",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "Автоматически приостановлена после повторяющихся ошибок. Проверьте историю запусков или настройки модели, затем снова включите «Активно» для возобновления.",
+  "Show full message": "Показать сообщение полностью",
 };

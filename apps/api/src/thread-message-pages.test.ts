@@ -95,8 +95,9 @@ describe("thread message pages", () => {
     expect(projectThreadEventPageFallback(progress)).toBe(progress);
   });
 
-  it("projects new peer MCP approvals consistently in normal/around pages and SSE", async () => {
-    const approval = {
+  it.each([
+    { kind: "computer", state: "Needs you", text: "Confirm access" },
+    {
       kind: "mcp_approval",
       name: "Example",
       serverId: "server-1",
@@ -104,7 +105,8 @@ describe("thread message pages", () => {
       transport: "stdio",
       endpoint: null,
       needsOAuth: false,
-    };
+    },
+  ])("projects peer $kind consistently in normal/around pages and SSE", async (approval) => {
     const original = {
       id: "mcp-target",
       threadId: "thread-1",

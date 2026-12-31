@@ -177,6 +177,10 @@ export const ZH_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "过去 24 小时，我的 {total} 次首次回复中，有 {slow} 次耗时至少 30 秒。建议先查看排队时间。",
   "Token usage": "Token 用量",
+  "{count} total": "共 {count} 次",
+  "{count} failed": "失败 {count} 次",
+  "Avg. {time}": "平均 {time}",
+  "{rate} successful": "成功率 {rate}",
   "Last 24 hours": "近 24 小时",
   "Avg. per active day": "此前活跃日均",
   "This prompt is no longer awaiting an answer": "这个问题已无需回答",
@@ -261,6 +265,8 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Close ticket": "关闭工单",
   Comments: "评论",
   "Add comment": "添加评论",
+  "Replied {time}": "{time} 已回复",
+  "Waiting for next reply": "等待下次回复",
   Replied: "已回复",
   "Waiting for {name}": "等待 {name} 回复",
   "Waiting for a teammate": "等待队友回复",
@@ -2443,4 +2449,8 @@ export const ZH_MESSAGES: Record<string, string> = {
     "移除后，这条规则将不再要求确认。其他规则仍然有效。",
   "This rule will no longer block the action. Other rules still apply.":
     "移除后，这条规则将不再阻止该操作。其他规则仍然有效。",
+  "Paused after failures": "因连续失败自动暂停",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "因连续失败已自动暂停。请查看运行记录或模型设置，确认无误后重新打开「启用」即可恢复。",
+  "Show full message": "展开全文",
 };

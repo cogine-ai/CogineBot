@@ -59,6 +59,10 @@ export const DE_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "In den letzten 24 Stunden dauerten {slow} von {total} ersten Antworten mindestens 30 Sekunden. Prüfe die Wartezeit.",
   "Token usage": "Tokenverbrauch",
+  "{count} total": "{count} gesamt",
+  "{count} failed": "{count} fehlgeschlagen",
+  "Avg. {time}": "Ø {time}",
+  "{rate} successful": "{rate} erfolgreich",
   "Last 24 hours": "Letzte 24 Stunden",
   "Avg. per active day": "Ø pro aktivem Tag",
   "This prompt is no longer awaiting an answer": "Diese Frage erfordert keine Antwort mehr",
@@ -147,6 +151,8 @@ export const DE_MESSAGES: Record<string, string> = {
   "Close ticket": "Ticket schließen",
   Comments: "Kommentare",
   "Add comment": "Kommentar hinzufügen",
+  "Replied {time}": "Antwort um {time}",
+  "Waiting for next reply": "Warte auf nächste Antwort",
   Replied: "Geantwortet",
   "Waiting for {name}": "Warten auf {name}",
   "Waiting for a teammate": "Warten auf ein Teammitglied",
@@ -2430,4 +2436,8 @@ export const DE_MESSAGES: Record<string, string> = {
     "Diese Regel verlangt keine Bestätigung mehr. Andere Regeln gelten weiterhin.",
   "This rule will no longer block the action. Other rules still apply.":
     "Diese Regel blockiert die Aktion nicht mehr. Andere Regeln gelten weiterhin.",
+  "Paused after failures": "Nach Fehlern pausiert",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "Nach wiederholten Fehlern automatisch pausiert. Prüfe den Ausführungsverlauf oder die Modelleinstellungen und aktiviere sie anschließend wieder.",
+  "Show full message": "Vollständige Nachricht anzeigen",
 };

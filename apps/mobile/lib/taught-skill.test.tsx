@@ -7,11 +7,21 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import TaughtSkillScreen from "../app/taught-skill";
 import { hasVisibleMessagePresentation, messagePresentationSegments } from "./message-presentation";
 
-const app = vi.hoisted(() => ({ rpc: vi.fn(), push: vi.fn(), scope: 1, alert: vi.fn() }));
+const app = vi.hoisted(() => ({
+  rpc: vi.fn(),
+  push: vi.fn(),
+  scope: 1,
+  memberGrant: undefined as string | undefined,
+  alert: vi.fn(),
+}));
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: app.push }),
   useIsFocused: () => true,
-  useLocalSearchParams: () => ({ botId: "writer", skillId: "lesson" }),
+  useLocalSearchParams: () => ({
+    botId: "writer",
+    skillId: "lesson",
+    memberGrant: app.memberGrant,
+  }),
   Stack: { Screen: () => null },
 }));
 vi.mock("./api", () => ({
@@ -114,6 +124,7 @@ beforeEach(() => {
   div = document.createElement("div");
   root = createRoot(div);
   app.scope = 1;
+  app.memberGrant = undefined;
   vi.clearAllMocks();
   skill = {
     id: "lesson",
@@ -198,6 +209,104 @@ it("keeps unsaved input on failure and never runs a stale version", async () => 
     (div.querySelector('textarea[aria-label="Skill name"]') as HTMLTextAreaElement).value,
   ).toBe("Retry me");
 });
+function privateLesson(grant = "private", sharedChat = false) {
+  app.memberGrant = "private";
+  app.rpc.mockImplementation(async (path: string, input: Record<string, unknown>) => {
+    if (path === "bots/get")
+      return { id: "writer", spaceId: "space", chatAccess: { kind: "member", grant, sharedChat } };
+    if (path === "threads/get")
+      return { ...respond(path, input), memberGrant: grant, botId: "writer" };
+    return respond(path, input);
+  });
+}
+it("edits, tests and saves in the private conversation without offering owner actions", async () => {
+  privateLesson();
+  await render();
+  await edit("Skill name", "Review");
+  await press("Test run");
+  await press("View chat");
+  expect(app.push).toHaveBeenCalledWith({
+    pathname: "/thread",
+    params: { botId: "writer", messageId: "answer" },
+  });
+  await press("Save");
+  expect(div.textContent).toContain("Saved");
+  expect(div.textContent).not.toContain("Add to routine");
+  for (const path of ["skills/get", "skills/updateDraft", "skills/testRun", "skills/save"]) {
+    const calls = app.rpc.mock.calls.filter(([p]) => p === path);
+    expect(calls.length).toBeGreaterThan(0);
+    for (const [, input] of calls)
+      expect(input).toMatchObject({ memberGrant: "private", skillId: "lesson" });
+  }
+});
+it.each([
+  ["new", false],
+  ["private", true],
+] as const)(
+  "hides a lesson after the private grant changes (%s, %s)",
+  async (grant, sharedChat) => {
+    privateLesson(grant, sharedChat);
+    await render();
+    expect(div.querySelector("textarea")).toBeNull();
+    expect(app.rpc.mock.calls.some(([p]) => p === "skills/save")).toBe(false);
+  },
+);
+it("clears the private draft on a denied write without starting a trial", async () => {
+  privateLesson();
+  await render();
+  await edit("Skill name", "Private steps");
+  app.rpc.mockRejectedValueOnce(Object.assign(new Error("Denied"), { status: 403 }));
+  await press("Test run");
+  expect(div.querySelector("textarea")).toBeNull();
+  expect(app.rpc.mock.calls.some(([p]) => p === "skills/testRun")).toBe(false);
+});
+it("returns to the same private computer for a recording", async () => {
+  privateLesson();
+  skill.status = "recording";
+  await render();
+  await press("Continue teaching");
+  expect(app.push).toHaveBeenCalledWith({
+    pathname: "/computer",
+    params: expect.objectContaining({ botId: "writer", memberGrant: "private" }),
+  });
+});
+it.each(["changed", "shared", 403, 404, 503] as const)(
+  "handles a private trial that loses access (%s)",
+  async (reason) => {
+    vi.useFakeTimers();
+    try {
+      privateLesson();
+      const normal = app.rpc.getMockImplementation()!;
+      let running = true;
+      app.rpc.mockImplementation(async (path, input) => {
+        if (path !== "threads/get") return normal(path, input);
+        if (!running && typeof reason === "number")
+          throw Object.assign(new Error("Failed"), { status: reason });
+        return {
+          botId: "writer",
+          messages: [],
+          memberGrant: !running && reason === "changed" ? "other" : "private",
+          sharedChat: !running && reason === "shared",
+          run: { id: "test", status: "running" },
+        };
+      });
+      await render();
+      await press("Test run");
+      expect(div.textContent).toContain("Running");
+      running = false;
+      await act(async () => vi.advanceTimersByTimeAsync(3500));
+      if (reason === 503) {
+        expect(div.querySelector("textarea")).not.toBeNull();
+        expect(div.textContent).toContain("Retry");
+      } else {
+        expect(div.querySelector("textarea")).toBeNull();
+        expect(div.textContent).not.toContain("Sort notes");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 it("rejects a skill from another Bot", async () => {
   skill.botId = "other";
   await render();

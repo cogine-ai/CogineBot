@@ -16,6 +16,7 @@ import {
   groupVoiceChats,
   isApprovalAskBlock,
   isPeerReceiptBlocks,
+  latestBotTextMessageId,
   messageAttachmentLabels,
   projectMessageReactions,
   projectRunTimeline,
@@ -245,6 +246,13 @@ export const Transcript = memo(function Transcript({
   const displayItems = useMemo(
     () => projectRunTimeline(items, holdingRuns, Boolean(singleBotId)),
     [items, holdingRuns, singleBotId],
+  );
+  const latestBotMessageId = useMemo(
+    () =>
+      latestBotTextMessageId(
+        displayItems.flatMap((item) => (item.kind === "message" ? [item.message] : [])),
+      ),
+    [displayItems],
   );
   const lastRunId = displayItems.at(-1)?.runId;
   const lastHoldingId = lastRunId ? holdingRuns.get(lastRunId)?.itemId : undefined;
@@ -785,6 +793,8 @@ export const Transcript = memo(function Transcript({
                         onSpeak={() => onSpeak(message)}
                         onOpenComputer={onOpenComputer}
                         showToolActivity={showToolActivity}
+                        isLatestBotMessage={message.id === latestBotMessageId}
+                        revealExpanded={scrollRequest?.messageId === message.id}
                         hoverActions={
                           peerReceipt || readOnly || message.blocks.length === 0 ? undefined : (
                             <MessageHoverActions

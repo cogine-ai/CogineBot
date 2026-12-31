@@ -2,6 +2,10 @@ import type { MessageBlock } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
 import {
   attachmentLabels,
+  isCollapsibleLongBotMessage,
+  LONG_BOT_MESSAGE_CHAR_THRESHOLD,
+  LONG_BOT_MESSAGE_LINE_THRESHOLD,
+  latestBotTextMessageId,
   messageAttachmentLabels,
   messageBlocksForQuestionCards,
 } from "./message-presentation.js";
@@ -115,4 +119,63 @@ it("distinguishes duplicate-name versions across loaded messages without countin
     ["a", "1 · 7 B"],
     ["b", "2 · 7 B"],
   ]);
+});
+
+describe("long historical bot message collapsing", () => {
+  const longByChars = "A".repeat(LONG_BOT_MESSAGE_CHAR_THRESHOLD);
+  const longByLines = Array.from(
+    { length: LONG_BOT_MESSAGE_LINE_THRESHOLD },
+    (_, i) => `Line ${i}`,
+  ).join("\n");
+
+  it("collapses historical bot text exceeding character or line thresholds", () => {
+    expect(isCollapsibleLongBotMessage(longByChars)).toBe(true);
+    expect(isCollapsibleLongBotMessage(longByLines)).toBe(true);
+    expect(isCollapsibleLongBotMessage("A".repeat(LONG_BOT_MESSAGE_CHAR_THRESHOLD - 1))).toBe(
+      false,
+    );
+    expect(
+      isCollapsibleLongBotMessage(
+        Array.from({ length: LONG_BOT_MESSAGE_LINE_THRESHOLD - 1 }, (_, i) => `Line ${i}`).join(
+          "\n",
+        ),
+      ),
+    ).toBe(false);
+  });
+
+  it("never collapses latest, streaming, or force-expanded messages", () => {
+    expect(isCollapsibleLongBotMessage(longByChars, { isLatest: true })).toBe(false);
+    expect(isCollapsibleLongBotMessage(longByChars, { isStreaming: true })).toBe(false);
+    expect(isCollapsibleLongBotMessage(longByChars, { forceExpanded: true })).toBe(false);
+  });
+
+  it("identifies the latest completed bot text message while ignoring user messages, peer receipts, and live progress", () => {
+    expect(
+      latestBotTextMessageId([
+        { id: "m1", role: "bot", blocks: [{ kind: "text", text: "First report" }] },
+        { id: "m2", role: "user", blocks: [{ kind: "text", text: "Follow up" }] },
+        {
+          id: "m3",
+          role: "bot",
+          blocks: [
+            {
+              kind: "bot_message_sent",
+              toBotId: "b2",
+              toBotName: "Helper",
+              text: "Check this",
+            },
+          ],
+        },
+        { id: "progress:run-1", role: "bot", blocks: [{ kind: "text", text: "Streaming..." }] },
+      ]),
+    ).toBe("m1");
+
+    expect(
+      latestBotTextMessageId([
+        { id: "m1", role: "bot", blocks: [{ kind: "text", text: "Old report" }] },
+        { id: "m2", role: "bot", blocks: [{ kind: "text", text: "New report" }] },
+        { id: "m3", role: "user", blocks: [{ kind: "text", text: "Thanks" }] },
+      ]),
+    ).toBe("m2");
+  });
 });

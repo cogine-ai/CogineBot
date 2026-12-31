@@ -14,6 +14,7 @@ import {
   redactSecrets,
   SITE_SENDING_TOOLS,
   sanitizeMessagingLabel,
+  workToolLabel,
 } from "@rakazo/core";
 import { normalizedHttpUrl, urlSite } from "@rakazo/core/egress";
 import { redactApprovalUrl, redactToolArgsForApproval } from "./auto-review.js";
@@ -267,8 +268,9 @@ export function buildApprovalAskBlock(
   const batch = options?.batch;
   const batchSummary = batch?.actions.join(", ");
   const summaryArgs = options?.resolvedScope ? (reviewArgs ?? {}) : args;
+  const workAction = humanizedWorkToolAction(toolName);
   const summary = externalT3Target
-    ? `${toolName} → ${externalT3Target.threadId} (${externalT3Target.title})`
+    ? `${workAction ?? toolName} “${externalT3Target.title}” (${externalT3Target.threadId})`
     : describeApprovalAction(toolName, summaryArgs);
   const externalT3Detail = externalT3Target
     ? [
@@ -379,7 +381,14 @@ function describeApprovalAction(toolName: string, args: Record<string, unknown>)
     return `Create bot “${name}”`;
   }
   const target = pickScopeLabel(args);
-  return target ? `${toolName} → ${target}` : toolName;
+  const displayName = humanizedWorkToolAction(toolName) ?? toolName;
+  return target ? `${displayName} → ${target}` : displayName;
+}
+
+function humanizedWorkToolAction(toolName: string): string | undefined {
+  const label = workToolLabel(toolName);
+  if (!label) return undefined;
+  return label.charAt(0).toLowerCase() + label.slice(1);
 }
 
 function formatApprovalDetail(

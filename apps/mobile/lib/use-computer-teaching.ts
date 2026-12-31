@@ -1,4 +1,5 @@
 import { TaughtSkillSchema } from "@rakazo/contracts";
+import { memberComputerAccessDenied } from "@rakazo/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ApiRequestContext } from "./api";
 import { rpc } from "./api";
@@ -25,11 +26,16 @@ export function useComputerTeaching(
   targetKey: string,
   enabled: boolean,
   onChange: (lesson: Lesson) => void,
+  memberGrant: string | undefined,
+  onRequestError: (cause: unknown) => void,
 ) {
   const [retry, setRetry] = useState(0);
+  const errorHandler = useRef(onRequestError);
+  errorHandler.current = onRequestError;
+  const grant = useMemo(() => (memberGrant ? { memberGrant } : {}), [memberGrant]);
   const owner = useMemo(
-    () => ({ scope: captureMobileScope(), botId }),
-    [targetKey, botId, enabled, retry],
+    () => ({ scope: captureMobileScope(), botId, grant }),
+    [targetKey, botId, enabled, retry, grant],
   );
   const [checked, setChecked] = useState<{
     owner: typeof owner;
@@ -53,23 +59,28 @@ export function useComputerTeaching(
       const context = { ...(await spaceRequestContext(owner.scope, isCurrent)), isCurrent };
       const rows = summary
         .array()
-        .parse(await rpc("skills/list", { botId }, { requestContext: context, signal }));
+        .parse(await rpc("skills/list", { botId, ...grant }, { requestContext: context, signal }));
       const owned = rows.filter((row) => row.botId === botId);
       // A suspended worker may not have finalized an expired recording yet.
       const current = owned.find((row) => row.status === "recording");
       if (current?.expiresAt && Date.parse(current.expiresAt) <= Date.now()) {
         const ended = summary.parse(
-          await rpc("skills/get", { skillId: current.id }, { requestContext: context, signal }),
+          await rpc(
+            "skills/get",
+            { skillId: current.id, ...grant },
+            { requestContext: context, signal },
+          ),
         );
         if (ended.id !== current.id || ended.botId !== botId) throw new Error();
         owned[owned.indexOf(current)] = ended;
       }
       if (isCurrent()) setChecked({ owner, context, rows: owned });
-    })().catch(() => {
+    })().catch((cause) => {
+      if (isCurrent()) errorHandler.current(cause);
       if (isCurrent()) setFailure({ owner, message: t("Could not check teaching status") });
     });
     return () => controller.abort();
-  }, [owner, enabled, botId]);
+  }, [owner, enabled, botId, grant]);
 
   useEffect(() => {
     if (!recording?.expiresAt || busy || error) return;
@@ -88,11 +99,16 @@ export function useComputerTeaching(
           "computer/input",
           {
             botId,
+            ...grant,
             kind: input.kind,
             payload: { ...input.payload, skillId: recording.id },
           },
           { requestContext: context },
-        );
+        ).catch((cause: unknown) => {
+          if (context.isCurrent?.() && memberComputerAccessDenied(cause))
+            errorHandler.current(cause);
+          throw cause;
+        });
         if (!result?.ok) throw new Error();
       },
       () => {
@@ -100,7 +116,7 @@ export function useComputerTeaching(
           setFailure({ owner, message: t("Input not confirmed. Check the screen.") });
       },
     );
-  }, [botId, owner, recording, context]);
+  }, [botId, owner, recording, context, grant]);
   useEffect(() => () => queue?.close(), [queue]);
 
   async function change(goal?: string, boot = false) {
@@ -113,12 +129,12 @@ export function useComputerTeaching(
     try {
       if (recording) {
         if (!(await queue?.drain())) return;
-      } else if (boot) await rpc("computer/boot", { botId }, options);
+      } else if (boot) await rpc("computer/boot", { botId, ...grant }, options);
       if (!active.context.isCurrent()) return;
       const next = summary.parse(
         recording
-          ? await rpc("skills/stop", { skillId: recording.id }, options)
-          : await rpc("skills/start", { botId, goal: goal?.trim() }, options),
+          ? await rpc("skills/stop", { skillId: recording.id, ...grant }, options)
+          : await rpc("skills/start", { botId, ...grant, goal: goal?.trim() }, options),
       );
       if (!active.context.isCurrent()) return;
       if (
@@ -130,7 +146,8 @@ export function useComputerTeaching(
         throw new Error();
       setChecked({ ...active, rows: [next, ...active.rows.filter((row) => row.id !== next.id)] });
       onChange(next);
-    } catch {
+    } catch (cause) {
+      if (active.context.isCurrent()) errorHandler.current(cause);
       if (active.context.isCurrent())
         setFailure({ owner, message: t("Update not confirmed. Check the current status.") });
     } finally {
