@@ -11188,3 +11188,7 @@ msgstr "En pause après des échecs"
 #: src/pages/RoutineEditor.tsx
 msgid "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume."
 msgstr "Mise en pause automatiquement après des échecs répétés. Vérifiez l’historique des exécutions ou les paramètres du modèle, puis réactivez-la pour reprendre."
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "Afficher le message complet"

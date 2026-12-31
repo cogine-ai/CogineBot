@@ -11643,3 +11643,7 @@ msgstr "Paused after failures"
 #: src/pages/RoutineEditor.tsx
 msgid "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume."
 msgstr "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume."
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "Show full message"

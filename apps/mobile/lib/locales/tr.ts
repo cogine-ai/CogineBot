@@ -2402,4 +2402,5 @@ export const TR_MESSAGES: Record<string, string> = {
   "Paused after failures": "Hatalar nedeniyle duraklatıldı",
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "Tekrarlanan hataların ardından otomatik olarak duraklatıldı. Çalıştırma geçmişini veya model ayarlarını kontrol edin, ardından devam etmek için Etkin seçeneğini yeniden açın.",
+  "Show full message": "Tüm mesajı göster",
 };

@@ -11188,3 +11188,7 @@ msgstr "Pausada após falhas"
 #: src/pages/RoutineEditor.tsx
 msgid "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume."
 msgstr "Pausada automaticamente após falhas repetidas. Verifique o histórico de execuções ou as configurações do modelo e ative novamente para retomar."
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "Mostrar mensagem completa"

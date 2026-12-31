@@ -108,6 +108,7 @@ type MessageRowProps = {
   windowWidth: number;
   enableJump: boolean;
   index: number;
+  isLatestBotMessage?: boolean;
 };
 
 export const MessageRow = memo(function MessageRow({
@@ -147,6 +148,7 @@ export const MessageRow = memo(function MessageRow({
   windowWidth,
   enableJump,
   index,
+  isLatestBotMessage,
 }: MessageRowProps) {
   const tokens = useMobileTokens();
   const stopTarget = !readOnly && subagentStopTarget(message);
@@ -608,6 +610,8 @@ export const MessageRow = memo(function MessageRow({
                     onPreviewDocumentArtifact={actions.previewDocumentArtifact}
                     onPreviewImage={actions.previewImage}
                     actionProps={actionProps}
+                    isLatestBotMessage={isLatestBotMessage}
+                    revealExpanded={highlighted}
                   />
                 </PagePreviewRowBounds.Provider>
               </NewestPageCards.Provider>

@@ -1,5 +1,41 @@
 import type { MessageBlock } from "@rakazo/contracts";
 import { formatFileSize } from "./format-file-size.js";
+import { isPeerReceiptBlocks } from "./message-visibility.js";
+
+export const LONG_BOT_MESSAGE_CHAR_THRESHOLD = 1800;
+export const LONG_BOT_MESSAGE_LINE_THRESHOLD = 28;
+
+/**
+ * Historical bot replies longer than this threshold collapse to a scannable preview until
+ * expanded. Live streaming progress, the latest bot reply, and jump targets stay open.
+ */
+export function isCollapsibleLongBotMessage(
+  text: string,
+  options?: { isLatest?: boolean; isStreaming?: boolean; forceExpanded?: boolean },
+): boolean {
+  if (options?.isLatest || options?.isStreaming || options?.forceExpanded) return false;
+  const trimmed = text.trim();
+  if (trimmed.length >= LONG_BOT_MESSAGE_CHAR_THRESHOLD) return true;
+  return trimmed.split(/\r?\n/).length >= LONG_BOT_MESSAGE_LINE_THRESHOLD;
+}
+
+/**
+ * Most recent completed bot message with non-empty text (ignoring peer-receipt cards and transient
+ * streaming placeholders) so the active bot reply stays fully expanded even after the user replies.
+ */
+export function latestBotTextMessageId(
+  messages: readonly { id: string; role: string; blocks: readonly MessageBlock[] }[],
+): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message?.role !== "bot" || message.id.startsWith("progress:")) continue;
+    if (isPeerReceiptBlocks(message.blocks)) continue;
+    if (message.blocks.some((block) => block.kind === "text" && block.text.trim().length > 0)) {
+      return message.id;
+    }
+  }
+  return undefined;
+}
 
 /** Hide at most one exact standalone question per renderable card. */
 export function messageBlocksForQuestionCards(

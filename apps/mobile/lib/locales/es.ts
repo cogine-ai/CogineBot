@@ -2436,4 +2436,5 @@ export const ES_MESSAGES: Record<string, string> = {
   "Paused after failures": "Pausada tras fallos",
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "Se pausó automáticamente tras fallos repetidos. Revisa el historial de ejecuciones o la configuración del modelo y vuelve a activarla para reanudar.",
+  "Show full message": "Mostrar mensaje completo",
 };

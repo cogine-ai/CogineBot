@@ -45,6 +45,7 @@ import {
   isPeerReceiptBlocks,
   isRunTerminalEvent,
   isToolAction,
+  latestBotTextMessageId,
   leaveThreadWindow,
   messageAttachmentLabels,
   newestPageCards,
@@ -1078,6 +1079,10 @@ function Thread({
     [botId, readOnly],
   );
   const latestMessageId = visibleMessages.at(-1)?.id ?? null;
+  const latestBotMessageId = useMemo(
+    () => latestBotTextMessageId(visibleMessages),
+    [visibleMessages],
+  );
   const activePendingAttachments = attachmentsForThread(pendingAttachments, threadKey);
   const [imageChoice, setImageChoice] = useState<{
     thread: string | undefined;
@@ -3583,6 +3588,7 @@ function Thread({
           windowWidth={windowWidth}
           enableJump={options?.enableJump ?? false}
           index={options?.index ?? 0}
+          isLatestBotMessage={message.id === latestBotMessageId}
         />
       );
     },
@@ -3617,6 +3623,7 @@ function Thread({
       delegatedApprovals,
       answerDelegated,
       highlightedMessageId,
+      latestBotMessageId,
       separatorIds,
       windowWidth,
       t,

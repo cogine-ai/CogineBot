@@ -2417,4 +2417,5 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Paused after failures": "因连续失败自动暂停",
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "因连续失败已自动暂停。请查看运行记录或模型设置，确认无误后重新打开「启用」即可恢复。",
+  "Show full message": "展开全文",
 };

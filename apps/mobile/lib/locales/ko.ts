@@ -2379,4 +2379,5 @@ export const KO_MESSAGES: Record<string, string> = {
   "Paused after failures": "오류로 인해 일시 중지됨",
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "반복된 오류로 자동 일시 중지되었습니다. 실행 기록 또는 모델 설정을 확인한 뒤 활성화를 다시 켜서 재개하세요.",
+  "Show full message": "전체 메시지 보기",
 };

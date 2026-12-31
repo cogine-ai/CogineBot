@@ -2354,4 +2354,5 @@ export const HI_MESSAGES: Record<string, string> = {
   "Paused after failures": "त्रुटियों के बाद रुका हुआ",
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "लगातार त्रुटियों के बाद अपने आप रुक गया। रन इतिहास या मॉडल सेटिंग्स जांचें, फिर फिर से शुरू करने के लिए सक्रिय चालू करें।",
+  "Show full message": "पूरा संदेश दिखाएं",
 };
