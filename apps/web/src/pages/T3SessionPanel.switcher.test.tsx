@@ -1,46 +1,18 @@
 // @vitest-environment jsdom
 
 import type { BotT3Session, T3SessionPage, T3SessionRef } from "@rakazo/contracts";
-import type { ComponentProps, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const t3SessionMock = vi.fn<(...args: unknown[]) => Promise<T3SessionPage>>();
-const unattachedSessionsMock = vi.fn<(...args: unknown[]) => Promise<BotT3Session[]>>();
-
 vi.mock("@lingui/react/macro", () => ({
+  Trans: ({ children }: { children: ReactNode }) => children,
   useLingui: () => ({
     i18n: { locale: "en" },
     t: (parts: TemplateStringsArray, ...values: unknown[]) =>
       parts.reduce((text, part, index) => `${text}${index ? values[index - 1] : ""}${part}`, ""),
   }),
-}));
-vi.mock("@rakazo/chat-ui/web", () => ({
-  useExternalLinkOpener: () => ({ open: vi.fn(), dialog: null }),
-}));
-vi.mock("../lib/rpc", () => ({
-  rpc: {
-    mcp: {
-      t3Session: (...args: unknown[]) => t3SessionMock(...args),
-      t3SessionSend: vi.fn(),
-      t3SessionInterrupt: vi.fn(),
-    },
-    holdings: {
-      unattachedSessions: (...args: unknown[]) => unattachedSessionsMock(...args),
-    },
-  },
-}));
-vi.mock("@rakazo/ui-web", () => ({
-  Button: ({
-    variant: _variant,
-    size: _size,
-    ...props
-  }: ComponentProps<"button"> & { variant?: string; size?: string }) => (
-    <button type="button" {...props} />
-  ),
-  Input: (props: ComponentProps<"input">) => <input {...props} />,
-  cn: (...values: Array<string | false | null | undefined>) => values.filter(Boolean).join(" "),
 }));
 
 import { orderSwitchableT3Sessions, T3SessionPanel } from "./T3SessionPanel";
@@ -76,8 +48,7 @@ afterEach(() => {
   }
   mountedContainer?.remove();
   mountedContainer = null;
-  t3SessionMock.mockReset();
-  unattachedSessionsMock.mockReset();
+  vi.restoreAllMocks();
 });
 
 function mount(node: ReactNode): HTMLDivElement {
@@ -90,6 +61,13 @@ function mount(node: ReactNode): HTMLDivElement {
   mountedRoot = root;
   mountedContainer = div;
   return div;
+}
+
+function rpcJsonResponse(data: unknown): Response {
+  return new Response(JSON.stringify({ json: data }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
 }
 
 describe("T3SessionPanel multi-session switcher", () => {
@@ -114,15 +92,30 @@ describe("T3SessionPanel multi-session switcher", () => {
 
   it("hides the switcher when only one session exists and switches directly when multiple exist", async () => {
     const current: T3SessionRef = { environmentId: "env-1", threadId: "t-1" };
-    t3SessionMock.mockResolvedValue({
+    const pageFixture: T3SessionPage = {
       title: "Alpha task",
       status: "running",
       botName: "Chief",
       startedAt: "2026-12-31T01:00:00.000Z",
       nextPosition: null,
       entries: [],
+    };
+    let unattachedCall = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/holdings/unattachedSessions")) {
+        unattachedCall += 1;
+        return rpcJsonResponse(
+          unattachedCall === 1
+            ? []
+            : [makeSession("s2", "Needs approval", "blocked", "2026-12-31T01:02:00.000Z", "t-2")],
+        );
+      }
+      if (url.includes("/mcp/t3Session")) {
+        return rpcJsonResponse(pageFixture);
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
     });
-    unattachedSessionsMock.mockResolvedValue([]);
 
     const onSelect = vi.fn();
     const host = mount(
@@ -140,9 +133,6 @@ describe("T3SessionPanel multi-session switcher", () => {
     expect(host.querySelector('[data-testid="t3-session-switcher"]')).toBeNull();
 
     // Unattached session arrives -> switcher appears with blocked session first.
-    unattachedSessionsMock.mockResolvedValue([
-      makeSession("s2", "Needs approval", "blocked", "2026-12-31T01:02:00.000Z", "t-2"),
-    ]);
     await act(async () => {
       mountedRoot?.render(
         <T3SessionPanel
@@ -157,6 +147,7 @@ describe("T3SessionPanel multi-session switcher", () => {
       );
     });
     await act(async () => {});
+    expect(unattachedCall).toBe(2);
 
     const switcher = host.querySelector('[data-testid="t3-session-switcher"]');
     expect(switcher).not.toBeNull();
