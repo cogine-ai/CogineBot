@@ -1530,7 +1530,7 @@ app.post("/computers/:id/screen-mode", async (c) => {
               (slot.geometryPins?.size && slot.controlToken === body.controlToken));
           if (fixedGeometry) {
             const { width, height } = DEFAULT_COMPUTER_SCREEN;
-            const result = await runContainerCommand(
+            const result = await runBoundedScreenCommand(
               container,
               [
                 "bash",
@@ -1572,7 +1572,7 @@ app.post("/computers/:id/screen-mode", async (c) => {
               // Restoration is best-effort. A closed window must never block release.
               const original = slot.desktopReturnWindow;
               delete slot.desktopReturnWindow;
-              await runContainerCommand(container, ["wmctrl", "-ia", original], {
+              await runBoundedScreenCommand(container, ["wmctrl", "-ia", original], {
                 env: computerCommandEnv(screen.layout),
                 timeoutMs: 1000,
                 maxOutputBytes: 4096,
@@ -1716,7 +1716,7 @@ app.post("/computers/:id/windows", async (c) => {
         slot.geometryPins?.size && body.action.kind === "resize" ? { kind: "list" } : body.action,
         t3,
         async (argv) => {
-          const result = await runContainerCommand(container, argv, {
+          const result = await runBoundedScreenCommand(container, argv, {
             env: computerCommandEnv(layout),
             timeoutMs: 4000,
             maxOutputBytes: 65536,
@@ -2961,6 +2961,7 @@ function runBoundedScreenCommand(
   options: {
     timeoutMs: number;
     env?: string[];
+    maxOutputBytes?: number;
   },
 ) {
   return runContainerCommand(container, argv, {

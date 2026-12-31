@@ -91,7 +91,7 @@ async function fixture() {
       HostConfig: { NetworkMode: "bridge" },
       NetworkSettings: { Ports: { "6080/tcp": [{ HostPort: "16080" }] } },
     })),
-    exec: vi.fn(async (options: { Cmd: string[] }) => {
+    exec: vi.fn(async (options: { Cmd: string[]; abortSignal?: AbortSignal }) => {
       const command =
         options.Cmd[0] === "timeout"
           ? (options.Cmd.at(-1) ?? options.Cmd.join(" "))
@@ -282,6 +282,21 @@ describe("screen retention through supervisor routes", () => {
     expect((await f.resize("stale", 2)).status).toBe(409);
     expect(f.commands.some((command) => command.includes("mode=rakazo-"))).toBe(false);
     expect((await f.resize("current", 2)).status).toBe(200);
+  });
+
+  it("bounds Docker requests while window and teaching operations hold the screen lock", async () => {
+    const f = await fixture();
+    await f.grant("current");
+    f.container.exec.mockClear();
+    expect((await f.resize("current")).ok).toBe(true);
+    expect((await f.teach("current")).ok).toBe(true);
+    const calls = f.container.exec.mock.calls.filter(
+      ([options]) =>
+        options.Cmd.at(-1)?.includes("mode=rakazo-") ||
+        options.Cmd.at(-1)?.endsWith('[ "$(xdotool getdisplaygeometry)" = "1280 800" ] || exit 1'),
+    );
+    expect(calls).toHaveLength(2);
+    for (const [options] of calls) expect(options.abortSignal).toBeInstanceOf(AbortSignal);
   });
 
   it("pins teaching coordinates across reconnects and rejects late adaptive changes until release", async () => {
