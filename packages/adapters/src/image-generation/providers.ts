@@ -522,7 +522,11 @@ async function generateViaChatOrOpenRouterImages(
     throw new ImageGenerationError(extractErrorMessage(body, response.status), response.status);
   }
 
-  const upstreamError = catalogModel && parseOpenRouterError(body?.error);
+  if (!body || typeof body !== "object") {
+    throw new ImageGenerationError("Image provider returned no image output.");
+  }
+  const upstreamError =
+    typeof body.error === "string" ? body.error.trim() : parseOpenRouterError(body.error);
   if (upstreamError) throw new ImageGenerationError(sanitizeSensitiveText(upstreamError));
 
   let source: ImageSource | undefined;

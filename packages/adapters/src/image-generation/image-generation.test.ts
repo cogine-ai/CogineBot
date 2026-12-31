@@ -280,19 +280,22 @@ describe("provider adapters and boundary verification", () => {
     });
   });
 
-  it("keeps an explicit charge on a missing image but never invents one from a refusal", async () => {
-    const onUsage = vi.fn(async () => undefined);
-    const target = resolveImageTargetFromSecret({
-      provider: "openrouter",
-      credentialId: "fixture",
-      apiKey: "fixture",
-      requestedModelId: "black-forest-labs/flux-3-1-image",
-    })!;
-    for (const reply of [
-      { error: { message: "Refused" }, usage: { cost: 0.012 } },
-      { data: [], usage: { prompt_tokens: 3 } },
-      { id: "paid", data: [], usage: { cost: 0.012 } },
-    ]) {
+  it.each([
+    { reply: null, billed: false },
+    { reply: { error: "Refused", data: [], usage: { cost: 0.012 } }, billed: false },
+    { reply: { error: { message: "Refused" }, usage: { cost: 0.012 } }, billed: false },
+    { reply: { data: [], usage: { prompt_tokens: 3 } }, billed: false },
+    { reply: { id: "paid", data: [], usage: { cost: 0.012 } }, billed: true },
+  ])(
+    "only records explicit costs for missing images without a refusal ($reply)",
+    async ({ reply, billed }) => {
+      const onUsage = vi.fn(async () => undefined);
+      const target = resolveImageTargetFromSecret({
+        provider: "openrouter",
+        credentialId: "fixture",
+        apiKey: "fixture",
+        requestedModelId: "black-forest-labs/flux-3-1-image",
+      })!;
       await expect(
         executeImageGeneration({
           target,
@@ -304,11 +307,15 @@ describe("provider adapters and boundary verification", () => {
           fetchImpl: async () => Response.json(reply),
         }),
       ).rejects.toThrow(/Refused|no image/);
-    }
-    expect(onUsage).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ providerRequestId: "paid", costUsd: 0.012 }),
-    );
-  });
+      if (!billed) {
+        expect(onUsage).not.toHaveBeenCalled();
+        return;
+      }
+      expect(onUsage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ providerRequestId: "paid", costUsd: 0.012 }),
+      );
+    },
+  );
 
   it("generates and edits images over OpenAI /v1/images endpoints and verifies real raster dimensions", async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
