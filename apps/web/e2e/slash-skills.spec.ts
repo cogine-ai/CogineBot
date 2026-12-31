@@ -100,6 +100,12 @@ test("composer / picker lists skills above actions", async ({ page }, testInfo) 
 
   const botId = activeBotId(page);
   await rpc(page, "bots/update", { botId, skillIds: [standup.id] });
+  const partner = await rpc<{ id: string }>(page, "bots/create", {
+    name: "Partner",
+    title: "",
+    description: "",
+    notifyOnFinish: true,
+  });
   await page.reload();
   await expect(page.getByTestId("shell-root")).toHaveAttribute("data-ready", "true");
   await openNewGroup(page);
@@ -112,4 +118,16 @@ test("composer / picker lists skills above actions", async ({ page }, testInfo) 
   await expect(skillButton).toBeVisible();
   await expect(interrogate).toHaveCount(0);
   await captureScreenshot(page, testInfo, "new-chat-selected-skills");
+
+  await draft.fill("");
+  await page.getByTestId("recipient-search").click();
+  await page.getByTestId(`recipient-option-${partner.id}`).click();
+  await draft.click();
+  await draft.fill("/");
+  await interrogate.click();
+  await expect(skillChip).toContainText("Interrogate");
+  await draft.fill("Keep this draft");
+  await page.getByTestId(`recipient-chip-${partner.id}`).getByRole("button").click();
+  await expect(skillChip).toHaveCount(0);
+  await expect(draft).toHaveValue("Keep this draft");
 });

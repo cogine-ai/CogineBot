@@ -380,6 +380,7 @@ type PendingBrowserNotification = {
 
 /** Bound Settings leave so a hung voice status refresh cannot block dismissal. */
 const VOICE_STATUS_REFRESH_TIMEOUT_MS = 10_000;
+const NO_SKILL_IDS: readonly string[] = [];
 
 const MOBILE_SIDEBAR_SWIPE_EDGE_PX = 32;
 
@@ -877,6 +878,10 @@ export function ShellPage() {
   const skillBot = singleDraftRecipient
     ? bots.find((bot) => bot.id === pendingChat.botIds[0])
     : active;
+  const composerSkillIds =
+    skillBot?.chatAccess?.kind === "member" || (singleDraftRecipient && !skillBot)
+      ? NO_SKILL_IDS
+      : skillBot?.skillIds;
   const memberGrant = active?.chatAccess?.kind === "member" ? active.chatAccess.grant : undefined;
   const isMemberChat = memberGrant !== undefined;
   const sharedChat = active?.chatAccess?.kind === "member" && Boolean(active.chatAccess.sharedChat);
@@ -1278,10 +1283,10 @@ export function ShellPage() {
   }, [draftScopeKey]);
   useEffect(() => {
     const selected = composerDraft.selectedSkill;
-    if (selected && active?.skillIds && !active.skillIds.includes(selected.id)) {
+    if (selected && composerSkillIds && !composerSkillIds.includes(selected.id)) {
       updateComposerDraft({ selectedSkill: null });
     }
-  }, [active?.skillIds, composerDraft.selectedSkill, updateComposerDraft]);
+  }, [composerSkillIds, composerDraft.selectedSkill, updateComposerDraft]);
   const pendingAttachments = composerDraft.attachments;
   const activePendingAttachments = pendingAttachments;
   const replyTarget = composerDraft.replyTarget;
@@ -8285,11 +8290,7 @@ export function ShellPage() {
               replyTargetName={replyTargetName}
               onClearReply={clearReply}
               mentionTargets={active?.chatAccess?.kind === "member" ? [] : composerMentionTargets}
-              agentSkills={
-                skillBot?.chatAccess?.kind === "member" || (singleDraftRecipient && !skillBot)
-                  ? []
-                  : selectBotSkills(agentSkills, skillBot?.skillIds)
-              }
+              agentSkills={selectBotSkills(agentSkills, composerSkillIds)}
               onSlashOpen={refreshAgentSkills}
               onSlashAction={(action) => {
                 if (action === "chat-settings") {
