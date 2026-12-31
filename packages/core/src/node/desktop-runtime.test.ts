@@ -159,6 +159,29 @@ describe("shared Linux desktop lifecycle", () => {
     ]);
   });
 
+  it("retires a cancelled browser even if the marked display cannot resize", () => {
+    const { root, run } = fixture();
+    const profile = path.join(root, "browser-profile-1");
+    const token = path.join(root, "control-token-1");
+    const marker = path.join(root, "resized-:1");
+    writeFileSync(profile, "fixture");
+    writeFileSync(token, "active");
+    mkdirSync(marker);
+    const result = run(
+      `
+        pkill() { :; }
+        pgrep() { return 1; }
+        sleep() { :; }
+        xrandr() { return 1; }
+      ${stopExtraScreenCommand(0, "a", { ...DEFAULT_DESKTOP_ENV, browserProfilesDir: root })}`,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const remaining = readdirSync(root);
+    expect(remaining).toContain("resized-:1");
+    expect(remaining).not.toContain("browser-profile-1");
+    expect(remaining).not.toContain("control-token-1");
+  });
+
   it("preserves a lease-less preview from a deferred release for an old Run", () => {
     const f = fixture();
     expect(f.run(managedDesktopCommand("a", undefined, env, "view-a")).status).toBe(0);

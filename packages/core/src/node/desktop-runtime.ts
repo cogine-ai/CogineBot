@@ -378,7 +378,7 @@ export function resetDesktopRuntimeCommand(env = DEFAULT_DESKTOP_ENV) {
   const gatewayPattern = `^([^ ]*/)?python[0-9.]* +(-m +websockify|[^ ]*websockify[^ ]*) +.*[ :]${port}( |$)`;
   const stop = [
     ...layoutVariables(undefined, env),
-    renderStopScreenTransportsCommand(undefined, env),
+    renderStopScreenTransportsCommand(undefined, env, "retire"),
     ...(env.preservePrimaryDisplay
       ? [`if [ "$desktop_display" != "${env.displayStart}" ]; then`]
       : []),
@@ -543,7 +543,11 @@ xrandr --output screen --mode "$mode"
 ${clearInactiveModes}`;
 }
 
-function renderStopScreenTransportsCommand(index: number | undefined, env = DEFAULT_DESKTOP_ENV) {
+function renderStopScreenTransportsCommand(
+  index: number | undefined,
+  env: DesktopEnvironment,
+  mode: "retain" | "retire" = "retain",
+) {
   const layout = commandLayout(index, env);
   return [
     ...layoutVariables(index, env),
@@ -553,7 +557,9 @@ function renderStopScreenTransportsCommand(index: number | undefined, env = DEFA
     stopVncCommand("view", layout),
     stopVncCommand("control", layout),
     stopTerminalCommand(layout),
-    restoreDesktopSize(layout.display),
+    // A broken X server must not prevent cancellation or registry reset. A preserved
+    // display keeps its marker until ensureScreen restores it before reuse.
+    mode === "retain" ? restoreDesktopSize(layout.display) : "",
     `rm -f /tmp/rakazo/control-token-${layout.displayNumber}`,
   ].join("\n");
 }
@@ -609,7 +615,7 @@ function renderStopDesktopCommand(
   return [
     "set -eu",
     // Stop every client before touching browser state or recycling the display.
-    renderStopScreenTransportsCommand(index, env),
+    renderStopScreenTransportsCommand(index, env, "retire"),
     stopBrowser,
     `rm -f /tmp/rakazo/browser-profile-${layout.displayNumber} ${browserLauncherPath(layout.displayNumber)}`,
     ...(index === 0 && env.preservePrimaryDisplay
