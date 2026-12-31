@@ -42,7 +42,10 @@ describe("routine test run snapshot", () => {
         },
         routine: {
           findFirst: vi.fn(async () => ({ id: routine.id })),
-          findUnique: vi.fn(async () => routine),
+          findUnique: vi.fn(async () => ({
+            ...routine,
+            bot: { useAllSkills: true, selectedSkillIds: [] },
+          })),
           updateMany: vi.fn(async () => ({ count: 1 })),
         },
         task: { create: createTask },
@@ -91,9 +94,15 @@ describe("routine test run snapshot", () => {
       authorizedSites: ["example.com"],
     },
     { modelCredentialId: "connection-c", authorizedInstructions: null, authorizedSites: [] },
+    {
+      modelCredentialId: "connection-restricted",
+      authorizedInstructions: null,
+      authorizedSites: [],
+      selectedSkillIds: [],
+    },
   ])(
     "captures the locked routine's model and authorization ($modelCredentialId)",
-    async ({ modelCredentialId, authorizedInstructions, authorizedSites }) => {
+    async ({ modelCredentialId, authorizedInstructions, authorizedSites, selectedSkillIds }) => {
       const routine = {
         id: "routine-1",
         botId: "bot-1",
@@ -107,6 +116,10 @@ describe("routine test run snapshot", () => {
       };
       const current = {
         ...routine,
+        bot: {
+          useAllSkills: selectedSkillIds === undefined,
+          selectedSkillIds: selectedSkillIds ?? [],
+        },
         prompt: "Run @Review then read https://docs.example.com",
         authorizedInstructions,
         authorizedSites,
@@ -183,7 +196,9 @@ describe("routine test run snapshot", () => {
           data: expect.objectContaining({
             routineInstructions: authorizedInstructions,
             routineSites: authorizedSites,
-            prompt: expect.stringContaining("https://skill.example.com"),
+            prompt: current.bot.useAllSkills
+              ? expect.stringContaining("https://skill.example.com")
+              : current.prompt,
           }),
         }),
       );
