@@ -269,9 +269,10 @@ describe("NativeNotionWebhookSetup contracts (real fetch boundary, zero internal
     ]);
   });
 
-  it("blocks enabling a pending subscription while another subscription is already enabled", async () => {
+  it("blocks enabling a pending subscription even when its form is complete until the active subscription is stopped", async () => {
     const confirmBodies: Array<Record<string, unknown>> = [];
-    const hooks = [
+    const disableBodies: Array<Record<string, unknown>> = [];
+    let hooks = [
       makeHook({ id: "hook-active", phase: "active", enabled: true, revision: 2 }),
       makeHook({ id: "hook-pending", phase: "waiting_for_owner", enabled: false, revision: 1 }),
     ];
@@ -285,9 +286,31 @@ describe("NativeNotionWebhookSetup contracts (real fetch boundary, zero internal
         if (path === "/rpc/nativeConnectors/notionWebhookStatus") {
           return jsonResp({ publicHttpsAvailable: true, hooks });
         }
+        if (path === "/rpc/nativeConnectors/disableNotionWebhook") {
+          const body = await readBodyJson(input, init);
+          disableBodies.push(body);
+          hooks = hooks.map((entry) =>
+            entry.id === body.id
+              ? { ...entry, phase: "disabled", enabled: false, revision: entry.revision + 1 }
+              : entry,
+          );
+          return jsonResp(hooks.find((entry) => entry.id === body.id));
+        }
         if (path === "/rpc/nativeConnectors/confirmNotionWebhookSetup") {
-          confirmBodies.push(await readBodyJson(input, init));
-          return jsonResp(hooks[1]);
+          const body = await readBodyJson(input, init);
+          confirmBodies.push(body);
+          hooks = hooks.map((entry) =>
+            entry.id === body.id
+              ? {
+                  ...entry,
+                  phase: "active",
+                  enabled: true,
+                  revision: entry.revision + 1,
+                  integrationId: String(body.integrationId),
+                }
+              : entry,
+          );
+          return jsonResp(hooks.find((entry) => entry.id === body.id));
         }
         return jsonResp({});
       }),
@@ -298,6 +321,22 @@ describe("NativeNotionWebhookSetup contracts (real fetch boundary, zero internal
     });
     await flush();
 
+    // Complete every precondition on the pending subscription (valid UUID + verification checkbox).
+    const integrationInput = [...container.querySelectorAll<HTMLInputElement>("input")].find(
+      (input) => input.id.endsWith("-integration"),
+    );
+    expect(integrationInput).toBeDefined();
+    act(() => {
+      const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setVal.call(integrationInput!, OWNER_INTEGRATION_ID);
+      integrationInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const checkbox = container.querySelector<HTMLButtonElement>('[role="checkbox"]');
+    expect(checkbox).not.toBeNull();
+    await act(async () => checkbox!.click());
+    await flush(3);
+
+    // Even with a complete form, Enable events MUST remain blocked by the existing enabled subscription.
     expect(container.textContent).toContain(
       "Stop the existing subscription here before enabling this one.",
     );
@@ -305,6 +344,42 @@ describe("NativeNotionWebhookSetup contracts (real fetch boundary, zero internal
       (b) => b.textContent?.trim() === "Enable events",
     ) as HTMLButtonElement | undefined;
     expect(enableBtn?.disabled).toBe(true);
+    await act(async () => enableBtn!.click());
+    await flush(3);
     expect(confirmBodies).toEqual([]);
+
+    // Stop the active subscription (first Stop subscription button belongs to hook-active).
+    const stopButtons = [...container.querySelectorAll("button")].filter(
+      (b) => b.textContent?.trim() === "Stop subscription",
+    );
+    expect(stopButtons.length).toBeGreaterThanOrEqual(1);
+    await act(async () => stopButtons[0]!.click());
+    await flush(4);
+    const confirmStop = [...document.querySelectorAll('[role="alertdialog"] button')].find(
+      (b) => b.textContent?.trim() === "Stop subscription",
+    ) as HTMLButtonElement | undefined;
+    expect(confirmStop).toBeDefined();
+    await act(async () => confirmStop!.click());
+    await flush();
+    expect(disableBodies).toEqual([
+      { configId: "cfg-notion-1", id: "hook-active", expectedRevision: 2 },
+    ]);
+
+    // Once the competing subscription is stopped, Enable events becomes enabled and confirms cleanly.
+    const enabledNow = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Enable events",
+    ) as HTMLButtonElement | undefined;
+    expect(enabledNow?.disabled).toBe(false);
+    await act(async () => enabledNow!.click());
+    await flush();
+    expect(confirmBodies).toEqual([
+      {
+        configId: "cfg-notion-1",
+        id: "hook-pending",
+        expectedRevision: 1,
+        integrationId: OWNER_INTEGRATION_ID,
+        verifiedInNotion: true,
+      },
+    ]);
   });
 });

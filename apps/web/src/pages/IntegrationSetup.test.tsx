@@ -138,5 +138,7 @@ describe("IntegrationSetupPage route authorization contracts (real fetch boundar
     await flush();
 
     expect(container.querySelector('[data-testid="loc"]')).toBeNull();
+    expect(container.textContent).not.toContain("Loading…");
+    expect(container.querySelector("button")).not.toBeNull();
   });
 });
