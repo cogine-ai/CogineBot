@@ -398,8 +398,8 @@ function completedObs(id: string, overrides: Partial<T3Observation> = {}): T3Obs
 }
 
 describe("external T3 sessions -> signal-pool", () => {
-  it("enforces compact <= 250-char redacted pre-digests and preserves tail past 2,000 chars", () => {
-    const longReply = `${"x".repeat(2_200)} sk-1234567890abcdef123456 FINAL-RESULT`;
+  it("enforces compact redacted pre-digests, preserves head and tail past 2,000 chars, and unwraps local markdown file links", () => {
+    const longReply = `OPENING-CONCLUSION: verified timer edge cases. ${"x".repeat(2_200)} sk-1234567890abcdef123456 FINAL-RESULT`;
     const summary = buildExternalT3SignalSummary({
       threadId: "demo-thread-1",
       title: "Fix\u202e\nlayout",
@@ -408,10 +408,25 @@ describe("external T3 sessions -> signal-pool", () => {
     });
     expect(summary.length).toBeLessThanOrEqual(T3_EXTERNAL_DIGEST_MAX_CHARS);
     expect(summary).toContain("[external] Fix layout (completed)");
+    expect(summary).toContain("OPENING-CONCLUSION");
     expect(summary).toContain("FINAL-RESULT");
     expect(summary).not.toContain("\u202e");
     expect(summary).not.toContain("\n");
     expect(summary).not.toContain("sk-1234567890abcdef123456");
+
+    const linkHeavyReply =
+      "Inventory complete: src has [store.mjs](/home/dev/.t3/worktrees/app/t3-1f69c9e0-926089ed81b281c5/src/store.mjs) and [stats.mjs](file:///home/dev/.t3/worktrees/app/t3-1f69c9e0-926089ed81b281c5/src/stats.mjs); see [docs](https://example.test/guide). All 18 tests pass.";
+    const linkSummary = buildExternalT3SignalSummary({
+      threadId: "demo-thread-2",
+      title: "Inventory",
+      status: "completed",
+      latestMessageText: linkHeavyReply,
+    });
+    expect(linkSummary).toContain("store.mjs");
+    expect(linkSummary).toContain("stats.mjs");
+    expect(linkSummary).toContain("All 18 tests pass.");
+    expect(linkSummary).toContain("[docs](https://example.test/guide)");
+    expect(linkSummary).not.toContain("/home/dev/.t3/worktrees/");
 
     expect(buildExternalT3SignalDedupeKey("srv-1", "demo-t-1", completedObs("1"))).toBe(
       "t3:external:srv-1:demo-t-1:run-1",

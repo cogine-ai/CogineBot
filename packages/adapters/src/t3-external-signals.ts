@@ -30,7 +30,7 @@ import { isT3TerminalStatus, readT3ThreadObservation } from "./t3-thread-wake.js
 
 export const T3_EXTERNAL_SIGNAL_DEBOUNCE_MS = 60_000;
 export const T3_EXTERNAL_LOOKBACK_MS = 15 * 60_000;
-export const T3_EXTERNAL_DIGEST_MAX_CHARS = 250;
+export const T3_EXTERNAL_DIGEST_MAX_CHARS = 360;
 export const T3_EXTERNAL_TITLE_MAX_CHARS = 80;
 export const T3_EXTERNAL_SCAN_LIMIT = 20;
 const T3_EXTERNAL_SCAN_TIMEOUT_MS = 5_000;
@@ -71,9 +71,12 @@ const externalThreadRowSchema = z
   })
   .passthrough();
 
+const LOCAL_MARKDOWN_LINK_RE = /\[([^\]\n]{1,120})\]\((?:file:\/\/)?\/[^)\s]{1,400}\)/g;
+
 function cleanExternalText(raw: string | null | undefined): string {
   if (typeof raw !== "string") return "";
   return redactSecretText(raw)
+    .replace(LOCAL_MARKDOWN_LINK_RE, "$1")
     .replace(/[\r\n\p{Bidi_Control}\p{Cc}]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -113,7 +116,7 @@ export function buildExternalT3SignalDedupeKey(
   return `t3:external:${serverId}:${threadId}:${observation.latestRunId ?? "none"}:${suffix}`;
 }
 
-/** Build a compact, redacted pre-digest (<= 250 chars) so Chief can summarize without reading every thread. */
+/** Build a compact, redacted pre-digest (<= 360 chars) so Chief can summarize without reading every thread. */
 export function buildExternalT3SignalSummary(input: {
   threadId: string;
   title?: string | null;
@@ -128,7 +131,7 @@ export function buildExternalT3SignalSummary(input: {
     sanitizeExternalField(input.threadId, T3_EXTERNAL_TITLE_MAX_CHARS) ||
     "Untitled";
   const head = `[external] ${title} (${status})`;
-  const useTail = !input.pendingKind?.trim() && !input.latestCommitTitle?.trim();
+  const useHeadAndTail = !input.pendingKind?.trim() && !input.latestCommitTitle?.trim();
   const detailSource =
     input.pendingKind?.trim() ||
     input.latestCommitTitle?.trim() ||
@@ -139,12 +142,18 @@ export function buildExternalT3SignalSummary(input: {
   if (remaining <= 8) return head.slice(0, T3_EXTERNAL_DIGEST_MAX_CHARS);
   const cleanedFull = cleanExternalText(detailSource);
   if (!cleanedFull) return head.slice(0, T3_EXTERNAL_DIGEST_MAX_CHARS);
-  const detail =
-    cleanedFull.length <= remaining
-      ? cleanedFull
-      : useTail
-        ? `…${cleanedFull.slice(Math.max(0, cleanedFull.length - (remaining - 1)))}`
-        : `${cleanedFull.slice(0, Math.max(0, remaining - 1))}…`;
+  let detail: string;
+  if (cleanedFull.length <= remaining) {
+    detail = cleanedFull;
+  } else if (useHeadAndTail && remaining >= 24) {
+    const headLen = Math.floor((remaining - 3) * 0.6);
+    const tailLen = remaining - 3 - headLen;
+    const prefix = cleanedFull.slice(0, headLen).trimEnd();
+    const suffix = cleanedFull.slice(Math.max(headLen, cleanedFull.length - tailLen)).trimStart();
+    detail = `${prefix} … ${suffix}`;
+  } else {
+    detail = `${cleanedFull.slice(0, Math.max(0, remaining - 1))}…`;
+  }
   const combined = `${head}: ${detail}`;
   return combined.length <= T3_EXTERNAL_DIGEST_MAX_CHARS
     ? combined
