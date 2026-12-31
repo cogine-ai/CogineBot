@@ -190,14 +190,14 @@ vi.mock("react-native", () => {
       refreshing: boolean;
       onRefresh?: () => void;
     }) =>
-      accessibilityLabel ? (
+      onRefresh ? (
         <button
           type="button"
           aria-label={accessibilityLabel}
           disabled={refreshing}
           onClick={onRefresh}
         >
-          Pull to refresh
+          {accessibilityLabel ? "Pull to refresh" : "Refresh servers"}
         </button>
       ) : null,
     Text: view,
@@ -1089,6 +1089,38 @@ it.each([
   expect(node.textContent).not.toContain("Last 24 hours");
   expect(node.textContent).not.toContain("successful");
 });
+it.each([401, 403, 503])(
+  "revalidates call statistics after a failed refresh (%s)",
+  async (status) => {
+    server = {
+      ...server,
+      telemetry: {
+        calls24h: 4,
+        succeeded24h: 3,
+        failed24h: 1,
+        avgLatencyMs: null,
+        lastCalledAt: null,
+      },
+    };
+    await render({ serverId: "one" });
+    expect(node.textContent).toContain("75% successful");
+    state.rpc.mockRejectedValueOnce(
+      Object.assign(new Error("Unavailable"), {
+        status,
+        data: status === 403 ? { reason: "space_forbidden" } : undefined,
+      }),
+    );
+    await press("Refresh servers");
+    expect(node.textContent).toContain("Could not load MCP servers");
+    expect(node.textContent?.includes("75% successful")).toBe(status === 503);
+    state.rpc.mockRejectedValueOnce(Object.assign(new Error("Unavailable"), { status: 503 }));
+    await press("Refresh servers");
+    expect(node.textContent?.includes("Last 24 hours")).toBe(status === 503);
+    await press("Refresh servers");
+    expect(node.textContent).toContain("75% successful");
+  },
+);
+
 it("keeps rare failures visible in Chinese and clears statistics on a server switch", async () => {
   resetI18nForTests("zh-CN");
   try {

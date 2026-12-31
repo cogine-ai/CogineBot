@@ -1,6 +1,6 @@
 import type { Bot, McpServer, McpServerTelemetry, McpServerToolCatalog } from "@rakazo/contracts";
 import { McpServerToolCatalogSchema } from "@rakazo/contracts";
-import { mcpServerStatus } from "@rakazo/core";
+import { accessRecoveryState, mcpServerStatus } from "@rakazo/core";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Alert, RefreshControl, ScrollView, Text } from "react-native";
@@ -163,6 +163,13 @@ function McpPage({
   const [notice, setNotice] = useState<string>();
   const [catalog, setCatalog] = useState<McpServerToolCatalog>();
   const [stale, setStale] = useState(false);
+  const discardDeniedStats = useCallback((error: unknown) => {
+    const reason = accessRecoveryState(error);
+    if (reason === "session_expired" || reason === "space_forbidden") {
+      // A failed refresh must not expose old usage or discard unsaved tool selections.
+      setRows((current) => current?.map((row) => ({ ...row, telemetry: undefined })));
+    }
+  }, []);
   const server = rows?.find((row) => row.id === id);
   const available = server && (server.transport !== "stdio" || server.stdioOAuthConfigured);
   const loadBots = useCallback(
@@ -183,11 +190,13 @@ function McpPage({
   useEffect(() => {
     if (adding) return;
     const controller = new AbortController();
-    void load(controller.signal).catch(() => {
-      if (isCurrent() && !controller.signal.aborted) setNotice(t("Could not load MCP servers"));
+    void load(controller.signal).catch((error: unknown) => {
+      if (!isCurrent() || controller.signal.aborted) return;
+      discardDeniedStats(error);
+      setNotice(t("Could not load MCP servers"));
     });
     return () => controller.abort();
-  }, [adding, load, isCurrent, t]);
+  }, [adding, load, isCurrent, t, discardDeniedStats]);
 
   // Let the old editor release its dismissal guard after a verified save or removal.
   useEffect(() => {
@@ -212,6 +221,7 @@ function McpPage({
       await action();
     } catch (error) {
       if (!isCurrent()) return;
+      discardDeniedStats(error);
       if (error instanceof Error && "status" in error && error.status === 409)
         markStale(alertOnFailure);
       else if (
