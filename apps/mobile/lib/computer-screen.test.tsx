@@ -135,7 +135,12 @@ vi.mock("react-native-keyboard-controller", () => ({
     createElement(Fragment, null, children),
 }));
 vi.mock("../components/computer-keyboard-bar", () => ({
-  ComputerKeyboardBar: () => createElement("div", { "data-keyboard-bar": true }),
+  ComputerKeyboardBar: ({ onCommand }: { onCommand: (command: unknown) => void }) =>
+    createElement("button", {
+      "data-keyboard-bar": true,
+      type: "button",
+      onClick: () => onCommand({ type: "text", text: "Tab" }),
+    }),
 }));
 
 vi.mock("react-native-webview", () => {
@@ -394,6 +399,41 @@ describe("computer screen", () => {
       expect(view.textContent).not.toContain("Reset computer");
     },
   );
+
+  it("retains the private computer after losing the input lease", async () => {
+    route.memberGrant = "private";
+    rpc.mockImplementation(async (method: string) => {
+      if (method === "skills/list")
+        return [
+          {
+            id: "lesson",
+            goal: "Sort notes",
+            botId: "bot-1",
+            name: "",
+            status: "recording",
+            expiresAt: null,
+          },
+        ];
+      if (method === "computer/status")
+        return { ...botWorking, controlHolder: "user", controlBotId: "bot-1" };
+      if (method === "computer/screenUrl") return { url: "https://screen.example.test/embed" };
+      if (method === "computer/input")
+        throw Object.assign(new Error("Lost control"), { status: 403 });
+      return {};
+    });
+    const view = await render();
+    await act(async () => preview(view).click());
+    await act(async () =>
+      view.querySelector<HTMLButtonElement>("section [data-keyboard-bar]")!.click(),
+    );
+    expect(calls("computer/input")[0]?.[1]).toMatchObject({
+      memberGrant: "private",
+      botId: "bot-1",
+      payload: { skillId: "lesson" },
+    });
+    expect(view.textContent).toContain("Input not confirmed. Check the screen.");
+    expect(view.querySelector("section iframe")).not.toBeNull();
+  });
 
   it("recovers an existing lesson without offering to start a second recording", async () => {
     const lesson = {

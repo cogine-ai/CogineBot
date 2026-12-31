@@ -270,6 +270,43 @@ it("returns to the same private computer for a recording", async () => {
     params: expect.objectContaining({ botId: "writer", memberGrant: "private" }),
   });
 });
+it.each(["changed", "shared", 403, 404, 503] as const)(
+  "handles a private trial that loses access (%s)",
+  async (reason) => {
+    vi.useFakeTimers();
+    try {
+      privateLesson();
+      const normal = app.rpc.getMockImplementation()!;
+      let running = true;
+      app.rpc.mockImplementation(async (path, input) => {
+        if (path !== "threads/get") return normal(path, input);
+        if (!running && typeof reason === "number")
+          throw Object.assign(new Error("Failed"), { status: reason });
+        return {
+          botId: "writer",
+          messages: [],
+          memberGrant: !running && reason === "changed" ? "other" : "private",
+          sharedChat: !running && reason === "shared",
+          run: { id: "test", status: "running" },
+        };
+      });
+      await render();
+      await press("Test run");
+      expect(div.textContent).toContain("Running");
+      running = false;
+      await act(async () => vi.advanceTimersByTimeAsync(3500));
+      if (reason === 503) {
+        expect(div.querySelector("textarea")).not.toBeNull();
+        expect(div.textContent).toContain("Retry");
+      } else {
+        expect(div.querySelector("textarea")).toBeNull();
+        expect(div.textContent).not.toContain("Sort notes");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 it("rejects a skill from another Bot", async () => {
   skill.botId = "other";
   await render();

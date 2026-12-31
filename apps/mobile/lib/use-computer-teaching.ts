@@ -1,4 +1,5 @@
 import { TaughtSkillSchema } from "@rakazo/contracts";
+import { memberComputerAccessDenied } from "@rakazo/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ApiRequestContext } from "./api";
 import { rpc } from "./api";
@@ -104,7 +105,8 @@ export function useComputerTeaching(
           },
           { requestContext: context },
         ).catch((cause: unknown) => {
-          if (context.isCurrent?.() && memberGrant) errorHandler.current(cause);
+          if (context.isCurrent?.() && memberGrant && memberComputerAccessDenied(cause))
+            errorHandler.current(cause);
           throw cause;
         });
         if (!result?.ok) throw new Error();

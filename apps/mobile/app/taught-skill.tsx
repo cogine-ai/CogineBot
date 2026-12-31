@@ -2,7 +2,7 @@ import type { Bot, RunsListOutput, TaughtSkill } from "@rakazo/contracts";
 import { RunStatus, TaughtSkillSchema } from "@rakazo/contracts";
 import { memberAccessDenied } from "@rakazo/core";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Text, TextInput, View } from "react-native";
 import { NativeActionButton } from "../components/native-action-button";
 import { SettingsGroup, SettingsRow } from "../components/settings-group";
@@ -166,7 +166,13 @@ function SkillEditor({ botId, skillId, memberGrant }: LessonRoute) {
             />
           </View>
           {runId ? (
-            <TestRun key={runId} runId={runId} botId={botId} memberGrant={memberGrant} />
+            <TestRun
+              key={runId}
+              runId={runId}
+              botId={botId}
+              memberGrant={memberGrant}
+              onDenied={setDenied}
+            />
           ) : null}
           {saved && !memberGrant ? (
             <SettingsGroup>
@@ -206,7 +212,9 @@ function TestRun({
   runId,
   botId,
   memberGrant,
+  onDenied,
 }: {
+  onDenied: (value: true) => void;
   runId: string;
   botId: string;
   memberGrant?: string;
@@ -217,9 +225,19 @@ function TestRun({
     useCallback(
       async (call: WorkRequest) => {
         if (memberGrant) {
-          const thread = await call<MobileSnapshot>("threads/get", { botId });
-          if (thread.memberGrant !== memberGrant || thread.sharedChat || thread.botId !== botId)
-            throw new Error(t("This page isn't available"));
+          const thread = await call<MobileSnapshot>("threads/get", { botId }).catch(
+            (cause: unknown) => {
+              if (memberAccessDenied(cause)) return null;
+              throw cause;
+            },
+          );
+          if (
+            !thread ||
+            thread.memberGrant !== memberGrant ||
+            thread.sharedChat ||
+            thread.botId !== botId
+          )
+            return { active: false, denied: true };
           const run =
             thread.run?.id === runId
               ? thread.run
@@ -248,14 +266,17 @@ function TestRun({
         );
         return { active: false, status: recent?.status, messageId: result?.id };
       },
-      [botId, runId, memberGrant, t],
+      [botId, runId, memberGrant],
     ),
     useCallback((row: { active: boolean }) => (row.active ? 3500 : undefined), []),
   );
   const { data } = state;
+  useEffect(() => {
+    if (data?.denied) onDenied(true);
+  }, [data, onDenied]);
   return (
     <SettingsGroup label={t("Test run")}>
-      {state.error ? (
+      {state.error || state.stale ? (
         <SettingsRow title={t("Retry")} accessibilityRole="button" onPress={state.refresh} />
       ) : null}
       <SettingsRow
@@ -263,7 +284,7 @@ function TestRun({
         value={data?.status ? activityStatusLabel(data.status) : undefined}
         accessibilityRole="button"
         chevron="right"
-        disabled={!state.valid || (!!memberGrant && !data)}
+        disabled={!state.valid || (!!memberGrant && (!data || data.denied || state.stale))}
         onPress={() =>
           router.push({
             pathname: "/thread",
