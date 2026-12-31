@@ -11179,3 +11179,7 @@ msgstr "Computadores privados a excluir · {0}. Os arquivos salvos apenas nesses
 #: src/pages/KnowledgeSection.tsx
 msgid "Use all shared skills"
 msgstr "Usar todas as habilidades compartilhadas"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "Mostrar mensagem completa"

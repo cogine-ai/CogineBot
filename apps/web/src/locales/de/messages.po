@@ -11235,3 +11235,7 @@ msgstr "Zu löschende private Computer · {0}. Dateien, die nur dort gespeichert
 #: src/pages/KnowledgeSection.tsx
 msgid "Use all shared skills"
 msgstr "Alle geteilten Skills verwenden"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "Vollständige Nachricht anzeigen"

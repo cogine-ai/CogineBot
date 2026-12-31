@@ -107,6 +107,8 @@ type MessageBubbleProps = {
   onPreviewDocumentArtifact: (target: DocumentArtifactPreviewTarget) => void;
   onPreviewImage: (target: ImageArtifactPreviewTarget) => void;
   actionProps: MessageActionProps;
+  isLatestBotMessage?: boolean;
+  revealExpanded?: boolean;
 };
 
 export const MessageBubble = memo(function MessageBubble(props: MessageBubbleProps) {
@@ -305,6 +307,8 @@ function MessagePart({
   onPreviewDocumentArtifact,
   onPreviewImage,
   actionProps,
+  isLatestBotMessage,
+  revealExpanded,
 }: MessageBubbleProps) {
   const colorScheme = useResolvedAppearance();
   const tokens = mobileTokens();
@@ -1028,6 +1032,8 @@ function MessagePart({
           key={`${message.id}-content-${index}`}
           message={{ ...message, blocks: segment.blocks }}
           actionProps={actionProps}
+          isLatestBotMessage={isLatestBotMessage}
+          revealExpanded={revealExpanded}
         />
       ))}
       {pageBlocks.map((block) => (

@@ -2370,4 +2370,5 @@ export const KO_MESSAGES: Record<string, string> = {
     "이 규칙은 더 이상 확인을 요구하지 않습니다. 다른 규칙은 계속 적용됩니다.",
   "This rule will no longer block the action. Other rules still apply.":
     "이 규칙은 더 이상 작업을 차단하지 않습니다. 다른 규칙은 계속 적용됩니다.",
+  "Show full message": "전체 메시지 보기",
 };

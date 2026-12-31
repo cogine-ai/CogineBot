@@ -11235,3 +11235,7 @@ msgstr "Личных компьютеров к удалению · {0}. Файл
 #: src/pages/KnowledgeSection.tsx
 msgid "Use all shared skills"
 msgstr "Использовать все общие навыки"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "Показать сообщение полностью"

@@ -2439,4 +2439,5 @@ export const FR_MESSAGES: Record<string, string> = {
     "Cette règle n’exigera plus de confirmation. Les autres règles resteront en vigueur.",
   "This rule will no longer block the action. Other rules still apply.":
     "Cette règle ne bloquera plus l’action. Les autres règles resteront en vigueur.",
+  "Show full message": "Afficher le message complet",
 };

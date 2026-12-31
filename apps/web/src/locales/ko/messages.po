@@ -11179,3 +11179,7 @@ msgstr "비공개 컴퓨터 {0}대가 삭제됩니다. 해당 컴퓨터에만 �
 #: src/pages/KnowledgeSection.tsx
 msgid "Use all shared skills"
 msgstr "공유된 모든 스킬 사용"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "전체 메시지 보기"

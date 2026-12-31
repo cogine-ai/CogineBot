@@ -18,6 +18,7 @@ import {
 import type { ComposerMention, PeerReceiptTarget } from "@rakazo/core";
 import {
   askUserBatchQuestions,
+  isCollapsibleLongBotMessage,
   isPeerReceiptBlocks,
   isToolActivityBlock,
   messageBlocksForQuestionCards,
@@ -46,9 +47,19 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@rakazo/ui-web";
-import { Check, ChevronRight, Copy, MoreHorizontal, Reply, Share, Smile } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Copy,
+  MoreHorizontal,
+  Reply,
+  Share,
+  Smile,
+} from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { ArtifactFileCard } from "../../components/ArtifactFileCard";
 import { AskBatchCard, AskCard } from "../../components/AskCard";
 import { CollaborationMarker } from "../../components/ai/CollaborationMarker";
@@ -374,6 +385,69 @@ function HandoffSummary({ label, status, text }: { label: string; status?: strin
   );
 }
 
+function CollapsibleBotText({
+  text,
+  isLatest,
+  isStreaming,
+  revealExpanded,
+  children,
+}: {
+  text: string;
+  isLatest?: boolean;
+  isStreaming?: boolean;
+  revealExpanded?: boolean;
+  children: ReactNode;
+}) {
+  const collapsible = isCollapsibleLongBotMessage(text, { isLatest, isStreaming });
+  const [expanded, setExpanded] = useState(Boolean(revealExpanded));
+  useEffect(() => {
+    if (revealExpanded) setExpanded(true);
+  }, [revealExpanded]);
+  if (!collapsible) return children;
+  const collapsed = !expanded;
+  return (
+    <div className="min-w-0 max-w-full">
+      <div className="relative">
+        <div
+          data-testid="collapsible-bot-text"
+          data-collapsed={collapsed ? "true" : "false"}
+          className={collapsed ? "max-h-[320px] overflow-hidden" : undefined}
+        >
+          {children}
+        </div>
+        {collapsed ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-background via-background/85 to-transparent"
+          />
+        ) : null}
+      </div>
+      <button
+        type="button"
+        data-testid="toggle-long-bot-message"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+        className={cn(
+          "mt-1.5 inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-[12.5px] font-medium transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+          collapsed ? "text-foreground/85" : "text-muted-foreground",
+        )}
+      >
+        {collapsed ? (
+          <>
+            <ChevronDown aria-hidden="true" className="size-3.5" />
+            <Trans>Show full message</Trans>
+          </>
+        ) : (
+          <>
+            <ChevronUp aria-hidden="true" className="size-3.5" />
+            <Trans>Show less</Trans>
+          </>
+        )}
+      </button>
+    </div>
+  );
+}
+
 export const MessageView = memo(function MessageView({
   artifactDescriptions,
   artifactTarget,
@@ -417,6 +491,8 @@ export const MessageView = memo(function MessageView({
   onSpeak,
   onOpenComputer,
   showToolActivity,
+  isLatestBotMessage,
+  revealExpanded,
   hoverActions,
   pageUpdated,
 }: {
@@ -467,6 +543,8 @@ export const MessageView = memo(function MessageView({
   onSpeak: () => void;
   onOpenComputer: (botId?: string) => void;
   showToolActivity: boolean;
+  isLatestBotMessage?: boolean;
+  revealExpanded?: boolean;
   hoverActions?: ReactNode;
   pageUpdated?: (block: PageBlock) => boolean;
 }) {
@@ -721,13 +799,25 @@ export const MessageView = memo(function MessageView({
                 </ToolActivityDisclosure>
               );
             }
-            if (block.kind === "text" || block.kind === "progress") {
+            if (block.kind === "text") {
               return (
-                <div
+                <CollapsibleBotText
                   key={i}
-                  data-quote-message-id={block.kind === "text" ? quoteMessageId : undefined}
+                  text={block.text}
+                  isLatest={isLatestBotMessage}
+                  isStreaming={isLive}
+                  revealExpanded={revealExpanded}
                 >
-                  <ChatMarkdown onOpenPage={openPage} streaming={block.kind === "progress"}>
+                  <div data-quote-message-id={quoteMessageId}>
+                    <ChatMarkdown onOpenPage={openPage}>{block.text}</ChatMarkdown>
+                  </div>
+                </CollapsibleBotText>
+              );
+            }
+            if (block.kind === "progress") {
+              return (
+                <div key={i}>
+                  <ChatMarkdown onOpenPage={openPage} streaming>
                     {block.text}
                   </ChatMarkdown>
                 </div>
@@ -1116,9 +1206,16 @@ Tell me what you’re building and I’ll set them up.`
                   className={botTextClass}
                   dir="auto"
                 >
-                  <div data-quote-message-id={quoteMessageId}>
-                    <ChatMarkdown onOpenPage={openPage}>{text}</ChatMarkdown>
-                  </div>
+                  <CollapsibleBotText
+                    text={text}
+                    isLatest={isLatestBotMessage || chiefWelcome || modelPrompt}
+                    isStreaming={isLive}
+                    revealExpanded={revealExpanded}
+                  >
+                    <div data-quote-message-id={quoteMessageId}>
+                      <ChatMarkdown onOpenPage={openPage}>{text}</ChatMarkdown>
+                    </div>
+                  </CollapsibleBotText>
                   {voiceReady ? (
                     <button
                       type="button"

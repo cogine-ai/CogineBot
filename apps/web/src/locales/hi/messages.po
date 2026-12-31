@@ -11179,3 +11179,7 @@ msgstr "हटाए जाने वाले निजी कंप्यू�
 #: src/pages/KnowledgeSection.tsx
 msgid "Use all shared skills"
 msgstr "सभी साझा कौशल इस्तेमाल करें"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "पूरा संदेश दिखाएं"

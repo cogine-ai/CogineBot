@@ -11634,3 +11634,7 @@ msgstr "Private computers to delete · {0}. Files stored only there will be lost
 #: src/pages/KnowledgeSection.tsx
 msgid "Use all shared skills"
 msgstr "Use all shared skills"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "Show full message"

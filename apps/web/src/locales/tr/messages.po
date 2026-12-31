@@ -11179,3 +11179,7 @@ msgstr "{0} özel bilgisayar silinecek. Yalnızca bu bilgisayarlarda saklanan do
 #: src/pages/KnowledgeSection.tsx
 msgid "Use all shared skills"
 msgstr "Tüm paylaşılan becerileri kullan"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "Tüm mesajı göster"

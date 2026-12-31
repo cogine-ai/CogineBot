@@ -2408,4 +2408,5 @@ export const ZH_MESSAGES: Record<string, string> = {
     "移除后，这条规则将不再要求确认。其他规则仍然有效。",
   "This rule will no longer block the action. Other rules still apply.":
     "移除后，这条规则将不再阻止该操作。其他规则仍然有效。",
+  "Show full message": "展开全文",
 };

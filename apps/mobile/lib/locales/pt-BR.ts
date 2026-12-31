@@ -2417,4 +2417,5 @@ export const PT_BR_MESSAGES: Record<string, string> = {
     "Esta regra deixará de exigir confirmação. As outras regras continuarão em vigor.",
   "This rule will no longer block the action. Other rules still apply.":
     "Esta regra deixará de bloquear a ação. As outras regras continuarão em vigor.",
+  "Show full message": "Mostrar mensagem completa",
 };

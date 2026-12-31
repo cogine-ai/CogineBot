@@ -2345,4 +2345,5 @@ export const HI_MESSAGES: Record<string, string> = {
     "इस नियम के तहत अब पुष्टि नहीं माँगी जाएगी। बाकी नियम लागू रहेंगे।",
   "This rule will no longer block the action. Other rules still apply.":
     "यह नियम अब इस कार्रवाई को नहीं रोकेगा। बाकी नियम लागू रहेंगे।",
+  "Show full message": "पूरा संदेश दिखाएं",
 };

@@ -11179,3 +11179,7 @@ msgstr "Computadoras privadas que se eliminarán · {0}. Se perderán los archiv
 #: src/pages/KnowledgeSection.tsx
 msgid "Use all shared skills"
 msgstr "Usar todas las habilidades compartidas"
+
+#: src/pages/shell/MessageView.tsx
+msgid "Show full message"
+msgstr "Mostrar mensaje completo"

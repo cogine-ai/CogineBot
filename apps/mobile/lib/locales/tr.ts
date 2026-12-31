@@ -2393,4 +2393,5 @@ export const TR_MESSAGES: Record<string, string> = {
     "Bu kural artık onay gerektirmeyecek. Diğer kurallar geçerli kalacak.",
   "This rule will no longer block the action. Other rules still apply.":
     "Bu kural artık işlemi engellemeyecek. Diğer kurallar geçerli kalacak.",
+  "Show full message": "Tüm mesajı göster",
 };

@@ -2401,4 +2401,5 @@ export const RU_MESSAGES: Record<string, string> = {
     "Это правило больше не будет требовать подтверждения. Остальные правила продолжат действовать.",
   "This rule will no longer block the action. Other rules still apply.":
     "Это правило больше не будет блокировать действие. Остальные правила продолжат действовать.",
+  "Show full message": "Показать сообщение полностью",
 };
