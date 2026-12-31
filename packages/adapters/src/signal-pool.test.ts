@@ -20,7 +20,10 @@ import {
   formatSignalBatchPrompt,
   processSignalPoolDrain,
   reconcilePendingSignals,
+  requeueFailedSignalPoolBatch,
   SIGNAL_ABANDONED_LOCK_MS,
+  SIGNAL_BILLING_DEFER_MS,
+  SIGNAL_BILLING_REQUEUE_MAX_AGE_MS,
   sanitizeSignalSource,
 } from "./signal-pool.js";
 import { NO_RESPONSE } from "./silent-reply.js";
@@ -53,7 +56,13 @@ type OwnedBot = {
 
 function createSignalPoolHarness(options?: {
   timezone?: string | null;
-  recentWakeRuns?: Array<{ createdAt: Date; trigger?: string }>;
+  recentWakeRuns?: Array<{
+    createdAt: Date;
+    updatedAt?: Date;
+    trigger?: string;
+    status?: string;
+    error?: string | null;
+  }>;
   reachable?: boolean;
   failRunCreate?: boolean;
   bots?: OwnedBot[];
@@ -70,9 +79,12 @@ function createSignalPoolHarness(options?: {
     threadId: string;
     userId: string;
     trigger: string;
+    status: string;
+    error: string | null;
     clientNonce: string;
     prompt: string;
     createdAt: Date;
+    updatedAt: Date;
   }> = (options?.recentWakeRuns ?? []).map((entry, index) => ({
     id: `prior-run-${index + 1}`,
     spaceId: "space-1",
@@ -80,9 +92,12 @@ function createSignalPoolHarness(options?: {
     threadId: "thread-1",
     userId: "user-1",
     trigger: entry.trigger ?? HOLDING_TRIGGER,
+    status: entry.status ?? "completed",
+    error: entry.error ?? null,
     clientNonce: `prior:${index}`,
     prompt: "prior",
     createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt ?? entry.createdAt,
   }));
 
   // Coalescing job queue keyed by replaceKey (mirrors Graphile job_key + keepExisting semantics).
@@ -216,11 +231,22 @@ function createSignalPoolHarness(options?: {
       async ({ where, data }: { where: Record<string, unknown>; data: Partial<StoredSignal> }) => {
         let count = 0;
         for (const item of signals) {
+          if (where.spaceId && item.spaceId !== where.spaceId) continue;
+          if (where.userId && item.userId !== where.userId) continue;
+          if (where.botId && item.botId !== where.botId) continue;
           if (where.status && item.status !== where.status) continue;
           if (where.batchId && item.batchId !== where.batchId) continue;
           if (where.id && typeof where.id === "object" && "in" in (where.id as object)) {
             const ids = (where.id as { in: string[] }).in;
             if (!ids.includes(item.id)) continue;
+          }
+          if (
+            where.createdAt &&
+            typeof where.createdAt === "object" &&
+            "gte" in (where.createdAt as object)
+          ) {
+            const minCreatedAt = (where.createdAt as { gte: Date }).gte;
+            if (item.createdAt.getTime() < minCreatedAt.getTime()) continue;
           }
           if (data.status !== undefined) item.status = data.status;
           if (data.batchId !== undefined) item.batchId = data.batchId;
@@ -261,29 +287,59 @@ function createSignalPoolHarness(options?: {
       findMany: vi.fn(
         async ({
           where,
+          orderBy,
           take,
         }: {
           where: {
             spaceId: string;
-            botId: string;
-            trigger: string | { in: string[] };
-            createdAt: { gt: Date };
+            botId?: string;
+            trigger?: string | { in: string[] };
+            status?: string;
+            createdAt?: { gt: Date };
+            updatedAt?: { gte: Date };
           };
+          orderBy?: Array<Record<string, "asc" | "desc">>;
           take: number;
         }) => {
-          const allowedTriggers =
-            typeof where.trigger === "string" ? [where.trigger] : where.trigger.in;
-          return runs
-            .filter(
-              (run) =>
-                run.spaceId === where.spaceId &&
-                run.botId === where.botId &&
-                allowedTriggers.includes(run.trigger) &&
-                run.createdAt.getTime() > where.createdAt.gt.getTime(),
-            )
-            .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
-            .slice(0, take)
-            .map((run) => ({ createdAt: run.createdAt }));
+          const allowedTriggers = where.trigger
+            ? typeof where.trigger === "string"
+              ? [where.trigger]
+              : where.trigger.in
+            : undefined;
+          const filtered = runs.filter(
+            (run) =>
+              run.spaceId === where.spaceId &&
+              (!where.botId || run.botId === where.botId) &&
+              (!allowedTriggers || allowedTriggers.includes(run.trigger)) &&
+              (!where.status || run.status === where.status) &&
+              (!where.createdAt || run.createdAt.getTime() > where.createdAt.gt.getTime()) &&
+              (!where.updatedAt || run.updatedAt.getTime() >= where.updatedAt.gte.getTime()),
+          );
+          if (orderBy?.[0]?.updatedAt === "desc") {
+            filtered.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+          } else {
+            filtered.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+          }
+          return filtered.slice(0, take).map((run) => ({
+            createdAt: run.createdAt,
+            updatedAt: run.updatedAt,
+            error: run.error,
+          }));
+        },
+      ),
+      findFirst: vi.fn(
+        async ({
+          where,
+        }: {
+          where: { spaceId: string; status?: string; updatedAt?: { gt: Date } };
+        }) => {
+          const found = runs.find(
+            (run) =>
+              run.spaceId === where.spaceId &&
+              (!where.status || run.status === where.status) &&
+              (!where.updatedAt || run.updatedAt.getTime() > where.updatedAt.gt.getTime()),
+          );
+          return found ? { id: found.id } : null;
         },
       ),
       findUnique: vi.fn(
@@ -337,9 +393,12 @@ function createSignalPoolHarness(options?: {
             threadId: data.threadId,
             userId: data.userId,
             trigger: data.trigger,
+            status: "queued",
+            error: null,
             clientNonce: data.clientNonce,
             prompt,
             createdAt: new Date(),
+            updatedAt: new Date(),
           };
           runs.push(created);
           return { id: created.id };
@@ -900,5 +959,169 @@ describe("processSignalPoolDrain fuses, strict signal_pool security, atomicity, 
         replaceLockedBefore: new Date(reconcileNow.getTime() - SIGNAL_ABANDONED_LOCK_MS),
       });
     }
+  });
+
+  it("defers draining without consuming signals when Space billing is exhausted, then drains after recovery", async () => {
+    const now = new Date("2026-12-31T15:00:00.000Z");
+    const h = createSignalPoolHarness({
+      timezone: "UTC",
+      recentWakeRuns: [
+        {
+          createdAt: new Date(now.getTime() - 10 * 60_000),
+          updatedAt: new Date(now.getTime() - 10 * 60_000),
+          trigger: "routine",
+          status: "failed",
+          error:
+            'opencode-go API error (429): {"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (weekly, resets in 4d 5h)."}',
+        },
+      ],
+    });
+
+    await enqueueBotSignal(
+      { prisma: h.prisma, jobs: h.jobs },
+      {
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        source: "t3",
+        dedupeKey: "t3:external:s1:done",
+        title: "External session finished",
+        summary: "Tests passed",
+        now: new Date(now.getTime() - 60_000),
+      },
+    );
+
+    const deferred = await processSignalPoolDrain(
+      { prisma: h.prisma, jobs: h.jobs },
+      { botId: "bot-1", spaceId: "space-1", userId: "user-1" },
+      { now },
+    );
+    const expectedRetryAt = new Date(now.getTime() + SIGNAL_BILLING_DEFER_MS);
+    expect(deferred).toEqual({
+      action: "deferred",
+      reason: "billing_exhausted",
+      retryAt: expectedRetryAt,
+    });
+    expect(h.signals[0]!.status).toBe("pending");
+    expect(h.runs).toHaveLength(1);
+    expect(h.queuedByReplaceKey.get(signalPoolDrainJobKey("bot-1"))?.availableAt).toEqual(
+      expectedRetryAt,
+    );
+
+    // A subsequent completed run in the Space resets the billing breaker and unblocks draining.
+    h.runs.push({
+      id: "recovery-run",
+      spaceId: "space-1",
+      botId: "bot-1",
+      threadId: "thread-1",
+      userId: "user-1",
+      trigger: "user",
+      status: "completed",
+      error: null,
+      clientNonce: "user:recover",
+      prompt: "hi",
+      createdAt: new Date(now.getTime() - 1_000),
+      updatedAt: new Date(now.getTime() - 1_000),
+    });
+
+    const drained = await processSignalPoolDrain(
+      { prisma: h.prisma, jobs: h.jobs },
+      { botId: "bot-1", spaceId: "space-1", userId: "user-1" },
+      { now, batchId: "batch-recovered" },
+    );
+    expect(drained).toMatchObject({ action: "enqueued", batchId: "batch-recovered", count: 1 });
+    expect(h.signals[0]!.status).toBe("processed");
+  });
+
+  it("requeues recent processed signals from a billing-failed batch and skips expired or mismatched ones", async () => {
+    const drainAt = new Date("2026-12-31T15:00:00.000Z");
+    const h = createSignalPoolHarness({ timezone: "UTC" });
+    await enqueueBotSignal(
+      { prisma: h.prisma, jobs: h.jobs },
+      {
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        source: "t3",
+        dedupeKey: "t3:recent",
+        title: "Recent signal",
+        summary: "Still fresh",
+        now: drainAt,
+      },
+    );
+    await enqueueBotSignal(
+      { prisma: h.prisma, jobs: h.jobs },
+      {
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        source: "t3",
+        dedupeKey: "t3:expired",
+        title: "Expired signal",
+        summary: "Older than 24h",
+        now: drainAt,
+      },
+    );
+    h.signals[0]!.createdAt = new Date(drainAt.getTime() - 60 * 60_000);
+    h.signals[1]!.createdAt = new Date(
+      drainAt.getTime() - SIGNAL_BILLING_REQUEUE_MAX_AGE_MS - 1_000,
+    );
+
+    await processSignalPoolDrain(
+      { prisma: h.prisma, jobs: h.jobs },
+      { botId: "bot-1", spaceId: "space-1", userId: "user-1" },
+      { now: drainAt, batchId: "batch-fail-1" },
+    );
+    expect(h.signals.every((s) => s.status === "processed")).toBe(true);
+    h.queuedByReplaceKey.clear();
+
+    // Non-matching botId or malformed clientNonce must be ignored.
+    expect(
+      await requeueFailedSignalPoolBatch(
+        { prisma: h.prisma, jobs: h.jobs },
+        {
+          spaceId: "space-1",
+          userId: "user-1",
+          botId: "bot-1",
+          clientNonce: "signal-pool:other-bot:batch-fail-1",
+          now: drainAt,
+        },
+      ),
+    ).toEqual({ requeued: 0 });
+
+    const requeued = await requeueFailedSignalPoolBatch(
+      { prisma: h.prisma, jobs: h.jobs },
+      {
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        clientNonce: "signal-pool:bot-1:batch-fail-1",
+        now: drainAt,
+      },
+    );
+    const expectedRetryAt = new Date(drainAt.getTime() + SIGNAL_BILLING_DEFER_MS);
+    expect(requeued).toEqual({ requeued: 1, retryAt: expectedRetryAt });
+    expect(h.signals[0]!.status).toBe("pending");
+    expect(h.signals[0]!.batchId).toBeNull();
+    expect(h.signals[0]!.processedAt).toBeNull();
+    // Expired (>24h) signal stays processed so abandoned spaces do not loop forever.
+    expect(h.signals[1]!.status).toBe("processed");
+    expect(h.queuedByReplaceKey.get(signalPoolDrainJobKey("bot-1"))?.availableAt).toEqual(
+      expectedRetryAt,
+    );
+
+    // Idempotent on repeat call.
+    expect(
+      await requeueFailedSignalPoolBatch(
+        { prisma: h.prisma, jobs: h.jobs },
+        {
+          spaceId: "space-1",
+          userId: "user-1",
+          botId: "bot-1",
+          clientNonce: "signal-pool:bot-1:batch-fail-1",
+          now: drainAt,
+        },
+      ),
+    ).toEqual({ requeued: 0 });
   });
 });
