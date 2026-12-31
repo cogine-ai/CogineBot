@@ -576,45 +576,56 @@ it.each([
   },
 );
 
-it("opens the member computer with its grant and keeps private skill cards read-only", async () => {
-  state.params.readOnly = "0";
-  state.block = { kind: "computer", text: "Check the preview", state: "Done" };
-  state.files = [
-    {
-      kind: "skill_draft",
-      skillId: "skill",
-      name: "Release",
-      goal: "Publish",
-      status: "draft",
-      playbook: {
-        whenToUse: "",
-        inputs: [],
-        steps: [],
-        howToCheck: "",
-        whatToReturn: "",
-        approvalBoundaries: "",
-        failureHandling: "",
+it.each([true, false])(
+  "opens member skill cards only on private threads (shared %s)",
+  async (sharedChat) => {
+    state.params.readOnly = "0";
+    state.block = { kind: "computer", text: "Check the preview", state: "Done" };
+    state.files = [
+      {
+        kind: "skill_draft",
+        skillId: "skill",
+        name: "Release",
+        goal: "Publish",
+        status: "draft",
+        playbook: {
+          whenToUse: "",
+          inputs: [],
+          steps: [],
+          howToCheck: "",
+          whatToReturn: "",
+          approvalBoundaries: "",
+          failureHandling: "",
+        },
       },
-    },
-  ];
-  const originalRpc = state.rpc.getMockImplementation()!;
-  state.rpc.mockImplementation(async (procedure, body) => {
-    const result = await originalRpc(procedure, body);
-    return procedure === "threads/get" ? { ...result, memberGrant: "private" } : result;
-  });
-  await act(async () => root.render(<ThreadRoute />));
-  const skill = Array.from(container.querySelectorAll("button")).find((button) =>
-    button.textContent?.includes("Release"),
-  );
-  expect(skill?.disabled).toBe(true);
-  await act(async () =>
-    container.querySelector<HTMLButtonElement>('button[aria-label="Open computer"]')!.click(),
-  );
-  expect(state.router.push).toHaveBeenCalledWith({
-    pathname: "/computer",
-    params: expect.objectContaining({ botId: "bot-a", memberGrant: "private" }),
-  });
-});
+    ];
+    const originalRpc = state.rpc.getMockImplementation()!;
+    state.rpc.mockImplementation(async (procedure, body) => {
+      const result = await originalRpc(procedure, body);
+      return procedure === "threads/get"
+        ? { ...result, memberGrant: "private", sharedChat }
+        : result;
+    });
+    await act(async () => root.render(<ThreadRoute />));
+    const skill = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Release"),
+    );
+    expect(skill?.disabled).toBe(sharedChat);
+    if (sharedChat) return;
+    await act(async () => skill!.click());
+    expect(state.router.push).toHaveBeenCalledWith({
+      pathname: "/taught-skill",
+      params: { botId: "bot-a", skillId: "skill", memberGrant: "private" },
+    });
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="Open computer"]')!.click(),
+    );
+    expect(state.router.push).toHaveBeenCalledWith({
+      pathname: "/computer",
+      params: expect.objectContaining({ botId: "bot-a", memberGrant: "private" }),
+    });
+  },
+);
 
 it.each(["member", "creator"])(
   "updates iOS actions from the %s snapshot before the roster arrives",

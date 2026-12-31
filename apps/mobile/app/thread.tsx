@@ -3544,6 +3544,7 @@ function Thread({
           actions={rowActions}
           botId={botId}
           memberGrant={snap?.memberGrant}
+          sharedChat={snap?.sharedChat}
           bubbleBotId={botId ?? snap?.members?.[0]?.botId ?? ""}
           groupId={groupId}
           botName={
@@ -3583,6 +3584,7 @@ function Thread({
       messagesById,
       peerReplies,
       snap?.memberGrant,
+      snap?.sharedChat,
       snap?.members,
       snap?.activeRuns,
       snap?.run,

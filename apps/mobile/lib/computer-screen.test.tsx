@@ -436,50 +436,67 @@ describe("computer screen", () => {
     });
   });
 
-  it("recovers lost start and stop responses without replaying either write", async () => {
-    const lesson = { id: "lesson", botId: "bot-1", name: "", goal: "Sort notes", expiresAt: null };
-    let status: "recording" | "draft" | undefined;
-    rpc.mockImplementation(async (method: string) => {
-      if (method === "computer/status") return botWorking;
-      if (method === "skills/list") return status ? [{ ...lesson, status }] : [];
-      if (method === "skills/start" || method === "skills/stop") {
-        status = method === "skills/start" ? "recording" : "draft";
-        throw new Error("Response lost");
+  it.each([undefined, "grant"])(
+    "recovers lost teaching writes without replay for grant %s",
+    async (memberGrant) => {
+      route.memberGrant = memberGrant;
+      const grant = memberGrant ? { memberGrant } : {};
+      const lesson = {
+        id: "lesson",
+        botId: "bot-1",
+        name: "",
+        goal: "Sort notes",
+        expiresAt: null,
+      };
+      let status: "recording" | "draft" | undefined;
+      rpc.mockImplementation(async (method: string) => {
+        if (method === "computer/status") return botWorking;
+        if (method === "skills/list") return status ? [{ ...lesson, status }] : [];
+        if (method === "skills/start" || method === "skills/stop") {
+          status = method === "skills/start" ? "recording" : "draft";
+          throw new Error("Response lost");
+        }
+        return {};
+      });
+      const view = await render();
+      async function press(label: string) {
+        const button = Array.from(view.querySelectorAll("button")).find(
+          (item) => item.textContent === label,
+        );
+        if (!button) throw new Error(`Missing ${label}`);
+        await act(async () => button.click());
       }
-      return {};
-    });
-    const view = await render();
-    async function press(label: string) {
-      const button = Array.from(view.querySelectorAll("button")).find(
-        (item) => item.textContent === label,
-      );
-      if (!button) throw new Error(`Missing ${label}`);
-      await act(async () => button.click());
-    }
-    await press("Teach a task");
-    const goal = view.querySelector("textarea")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
-        goal,
-        "Sort notes",
-      );
-      goal.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await press("Start recording");
-    expect(calls("skills/start")[0]?.[1]).toEqual({ botId: "bot-1", goal: "Sort notes" });
-    await press("Retry");
-    expect(view.textContent).not.toContain("Teach a task");
-    await press("Stop teaching");
-    await press("Retry");
-    expect(view.textContent).not.toContain("Stop teaching");
-    await press("Sort notes");
-    expect(push).toHaveBeenCalledWith({
-      pathname: "/taught-skill",
-      params: { botId: "bot-1", skillId: "lesson" },
-    });
-    expect(calls("skills/start")).toHaveLength(1);
-    expect(calls("skills/stop")).toHaveLength(1);
-  });
+      await press("Teach a task");
+      const goal = view.querySelector("textarea")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+          goal,
+          "Sort notes",
+        );
+        goal.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await press("Start recording");
+      expect(calls("skills/start")[0]?.[1]).toEqual({
+        ...grant,
+        botId: "bot-1",
+        goal: "Sort notes",
+      });
+      await press("Retry");
+      expect(view.textContent).not.toContain("Teach a task");
+      await press("Stop teaching");
+      await press("Retry");
+      expect(view.textContent).not.toContain("Stop teaching");
+      await press("Sort notes");
+      expect(calls("skills/list").every(([, body]) => body.memberGrant === memberGrant)).toBe(true);
+      expect(calls("skills/stop")[0]?.[1]).toEqual({ ...grant, skillId: "lesson" });
+      expect(push).toHaveBeenCalledWith({
+        pathname: "/taught-skill",
+        params: { ...grant, botId: "bot-1", skillId: "lesson" },
+      });
+      expect(calls("skills/start")).toHaveLength(1);
+      expect(calls("skills/stop")).toHaveLength(1);
+    },
+  );
 
   it("keeps teaching unavailable until a failed status check is retried", async () => {
     let ready = false;
