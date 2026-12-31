@@ -806,6 +806,7 @@ import {
   observeShellCommand,
   SHELL_STILL_RUNNING_NOTICE,
 } from "./shell-command-stream.js";
+import { requeueFailedSignalPoolBatch } from "./signal-pool.js";
 import {
   isExactNoResponse,
   isNoResponsePrefix,
@@ -2586,6 +2587,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           partialText,
           workPoolFinalText,
           retryRoutine,
+          requeueSignalPool,
           failureCause,
           failureNotice,
           unstartedComputerToolId,
@@ -2594,6 +2596,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           partialText?: string;
           workPoolFinalText?: string;
           retryRoutine?: boolean;
+          requeueSignalPool?: boolean;
           failureCause?: string;
           failureNotice?: string;
           unstartedComputerToolId?: string;
@@ -2623,6 +2626,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
         endRunAfterFinalization();
         await settleRoutineFailure(failed, failureCause);
         await redeliverFailedT3Check(failed);
+        if (requeueSignalPool && !failed.continuationRunId) {
+          await requeueFailedSignalPoolBatch(deps, {
+            spaceId: run.spaceId,
+            userId: run.userId,
+            botId: run.botId,
+            clientNonce: run.clientNonce,
+          }).catch((error) => {
+            getLogger().warn("signal.pool.requeue_failed", {
+              "run.id": runId,
+              reason: error instanceof Error ? error.message.slice(0, 200) : "unknown",
+            });
+          });
+        }
         await settleLocalPeerDelivery();
         if (failed.continuationRunId) {
           await deps.jobs
@@ -14888,6 +14904,15 @@ export function createRunExecutor(deps: ExecutorDeps) {
               leaseValid &&
               !handedOff &&
               !assembled,
+            requeueSignalPool:
+              run.trigger === SIGNAL_POOL_TRIGGER &&
+              isBillingExhaustedError(message) &&
+              fence === 1 &&
+              leaseValid &&
+              !handedOff &&
+              !assembled &&
+              toolCalls.length === 0 &&
+              historyEvidence === undefined,
             failureNotice:
               run.trigger === "routine" && modelUnavailable
                 ? ROUTINE_MODEL_UNAVAILABLE_NOTICE

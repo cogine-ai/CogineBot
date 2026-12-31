@@ -15,6 +15,7 @@ import {
   normalizeActiveHoursConfig,
   readActiveHoursConfig,
 } from "./active-hours.js";
+import { hasRecentSpaceBillingExhaustion } from "./bot-message-guardrails.js";
 import { NO_RESPONSE } from "./silent-reply.js";
 import { readHoldingBudgetConfig } from "./standing-precheck.js";
 import { createOutboxWakeRun, lockReachableWakeTarget } from "./wake-outbox.js";
@@ -25,6 +26,8 @@ export const SIGNAL_STALE_PENDING_MS = 45_000;
 export const SIGNAL_ABANDONED_LOCK_MS = 5 * 60_000;
 export const SIGNAL_RECONCILE_PAGE_SIZE = 100;
 export const SIGNAL_RECONCILE_MAX_PAGES = 100;
+export const SIGNAL_BILLING_DEFER_MS = 15 * 60_000;
+export const SIGNAL_BILLING_REQUEUE_MAX_AGE_MS = 24 * 60 * 60_000;
 
 const MAX_SIGNAL_SOURCE_CHARS = 64;
 const MAX_SIGNAL_DEDUPE_KEY_CHARS = 256;
@@ -97,7 +100,11 @@ export type SignalPoolDrainOptions = {
 
 export type SignalPoolDrainResult =
   | { action: "idle" }
-  | { action: "deferred"; reason: "outside_active_hours" | "hourly_budget"; retryAt: Date }
+  | {
+      action: "deferred";
+      reason: "outside_active_hours" | "hourly_budget" | "billing_exhausted";
+      retryAt: Date;
+    }
   | { action: "dropped"; count: number; hasMore?: boolean }
   | { action: "enqueued"; runId: string; batchId: string; count: number; hasMore: boolean };
 
@@ -424,6 +431,16 @@ export async function processSignalPoolDrain(
       return { action: "dropped", count: dropRows.length };
     }
 
+    if (
+      await hasRecentSpaceBillingExhaustion(tx, payload.spaceId, now, { userId: payload.userId })
+    ) {
+      return {
+        action: "deferred",
+        reason: "billing_exhausted",
+        retryAt: new Date(now.getTime() + SIGNAL_BILLING_DEFER_MS),
+      };
+    }
+
     const hourCutoff = new Date(now.getTime() - 60 * 60_000);
     const recentRuns = await tx.run.findMany({
       where: {
@@ -620,6 +637,70 @@ export async function processSignalPoolDrain(
   }
 
   return outcome;
+}
+
+/**
+ * Restore a signal-pool batch back to `pending` when its wake run failed with unrecoverable
+ * provider billing/quota exhaustion before producing output or side effects, so queued signals
+ * are not silently lost during an account quota outage.
+ */
+export async function requeueFailedSignalPoolBatch(
+  deps: {
+    prisma: Pick<PrismaClient, "botSignal">;
+    jobs: Pick<JobPublisher, "enqueue">;
+  },
+  input: {
+    spaceId: string;
+    userId: string;
+    botId: string;
+    clientNonce: string | null | undefined;
+    now?: Date;
+    deferMs?: number;
+  },
+): Promise<{ requeued: number; retryAt?: Date }> {
+  const prefix = `signal-pool:${input.botId}:`;
+  const batchId = input.clientNonce?.startsWith(prefix)
+    ? input.clientNonce.slice(prefix.length)
+    : "";
+  if (!batchId || typeof deps.prisma.botSignal?.updateMany !== "function") return { requeued: 0 };
+
+  const now = input.now ?? new Date();
+  const minCreatedAt = new Date(now.getTime() - SIGNAL_BILLING_REQUEUE_MAX_AGE_MS);
+  const { count } = await deps.prisma.botSignal.updateMany({
+    where: {
+      spaceId: input.spaceId,
+      userId: input.userId,
+      botId: input.botId,
+      batchId,
+      status: "processed",
+      createdAt: { gte: minCreatedAt },
+    },
+    data: {
+      status: "pending",
+      batchId: null,
+      processedAt: null,
+    },
+  });
+  if (count === 0) return { requeued: 0 };
+
+  const retryAt = new Date(
+    now.getTime() + Math.max(1_000, input.deferMs ?? SIGNAL_BILLING_DEFER_MS),
+  );
+  await deps.jobs
+    .enqueue(
+      signalPoolDrainJob(
+        {
+          botId: input.botId,
+          spaceId: input.spaceId,
+          userId: input.userId,
+        },
+        retryAt,
+      ),
+    )
+    .catch((error) => {
+      getLogger().warn("signal.pool.requeue drain enqueue deferred to reconciliation", error);
+    });
+  return { requeued: count, retryAt };
 }
 
 /**

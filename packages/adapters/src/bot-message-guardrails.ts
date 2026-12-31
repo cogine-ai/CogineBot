@@ -56,7 +56,7 @@ export async function hasRecentSpaceBillingExhaustion(
   db: GuardrailDb,
   spaceId: string,
   now: Date = new Date(),
-  options?: { activeCallerStartedAt?: Date | null },
+  options?: { activeCallerStartedAt?: Date | null; userId?: string },
 ): Promise<boolean> {
   const runModel = db.run as
     | {
@@ -79,6 +79,7 @@ export async function hasRecentSpaceBillingExhaustion(
       await runModel.findMany({
         where: {
           spaceId,
+          ...(options?.userId ? { userId: options.userId } : {}),
           status: "failed",
           error: { not: null },
           // Keep an explicit index upper bound. Postgres can apply the tie-break OR as a filter.
@@ -111,6 +112,7 @@ export async function hasRecentSpaceBillingExhaustion(
   const recovery = await runModel.findFirst({
     where: {
       spaceId,
+      ...(options?.userId ? { userId: options.userId } : {}),
       status: "completed",
       updatedAt: { gt: latestBillingFailure.updatedAt },
     },
