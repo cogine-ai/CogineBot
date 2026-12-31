@@ -1121,6 +1121,42 @@ it.each([401, 403, 503])(
   },
 );
 
+it.each(["Selected bots", "Connect OAuth"])(
+  "clears usage on access loss from %s",
+  async (action) => {
+    server = {
+      ...server,
+      telemetry: {
+        calls24h: 4,
+        succeeded24h: 3,
+        failed24h: 1,
+        avgLatencyMs: null,
+        lastCalledAt: null,
+      },
+    };
+    await render({ serverId: "one" });
+    expect(node.textContent).toContain("75% successful");
+    const denied = Object.assign(new Error("Denied"), {
+      status: 403,
+      data: { reason: "space_forbidden" },
+    });
+    if (action === "Selected bots") listScopeBots(() => Promise.reject(denied));
+    else
+      state.rpc
+        .mockRejectedValueOnce(denied)
+        .mockRejectedValueOnce(Object.assign(new Error("Unavailable"), { status: 503 }));
+    await press(action);
+    if (action === "Selected bots") {
+      expect(node.textContent).toContain("Could not load bots");
+      await attemptExit();
+      expect(exitChoice("Cancel")).toBeDefined();
+    } else {
+      expect(calls("mcp/oauth/begin")).toHaveLength(1);
+      expect(calls("mcp/servers/list")).toHaveLength(2);
+    }
+    expect(node.textContent).not.toContain("75% successful");
+  },
+);
 it("keeps rare failures visible in Chinese and clears statistics on a server switch", async () => {
   resetI18nForTests("zh-CN");
   try {

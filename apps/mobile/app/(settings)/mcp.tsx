@@ -163,18 +163,28 @@ function McpPage({
   const [notice, setNotice] = useState<string>();
   const [catalog, setCatalog] = useState<McpServerToolCatalog>();
   const [stale, setStale] = useState(false);
-  const discardDeniedStats = useCallback((error: unknown) => {
-    const reason = accessRecoveryState(error);
-    if (reason === "session_expired" || reason === "space_forbidden") {
-      // A failed refresh must not expose old usage or discard unsaved tool selections.
-      setRows((current) => current?.map((row) => ({ ...row, telemetry: undefined })));
-    }
+  // Invalidate usage separately so the tool editor keeps unsaved selections.
+  const discardStats = useCallback(() => {
+    setRows((current) =>
+      current?.map((row) => (row.telemetry ? { ...row, telemetry: undefined } : row)),
+    );
   }, []);
+  const discardDeniedStats = useCallback(
+    (error: unknown) => {
+      const reason = accessRecoveryState(error);
+      if (reason === "session_expired" || reason === "space_forbidden") discardStats();
+    },
+    [discardStats],
+  );
   const server = rows?.find((row) => row.id === id);
   const available = server && (server.transport !== "stdio" || server.stdioOAuthConfigured);
   const loadBots = useCallback(
-    (signal: AbortSignal) => rpc<Bot[]>("bots/list", {}, { signal }),
-    [rpc],
+    (signal: AbortSignal) =>
+      rpc<Bot[]>("bots/list", {}, { signal }).catch((error: unknown) => {
+        if (isCurrent() && !signal.aborted) discardDeniedStats(error);
+        throw error;
+      }),
+    [rpc, isCurrent, discardDeniedStats],
   );
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -259,7 +269,11 @@ function McpPage({
         if (outcome === "already_connected")
           setNotice(t("Disconnect OAuth before authorizing again."));
         if (outcome === "cancelled") setNotice(t("Authorization cancelled."));
-        if (outcome === "failed") setNotice(t("Authorization failed. Try again."));
+        if (outcome === "failed") {
+          // OAuth can mask access denial. Only a fresh list may restore usage.
+          discardStats();
+          setNotice(t("Authorization failed. Try again."));
+        }
         if (outcome === "expired") setNotice(t("Authorization timed out. Please try again."));
       }
       await load();
