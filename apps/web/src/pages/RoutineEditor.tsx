@@ -41,6 +41,7 @@ import {
   Textarea,
 } from "@rakazo/ui-web";
 import {
+  AlertCircle,
   ChevronLeft,
   Clock,
   GitBranch,
@@ -184,8 +185,21 @@ export function nativeRoutineTriggerSummary(routine: Pick<Routine, "nativeTrigge
   return parts.join(" · ");
 }
 
+export function isRoutineFailurePaused(
+  routine: Pick<Routine, "active" | "failurePausedAt" | "lastRunAt">,
+): boolean {
+  if (routine.active || !routine.failurePausedAt) return false;
+  const pausedMs = Date.parse(routine.failurePausedAt);
+  if (!Number.isFinite(pausedMs)) return false;
+  if (!routine.lastRunAt) return true;
+  const lastRunMs = Date.parse(routine.lastRunAt);
+  return !Number.isFinite(lastRunMs) || lastRunMs <= pausedMs;
+}
+
 export function routineTriggerSummary(routine: Routine): string {
-  if (!routine.active) return t`Paused`;
+  if (!routine.active) {
+    return isRoutineFailurePaused(routine) ? t`Paused after failures` : t`Paused`;
+  }
   const parts: string[] = [];
   const nativeSummary = nativeRoutineTriggerSummary(routine);
   if (nativeSummary) parts.push(nativeSummary);
@@ -231,6 +245,7 @@ export function RoutineListRow({
   onOpen: () => void;
   onStop: () => void;
 }) {
+  const failurePaused = isRoutineFailurePaused(routine);
   return (
     <div className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2.5 hover:bg-accent">
       <button
@@ -241,6 +256,8 @@ export function RoutineListRow({
         <span className="grid h-5 w-5 place-items-center">
           {routine.active ? (
             <Clock size={16} strokeWidth={1.6} className="text-success" aria-hidden />
+          ) : failurePaused ? (
+            <AlertCircle size={15} className="text-warning" aria-hidden />
           ) : (
             <Pause size={14} className="text-muted-foreground" />
           )}
@@ -249,7 +266,11 @@ export function RoutineListRow({
           <span className="block truncate text-[14.5px] font-medium text-foreground" dir="auto">
             {routine.name}
           </span>
-          <span className="block truncate text-[12.5px] text-muted-foreground/80">
+          <span
+            className={`block truncate text-[12.5px] ${
+              failurePaused ? "text-warning" : "text-muted-foreground/80"
+            }`}
+          >
             {routineTriggerSummary(routine)}
           </span>
         </span>
@@ -299,6 +320,7 @@ export function RoutineEditor({
   liveTiming?: Pick<
     Routine,
     | "active"
+    | "failurePausedAt"
     | "startAt"
     | "nextRunAt"
     | "lastRunAt"
@@ -505,6 +527,22 @@ export function RoutineEditor({
           </div>
         )}
       </div>
+
+      {editing && !active && isRoutineFailurePaused(liveTiming ?? editing) ? (
+        <div
+          role="status"
+          data-testid="routine-failure-paused-notice"
+          className="mb-5 flex items-start gap-2.5 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2.5 text-sm text-warning"
+        >
+          <AlertCircle size={16} className="mt-0.5 shrink-0" aria-hidden />
+          <span>
+            <Trans>
+              Paused automatically after repeated failures. Check Run history or model settings,
+              then turn Active back on to resume.
+            </Trans>
+          </span>
+        </div>
+      ) : null}
 
       <label htmlFor={`${fieldId}-name`} className="block text-sm text-muted-foreground">
         <Trans>Name</Trans>

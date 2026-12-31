@@ -993,6 +993,7 @@ export function mapRoutine(
     thinkingLevel: string | null;
     lastRunAt: Date | null;
     nextRunAt: Date | null;
+    failurePausedAt?: Date | null;
     startAt?: Date | null;
     intervalBased?: boolean;
     groupScoped?: boolean;
@@ -1028,6 +1029,7 @@ export function mapRoutine(
     thinkingLevel: (row.thinkingLevel as Routine["thinkingLevel"]) ?? null,
     lastRunAt: row.lastRunAt?.toISOString() ?? null,
     nextRunAt: row.nextRunAt?.toISOString() ?? null,
+    failurePausedAt: row.failurePausedAt?.toISOString() ?? null,
     startAt: row.startAt?.toISOString() ?? null,
     intervalBased: row.intervalBased ?? false,
     groupScoped: row.groupScoped ?? false,

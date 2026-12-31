@@ -608,6 +608,7 @@ export const RoutineSchema = z.object({
   thinkingLevel: ThinkingLevelSchema.nullable(),
   lastRunAt: z.string().nullable(),
   nextRunAt: z.string().nullable(),
+  failurePausedAt: IsoDate.nullable().optional(),
   startAt: IsoDate.nullable().optional(),
   intervalBased: z.boolean().optional(),
   groupScoped: z.boolean().optional(),
