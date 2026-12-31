@@ -17,6 +17,7 @@ import {
   formatCron,
   formatRoutineTime,
   isOneShotRoutineCrons,
+  isRoutineFailurePaused,
   modelOptionKey,
   parseModelOptionKey,
   parseRoutineDateTime,
@@ -185,16 +186,7 @@ export function nativeRoutineTriggerSummary(routine: Pick<Routine, "nativeTrigge
   return parts.join(" · ");
 }
 
-export function isRoutineFailurePaused(
-  routine: Pick<Routine, "active" | "failurePausedAt" | "lastRunAt">,
-): boolean {
-  if (routine.active || !routine.failurePausedAt) return false;
-  const pausedMs = Date.parse(routine.failurePausedAt);
-  if (!Number.isFinite(pausedMs)) return false;
-  if (!routine.lastRunAt) return true;
-  const lastRunMs = Date.parse(routine.lastRunAt);
-  return !Number.isFinite(lastRunMs) || lastRunMs <= pausedMs;
-}
+export { isRoutineFailurePaused };
 
 export function routineTriggerSummary(routine: Routine): string {
   if (!routine.active) {

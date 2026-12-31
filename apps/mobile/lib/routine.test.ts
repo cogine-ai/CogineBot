@@ -385,4 +385,26 @@ describe("routine profile rows", () => {
       ]).map((row) => row.id),
     ).toEqual(["scheduled", "unknown"]);
   });
+
+  it("distinguishes failure-paused routines from manual pauses in mobile status and row details", () => {
+    resetI18nForTests();
+    const failurePaused = routine({
+      active: false,
+      crons: ["0 9 * * *"],
+      lastRunAt: "2026-12-31T00:44:00.000Z",
+      failurePausedAt: "2026-12-31T00:44:10.000Z",
+    });
+    const manualPaused = routine({
+      active: false,
+      crons: ["0 9 * * *"],
+      lastRunAt: "2026-12-31T02:00:00.000Z",
+      failurePausedAt: "2026-12-31T00:44:10.000Z",
+    });
+    expect(routineStatusLine(failurePaused)).toContain("Paused after failures");
+    expect(routineRowDetail(failurePaused, "UTC")).toContain("Paused after failures");
+    expect(routineStatusLine(manualPaused)).toContain("Paused");
+    expect(routineStatusLine(manualPaused)).not.toContain("Paused after failures");
+    expect(routineRowDetail(manualPaused, "UTC")).toContain("Paused");
+    expect(routineRowDetail(manualPaused, "UTC")).not.toContain("Paused after failures");
+  });
 });

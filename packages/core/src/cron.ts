@@ -31,6 +31,24 @@ export function isOneShotRoutineCrons(crons: string[]): boolean {
   return crons.length === 1 && isOneShotRoutineCron(crons[0] ?? "");
 }
 
+/**
+ * True when a routine is currently paused due to consecutive failures rather than a manual pause.
+ * Active routines retain `failurePausedAt` as their streak boundary, and routines that later ran
+ * after resuming and were subsequently paused manually have `lastRunAt > failurePausedAt`.
+ */
+export function isRoutineFailurePaused(routine: {
+  active: boolean;
+  failurePausedAt?: string | null;
+  lastRunAt?: string | null;
+}): boolean {
+  if (routine.active || !routine.failurePausedAt) return false;
+  const pausedMs = Date.parse(routine.failurePausedAt);
+  if (!Number.isFinite(pausedMs)) return false;
+  if (!routine.lastRunAt) return true;
+  const lastRunMs = Date.parse(routine.lastRunAt);
+  return !Number.isFinite(lastRunMs) || lastRunMs <= pausedMs;
+}
+
 // True when @once is combined with any other schedule — never valid, since
 // the one-shot slot has no "next run" to compute and would sit inert
 // forever. Callers that persist crons must reject this rather than let

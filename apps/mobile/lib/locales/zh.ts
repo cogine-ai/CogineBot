@@ -2408,4 +2408,7 @@ export const ZH_MESSAGES: Record<string, string> = {
     "移除后，这条规则将不再要求确认。其他规则仍然有效。",
   "This rule will no longer block the action. Other rules still apply.":
     "移除后，这条规则将不再阻止该操作。其他规则仍然有效。",
+  "Paused after failures": "因连续失败自动暂停",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "因连续失败已自动暂停。请查看运行记录或模型设置，确认无误后重新打开「启用」即可恢复。",
 };

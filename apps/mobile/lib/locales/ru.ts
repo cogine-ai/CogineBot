@@ -2401,4 +2401,7 @@ export const RU_MESSAGES: Record<string, string> = {
     "Это правило больше не будет требовать подтверждения. Остальные правила продолжат действовать.",
   "This rule will no longer block the action. Other rules still apply.":
     "Это правило больше не будет блокировать действие. Остальные правила продолжат действовать.",
+  "Paused after failures": "Приостановлена из-за ошибок",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "Автоматически приостановлена после повторяющихся ошибок. Проверьте историю запусков или настройки модели, затем снова включите «Активно» для возобновления.",
 };

@@ -2393,4 +2393,7 @@ export const TR_MESSAGES: Record<string, string> = {
     "Bu kural artık onay gerektirmeyecek. Diğer kurallar geçerli kalacak.",
   "This rule will no longer block the action. Other rules still apply.":
     "Bu kural artık işlemi engellemeyecek. Diğer kurallar geçerli kalacak.",
+  "Paused after failures": "Hatalar nedeniyle duraklatıldı",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "Tekrarlanan hataların ardından otomatik olarak duraklatıldı. Çalıştırma geçmişini veya model ayarlarını kontrol edin, ardından devam etmek için Etkin seçeneğini yeniden açın.",
 };

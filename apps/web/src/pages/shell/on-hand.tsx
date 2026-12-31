@@ -9,7 +9,7 @@ import type {
   ThreadMessage,
   WebsiteLoginAnswer,
 } from "@rakazo/contracts";
-import { askUserBatchQuestions } from "@rakazo/core";
+import { askUserBatchQuestions, isRoutineFailurePaused } from "@rakazo/core";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -48,7 +48,6 @@ import { formatHoldingNextTime } from "../../lib/holding-summary";
 import { formatRelativeTime } from "../../lib/relative-time";
 import { rpc } from "../../lib/rpc";
 import { formatToolActivityDuration } from "../../lib/tool-activity-view";
-import { isRoutineFailurePaused } from "../RoutineEditor";
 
 function HoldingActivityLine({ event }: { event: HoldingActivity }) {
   const { t } = useLingui();

@@ -2345,4 +2345,7 @@ export const HI_MESSAGES: Record<string, string> = {
     "इस नियम के तहत अब पुष्टि नहीं माँगी जाएगी। बाकी नियम लागू रहेंगे।",
   "This rule will no longer block the action. Other rules still apply.":
     "यह नियम अब इस कार्रवाई को नहीं रोकेगा। बाकी नियम लागू रहेंगे।",
+  "Paused after failures": "त्रुटियों के बाद रुका हुआ",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "लगातार त्रुटियों के बाद अपने आप रुक गया। रन इतिहास या मॉडल सेटिंग्स जांचें, फिर फिर से शुरू करने के लिए सक्रिय चालू करें।",
 };
