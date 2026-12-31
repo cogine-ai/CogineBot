@@ -2417,4 +2417,7 @@ export const PT_BR_MESSAGES: Record<string, string> = {
     "Esta regra deixará de exigir confirmação. As outras regras continuarão em vigor.",
   "This rule will no longer block the action. Other rules still apply.":
     "Esta regra deixará de bloquear a ação. As outras regras continuarão em vigor.",
+  "Paused after failures": "Pausada após falhas",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "Pausada automaticamente após falhas repetidas. Verifique o histórico de execuções ou as configurações do modelo e ative novamente para retomar.",
 };

@@ -1,4 +1,5 @@
 import type { ModelCatalogEntry, ModelCredential, Routine, ThinkingLevel } from "@rakazo/contracts";
+import { isRoutineFailurePaused } from "@rakazo/core";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Alert, ScrollView, Text, View } from "react-native";
@@ -327,9 +328,29 @@ export default function RoutineDetail() {
       {error ? <Text style={{ color: tokens.destructive, fontSize: 15 }}>{error}</Text> : null}
       {routine ? (
         <>
-          <Text style={{ color: native.secondaryLabel, fontSize: 15, paddingHorizontal: 16 }}>
+          <Text
+            style={{
+              color: isRoutineFailurePaused(routine) ? tokens.warning : native.secondaryLabel,
+              fontSize: 15,
+              paddingHorizontal: 16,
+            }}
+          >
             {routineStatusLine(routine)}
           </Text>
+          {isRoutineFailurePaused(routine) ? (
+            <Text
+              style={{
+                color: tokens.warning,
+                fontSize: 14,
+                lineHeight: 20,
+                paddingHorizontal: 16,
+              }}
+            >
+              {t(
+                "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.",
+              )}
+            </Text>
+          ) : null}
           <RoutineTimingEditor
             key={routeKey}
             routine={routine}

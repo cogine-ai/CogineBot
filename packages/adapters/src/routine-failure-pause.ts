@@ -186,6 +186,7 @@ export async function pauseRoutineAfterRepeatedFailures(
           latestRunId: null,
           autoCompletedRunId: null,
           failurePausedAt: now ?? new Date(),
+          failurePaused: true,
         },
       });
       if (updated.count !== 1) return null;

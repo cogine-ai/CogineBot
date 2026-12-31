@@ -2370,4 +2370,7 @@ export const KO_MESSAGES: Record<string, string> = {
     "이 규칙은 더 이상 확인을 요구하지 않습니다. 다른 규칙은 계속 적용됩니다.",
   "This rule will no longer block the action. Other rules still apply.":
     "이 규칙은 더 이상 작업을 차단하지 않습니다. 다른 규칙은 계속 적용됩니다.",
+  "Paused after failures": "오류로 인해 일시 중지됨",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "반복된 오류로 자동 일시 중지되었습니다. 실행 기록 또는 모델 설정을 확인한 뒤 활성화를 다시 켜서 재개하세요.",
 };
