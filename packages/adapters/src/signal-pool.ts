@@ -431,7 +431,9 @@ export async function processSignalPoolDrain(
       return { action: "dropped", count: dropRows.length };
     }
 
-    if (await hasRecentSpaceBillingExhaustion(tx, payload.spaceId, now)) {
+    if (
+      await hasRecentSpaceBillingExhaustion(tx, payload.spaceId, now, { userId: payload.userId })
+    ) {
       return {
         action: "deferred",
         reason: "billing_exhausted",

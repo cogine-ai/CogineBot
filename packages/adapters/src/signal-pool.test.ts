@@ -59,6 +59,7 @@ function createSignalPoolHarness(options?: {
   recentWakeRuns?: Array<{
     createdAt: Date;
     updatedAt?: Date;
+    userId?: string;
     trigger?: string;
     status?: string;
     error?: string | null;
@@ -90,7 +91,7 @@ function createSignalPoolHarness(options?: {
     spaceId: "space-1",
     botId: "bot-1",
     threadId: "thread-1",
-    userId: "user-1",
+    userId: entry.userId ?? "user-1",
     trigger: entry.trigger ?? HOLDING_TRIGGER,
     status: entry.status ?? "completed",
     error: entry.error ?? null,
@@ -292,6 +293,7 @@ function createSignalPoolHarness(options?: {
         }: {
           where: {
             spaceId: string;
+            userId?: string;
             botId?: string;
             trigger?: string | { in: string[] };
             status?: string;
@@ -309,6 +311,7 @@ function createSignalPoolHarness(options?: {
           const filtered = runs.filter(
             (run) =>
               run.spaceId === where.spaceId &&
+              (!where.userId || run.userId === where.userId) &&
               (!where.botId || run.botId === where.botId) &&
               (!allowedTriggers || allowedTriggers.includes(run.trigger)) &&
               (!where.status || run.status === where.status) &&
@@ -321,6 +324,7 @@ function createSignalPoolHarness(options?: {
             filtered.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
           }
           return filtered.slice(0, take).map((run) => ({
+            id: run.id,
             createdAt: run.createdAt,
             updatedAt: run.updatedAt,
             error: run.error,
@@ -331,11 +335,12 @@ function createSignalPoolHarness(options?: {
         async ({
           where,
         }: {
-          where: { spaceId: string; status?: string; updatedAt?: { gt: Date } };
+          where: { spaceId: string; userId?: string; status?: string; updatedAt?: { gt: Date } };
         }) => {
           const found = runs.find(
             (run) =>
               run.spaceId === where.spaceId &&
+              (!where.userId || run.userId === where.userId) &&
               (!where.status || run.status === where.status) &&
               (!where.updatedAt || run.updatedAt.getTime() > where.updatedAt.gt.getTime()),
           );
@@ -1030,6 +1035,48 @@ describe("processSignalPoolDrain fuses, strict signal_pool security, atomicity, 
       { now, batchId: "batch-recovered" },
     );
     expect(drained).toMatchObject({ action: "enqueued", batchId: "batch-recovered", count: 1 });
+    expect(h.signals[0]!.status).toBe("processed");
+  });
+
+  it("scopes billing deferral to the affected member so another member's endpoint error cannot pause owner signals", async () => {
+    const now = new Date("2026-12-31T15:00:00.000Z");
+    const h = createSignalPoolHarness({
+      timezone: "UTC",
+      recentWakeRuns: [
+        {
+          createdAt: new Date(now.getTime() - 5 * 60_000),
+          updatedAt: new Date(now.getTime() - 5 * 60_000),
+          userId: "other-member",
+          trigger: "user",
+          status: "failed",
+          error: "402 Payment Required",
+        },
+      ],
+    });
+    await enqueueBotSignal(
+      { prisma: h.prisma, jobs: h.jobs },
+      {
+        spaceId: "space-1",
+        userId: "user-1",
+        botId: "bot-1",
+        source: "t3",
+        dedupeKey: "t3:isolated-owner",
+        title: "Owner signal",
+        summary: "Must not be paused by another member's 402",
+        now: new Date(now.getTime() - 60_000),
+      },
+    );
+
+    const drained = await processSignalPoolDrain(
+      { prisma: h.prisma, jobs: h.jobs },
+      { botId: "bot-1", spaceId: "space-1", userId: "user-1" },
+      { now, batchId: "batch-owner-isolated" },
+    );
+    expect(drained).toMatchObject({
+      action: "enqueued",
+      batchId: "batch-owner-isolated",
+      count: 1,
+    });
     expect(h.signals[0]!.status).toBe("processed");
   });
 

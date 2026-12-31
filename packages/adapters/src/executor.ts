@@ -14777,6 +14777,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             requeueSignalPool:
               run.trigger === SIGNAL_POOL_TRIGGER &&
               isBillingExhaustedError(message) &&
+              fence === 1 &&
               leaseValid &&
               !handedOff &&
               !assembled &&
