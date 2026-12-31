@@ -83,7 +83,7 @@ describe("routine history", () => {
         completedAt: status === "queued" ? null : new Date(at.getTime() + 82_000),
       })),
     );
-    messages.mockResolvedValue([{ id: "reply-new", runId: "run-1", threadId: "thread-1" }]);
+    messages.mockResolvedValueOnce([{ id: "reply-new", runId: "run-1", threadId: "thread-1" }]);
     const history = await listRoutineRuns(prisma, actor, "routine-1");
     expect(RoutineHistorySchema.parse(history)).toEqual(history);
     expect(history.runs.map((row) => row.messageId)).toEqual([null, "reply-new", null]);
@@ -176,7 +176,7 @@ describe("routine history", () => {
         completedAt: at,
       },
     ]);
-    messages.mockResolvedValue([
+    messages.mockResolvedValueOnce([
       { id: "group-reply", runId: "group-run", threadId: "group-thread" },
     ]);
     const history = await listRoutineRuns(prisma, actor, "routine-1");

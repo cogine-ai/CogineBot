@@ -11192,3 +11192,15 @@ msgstr "Pausada automaticamente após falhas repetidas. Verifique o histórico d
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Mostrar mensagem completa"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "Entrada"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "Leitura do cache"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "Saída"

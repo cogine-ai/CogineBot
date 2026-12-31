@@ -11192,3 +11192,15 @@ msgstr "Tekrarlanan hataların ardından otomatik olarak duraklatıldı. Çalı�
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Tüm mesajı göster"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "Giriş"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "Önbellekten"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "Çıkış"

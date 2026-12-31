@@ -11248,3 +11248,15 @@ msgstr "Nach wiederholten Fehlern automatisch pausiert. Prüfe den Ausführungsv
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Vollständige Nachricht anzeigen"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "Eingabetokens"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "Cache-Treffer"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "Ausgabetokens"
