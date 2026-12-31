@@ -7,6 +7,7 @@ import { processSignalPoolDrain } from "./signal-pool.js";
 import {
   buildExternalT3SignalDedupeKey,
   buildExternalT3SignalSummary,
+  canEnrichExternalObservation,
   handleExternalT3PushObservation,
   resolveT3ExternalTargetBot,
   scanCloudT3ExternalSessions,
@@ -1258,5 +1259,271 @@ describe("external T3 sessions -> signal-pool", () => {
     expect(droppedDrain).toEqual({ action: "dropped", count: 1, hasMore: false });
     expect(h.runs).toHaveLength(1);
     expect(h.signals.every((sig) => sig.status === "processed")).toBe(true);
+  });
+
+  it("never splices a newer run's reply/failure onto an earlier completed run during Cloud T3 scan enrichment", async () => {
+    const runningIdentity = cloudIdentity("bot-chief", "comp-run").id;
+    const h = makeHarness({
+      bots: [
+        {
+          id: "bot-chief",
+          spaceId: "space-1",
+          userId: "user-1",
+          name: "Chief",
+          computer: {
+            id: "comp-run",
+            kind: "docker",
+            scope: "dedicated",
+            homeKey: "bot-chief",
+            userId: "user-1",
+            spaceId: "space-1",
+            controlHolder: "none",
+            stopRequestedAt: null,
+            state: "running",
+            providerRef: "ctr-run",
+          },
+        },
+      ],
+      servers: [
+        {
+          id: runningIdentity,
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: cloudEndpoint,
+          transport: "streamable_http",
+          enabled: true,
+        },
+      ],
+    });
+
+    const connector = {
+      execute: vi.fn(async function* (call: { route?: { toolName?: string } }) {
+        if (call.route?.toolName === "t3_thread_list") {
+          yield {
+            type: "result" as const,
+            data: {
+              threads: [
+                {
+                  threadId: "t-race-1",
+                  title: "Fix login issue",
+                  status: "completed",
+                  latestRunId: "runA",
+                  activeRunId: null,
+                  updatedAt: "2026-12-30T10:05:01.000Z",
+                },
+                {
+                  threadId: "t-race-2",
+                  title: "Active follow-up race",
+                  status: "completed",
+                  latestRunId: "runC",
+                  activeRunId: null,
+                  updatedAt: "2026-12-30T10:05:01.000Z",
+                },
+              ],
+            },
+          };
+          return;
+        }
+        // Between t3_thread_list and t3_thread_read, user started a follow-up run on the same thread.
+        const args = (call as { args?: { threadId?: string } }).args;
+        if (args?.threadId === "t-race-1") {
+          yield {
+            type: "result" as const,
+            data: {
+              thread: {
+                threadId: "t-race-1",
+                title: "Fix login issue",
+                status: "failed",
+                latestRunId: "runB",
+                activeRunId: null,
+              },
+              items: [
+                {
+                  position: 2,
+                  type: "assistant_message",
+                  status: "completed",
+                  createdBy: "agent",
+                  text: "Run B failed on payment tests",
+                },
+              ],
+            },
+          };
+          return;
+        }
+        yield {
+          type: "result" as const,
+          data: {
+            thread: {
+              threadId: "t-race-2",
+              title: "Active follow-up race",
+              status: "completed",
+              latestRunId: "runC",
+              activeRunId: "runD",
+            },
+            items: [
+              {
+                position: 2,
+                type: "assistant_message",
+                status: "completed",
+                createdBy: "agent",
+                text: "Run D partial output while running",
+              },
+            ],
+          },
+        };
+      }),
+    };
+    const sandbox = {
+      supportsCloudT3: vi.fn(async () => true),
+    } as unknown as SandboxProvider;
+
+    const outcome = await scanCloudT3ExternalSessions({
+      prisma: h.prisma,
+      jobs: h.jobs,
+      connector,
+      sandbox,
+      mode: "full-access",
+      processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+      now: new Date("2026-12-30T10:05:04.000Z"),
+    });
+    expect(outcome).toEqual({ scannedComputers: 1, enqueued: 2, deduplicated: 0 });
+    expect(h.signals[0]?.summary).toBe("[external] Fix login issue (completed)");
+    expect(h.signals[0]?.summary).not.toContain("Run B failed");
+    expect(h.signals[1]?.summary).toBe("[external] Active follow-up race (completed)");
+    expect(h.signals[1]?.summary).not.toContain("Run D partial");
+
+    expect(
+      canEnrichExternalObservation(
+        { status: "completed", latestRunId: "runA", activeRunId: null, pending: null },
+        {
+          status: "completed",
+          latestRunId: "runA",
+          activeRunId: null,
+          pending: null,
+          latestMessage: { role: "assistant", text: "Login tests passed." },
+        },
+      ),
+    ).toBe(true);
+    expect(
+      canEnrichExternalObservation(
+        { status: "completed", latestRunId: "runA", activeRunId: null, pending: null },
+        {
+          status: "completed",
+          latestRunId: "runB",
+          activeRunId: null,
+          pending: null,
+          latestMessage: { role: "assistant", text: "Run B finished." },
+        },
+      ),
+    ).toBe(false);
+  });
+
+  it("marks transient readThread failures retryable while keeping explicit authorization denials non-retryable", async () => {
+    const h = makeHarness({
+      bots: [{ id: "bot-chief", spaceId: "space-1", userId: "user-1", name: "Chief" }],
+      servers: [
+        {
+          id: "srv-1",
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: "https://t3.example.test/mcp",
+          enabled: true,
+        },
+      ],
+    });
+    const baseOpts = {
+      trustedOrigin: "https://t3.example.test",
+      isSnapshot: false,
+      updatedAt: new Date("2026-12-30T10:30:01.000Z"),
+      processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
+      now: new Date("2026-12-30T10:30:02.000Z"),
+    };
+
+    const timeoutRes = await handleExternalT3PushObservation(
+      {
+        ...h,
+        readThread: vi.fn(async () => ({ ok: false as const, reason: "Request timed out" })),
+      },
+      { serverIds: ["srv-1"] },
+      "demo-timeout",
+      completedObs("demo-timeout"),
+      baseOpts,
+    );
+    expect(timeoutRes).toEqual({ enqueued: 0, skippedBound: 0, retryableReadFailure: true });
+    expect(h.signals).toHaveLength(0);
+
+    const unavailable503Res = await handleExternalT3PushObservation(
+      {
+        ...h,
+        readThread: vi.fn(async () => ({
+          ok: false as const,
+          reason: "HTTP 503 Service Unavailable",
+        })),
+      },
+      { serverIds: ["srv-1"] },
+      "demo-503",
+      completedObs("demo-503"),
+      baseOpts,
+    );
+    expect(unavailable503Res).toEqual({ enqueued: 0, skippedBound: 0, retryableReadFailure: true });
+    expect(h.signals).toHaveLength(0);
+
+    const computerUnavailableRes = await handleExternalT3PushObservation(
+      {
+        ...h,
+        readThread: vi.fn(async () => ({
+          ok: false as const,
+          reason: "The dedicated T3 computer is unavailable.",
+        })),
+      },
+      { serverIds: ["srv-1"] },
+      "demo-computer-unavailable",
+      completedObs("demo-computer-unavailable"),
+      baseOpts,
+    );
+    expect(computerUnavailableRes).toEqual({ enqueued: 0, skippedBound: 0 });
+
+    const thrownRes = await handleExternalT3PushObservation(
+      {
+        ...h,
+        readThread: vi.fn(async () => {
+          throw new Error("ETIMEDOUT");
+        }),
+      },
+      { serverIds: ["srv-1"] },
+      "demo-thrown",
+      completedObs("demo-thrown"),
+      baseOpts,
+    );
+    expect(thrownRes).toEqual({ enqueued: 0, skippedBound: 0, retryableReadFailure: true });
+    expect(h.signals).toHaveLength(0);
+
+    const deniedRes = await handleExternalT3PushObservation(
+      {
+        ...h,
+        readThread: vi.fn(async () => ({
+          ok: false as const,
+          blockedByRule: true as const,
+          reason: "Blocked by action rule",
+        })),
+      },
+      { serverIds: ["srv-1"] },
+      "demo-denied",
+      completedObs("demo-denied"),
+      baseOpts,
+    );
+    expect(deniedRes).toEqual({ enqueued: 0, skippedBound: 0 });
+
+    const forbiddenRes = await handleExternalT3PushObservation(
+      {
+        ...h,
+        readThread: vi.fn(async () => ({ ok: false as const, reason: "403 Forbidden" })),
+      },
+      { serverIds: ["srv-1"] },
+      "demo-forbidden",
+      completedObs("demo-forbidden"),
+      baseOpts,
+    );
+    expect(forbiddenRes).toEqual({ enqueued: 0, skippedBound: 0 });
   });
 });
