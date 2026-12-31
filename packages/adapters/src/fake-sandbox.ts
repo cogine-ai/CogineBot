@@ -380,6 +380,7 @@ export class FakeSandboxProvider implements SandboxProvider {
     _lease: ControlLeaseRef,
     context: AdapterContext,
   ): Promise<void> {
+    await context.assertScreenInput?.();
     const box = this.boxes.get(computer.id);
     if (box) {
       applyPlaceholderAction(
@@ -397,6 +398,7 @@ export class FakeSandboxProvider implements SandboxProvider {
   }
 
   async act(computer: ComputerRef, request: ComputerActionRequest, context: AdapterContext) {
+    await context.assertScreenInput?.();
     const box = this.requiredBox(computer);
     this.assertFakeResourcesAvailable(box, context);
     const slot = this.screenSlot(box, screenSessionKey(context), context.screenLeaseId);

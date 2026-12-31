@@ -425,6 +425,92 @@ describe("LinuxDesktop.releaseScreen", () => {
     },
   );
 
+  it("keeps the active grant when a second client cannot refresh the control URL", async () => {
+    const f = shellHost();
+    const request = { view: "stream", interactive: true, controlToken: "human-a" } as const;
+    const desktop = new LinuxDesktop(f.host);
+    await desktop.connectScreen(computer, request, context);
+    const offline = new LinuxDesktop({
+      ...f.host,
+      screenUrl: async () => {
+        throw new Error("offline");
+      },
+    });
+    await expect(offline.connectScreen(computer, request, context)).rejects.toThrow("offline");
+    expect(readFileSync(f.slot(), "utf8").split("\n")[3]).toBe("human-a");
+  });
+
+  it("fences late grants across control handoffs on the same display", async () => {
+    const f = shellHost();
+    const old = new LinuxDesktop(f.host);
+    const next = new LinuxDesktop(f.host);
+    const a = { ...computer, controlGeneration: 1 };
+    const b = { ...computer, controlGeneration: 2 };
+    const request = { view: "stream", interactive: true, controlToken: "human-a" } as const;
+    await old.connectScreen(a, request, context);
+    await next.setScreenControl(a, false, context, "human-a");
+    await expect(old.connectScreen(a, request, context)).rejects.toThrow();
+    await next.connectScreen(b, { ...request, controlToken: "human-b" }, context);
+    await expect(old.connectScreen(a, request, context)).rejects.toThrow();
+    expect(readFileSync(f.slot(), "utf8").split("\n")[3]).toBe("human-b");
+    await old.setScreenControl(a, false, context, "human-a");
+    expect(readFileSync(f.slot(), "utf8").split("\n")[3]).toBe("human-b");
+  });
+
+  it("clears control that expired during suspension without displacing a later takeover", async () => {
+    const f = shellHost();
+    const desktop = new LinuxDesktop(f.host);
+    const grant = (generation: number, controlToken: string) =>
+      desktop.connectScreen(
+        { ...computer, controlGeneration: generation },
+        { view: "stream", interactive: true, controlToken },
+        context,
+      );
+    await grant(2, "before-pause");
+    // A suspended host cannot run the revoke command. A new worker sees the original slot.
+    const resumed = new LinuxDesktop(f.host);
+    const move = (ctx: AdapterContext) =>
+      resumed.act(
+        computer,
+        { actions: [{ kind: "pointer", type: "move", x: 1, y: 2 }], observe: false },
+        ctx,
+      );
+    await expect(move(context)).rejects.toThrow();
+    const released = { ...context, releasedControlGeneration: 2 };
+    await expect(move(released)).resolves.toEqual({ completed: 1 });
+    await expect(grant(2, "before-pause")).rejects.toThrow();
+    await grant(3, "after-resume");
+    await expect(move(released)).rejects.toThrow();
+    expect(readFileSync(f.slot(), "utf8").split("\n")[3]).toBe("after-resume");
+  });
+
+  it("accepts the first teaching gesture after suspended control expires and rejects late gestures", async () => {
+    const f = shellHost();
+    const desktop = new LinuxDesktop(f.host);
+    const grant = (controlGeneration: number, controlToken: string) =>
+      desktop.connectScreen(
+        { ...computer, controlGeneration },
+        { view: "stream", interactive: true, controlToken },
+        context,
+      );
+    await grant(2, "before-pause");
+    // A recording can receive input before the resumed desktop opens its new stream.
+    const resumed = new LinuxDesktop(f.host);
+    const gesture = (controlGeneration: number, token: string) =>
+      resumed.sendInput(
+        { ...computer, controlGeneration },
+        { kind: "scroll", direction: "down", amount: 2 },
+        context,
+        token,
+      );
+    await expect(gesture(2, "different")).rejects.toThrow();
+    await gesture(3, "recording");
+    await expect(gesture(2, "before-pause")).rejects.toThrow();
+    await grant(4, "next");
+    await expect(gesture(3, "recording")).rejects.toThrow();
+    expect(readFileSync(f.slot(), "utf8").split("\n")[3]).toBe("next");
+  });
+
   it("cleans up a successful grant when publishing its screen URL fails", async () => {
     const f = shellHost();
     const failure = new Error("screen URL unavailable");

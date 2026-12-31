@@ -1,17 +1,35 @@
+import { randomUUID } from "node:crypto";
 import {
   type AdapterContext,
+  type ComputerRef,
   computerControlExpireJob,
   type JobPublisher,
   runContinueJob,
   type SandboxProvider,
 } from "@rakazo/adapter-kit";
-import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { canTrustComputerGoneError, powerProvider } from "./computer-power.js";
+import { ComputerScreenUnavailableError } from "./computer-screens.js";
 import { toComputerRef } from "./computer-support.js";
 import { isSandboxGoneError } from "./e2b-sandbox.js";
+import { withAbort } from "./web-ssrf.js";
 
 export const DEFAULT_TAKEOVER_LEASE_MS = 15 * 60 * 1000;
+
+// Members rotate the whole screen. On a shared computer a new lease must
+// fence input without invalidating the other bots' screen URLs.
+export function advanceControlGeneration(memberGrant?: string) {
+  return memberGrant ? { screenGeneration: { increment: 1 } } : { controlFence: { increment: 1 } };
+}
+
+export function toControlRef(
+  computer: Parameters<typeof toComputerRef>[0] & { controlFence?: number },
+): ComputerRef {
+  const ref = toComputerRef(computer);
+  if (computer.scope !== "member") ref.controlGeneration = computer.controlFence;
+  return ref;
+}
 
 export function takeoverLeaseMs(): number {
   const raw = Number(process.env.COMPUTER_TAKEOVER_TTL_MS ?? DEFAULT_TAKEOVER_LEASE_MS);
@@ -39,10 +57,79 @@ export function hasActiveComputerControl(
 
 export type InteractiveComputerSnapshot = {
   id: string;
+  memberThreadId?: string | null;
   providerRef: string | null;
   screenGeneration: number;
   controlLeaseId: string | null;
 };
+
+function interactiveComputerWhere(
+  botId: string,
+  computer: InteractiveComputerSnapshot,
+  now: Date,
+  memberGrant?: string,
+  skillId?: string,
+): Prisma.ComputerWhereInput {
+  const recording = skillId
+    ? {
+        some: {
+          id: skillId,
+          status: "recording",
+          memberThreadId: computer.memberThreadId ?? null,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+      }
+    : undefined;
+  return {
+    id: computer.id,
+    state: "running",
+    stopRequestedAt: null,
+    restorePending: false,
+    providerRef: computer.providerRef,
+    screenGeneration: computer.screenGeneration,
+    controlHolder: "user",
+    controlBotId: botId,
+    controlLeaseId: computer.controlLeaseId,
+    controlLeaseExpiresAt: { gt: now },
+    ...(computer.memberThreadId
+      ? {
+          scope: "member",
+          memberThreadId: computer.memberThreadId,
+          memberCleanup: null,
+          memberThread: {
+            memberBotId: botId,
+            memberGrant: memberGrant ?? { not: null },
+            privateSkills: recording,
+          },
+        }
+      : {
+          bots: {
+            some: {
+              id: botId,
+              archivedAt: null,
+              computerSwitching: false,
+              taughtSkills: recording,
+            },
+          },
+        }),
+  };
+}
+
+/** Remote screen setup can outlive both the control lease and the member grant. */
+export async function assertCurrentComputerInput(
+  prisma: PrismaClient,
+  botId: string,
+  computer: InteractiveComputerSnapshot,
+  memberGrant?: string,
+  skillId?: string,
+): Promise<void> {
+  if (!computer.providerRef || !computer.controlLeaseId) throw new ComputerScreenUnavailableError();
+  const current = await prisma.computer.findFirst({
+    where: interactiveComputerWhere(botId, computer, new Date(), memberGrant, skillId),
+    select: { id: true },
+  });
+  if (!current) throw new ComputerScreenUnavailableError();
+}
 
 /** Refresh activity only while the provider and the user's control are still current. */
 export async function touchInteractiveComputer(
@@ -53,18 +140,7 @@ export async function touchInteractiveComputer(
   if (!computer.providerRef || !computer.controlLeaseId) return false;
   const now = new Date();
   const available = await prisma.computer.updateMany({
-    where: {
-      id: computer.id,
-      state: "running",
-      restorePending: false,
-      providerRef: computer.providerRef,
-      screenGeneration: computer.screenGeneration,
-      controlHolder: "user",
-      controlBotId: botId,
-      controlLeaseId: computer.controlLeaseId,
-      controlLeaseExpiresAt: { gt: now },
-      bots: { some: { id: botId, archivedAt: null, computerSwitching: false } },
-    },
+    where: interactiveComputerWhere(botId, computer, now),
     data: { updatedAt: now },
   });
   return available.count === 1;
@@ -113,9 +189,9 @@ export function teachingControlLeaseExpiresAt(teachingExpiresAt: Date, now = new
   return new Date(Math.max(now.getTime() + takeoverLeaseMs(), teachingExpiresAt.getTime()));
 }
 
-export async function extendActiveComputerControl(
-  prisma: PrismaClient,
-  jobs: JobPublisher,
+/** Claim or extend control in the same transaction that creates the recording. */
+export async function claimTeachingControl(
+  tx: Pick<PrismaClient, "computer">,
   computer: {
     id: string;
     controlHolder: string;
@@ -125,28 +201,36 @@ export async function extendActiveComputerControl(
   },
   botId: string,
   until: Date,
+  memberGrant?: string,
   now = new Date(),
-): Promise<boolean> {
-  if (
-    !hasActiveComputerControl(computer, now) ||
-    computer.controlBotId !== botId ||
-    !computer.controlLeaseId
-  ) {
-    return false;
-  }
+) {
+  if (computer.controlHolder === "user" && computer.controlBotId !== botId) return null;
+  const retained = hasActiveComputerControl(computer, now) && computer.controlLeaseId;
+  if (computer.controlLeaseId && !retained) return null;
+  const leaseId = retained || randomUUID();
   const expiresAt = teachingControlLeaseExpiresAt(until, now);
-  const extended = await prisma.computer.updateMany({
+  // The deadline distinguishes a renewal from the original takeover even when both
+  // requests share one clock tick. Late expiry or enqueue rollback must not match it.
+  if (retained && computer.controlLeaseExpiresAt && expiresAt <= computer.controlLeaseExpiresAt)
+    expiresAt.setTime(computer.controlLeaseExpiresAt.getTime() + 1);
+  const claimed = await tx.computer.updateMany({
     where: {
       id: computer.id,
+      state: "running",
+      controlHolder: computer.controlHolder,
+      controlBotId: computer.controlBotId,
+      controlLeaseId: computer.controlLeaseId,
+      ...(memberGrant && { memberCleanup: null, memberThread: { memberGrant } }),
+    },
+    data: {
       controlHolder: "user",
       controlBotId: botId,
-      controlLeaseId: computer.controlLeaseId,
+      controlLeaseId: leaseId,
+      ...(!retained && advanceControlGeneration(memberGrant)),
+      controlLeaseExpiresAt: expiresAt,
     },
-    data: { controlLeaseExpiresAt: expiresAt },
   });
-  if (extended.count !== 1) return false;
-  await scheduleComputerControlExpiry(jobs, computer.id, computer.controlLeaseId, expiresAt);
-  return true;
+  return claimed.count === 1 ? { leaseId, expiresAt, extended: Boolean(retained) } : null;
 }
 
 /** Clears controlHolder=user when no live control lease remains (stale / orphaned rows). */
@@ -192,11 +276,18 @@ export async function revokeScreenControl(
   opts?: { clearGoneRef?: boolean },
 ): Promise<void> {
   if (!computer.providerRef) return;
-  const ref = toComputerRef(computer);
+  const ref = toControlRef(computer);
   try {
     const provider = deps.sandbox && powerProvider(deps.sandbox, ref);
     if (deps.sandbox && !provider) throw new Error("The original computer provider is unavailable");
-    await provider?.setScreenControl?.(ref, false, context, leaseId);
+    if (provider?.setScreenControl) {
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(10_000)]);
+      signal.throwIfAborted();
+      await withAbort(
+        Promise.resolve(provider.setScreenControl(ref, false, { ...context, signal }, leaseId)),
+        signal,
+      );
+    }
   } catch (error) {
     if (!isSandboxGoneError(error)) throw error;
     if (opts?.clearGoneRef === false) return;
@@ -236,7 +327,10 @@ export async function expireComputerControl(
   leaseId: string,
   now = new Date(),
 ): Promise<boolean> {
-  const computer = await deps.prisma.computer.findUnique({ where: { id: computerId } });
+  const computer = await deps.prisma.computer.findUnique({
+    where: { id: computerId },
+    include: { memberThread: { select: { memberBotId: true } } },
+  });
   if (
     !computer ||
     computer.controlLeaseId !== leaseId ||
@@ -271,6 +365,8 @@ export async function expireComputerControl(
         traceId: "computer.control-expire",
         spaceId: computer.spaceId,
         userId: computer.userId,
+        // Withdrawal clears controlBotId, but the retained desktop still uses its bot's screen.
+        botId: computer.memberThread?.memberBotId ?? undefined,
         signal: new AbortController().signal,
       };
       try {
@@ -319,7 +415,12 @@ export async function expireComputerControl(
   // Deny API input before touching the provider. Retaining the lease ID makes a
   // failed provider revocation recoverable by the job retry or reconciler.
   const claimed = await deps.prisma.computer.updateMany({
-    where: leaseClaim,
+    // Teaching can extend the current lease without replacing its ID.
+    where: {
+      ...leaseClaim,
+      controlBotId: botId,
+      controlLeaseExpiresAt: computer.controlLeaseExpiresAt,
+    },
     data: { controlHolder: "none" },
   });
   if (claimed.count !== 1) return false;
@@ -339,6 +440,7 @@ export async function expireComputerControl(
   const released = await deps.events.finalizeComputerControlRelease({
     spaceId: computer.spaceId,
     computerId: computer.id,
+    memberThreadId: computer.memberThreadId,
     botId,
     runId: computer.controlRunId,
     leaseId,

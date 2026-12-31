@@ -97,7 +97,10 @@ export function SpaceMembersSettings({ spaceId }: { spaceId: string }) {
       await fn();
       if (current()) await refresh();
     } catch {
-      if (current()) setNotice(t`Something went wrong. Try again.`);
+      if (current()) {
+        setNotice(t`Something went wrong. Try again.`);
+        await refresh().catch(() => undefined);
+      }
     } finally {
       if (current()) setBusy(false);
     }
@@ -222,14 +225,25 @@ export function SpaceMembersSettings({ spaceId }: { spaceId: string }) {
                 const self = p.userId === userId;
                 if (
                   !window.confirm(
-                    self
-                      ? t`Leave ${name}? Your runs will stop and the Space owner will take over your team bots.`
-                      : t`Remove ${p.name} from ${name}? Their runs will stop and you’ll take over their team bots.`,
+                    [
+                      self
+                        ? t`Leave ${name}? Your runs will stop and the Space owner will take over your team bots.`
+                        : t`Remove ${p.name} from ${name}? Their runs will stop and you’ll take over their team bots.`,
+                      p.privateComputers
+                        ? t`Private computers to delete · ${p.privateComputers}. Files stored only there will be lost.`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join("\n"),
                   )
                 )
                   return;
                 void act(async () => {
-                  await client.spaces.removeMember({ spaceId, userId: p.userId });
+                  await client.spaces.removeMember({
+                    spaceId,
+                    userId: p.userId,
+                    computerRevision: p.computerRevision,
+                  });
                   if (self && current()) {
                     if (selectedSpaceId() === spaceId) clearSpaceSelection();
                     window.location.replace("/app");

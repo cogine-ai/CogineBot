@@ -13,7 +13,8 @@ export const REMOTE_SCREEN_CAPABILITY_MIN_REMAINING_MS = 10 * 60_000;
 export interface ScreenCapabilityScope {
   botId: string;
   computerId: string;
-  botGeneration: number;
+  /** A private computer is bound to the member thread and has its own generation. */
+  botGeneration: number | null;
   computerGeneration: number;
   controlLeaseId: string | null;
 }
@@ -169,7 +170,7 @@ export function openScreenCapability(
       !scope ||
       typeof scope.botId !== "string" ||
       typeof scope.computerId !== "string" ||
-      !Number.isSafeInteger(scope.botGeneration) ||
+      (scope.botGeneration !== null && !Number.isSafeInteger(scope.botGeneration)) ||
       !Number.isSafeInteger(scope.computerGeneration) ||
       (scope.controlLeaseId !== null && typeof scope.controlLeaseId !== "string")
     )

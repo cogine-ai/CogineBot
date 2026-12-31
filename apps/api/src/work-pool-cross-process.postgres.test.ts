@@ -452,18 +452,19 @@ itPostgres(
       });
       expect(sentUser.status).toBe(200);
       const { runId: userRunId } = (await sentUser.json()).json;
-      await vi.waitFor(
-        async () => {
-          const row = await runAsTenant(owner, () =>
-            prisma.run.findUniqueOrThrow({
-              where: { id: userRunId },
-              select: { status: true },
-            }),
-          );
-          expect(row.status).toBe("completed");
-        },
-        { timeout: 10_000 },
-      );
+      // Finishing the previous run can dispatch a queued peer first. In that case
+      // the direct call returns without owning the run, before its tools are read.
+      const expectCompleted = (runId: string) =>
+        vi.waitFor(
+          async () => {
+            const row = await runAsTenant(owner, () =>
+              prisma.run.findUniqueOrThrow({ where: { id: runId }, select: { status: true } }),
+            );
+            expect(row.status).toBe("completed");
+          },
+          { timeout: 10_000 },
+        );
+      await expectCompleted(userRunId);
       expect(apiOfferedByRun.get(userRunId)).toEqual(EXPECTED_WORK_POOL_TOOLS);
       expect(apiLogs.events).toContainEqual(
         expect.objectContaining({
@@ -496,6 +497,7 @@ itPostgres(
         }),
       );
       await runAsTenant(owner, () => handles!.executor.continueRun(botMsgRun.id, "api-proc:1"));
+      await expectCompleted(botMsgRun.id);
       expect(apiOfferedByRun.get(botMsgRun.id)).toEqual(EXPECTED_WORK_POOL_TOOLS);
       expect(apiLogs.events).toContainEqual(
         expect.objectContaining({
@@ -535,6 +537,7 @@ itPostgres(
         }),
       );
       await runAsTenant(owner, () => handles!.executor.continueRun(holdingRun.id, "api-proc:1"));
+      await expectCompleted(holdingRun.id);
       expect(apiOfferedByRun.get(holdingRun.id)).toEqual(EXPECTED_WORK_POOL_TOOLS);
       expect(apiLogs.events).toContainEqual(
         expect.objectContaining({

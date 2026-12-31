@@ -1059,20 +1059,34 @@ describe("DaytonaSandboxProvider", () => {
     expect(fixture.executeCommand).toHaveBeenCalledOnce();
   });
 
+  const retained = {
+    id: "box",
+    botId: "bot",
+    kind: "daytona",
+    providerRef: "daytona-box",
+  } as const;
+
   it("treats a missing retained computer as already released without starting one", async () => {
     const fixture = daytonaFixture();
-    fixture.get.mockRejectedValueOnce({ statusCode: 404 });
+    fixture.get.mockRejectedValue({ statusCode: 404 });
     const provider = new DaytonaSandboxProvider({ apiKey: "test-key" }, fixture.client);
-    await expect(
-      provider.releaseScreen(
-        { id: "daytona-box", botId: "home", kind: "daytona", providerRef: "daytona-box" },
-        { ...context, botId: "bot-a", screenLeaseId: "run-a:2" },
-        { onlyIfRunning: true },
-      ),
-    ).resolves.toBeUndefined();
+    const screen = { ...context, botId: "bot-a", screenLeaseId: "run-a:2" };
+    await provider.releaseScreen(retained, screen, { onlyIfRunning: true });
+    await provider.setScreenControl(retained, false, screen, "expired-control");
     expect(fixture.start).not.toHaveBeenCalled();
     expect(fixture.create).not.toHaveBeenCalled();
     expect(fixture.executeCommand).not.toHaveBeenCalled();
+  });
+
+  it("propagates lookup outages and 404s inside a live desktop during control release", async () => {
+    const fixture = daytonaFixture();
+    const provider = new DaytonaSandboxProvider({ apiKey: "test-key" }, fixture.client);
+    const release = () => provider.setScreenControl(retained, false, context, "expired-control");
+    fixture.get.mockRejectedValueOnce({ statusCode: 503 });
+    await expect(release()).rejects.toMatchObject({ statusCode: 503 });
+    expect(fixture.executeCommand).not.toHaveBeenCalled();
+    fixture.executeCommand.mockRejectedValueOnce({ statusCode: 404 });
+    await expect(release()).rejects.toMatchObject({ statusCode: 404 });
   });
 
   it("forwards an optional snapshot name to create()", async () => {
@@ -1263,6 +1277,53 @@ describe("DaytonaSandboxProvider", () => {
     await provider.stop(computer, context);
     expect(fixture.expireSignedPreviewUrl).toHaveBeenCalledWith(6100, "preview-token");
     expect(fixture.stop).toHaveBeenCalledWith(120);
+  });
+
+  it("reopens the same workspace after another process stops the desktop", async () => {
+    const f = sharedRemoteDaytonaFixture();
+    const api = new DaytonaSandboxProvider({ apiKey: "test-key" }, f.client);
+    const worker = new DaytonaSandboxProvider({ apiKey: "test-key" }, f.client);
+    const request = {
+      botId: "bot",
+      homePath: "/unused",
+      providerKind: "daytona" as const,
+      providerRef: "daytona-box",
+    };
+    const first = await api.provision(request, context);
+    await api.prepare(first, context);
+    await worker.stop(first, context);
+    const preview = { view: "stream" as const, onlyIfRunning: true };
+    await expect(api.connectScreen(first, preview, context)).resolves.toMatchObject({ url: null });
+    expect(f.remote.get(first.id)).toBe("stopped");
+
+    const reopened = await api.provision(request, context);
+    await api.prepare(reopened, context);
+    expect(Buffer.from(await api.readFile(reopened, "note.txt", context)).toString()).toBe(
+      "workspace-preserved",
+    );
+    expect(reopened).toMatchObject({ providerRef: first.id, fresh: false, started: true });
+    expect(f.create).not.toHaveBeenCalled();
+  });
+
+  it("leaves a missing desktop closed during preview and replaces it only on open", async () => {
+    const f = sharedRemoteDaytonaFixture();
+    const api = new DaytonaSandboxProvider({ apiKey: "test-key" }, f.client);
+    const request = {
+      botId: "bot",
+      homePath: "/unused",
+      providerKind: "daytona" as const,
+      providerRef: "daytona-box",
+    };
+    const first = await api.provision(request, context);
+    f.remote.delete(first.id);
+    await expect(
+      api.connectScreen(first, { view: "stream", onlyIfRunning: true }, context),
+    ).resolves.toMatchObject({ url: null });
+    expect(f.create).not.toHaveBeenCalled();
+    await expect(api.provision(request, context)).resolves.toMatchObject({
+      providerRef: "daytona-replacement",
+      fresh: true,
+    });
   });
 
   it("reconnects stopped sandboxes and replaces missing ones", async () => {
@@ -1497,7 +1558,10 @@ function daytonaFixture(options: { id?: string; state?: string; prepareFails?: b
     }
     return [...entries.values()];
   });
-  const start = vi.fn(async () => undefined);
+  const start = vi.fn(async () => {
+    Reflect.set(sandbox, "state", "started");
+    return undefined;
+  });
   const stop = vi.fn(async () => undefined);
   const deleteSandbox = vi.fn(async () => undefined);
   const expireSignedPreviewUrl = vi.fn(async () => undefined);

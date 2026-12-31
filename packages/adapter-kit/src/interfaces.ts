@@ -108,6 +108,13 @@ export interface ProjectCommandRequest {
 
 export interface SandboxProvider {
   describe(): AdapterDescriptor<SandboxCapabilities>;
+  /** An empty listing returns null. An ordinary or already resolved reference returns undefined. */
+  resolveAllocation?(
+    computer: ComputerRef,
+    signal: AbortSignal,
+  ): Promise<string | null | undefined>;
+  /** Delete a failed create by its provider receipt without a live computer or tenant. */
+  discardAllocation?(botId: string, reference: string, signal: AbortSignal): Promise<void>;
   /** Inspect an existing workspace without starting, extending, or creating a computer. */
   getDiskUsage?(
     computer: ComputerRef,
@@ -143,10 +150,13 @@ export interface SandboxProvider {
       scope?: "dedicated" | "team";
       providerRef?: string;
       providerKind?: ComputerRef["kind"];
+      isolatedOnly?: boolean;
       /** Allocate a distinct local workspace when the previous reference cannot be reused. */
       isolateWorkspaceGeneration?: boolean;
-      /** Persist restore intent before replacing workspace bytes under an existing reference. */
+      /** Persist restore intent before replacement. Pass the lookup key if known before allocation. */
       beforeWorkspaceReplacement?: (candidate?: ComputerRef) => Promise<void>;
+      /** Replace a provisional key with a cleanup target. Two nulls confirm a rejected keyless create. */
+      onAllocationResolved?: (reference: string | null, cleanupRef: string | null) => Promise<void>;
     },
     context: AdapterContext,
   ): Promise<ComputerRef>;

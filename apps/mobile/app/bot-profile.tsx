@@ -39,7 +39,7 @@ import { createNotificationSettingsReturn } from "../lib/notification-settings-r
 import { registerPushToken } from "../lib/push";
 import { deviceTimeZone, routineRowDetail, sortRoutinesByNextRun } from "../lib/routine";
 import { spaceRequestContext } from "../lib/space-request-context";
-import { errorText } from "../lib/user-error";
+import { errorText, memberAccessDenied } from "../lib/user-error";
 
 type ProfileBot = MobileBot & Pick<Bot, "description" | "spaceId">;
 
@@ -90,7 +90,7 @@ function Profile({
   const permissionRequest = useRef(0);
   const notificationEnabled = useRef(false);
   const settingsReturn = useRef<NotificationSettingsReturn | null>(null);
-  const name = bot?.name.trim() || nameParam?.trim() || t("Bot");
+  const name = bot?.name.trim() || (!botError && nameParam?.trim()) || t("Bot");
   const timeZone = deviceTimeZone();
   const current = useCallback(
     () => mounted.current && focused.current && isMobileScopeCurrent(scope),
@@ -104,12 +104,24 @@ function Profile({
     };
   }, []);
 
+  const clearUnavailableProfile = useCallback(
+    (error: unknown, profileRequest = botRequest.current) => {
+      // Hide private data immediately without cancelling a newer profile request.
+      if (profileRequest === botRequest.current) botRequest.current += 1;
+      lifetime.current += 1;
+      settingsReturn.current?.cancel();
+      setBot(null);
+      setRoutines(null);
+      setRoutinesError(null);
+      setBotError(errorText(error, t("Could not load bot")));
+    },
+    [t],
+  );
+
   const loadBot = useCallback(async () => {
     const request = ++botRequest.current;
-    const epoch = lifetime.current;
     const saves = notifySaves.current;
-    const eligible = () =>
-      current() && epoch === lifetime.current && request === botRequest.current;
+    const eligible = () => current() && request === botRequest.current;
     if (!eligible() || !botId) return;
     try {
       const requestContext = await spaceRequestContext(scope, eligible);
@@ -126,6 +138,8 @@ function Profile({
         next.spaceId !== requestContext.headers["x-rakazo-space-id"]
       )
         throw new Error(t("Could not load bot"));
+      // A newer profile may no longer use the grant of an in-flight routines read.
+      routinesRequest.current += 1;
       const overlapped = saves % 2 === 1 || saves !== notifySaves.current;
       if (!overlapped) {
         notificationEnabled.current = next.notifyOnFinish;
@@ -137,31 +151,50 @@ function Profile({
       setBotError(null);
       return next;
     } catch (error) {
-      if (eligible()) setBotError(errorText(error, t("Could not load bot")));
+      if (!eligible()) return;
+      if (memberAccessDenied(error)) clearUnavailableProfile(error);
+      else setBotError(errorText(error, t("Could not load bot")));
     }
-  }, [botId, current, readOnly, scope, t]);
+  }, [botId, clearUnavailableProfile, current, readOnly, scope, t]);
 
-  const loadRoutines = useCallback(async () => {
-    const request = ++routinesRequest.current;
-    const epoch = lifetime.current;
-    const eligible = () =>
-      current() && epoch === lifetime.current && request === routinesRequest.current;
-    if (!eligible() || !botId) return;
-    try {
-      const requestContext = await spaceRequestContext(scope, eligible);
-      if (!eligible()) return;
-      const next = await rpc<Routine[]>("routines/list", { botId }, { requestContext });
-      if (!eligible()) return;
-      setRoutines(sortRoutinesByNextRun(next));
-      setRoutinesError(null);
-    } catch (error) {
-      if (eligible()) setRoutinesError(errorText(error, t("Could not load routines")));
-    }
-  }, [botId, current, scope, t]);
+  const loadRoutines = useCallback(
+    async (memberGrant?: string) => {
+      const request = ++routinesRequest.current;
+      const profileRequest = botRequest.current;
+      const epoch = lifetime.current;
+      const eligible = () =>
+        current() && epoch === lifetime.current && request === routinesRequest.current;
+      if (!eligible() || !botId) return;
+      try {
+        const requestContext = await spaceRequestContext(scope, eligible);
+        if (!eligible()) return;
+        const next = await rpc<Routine[]>(
+          "routines/list",
+          { botId, ...(memberGrant && { memberGrant }) },
+          { requestContext },
+        );
+        if (!eligible()) return;
+        setRoutines(sortRoutinesByNextRun(next));
+        setRoutinesError(null);
+      } catch (error) {
+        if (!eligible()) return;
+        if (memberGrant && memberAccessDenied(error))
+          clearUnavailableProfile(error, profileRequest);
+        else setRoutinesError(errorText(error, t("Could not load routines")));
+      }
+    },
+    [botId, clearUnavailableProfile, current, scope, t],
+  );
 
   const loadProfile = useCallback(async () => {
     const next = await loadBot();
-    if (next && next.chatAccess?.kind !== "member") await loadRoutines();
+    if (!next) return;
+    const access = next.chatAccess;
+    if (access?.kind !== "member") await loadRoutines();
+    else {
+      setRoutines(null);
+      if (!access.sharedChat && access.grant) await loadRoutines(access.grant);
+    }
   }, [loadBot, loadRoutines]);
 
   useFocusEffect(
@@ -298,6 +331,7 @@ function Profile({
   }
 
   const member = bot?.chatAccess?.kind === "member" ? bot.chatAccess : null;
+  const privateGrant = member && !member.sharedChat ? (member.grant ?? undefined) : undefined;
   async function withdraw() {
     if (!member?.canWithdraw || !current()) return;
     try {
@@ -312,7 +346,7 @@ function Profile({
     } catch (error) {
       if (current()) {
         setBotError(errorText(error, t("Could not save bot")));
-        void loadBot();
+        void loadProfile();
       }
     }
   }
@@ -411,13 +445,17 @@ function Profile({
               if (current()) router.push({ pathname: "/artifacts", params: { botId, ...history } });
             }}
           />
-          {!readOnly && !member ? (
+          {!readOnly && (!member || privateGrant) ? (
             <SettingsRow
               accessibilityRole="button"
               title={t("Computer")}
               chevron="right"
               onPress={() => {
-                if (current()) router.push({ pathname: "/computer", params: { botId, name } });
+                if (current())
+                  router.push({
+                    pathname: "/computer",
+                    params: { botId, name, ...(privateGrant && { memberGrant: privateGrant }) },
+                  });
               }}
             />
           ) : null}
@@ -450,9 +488,9 @@ function Profile({
           ) : null}
         </SettingsGroup>
       ) : null}
-      {bot && !member ? (
+      {bot && (!member || privateGrant) ? (
         <SettingsGroup label={t("Routines")}>
-          {!readOnly ? (
+          {!readOnly && !member ? (
             <SettingsRow
               accessibilityRole="button"
               title={t("New routine")}
@@ -471,7 +509,7 @@ function Profile({
               accessibilityRole="button"
               title={routinesError}
               detail={t("Try again.")}
-              onPress={() => void loadRoutines()}
+              onPress={() => void loadRoutines(privateGrant)}
             />
           ) : (
             routines?.map((routine) => (
@@ -489,6 +527,7 @@ function Profile({
                         botId,
                         botName: name,
                         routineId: routine.id,
+                        ...(privateGrant && { memberGrant: privateGrant }),
                         origin: "profile",
                         ...history,
                       },

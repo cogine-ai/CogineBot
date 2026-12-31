@@ -134,6 +134,7 @@ async function fixture() {
     lease: string | undefined,
     screen = "a",
     signal?: AbortSignal,
+    control?: { leaseId: string; controlGeneration?: number },
   ) =>
     supervisorApp.request(`/computers/computer/${kind}`, {
       method: "POST",
@@ -150,7 +151,7 @@ async function fixture() {
         kind === "actions"
           ? { actions: [{ kind: "key", key: "a" }], observe: false }
           : kind === "input"
-            ? { input: { kind: "key", key: "a" } }
+            ? { input: { kind: "key", key: "a" }, ...control }
             : kind === "browser"
               ? { command: "snapshot" }
               : {},
@@ -191,7 +192,7 @@ async function fixture() {
         "x-rakazo-bot-id": "owner",
         "x-rakazo-space-id": "space",
         "x-rakazo-screen-id": screen,
-        "x-rakazo-screen-lease-id": lease,
+        ...(lease && { "x-rakazo-screen-lease-id": lease }),
         ...(cancel ? { "x-rakazo-cancel-run-work": "1" } : {}),
         ...(onlyIfRunning ? { "x-rakazo-screen-only-if-running": "1" } : {}),
       },
@@ -209,10 +210,10 @@ async function fixture() {
         "x-rakazo-screen-lease-id": "run-a:1",
       },
     });
-  const grant = (token: string, lease = "run-a:1") =>
-    request("a", lease, { interactive: true, controlToken: token });
-  const revoke = (token: string, lease = "run-a:1") =>
-    request("a", lease, { interactive: false, controlToken: token });
+  const grant = (token: string, lease = "run-a:1", controlGeneration?: number) =>
+    request("a", lease, { interactive: true, controlToken: token, controlGeneration });
+  const revoke = (token: string, lease = "run-a:1", controlGeneration?: number) =>
+    request("a", lease, { interactive: false, controlToken: token, controlGeneration });
   return {
     work,
     hold,
@@ -351,6 +352,44 @@ describe("screen retention through supervisor routes", () => {
     expect(f.token()).toBe("control-a");
   });
 
+  it("rejects late private grants before they can replace a newer terminal or reopen a released one", async () => {
+    const f = await fixture();
+    expect((await f.grant("control-b", "", 2)).status).toBe(200);
+    const start = f.commands.length;
+    expect((await f.grant("control-a", "", 1)).status).toBe(400);
+    expect(f.token()).toBe("control-b");
+    expect(f.commands.slice(start).join("\n")).not.toMatch(
+      /RAKAZO_CONTROL_RELEASED|terminal-1|control-a/,
+    );
+    expect((await f.revoke("control-b", "", 2)).status).toBe(200);
+    expect((await f.grant("control-b", "", 2)).status).toBe(400);
+    expect(f.token()).toBeUndefined();
+    expect((await f.grant("control-c", "", 3)).status).toBe(200);
+    expect(f.token()).toBe("control-c");
+  });
+
+  it.each(["screen removal", "container restart"])(
+    "keeps a retired control generation closed across %s",
+    async (reset) => {
+      const f = await fixture();
+      expect((await f.grant("first", "", 1)).status).toBe(200);
+      expect((await f.revoke("first", "", 1)).status).toBe(200);
+      if (reset === "screen removal") {
+        expect((await f.release("a", "", true)).status).toBe(200);
+      } else {
+        f.setBoot("boot-2");
+        expect((await f.work("actions", undefined)).status).toBe(200);
+      }
+      const start = f.commands.length;
+      const old = { leaseId: "first", controlGeneration: 1 };
+      expect((await f.work("input", undefined, "a", undefined, old)).status).toBe(409);
+      expect((await f.grant("first", "", 1)).status).toBe(400);
+      expect(f.commands).toHaveLength(start);
+      expect((await f.grant("next", "", 2)).status).toBe(200);
+      expect(f.token()).toBe("next");
+    },
+  );
+
   it("does not restore before revocation and never clears a replacement token on old revoke", async () => {
     const f = await fixture();
     await f.grant("control-a");
@@ -474,11 +513,13 @@ describe("screen retention through supervisor routes", () => {
     expect(f.commands).toHaveLength(after);
   });
 
-  it("drops prior control receipt when the container boot changes", async () => {
+  it("allows agent work on a new boot without first reopening the stream", async () => {
     const f = await fixture();
     await f.grant("control-a");
+    expect((await f.work("actions", undefined)).status).toBe(409);
     f.setBoot("boot-2");
     const start = f.commands.length;
+    expect((await f.work("actions", undefined)).status).toBe(200);
     expect((await f.watch()).status).toBe(200);
     expect(grants(f.commands.slice(start))).toEqual([]);
   });
@@ -494,6 +535,45 @@ describe("screen retention through supervisor routes", () => {
     expect((await f.watch()).status).toBe(200);
     expect(grants(f.commands.slice(start))).toEqual([]);
     expect(f.token()).toBeUndefined();
+  });
+
+  it("keeps an active control session when refreshing its URL fails", async () => {
+    const f = await fixture();
+    expect((await f.grant("control-a")).status).toBe(200);
+    const failure = failedPublication();
+    const refresh = f.grant("control-a");
+    await failure.entered;
+    failure.complete();
+    expect((await refresh).status).toBe(400);
+    expect(f.token()).toBe("control-a");
+  });
+
+  it("accepts input before stream publication but rejects it after revocation", async () => {
+    const f = await fixture();
+    const input = (controlGeneration: number, leaseId: string) =>
+      f.work("input", undefined, "a", undefined, { leaseId, controlGeneration });
+    expect((await input(1, "first")).status).toBe(200);
+    expect((await f.revoke("first", "", 1)).status).toBe(200);
+    expect((await input(1, "first")).status).toBe(409);
+    expect((await input(2, "second")).status).toBe(200);
+    const keys = f.container.exec.mock.calls.filter(
+      ([{ Cmd }]) => Cmd[2] === "xdotool" && Cmd[3] === "key",
+    );
+    expect(keys).toHaveLength(2);
+  });
+
+  it("only executes input belonging to the current takeover", async () => {
+    const f = await fixture();
+    const input = (leaseId: string) => f.work("input", undefined, "a", undefined, { leaseId });
+    expect((await f.grant("control-a", "", 1)).status).toBe(200);
+    expect((await input("control-a")).status).toBe(200);
+    expect((await f.revoke("control-a", "", 1)).status).toBe(200);
+    expect((await f.grant("control-b", "", 2)).status).toBe(200);
+    const before = f.commands.length;
+    expect((await input("control-a")).status).toBe(409);
+    expect((await f.work("actions", undefined)).status).toBe(409);
+    expect(f.commands.slice(before).some((command) => command.includes("xdotool"))).toBe(false);
+    expect((await input("control-b")).status).toBe(200);
   });
 
   it.each(["control-a", "control-b"])(

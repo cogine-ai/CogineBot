@@ -28,7 +28,7 @@ import {
 import { native, useMobileTokens } from "../lib/native";
 import { routineStatusLine } from "../lib/routine";
 import { spaceRequestContext } from "../lib/space-request-context";
-import { errorText } from "../lib/user-error";
+import { errorText, memberAccessDenied } from "../lib/user-error";
 
 type RoutineScope = MobileScope & {
   generation: number;
@@ -43,9 +43,11 @@ export default function RoutineDetail() {
     botName,
     routineId,
     origin,
+    memberGrant,
     readOnly: readOnlyParam,
   } = useLocalSearchParams<{
     botId?: string;
+    memberGrant?: string;
     botName?: string;
     routineId?: string;
     origin?: string;
@@ -53,7 +55,7 @@ export default function RoutineDetail() {
   }>();
   const readOnly = readOnlyParam === "1";
   const scopeKey = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
-  const routeKey = JSON.stringify([botId, routineId, readOnly, scopeKey]);
+  const routeKey = JSON.stringify([botId, routineId, readOnly, scopeKey, memberGrant]);
   const routeOwner = useRef<RoutineScope["owner"]>({ key: routeKey });
   if (routeOwner.current.key !== routeKey) routeOwner.current = { key: routeKey };
   const router = useRouter();
@@ -155,8 +157,12 @@ export default function RoutineDetail() {
           scope.owner.spaceId,
         );
         if (!current(scope)) return;
-        if (!readOnly) void loadModels(scope, requestContext);
-        const routines = await rpc<Routine[]>("routines/list", { botId }, { requestContext });
+        if (!readOnly && !memberGrant) void loadModels(scope, requestContext);
+        const routines = await rpc<Routine[]>(
+          "routines/list",
+          { botId, ...(memberGrant && { memberGrant }) },
+          { requestContext },
+        );
         if (!current(scope)) return;
         const match = routines.find((item) => item.id === routineId && item.botId === botId);
         if (match) {
@@ -175,9 +181,18 @@ export default function RoutineDetail() {
     return () => {
       if (scopeRef.current === scope) scopeRef.current = null;
     };
-  }, [botId, routineId, readOnly, scopeKey, refreshVersion]);
+  }, [botId, routineId, readOnly, scopeKey, memberGrant, refreshVersion]);
 
   const shownScope = scopeRef.current;
+  function clearPrivateRoutine(error: unknown) {
+    if (!shownScope || !current(shownScope)) return;
+    // Invalidate pending saves before dropping the details and their history.
+    scopeRef.current = null;
+    setRoutine(null);
+    setPendingWrite(null);
+    setError(errorText(error, t("This routine no longer exists")));
+  }
+
   async function saveRoutine(
     patch:
       | "testRun"
@@ -205,7 +220,7 @@ export default function RoutineDetail() {
       if (patch === "remove") {
         const removed = await rpc<{ ok: true }>(
           "routines/remove",
-          { routineId: routine.id },
+          { routineId: routine.id, ...(memberGrant && { memberGrant }) },
           { requestContext },
         );
         if (!removed?.ok) throw new Error(t("Could not save"));
@@ -217,7 +232,11 @@ export default function RoutineDetail() {
         scope.owner.testNonce ??= newClientNonce();
         const receipt = await rpc<{ runId: string }>(
           "routines/testRun",
-          { routineId: routine.id, clientNonce: scope.owner.testNonce },
+          {
+            routineId: routine.id,
+            ...(memberGrant && { memberGrant }),
+            clientNonce: scope.owner.testNonce,
+          },
           { requestContext },
         );
         if (!receipt?.runId) throw new Error(t("Could not save"));
@@ -232,6 +251,7 @@ export default function RoutineDetail() {
         "routines/update",
         {
           routineId: routine.id,
+          ...(memberGrant && { memberGrant }),
           ...patch,
         },
         { requestContext },
@@ -242,7 +262,10 @@ export default function RoutineDetail() {
       setRoutine(saved);
       return true;
     } catch (err) {
-      if (eligible()) setError(errorText(err, t("Could not save")));
+      if (eligible()) {
+        if (memberGrant && memberAccessDenied(err)) clearPrivateRoutine(err);
+        else setError(errorText(err, t("Could not save")));
+      }
       return false;
     } finally {
       saveInFlight.current = false;
@@ -288,7 +311,9 @@ export default function RoutineDetail() {
       <Stack.Screen
         options={{
           ...glassHeaderOptions(routine?.name ?? t("Routine")),
-          ...(!readOnly && routine ? trailingHeaderOptions(t("Edit"), edit, saving) : {}),
+          ...(!readOnly && !memberGrant && routine
+            ? trailingHeaderOptions(t("Edit"), edit, saving)
+            : {}),
         }}
       />
       {loading ? <ActivityIndicator color={tokens.mutedForeground} /> : null}
@@ -320,8 +345,10 @@ export default function RoutineDetail() {
               {routine.prompt}
             </Text>
           </SettingsGroup>
-          {!readOnly && modelsLoading ? <ActivityIndicator color={tokens.mutedForeground} /> : null}
-          {!readOnly && modelsError ? (
+          {!readOnly && !memberGrant && modelsLoading ? (
+            <ActivityIndicator color={tokens.mutedForeground} />
+          ) : null}
+          {!readOnly && !memberGrant && modelsError ? (
             <View style={{ gap: 8 }}>
               <Text style={{ color: tokens.destructive, fontSize: 15 }}>{modelsError}</Text>
               <NativeActionButton
@@ -333,7 +360,7 @@ export default function RoutineDetail() {
               />
             </View>
           ) : null}
-          {!readOnly && modelsReady && !modelsLoading && !modelsError ? (
+          {!readOnly && !memberGrant && modelsReady && !modelsLoading && !modelsError ? (
             <>
               <RoutineModelFields
                 credentials={credentials}
@@ -357,6 +384,8 @@ export default function RoutineDetail() {
           ) : null}
           {!readOnly && shownScope?.owner.spaceId && routineId ? (
             <RoutineRunHistory
+              memberGrant={memberGrant}
+              onAccessDenied={memberGrant ? clearPrivateRoutine : undefined}
               key={JSON.stringify([routeKey, historyVersion])}
               routineId={routineId}
               owner={shownScope}

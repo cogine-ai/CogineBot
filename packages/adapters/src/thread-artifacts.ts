@@ -20,8 +20,9 @@ import {
   validateAttachmentMimeType,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
-import { withResolvedArtifactVersion } from "@rakazo/db";
+import { assertRunCanWriteHistory, lockMemberGrant, withResolvedArtifactVersion } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { requireComputerProvider } from "./computer-power.js";
 import { resolveBotWorkspacePath } from "./computer-support.js";
 import { persistMessageInTransaction } from "./run-messages.js";
 
@@ -47,8 +48,9 @@ export async function readWorkspaceFile(
   if (!deps.artifacts) return { error: "artifact storage unavailable" };
   let bytes: Uint8Array;
   try {
-    bytes = await deps.sandbox.readFile(
-      await input.computer(),
+    const ref = await input.computer();
+    bytes = await requireComputerProvider(deps.sandbox, ref).readFile(
+      ref,
       resolveBotWorkspacePath(input.computerMode, input.botId, input.filePath),
       input.context,
       { maxBytes: ATTACHMENT_MAX_BYTES },
@@ -72,6 +74,7 @@ export async function attachWorkspaceFileToThread(
     userId: string;
     botId: string;
     groupId?: string;
+    member?: { threadId: string; grant: string; lease: RunLease; authorize: () => Promise<void> };
     runId: string;
     filePath: string;
     bytes: Uint8Array;
@@ -105,7 +108,10 @@ export async function attachWorkspaceFileToThread(
     botId: input.botId,
     signal: new AbortController().signal,
   };
-  const stored = await deps.artifacts.put({ name, mimeType, bytes: input.bytes }, context);
+  const stored = await deps.artifacts.put(
+    { name, mimeType, bytes: input.bytes, authorizeMemberUpload: input.member?.authorize },
+    context,
+  );
   const hash = createHash("sha256").update(input.bytes).digest("hex");
   const publish = deps.publish;
   const { artifactId, version, block, committed } = await withResolvedArtifactVersion(
@@ -115,15 +121,21 @@ export async function attachWorkspaceFileToThread(
       userId: input.userId,
       botId: input.botId,
       groupId: input.groupId,
+      memberThreadId: input.member?.threadId,
       name,
     },
     async (tx, { rootArtifactId, version }) => {
+      if (input.member) {
+        await lockMemberGrant(tx, input, input.member.threadId, input.member.grant);
+        await assertRunCanWriteHistory(tx, input.runId, { lease: input.member.lease });
+      }
       const row = await tx.artifact.create({
         data: {
           spaceId: input.spaceId,
           userId: input.userId,
           botId: input.botId,
           groupId: input.groupId,
+          memberThreadId: input.member?.threadId,
           runId: input.runId,
           name,
           description: input.description?.trim().slice(0, ARTIFACT_DESCRIPTION_MAX_LENGTH) || null,

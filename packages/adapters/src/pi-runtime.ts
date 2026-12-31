@@ -1288,12 +1288,10 @@ export class PiAgentRuntime implements AgentRuntime {
             streamed = budgetMessage;
           }
         } else if (!host.pausePending && toolWorkPendingFinal) {
-          if (request.allowSilentEmpty) {
-            // Scheduled/FYI runs may finish after tools with no user-visible text.
-            streamed = "";
-          } else {
-            throw new Error(MISSING_TOOL_FINAL_RESPONSE_ERROR);
-          }
+          if (!request.allowSilentEmpty) throw new Error(MISSING_TOOL_FINAL_RESPONSE_ERROR);
+          // An explicit empty final supersedes any narration streamed before the tools.
+          queue.push({ type: "done", text: "" });
+          return;
         } else if (!streamed.trim() && !host.pausePending) {
           streamed = "";
           const lastMessage = agent.state.messages.at(-1);

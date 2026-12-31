@@ -197,8 +197,9 @@ export class DesktopSandboxProvider implements SandboxProvider {
     computer: ComputerRef,
     input: ComputerInput,
     _lease: ControlLeaseRef,
-    _context: AdapterContext,
+    context: AdapterContext,
   ): Promise<void> {
+    await context.assertScreenInput?.();
     const box = this.boxFor(computer);
     if (box) applyPlaceholderAction(box, input);
   }
@@ -207,7 +208,8 @@ export class DesktopSandboxProvider implements SandboxProvider {
     return placeholderObservation(this.requiredBox(computer).screen);
   }
 
-  async act(computer: ComputerRef, request: ComputerActionRequest, _context: AdapterContext) {
+  async act(computer: ComputerRef, request: ComputerActionRequest, context: AdapterContext) {
+    await context.assertScreenInput?.();
     const box = this.requiredBox(computer);
     const actions = boundedComputerActions(request.actions);
     for (const action of actions) applyPlaceholderAction(box, action);

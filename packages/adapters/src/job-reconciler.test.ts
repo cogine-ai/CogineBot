@@ -54,6 +54,7 @@ function fakePrisma(
     computerExecutionLease: { findMany: vi.fn(async () => []) },
     run: { findMany: vi.fn(async () => runs) },
     routine: { findMany: vi.fn(async () => routines) },
+    taughtSkill: { findMany: vi.fn(async () => []) },
     computer: { findMany: vi.fn(async () => controls) },
     messagingOutbound: { findFirst: vi.fn(async () => null) },
   } as unknown as PrismaClient;
@@ -219,20 +220,30 @@ describe("createJobReconciler", () => {
     expect(leadership.tryAcquire).toHaveBeenCalledTimes(2);
   });
 
-  it("continues recovering queued Runs while one group teardown pass is in flight", async () => {
+  it.each([
+    "reconcileGroupRunTeardowns",
+    "reconcileComputerUpdates",
+    "reconcileMemberComputers",
+  ] as const)("continues recovering queued runs during a slow %s pass", async (operation) => {
     const pending = deferred();
-    const reconcileGroupRunTeardowns = vi.fn(() => pending.promise);
+    const cleanup = vi.fn(() => pending.promise);
+    const other = vi.fn(async () => {});
     const { jobs, enqueue } = publisher();
     const reconciler = createJobReconciler({
       prisma: fakePrisma([{ id: "run-waiting", status: "queued", updatedAt: new Date() }]),
       jobs,
-      reconcileGroupRunTeardowns,
+      [operation === "reconcileComputerUpdates"
+        ? "reconcileMemberComputers"
+        : "reconcileComputerUpdates"]: other,
+      [operation]: cleanup,
     });
 
     try {
       await reconciler.reconcileOnce();
+      enqueue.mockClear();
       await reconciler.reconcileOnce();
-      expect(reconcileGroupRunTeardowns).toHaveBeenCalledTimes(1);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(other).toHaveBeenCalledTimes(2);
       expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ name: "run.continue" }));
     } finally {
       pending.resolve();
@@ -604,16 +615,21 @@ describe("createJobReconciler", () => {
     const reconcileComputerUpdates = vi.fn(() => {
       throw new Error("queue unavailable");
     });
+    const reconcileMemberComputers = vi.fn(async () => {
+      throw new Error("cannot load withdrawn computers");
+    });
     const reconcileNativeEvents = vi.fn(async () => undefined);
     await createJobReconciler({
       prisma,
       jobs,
       reconcileCloudAgents,
       reconcileComputerUpdates,
+      reconcileMemberComputers,
       reconcileNativeEvents,
     }).reconcileOnce();
     expect(reconcileCloudAgents).toHaveBeenCalledOnce();
     expect(reconcileComputerUpdates).toHaveBeenCalledOnce();
+    expect(reconcileMemberComputers).toHaveBeenCalledOnce();
     expect(reconcileNativeEvents).toHaveBeenCalledOnce();
     expect(prisma.run.findMany).toHaveBeenCalled();
     expect(prisma.routine.findMany).toHaveBeenCalled();

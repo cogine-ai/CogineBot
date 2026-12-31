@@ -796,6 +796,9 @@ model Thread {
   teamBotId                   String? @unique
   teamBot                     Bot? @relation("TeamChat", fields: [teamBotId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction)
   teamReaders                 TeamReader[]
+  memberComputer Computer?
+  privateRoutines Routine[] @relation("PrivateRoutines")
+  privateSkills TaughtSkill[]
   memberBotId                 String?
   memberBot                   Bot? @relation("MemberChat", fields: [memberBotId, spaceId], references: [id, spaceId], onDelete: NoAction, onUpdate: NoAction)
   memberGrant                 String?
@@ -1535,6 +1538,9 @@ model WorkPoolRoleVerdict {
 }
 
 model Routine {
+  memberThreadId String?
+  memberThread Thread? @relation("PrivateRoutines", fields: [memberThreadId], references: [id], onDelete: Cascade)
+  @@index([memberThreadId])
   nativeEventTriggers NativeRoutineTrigger[]
   id             String    @id @default(cuid())
   spaceId        String
@@ -1686,6 +1692,9 @@ model BotSignal {
 }
 
 model TaughtSkill {
+  memberThreadId String?
+  memberThread Thread? @relation(fields: [memberThreadId], references: [id], onDelete: Cascade)
+  @@index([memberThreadId])
   id        String    @id @default(cuid())
   spaceId   String
   space     Space     @relation(fields: [spaceId], references: [id], onDelete: Cascade)
@@ -1706,7 +1715,7 @@ model TaughtSkill {
   @@index([spaceId, botId])
   @@index([spaceId, botId, status])
   // Partial unique index taught_skills_botId_recording_key is created in SQL:
-  // one recording session per bot.
+  // one recording session per bot or private thread.
   @@map("taught_skills")
   @@schema("public")
 }
@@ -1910,7 +1919,25 @@ model ComputerUpdate {
   @@schema("public")
 }
 
+/// A lost create response can arrive after its computer and Space are gone.
+model ComputerAllocationCleanup {
+  lookupRef         String    @id
+  homeKey           String
+  kind              String
+  providerAuthority String?
+  cleanupRef        String?
+  createdAt         DateTime  @default(now())
+  nextAttemptAt     DateTime?
+
+  @@index([nextAttemptAt], map: "computer_allocation_cleanups_due_idx")
+  @@map("computer_allocation_cleanups")
+  @@schema("public")
+}
+
 model Computer {
+  memberThreadId String? @unique
+  memberThread Thread? @relation(fields: [memberThreadId], references: [id], onDelete: SetNull)
+  memberCleanup String?
   cleanupPlans ComputerCleanupPlan[]
   screenGeneration Int @default(0)
   id                      String                   @id @default(cuid())

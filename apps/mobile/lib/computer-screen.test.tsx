@@ -10,6 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Computer from "../app/computer";
 
 const rpc = vi.hoisted(() => vi.fn());
+const alert = vi.hoisted(() => vi.fn());
+const route = vi.hoisted(() => ({
+  botId: "bot-1",
+  name: "Basil",
+  memberGrant: undefined as string | undefined,
+}));
 const push = vi.hoisted(() => vi.fn());
 vi.mock("../components/settings-group", () => ({
   SettingsGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -99,6 +105,7 @@ vi.mock("react-native", () => {
   }
 
   return {
+    Alert: { alert },
     AppState: {
       currentState: "active",
       addEventListener: () => ({ remove: () => undefined }),
@@ -160,7 +167,7 @@ vi.mock("react-native-safe-area-context", () => {
 vi.mock("expo-router", () => ({
   router: { push },
   useIsFocused: () => true,
-  useLocalSearchParams: () => ({ botId: "bot-1", name: "Basil" }),
+  useLocalSearchParams: () => route,
   useNavigation: () => ({ setOptions: () => undefined }),
 }));
 
@@ -201,8 +208,24 @@ vi.mock("../components/glass-icon-button", () => {
   };
 });
 
-vi.mock("../components/computer-maintenance-actions", () => ({
-  ComputerMaintenanceActions: () => null,
+vi.mock("../components/native-symbol", () => ({ NativeSymbol: () => null }));
+vi.mock("@expo/ui/community/menu", () => ({
+  MenuView: ({
+    actions,
+    onPressAction,
+  }: {
+    actions: { subactions: { id: string; title: string }[] }[];
+    onPressAction: (input: { nativeEvent: { event: string } }) => void;
+  }) =>
+    actions.flatMap((group) =>
+      group.subactions.map(({ id, title }) =>
+        createElement(
+          "button",
+          { type: "button", key: id, onClick: () => onPressAction({ nativeEvent: { event: id } }) },
+          title,
+        ),
+      ),
+    ),
 }));
 
 vi.mock("../components/computer-terminal", () => ({
@@ -230,6 +253,7 @@ vi.mock("./i18n", () => {
 });
 
 vi.mock("./native", () => ({
+  useResolvedAppearance: () => "light",
   native: {},
   useMobileTokens: () => ({
     background: "background",
@@ -282,6 +306,7 @@ describe("computer screen", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     rpc.mockReset();
+    route.memberGrant = undefined;
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   });
 
@@ -323,6 +348,52 @@ describe("computer screen", () => {
       (button) => button.textContent === "Take control",
     );
   }
+
+  it("does not offer a reset while a private computer is unidentified", async () => {
+    route.memberGrant = "current-grant";
+    respond({
+      ...botWorking,
+      busyBotName: null,
+      state: "error",
+      powerState: "quarantined",
+      canReset: false,
+      screenAvailable: false,
+    });
+    const view = await render();
+    expect(view.textContent).toContain("Computer status unconfirmed");
+    expect(view.textContent).not.toContain("Reset computer");
+  });
+
+  it.each(["needs_recovery", "quarantined", undefined] as const)(
+    "confirms a failed member reset and refreshes private status (powerState=%s)",
+    async (powerState) => {
+      route.memberGrant = "current-grant";
+      respond({
+        ...botWorking,
+        busyBotName: null,
+        state: "error",
+        powerState,
+        canReset: true,
+        screenAvailable: false,
+      });
+      const view = await render();
+      const reset = Array.from(view.querySelectorAll("button")).find(
+        (button) => button.textContent === "Reset computer",
+      );
+      expect(view.textContent).not.toContain("Recover computer");
+      expect(view.textContent).not.toContain("Update computer");
+      await act(async () => reset!.click());
+      expect(calls("computer/reset")).toHaveLength(0);
+      expect(alert.mock.calls[0]?.[0]).toBe("Reset computer?");
+      respond(botWorking);
+      await act(async () => alert.mock.calls[0]![2][1].onPress());
+      await settle();
+      const target = { botId: "bot-1", memberGrant: "current-grant" };
+      expect(calls("computer/reset")).toEqual([["computer/reset", target]]);
+      expect(calls("computer/status").at(-1)?.[1]).toEqual(target);
+      expect(view.textContent).not.toContain("Reset computer");
+    },
+  );
 
   it("recovers an existing lesson without offering to start a second recording", async () => {
     const lesson = {
@@ -587,6 +658,24 @@ describe("computer screen", () => {
     expect(view.querySelector("[data-keyboard-bar]")).toBeNull();
   });
 
+  it("closes the boot modal if the private status refresh denies access", async () => {
+    route.memberGrant = "current-grant";
+    respond({ ...botWorking, state: "suspended", screenAvailable: false, busyBotName: null });
+    const view = await render();
+    let deny!: (error: Error) => void;
+    const status = new Promise<never>((_, reject) => {
+      deny = reject;
+    });
+    rpc.mockImplementation(async (method: string) => (method === "computer/status" ? status : {}));
+
+    await act(async () => preview(view).click());
+    expect(calls("computer/boot")).toHaveLength(1);
+    expect(view.querySelector("section")?.textContent).toContain("Booting");
+    await act(async () => deny(Object.assign(new Error("Access revoked"), { status: 404 })));
+    expect(view.querySelector("section")).toBeNull();
+    expect(view.textContent).toContain("Access revoked");
+  });
+
   it("explains a runtime-limit pause and resumes without taking control", async () => {
     respond({
       ...botWorking,
@@ -708,6 +797,85 @@ describe("computer screen", () => {
       return {};
     });
   }
+
+  it.each([
+    ["Preview plan.txt", 404, { memberAccessDenied: true }],
+    ["Download plan.txt", 404, { memberAccessDenied: true }],
+    ["Preview plan.txt", 403, { reason: "space_forbidden" }],
+    ["Download plan.txt", 403, { reason: "space_forbidden" }],
+  ] as const)(
+    "dismisses private files immediately when %s loses access (%i) before the next poll",
+    async (label, status, data) => {
+      vi.useFakeTimers();
+      try {
+        route.memberGrant = "current-grant";
+        respondWithFiles(true, () => undefined);
+        const { view, press } = await openFileList(true);
+        await press("Notes");
+        expect(view.textContent).toContain("plan.txt");
+        rpc.mockImplementation(async (method: string) => {
+          if (method === "computer/status")
+            throw Object.assign(new Error("Offline"), { status: 503 });
+          throw Object.assign(new Error("Unavailable"), { status, data });
+        });
+        await press(label);
+        expect(view.textContent).not.toContain("plan.txt");
+        expect(view.textContent).not.toContain("View files");
+        const pings = calls("computer/heartbeat").length;
+        await act(async () => vi.advanceTimersByTimeAsync(60_000));
+        expect(calls("computer/heartbeat")).toHaveLength(pings);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([404, 403])(
+    "keeps the private directory open for an individual file error (%i)",
+    async (status) => {
+      route.memberGrant = "current-grant";
+      respondWithFiles(true, () => {
+        throw Object.assign(new Error("File unavailable"), { status });
+      });
+      const { view, press } = await openFileList(true);
+      await press("Notes");
+      await press("Preview plan.txt");
+      expect(view.textContent).toContain("plan.txt");
+      expect(view.textContent).toContain("View files");
+    },
+  );
+
+  it.each(["computer/status", "computer/screenUrl"])(
+    "dismisses a private preview when a later %s poll denies access",
+    async (routeName) => {
+      vi.useFakeTimers();
+      try {
+        route.memberGrant = "current-grant";
+        respondWithFiles(true, (_method, path) => ({ path, content: "private plan" }));
+        const { view, press } = await openFileList(true);
+        await press("Notes");
+        await press("Preview plan.txt");
+        expect(view.textContent).toContain("private plan");
+        let status = 503;
+        rpc.mockImplementation(async (method: string) => {
+          if (method === routeName) throw Object.assign(new Error("Unavailable"), { status });
+          if (method === "computer/status") return { ...botWorking, busyBotName: null };
+          return {};
+        });
+        await act(async () => vi.advanceTimersByTimeAsync(2_000));
+        expect(view.textContent).toContain("private plan");
+        status = 404;
+        await act(async () => vi.advanceTimersByTimeAsync(2_000));
+        expect(view.textContent).not.toContain("private plan");
+        expect(view.textContent).not.toContain("View files");
+        const pings = calls("computer/heartbeat").length;
+        await act(async () => vi.advanceTimersByTimeAsync(60_000));
+        expect(calls("computer/heartbeat")).toHaveLength(pings);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([true, false])(
     "previews text and images in place without takeover or sharing (live=%s)",
@@ -943,6 +1111,20 @@ describe("computer screen", () => {
       return view;
     }
 
+    it("keeps uploads and folder refreshes on the member's private computer", async () => {
+      route.memberGrant = "current-grant";
+      workspace();
+      const view = await openFiles();
+      await press(view, "Choose files");
+      await press(view, "Upload");
+      const target = { botId: "bot-1", memberGrant: "current-grant" };
+      expect(calls("computer/uploadFile")[0]?.[1]).toMatchObject({
+        ...target,
+        path: "reports/notes.txt",
+      });
+      expect(calls("computer/files").at(-1)?.[1]).toMatchObject({ ...target, path: "reports" });
+    });
+
     it("previews selected names and uploads one at a time into the current folder", async () => {
       workspace();
       nativeFiles.pick.mockResolvedValueOnce({ canceled: false, assets: [note, report] });
@@ -1094,6 +1276,46 @@ describe("computer screen", () => {
       await settle();
       expect(calls("computer/uploadFile")).toEqual([]);
     });
+  });
+
+  it("closes a private screen immediately when takeover denies access", async () => {
+    route.memberGrant = "current-grant";
+    respond(botWorking);
+    const view = await render();
+    expect(view.querySelector("iframe")).not.toBeNull();
+    rpc.mockImplementation(async (method: string) => {
+      throw Object.assign(new Error("Unavailable"), {
+        status: method === "computer/takeover" ? 404 : 503,
+      });
+    });
+    await act(async () => takeControlButtons(view)[0]?.click());
+    await settle();
+    expect(calls("computer/takeover")).toHaveLength(1);
+    expect(view.querySelector("iframe")).toBeNull();
+  });
+
+  it("ends a private takeover on the first denied screen read, even if retries would be offline", async () => {
+    vi.useFakeTimers();
+    try {
+      route.memberGrant = "current-grant";
+      respond(botWorking);
+      const view = await render();
+      expect(view.querySelector("iframe")).not.toBeNull();
+      let reads = 0;
+      rpc.mockImplementation(async (method: string) => {
+        if (method === "computer/status") return botWorking;
+        if (method === "computer/screenUrl")
+          throw Object.assign(new Error("Unavailable"), { status: ++reads === 1 ? 404 : 503 });
+        return {};
+      });
+      await act(async () => takeControlButtons(view)[0]?.click());
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(calls("computer/takeover")).toHaveLength(1);
+      expect(reads).toBe(1);
+      expect(view.querySelector("iframe")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("takes control only from the Take control button", async () => {

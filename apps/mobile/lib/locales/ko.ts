@@ -168,6 +168,7 @@ export const KO_MESSAGES: Record<string, string> = {
   "Manage permissions": "권한 관리",
   "Bot memory": "봇 메모리",
   "Can edit": "편집 가능",
+  "Computer limit reached.": "컴퓨터 수가 한도에 도달했습니다.",
   Conversation: "대화",
   "Couldn’t update memory.": "메모리를 업데이트할 수 없습니다.",
   Decline: "거절",
@@ -192,6 +193,11 @@ export const KO_MESSAGES: Record<string, string> = {
     "다른 곳에서 메모리가 변경되었습니다. 다시 불러오기 전에 초안을 복사하세요.",
   "No notes yet": "아직 메모 없음",
   "Private chats": "비공개 채팅",
+  "Private computer unavailable.": "비공개 컴퓨터를 사용할 수 없습니다.",
+  "Private computers to delete · {count}. Files stored only there will be lost.":
+    "비공개 컴퓨터 {count}대가 삭제됩니다. 해당 컴퓨터에만 저장된 파일은 사라집니다.",
+  "Private computers to delete · {count}. Files stored only there will be lost. Chat attachments stay.":
+    "비공개 컴퓨터 {count}대가 삭제됩니다. 해당 컴퓨터에만 저장된 파일은 사라집니다. 채팅 첨부 파일은 유지됩니다.",
   "Resume the shared chat?": "공유 채팅을 재개할까요?",
   "Shared chat": "공유 채팅",
   "Shared chat · Everyone can edit": "공유 채팅 · 모든 사용자 편집 가능",

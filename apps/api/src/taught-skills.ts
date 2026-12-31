@@ -14,11 +14,15 @@ import {
   ComputerBusyError,
   type ComputerExecutionLease,
   captureTeachingSnapshot,
+  claimTeachingControl,
   completeTeachingSession,
+  computerBot,
   emptyRecording,
+  expireComputerControl,
   expireTaughtSkillTeaching,
-  extendActiveComputerControl,
+  findSkillDraftMessage,
   getActiveTeachingSession,
+  hasActiveComputerControl,
   mapTaughtSkill,
   observeStopSnapshot,
   parsePlaybook,
@@ -27,10 +31,13 @@ import {
   recordTeachingInputEvent,
   releaseComputerExecutionLease,
   releaseTeachingComputerControlForBot,
+  requireComputerProvider,
   scheduleComputerControlExpiry,
   screenLeaseIdForRun,
+  type TaughtSkillRow,
   type TeachComputerInput,
-  teachingControlLeaseExpiresAt,
+  teachingTarget,
+  toComputerRef,
 } from "@rakazo/adapters";
 import type { Actor, MessageBlock, TaughtSkill } from "@rakazo/contracts";
 import {
@@ -42,31 +49,20 @@ import {
   teachRecordingTtlMs,
 } from "@rakazo/core";
 import {
+  appendEventInTransaction,
   clearEndedRunState,
-  type createRepos,
   expireComputerExecutionLeases,
   IsolationError,
+  lockMemberGrant,
+  type Prisma,
   type PrismaClient,
+  privateToolScope,
+  privateToolThread,
   type ThreadEvents,
 } from "@rakazo/db";
+import { getLogger } from "@rakazo/logging";
 
-type TaughtSkillRow = {
-  id: string;
-  spaceId: string;
-  botId: string;
-  userId: string;
-  name: string;
-  goal: string;
-  status: string;
-  playbook: unknown;
-  recording: unknown;
-  startedAt: Date | null;
-  expiresAt: Date | null;
-  stoppedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
-};
-
+type SkillActor = Actor & { memberGrant?: string };
 export interface TaughtSkillsDeps {
   prisma: PrismaClient;
   events: ThreadEvents;
@@ -76,7 +72,7 @@ export interface TaughtSkillsDeps {
   dataDir: string;
 }
 
-function computerContext(actor: Actor, botId: string, operationId: string): AdapterContext {
+function computerContext(actor: SkillActor, botId: string, operationId: string): AdapterContext {
   return {
     operationId,
     traceId: operationId,
@@ -87,59 +83,83 @@ function computerContext(actor: Actor, botId: string, operationId: string): Adap
   };
 }
 
-function ownedSkillWhere(actor: Actor, skillId: string) {
+function ownedSkillWhere(actor: SkillActor, skillId: string) {
   return { id: skillId, spaceId: actor.spaceId, userId: actor.userId };
 }
 
 async function getOwnedSkill(
   deps: TaughtSkillsDeps,
-  actor: Actor,
+  actor: SkillActor,
   skillId: string,
 ): Promise<TaughtSkillRow> {
-  const skill = await deps.prisma.taughtSkill.findFirst({ where: ownedSkillWhere(actor, skillId) });
+  const skill = await deps.prisma.taughtSkill.findFirst({
+    where: { ...ownedSkillWhere(actor, skillId), ...privateToolScope(actor, actor.memberGrant) },
+  });
   if (!skill) throw new IsolationError();
   return skill;
+}
+
+// Provider work and event delivery can outlive the caller's access to the recording.
+async function skillAfterMutation(deps: TaughtSkillsDeps, actor: SkillActor, row: TaughtSkillRow) {
+  return mapTaughtSkill(actor.memberGrant ? await getOwnedSkill(deps, actor, row.id) : row);
 }
 
 export async function assertTeachingSendAllowed(
   prisma: PrismaClient,
   spaceId: string,
   botId: string,
+  memberThreadId: string | null,
+  userId?: string,
 ): Promise<void> {
-  const active = await getActiveTeachingSession(prisma, spaceId, botId);
+  const active = await getActiveTeachingSession(prisma, spaceId, botId, memberThreadId, userId);
   if (active) {
     throw new ORPCError("CONFLICT", { message: "Stop teaching first" });
   }
 }
 
 async function cancelActiveRuns(
-  deps: TaughtSkillsDeps,
-  actor: Actor,
-  botId: string,
+  tx: Prisma.TransactionClient,
+  actor: SkillActor,
+  bot: Awaited<ReturnType<typeof computerBot>>,
+  memberThreadId: string | null,
 ): Promise<void> {
-  const cancelled = await deps.prisma.$transaction(async (tx) => {
-    const runs = await tx.run.updateManyAndReturn({
-      where: { botId, spaceId: actor.spaceId, status: { in: [...ACTIVE_RUN_STATUSES] } },
-      data: { status: "cancelled", completedAt: new Date() },
-      select: { id: true, userId: true, spaceId: true },
+  const { id: botId, computer } = bot;
+  const runs = await tx.run.updateManyAndReturn({
+    where: {
+      botId,
+      spaceId: actor.spaceId,
+      ...(memberThreadId
+        ? { threadId: memberThreadId }
+        : { thread: { memberBotId: null, teamBotId: null } }),
+      status: { in: [...ACTIVE_RUN_STATUSES] },
+    },
+    data: { status: "cancelled", completedAt: new Date() },
+    select: { id: true, userId: true, spaceId: true },
+  });
+  await clearEndedRunState(tx, runs);
+  if (memberThreadId && computer && runs.length) {
+    await expireComputerExecutionLeases(tx, {
+      computerId: computer.id,
+      botId,
+      runId: { in: runs.map((run) => run.id) },
     });
-    await clearEndedRunState(tx, runs);
-    return runs;
-  });
-  await expireComputerExecutionLeases(deps.prisma, { botId });
-  await deps.prisma.computer.updateMany({
-    where: { executionBotId: botId },
-    data: { executionRunId: null, executionBotId: null, executionLeaseExpiresAt: null },
-  });
-  await deps.prisma.event.deleteMany({
-    where: { type: "thread.progress", runId: { in: cancelled.map((run) => run.id) } },
+  }
+  if (!memberThreadId && computer) {
+    await expireComputerExecutionLeases(tx, { botId, computerId: computer.id });
+    await tx.computer.updateMany({
+      where: { id: computer.id, executionBotId: botId },
+      data: { executionRunId: null, executionBotId: null, executionLeaseExpiresAt: null },
+    });
+  }
+  await tx.event.deleteMany({
+    where: { type: "thread.progress", runId: { in: runs.map((run) => run.id) } },
   });
 }
 
 async function ensureGraphicalComputer(
   deps: TaughtSkillsDeps,
-  actor: Actor,
-  bot: Awaited<ReturnType<ReturnType<typeof createRepos>["getBot"]>>,
+  actor: SkillActor,
+  bot: Awaited<ReturnType<typeof computerBot>>,
 ) {
   if (bot.computer?.kind === "desktop") {
     throw new ORPCError("BAD_REQUEST", {
@@ -166,6 +186,7 @@ async function ensureGraphicalComputer(
     try {
       await provisionComputer(deps, bot.computer.id, {
         ...ctx,
+        memberGrant: actor.memberGrant,
         screenLeaseId: screenLeaseIdForRun(lease, manualRunId),
       });
     } catch (error) {
@@ -176,10 +197,7 @@ async function ensureGraphicalComputer(
     } finally {
       await releaseComputerExecutionLease(deps.prisma, lease);
     }
-    bot = await deps.prisma.bot.findUniqueOrThrow({
-      where: { id: bot.id },
-      include: { thread: true, computer: true },
-    });
+    bot = await computerBot(deps, actor, { botId: bot.id, memberGrant: actor.memberGrant });
   }
   if (!bot.computer?.providerRef || bot.computer.state !== "running") {
     throw new ORPCError("BAD_REQUEST", { message: "Computer must be running to teach" });
@@ -189,137 +207,107 @@ async function ensureGraphicalComputer(
       message: "Teaching needs a graphical sandbox computer, not a desktop host",
     });
   }
+  requireComputerProvider(deps.sandbox, toComputerRef(bot.computer));
   return bot;
 }
 
-async function grantTakeover(
+async function writeSkill(
   deps: TaughtSkillsDeps,
-  actor: Actor,
-  bot: Awaited<ReturnType<ReturnType<typeof createRepos>["getBot"]>>,
-  until: Date,
-): Promise<{ bot: typeof bot; leaseId: string }> {
-  if (!bot.computer) throw new IsolationError();
-  if (await extendActiveComputerControl(deps.prisma, deps.jobs, bot.computer, bot.id, until)) {
-    const leaseId = bot.computer.controlLeaseId;
-    if (!leaseId) throw new IsolationError();
-    return { bot, leaseId };
-  }
-  const leaseId = randomUUID();
-  const expiresAt = teachingControlLeaseExpiresAt(until);
-  const granted = await deps.prisma.computer.updateMany({
-    where: {
-      id: bot.computer.id,
-      state: "running",
-      OR: [{ controlHolder: { not: "user" } }, { controlBotId: bot.id }],
-    },
-    data: {
-      controlHolder: "user",
-      controlLeaseId: leaseId,
-      controlLeaseExpiresAt: expiresAt,
-      controlBotId: bot.id,
-      state: "running",
-    },
-  });
-  if (granted.count !== 1) {
-    throw new ORPCError("CONFLICT", { message: "Could not take control of the computer" });
-  }
-  await scheduleComputerControlExpiry(deps.jobs, bot.computer.id, leaseId, expiresAt);
-  if (bot.thread) {
-    await deps.events.append({
-      spaceId: actor.spaceId,
-      threadId: bot.thread.id,
-      botId: bot.id,
-      type: "computer.takeover.granted",
-      payload: { holder: "user", reason: "teaching" },
+  actor: SkillActor,
+  skillId: string,
+  input: { name?: string; playbook?: SkillPlaybook },
+): Promise<TaughtSkill> {
+  const skill = await getOwnedSkill(deps, actor, skillId);
+  const save = !input.playbook;
+  if (skill.status !== "draft" && skill.status !== "saved") {
+    throw new ORPCError("BAD_REQUEST", {
+      message: save ? "Finish recording before saving" : "Skill is not editable yet",
     });
   }
-  return { bot, leaseId };
-}
-
-async function updateSkillDraftMessage(
-  deps: TaughtSkillsDeps,
-  actor: Actor,
-  skill: TaughtSkillRow,
-  input: {
-    name?: string;
-    playbook?: SkillPlaybook;
-    status?: "draft" | "saved";
-  },
-): Promise<void> {
-  const bot = await deps.prisma.bot.findUnique({
-    where: { id: skill.botId },
-    include: { thread: true },
-  });
-  if (!bot?.thread) return;
-
-  const messages = await deps.prisma.message.findMany({
-    where: { threadId: bot.thread.id, role: "bot" },
-    orderBy: { seq: "desc" },
-    take: 100,
-  });
-
-  for (const message of messages) {
-    const parsed = message.blocks as MessageBlock[];
-    if (!Array.isArray(parsed)) continue;
-    const index = parsed.findIndex(
-      (block) => block.kind === "skill_draft" && block.skillId === skill.id,
-    );
-    if (index === -1) continue;
-    const existing = parsed[index];
-    if (existing?.kind !== "skill_draft") continue;
-    const playbook = input.playbook ?? parsePlaybook(skill.playbook);
-    const nextBlocks: MessageBlock[] = [...parsed];
-    nextBlocks[index] = {
-      kind: "skill_draft",
-      skillId: skill.id,
-      name: input.name ?? existing.name,
-      goal: skill.goal,
-      playbook,
-      status: input.status ?? existing.status,
-    };
-    await deps.prisma.message.update({
-      where: { id: message.id },
-      data: { blocks: nextBlocks as never },
+  // Publish the skill, its chat card and the events under the same grant.
+  const { row, event } = await deps.prisma.$transaction(async (tx) => {
+    if (actor.memberGrant) {
+      if (!skill.memberThreadId) throw new IsolationError();
+      await lockMemberGrant(tx, actor, skill.memberThreadId, actor.memberGrant);
+    }
+    const [row] = await tx.taughtSkill.updateManyAndReturn({
+      where: { id: skill.id, ...privateToolScope(actor, actor.memberGrant) },
+      data: save
+        ? { status: "saved", name: input.name ?? (skill.name || skill.goal.slice(0, 80)) }
+        : { name: input.name, playbook: input.playbook as never },
     });
-    await deps.events.append({
-      spaceId: actor.spaceId,
-      threadId: bot.thread.id,
-      botId: bot.id,
-      type: "thread.message.updated",
-      payload: { messageId: message.id, messageSeq: message.seq, role: "bot", blocks: nextBlocks },
-    });
-    return;
-  }
+    if (!row) throw new IsolationError();
+    const bot = await teachingTarget(tx, row);
+    if (!bot?.thread) {
+      if (actor.memberGrant) throw new IsolationError();
+      return { row, event: null };
+    }
+    const target = { spaceId: actor.spaceId, threadId: bot.thread.id, botId: bot.id };
+    const message = await findSkillDraftMessage(tx, target.threadId, row.id);
+    let event = null;
+    if (message) {
+      const blocks = message.blocks.map(
+        (block): MessageBlock =>
+          block.kind === "skill_draft" && block.skillId === row.id
+            ? {
+                ...block,
+                name: row.name,
+                playbook: parsePlaybook(row.playbook),
+                status: row.status === "saved" ? "saved" : "draft",
+              }
+            : block,
+      );
+      await tx.message.update({ where: { id: message.id }, data: { blocks: blocks as never } });
+      event = await appendEventInTransaction(tx, {
+        ...target,
+        type: "thread.message.updated",
+        payload: { messageId: message.id, messageSeq: message.seq, role: "bot", blocks },
+      });
+    }
+    if (save) {
+      event = await appendEventInTransaction(tx, {
+        ...target,
+        type: "skill.saved",
+        payload: { skillId: row.id, name: row.name },
+      });
+    }
+    return { row, event };
+  });
+  if (event) await deps.events.notify(event.threadId, event.seq);
+  return skillAfterMutation(deps, actor, row);
 }
 
 export async function expireTeachingSessionIfNeeded(deps: TaughtSkillsDeps, skillId: string) {
   return expireTaughtSkillTeaching(deps, skillId);
 }
 
+async function refreshOwnedSkill(deps: TaughtSkillsDeps, actor: SkillActor, skillId: string) {
+  // Authorize the expiry check, then recheck the grant on the row we actually use.
+  await getOwnedSkill(deps, actor, skillId);
+  await expireTaughtSkillTeaching(deps, skillId, actor.memberGrant);
+  return getOwnedSkill(deps, actor, skillId);
+}
+
 export async function stopTeachingSession(
   deps: TaughtSkillsDeps,
-  actor: Actor,
+  actor: SkillActor,
   skillId: string,
 ): Promise<TaughtSkill> {
-  await getOwnedSkill(deps, actor, skillId);
-  await expireTeachingSessionIfNeeded(deps, skillId);
-  const current = await deps.prisma.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
+  const current = await refreshOwnedSkill(deps, actor, skillId);
   if (current.status === "draft" || current.status === "saved") {
     await releaseTeachingComputerControlForBot(
       deps,
       actor,
       current.botId,
       parseRecording(current.recording).controlLeaseId,
+      current.memberThreadId,
     );
-    return mapTaughtSkill(current);
+    return skillAfterMutation(deps, actor, current);
   }
   if (current.status !== "recording" && current.status !== "drafting") {
     throw new ORPCError("BAD_REQUEST", { message: "Teaching session is not active" });
   }
-  const bot = await deps.prisma.bot.findUnique({
-    where: { id: current.botId },
-    include: { thread: true, computer: true },
-  });
+  const bot = await teachingTarget(deps.prisma, current);
   if (!bot) throw new IsolationError();
   const stopSnapshot =
     current.status === "recording" && bot.computer?.providerRef
@@ -327,226 +315,215 @@ export async function stopTeachingSession(
       : undefined;
   const finalized = await completeTeachingSession(deps, actor, skillId, "stopped", stopSnapshot);
   await deps.jobs.cancel(skillTeachingExpireJobKey(current.id));
-  return mapTaughtSkill(finalized);
+  return skillAfterMutation(deps, actor, finalized);
 }
 
 export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
   return {
-    async list(actor: Actor, botId: string): Promise<TaughtSkill[]> {
+    async list(actor: SkillActor, botId: string): Promise<TaughtSkill[]> {
       const rows = await deps.prisma.taughtSkill.findMany({
-        where: { spaceId: actor.spaceId, botId, userId: actor.userId },
+        where: {
+          spaceId: actor.spaceId,
+          botId,
+          userId: actor.userId,
+          ...privateToolScope(actor, actor.memberGrant),
+        },
         orderBy: { updatedAt: "desc" },
       });
+      if (actor.memberGrant) await privateToolThread(deps.prisma, actor, botId, actor.memberGrant);
       return rows.map(mapTaughtSkill);
     },
 
-    async get(actor: Actor, skillId: string): Promise<TaughtSkill> {
-      const row = await getOwnedSkill(deps, actor, skillId);
-      await expireTeachingSessionIfNeeded(deps, row.id);
-      const current = await deps.prisma.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
-      return mapTaughtSkill(current);
+    async get(actor: SkillActor, skillId: string): Promise<TaughtSkill> {
+      return mapTaughtSkill(await refreshOwnedSkill(deps, actor, skillId));
     },
 
-    async start(actor: Actor, botId: string, goal: string): Promise<TaughtSkill> {
-      let bot = await deps.prisma.bot.findFirst({
-        where: { id: botId, spaceId: actor.spaceId, userId: actor.userId },
-        include: { thread: true, computer: true },
-      });
-      if (!bot) throw new IsolationError();
+    async start(actor: SkillActor, botId: string, goal: string): Promise<TaughtSkill> {
+      let bot = await computerBot(deps, actor, { botId, memberGrant: actor.memberGrant });
+      const memberThreadId = actor.memberGrant ? (bot.thread?.id ?? null) : null;
       const alreadyRecording = await deps.prisma.taughtSkill.findFirst({
-        where: { botId, status: "recording" },
+        where: { botId, memberThreadId, status: "recording" },
         select: { id: true },
       });
       if (alreadyRecording) {
         throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
       }
-      await cancelActiveRuns(deps, actor, botId);
+      // Creator computers must release execution before boot. Private runs can
+      // keep working until the recording and control claim commit together.
+      if (!memberThreadId)
+        await deps.prisma.$transaction((tx) => cancelActiveRuns(tx, actor, bot, null));
       bot = await ensureGraphicalComputer(deps, actor, bot);
+      // Finish a previous recording's pending release before granting fresh control.
+      if (bot.computer?.controlLeaseId && !hasActiveComputerControl(bot.computer)) {
+        await expireComputerControl(deps, bot.computer.id, bot.computer.controlLeaseId);
+        bot = await computerBot(deps, actor, { botId, memberGrant: actor.memberGrant });
+      }
       const startedAt = new Date();
       const expiresAt = new Date(startedAt.getTime() + teachRecordingTtlMs());
-      const { leaseId } = await grantTakeover(deps, actor, bot, expiresAt);
-      let row: TaughtSkillRow;
-      try {
-        row = await deps.prisma.$transaction(async (tx) => {
+      const computer = bot.computer;
+      if (!computer) throw new IsolationError();
+      const threadId = bot.thread?.id;
+      const { row, control, started } = await deps.prisma
+        .$transaction(async (tx) => {
           await tx.$executeRaw`SELECT id FROM bots WHERE id = ${botId} FOR UPDATE`;
+          if (actor.memberGrant && memberThreadId)
+            await lockMemberGrant(tx, actor, memberThreadId, actor.memberGrant);
+          else if (threadId)
+            // Both takeover and release lock the thread before the computer.
+            await tx.$executeRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
           const existing = await tx.taughtSkill.findFirst({
-            where: { botId, status: "recording" },
+            where: { botId, memberThreadId, status: "recording" },
           });
           if (existing) {
             throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
           }
-          return tx.taughtSkill.create({
+          if (memberThreadId) await cancelActiveRuns(tx, actor, bot, memberThreadId);
+          const control = await claimTeachingControl(
+            tx,
+            computer,
+            botId,
+            expiresAt,
+            actor.memberGrant,
+          );
+          if (!control) {
+            throw new ORPCError("CONFLICT", { message: "Could not take control of the computer" });
+          }
+          const row = await tx.taughtSkill.create({
             data: {
               spaceId: actor.spaceId,
               botId,
+              memberThreadId,
               userId: actor.userId,
               goal,
               status: "recording",
               startedAt,
               expiresAt,
-              recording: { ...emptyRecording(), controlLeaseId: leaseId } as never,
+              recording: { ...emptyRecording(), controlLeaseId: control.leaseId } as never,
               playbook: buildPlaybookFromRecording(goal, []) as never,
             },
           });
+          if (!threadId) return { row, control };
+          // Publish under the same grant and locks as the lease and recording.
+          const target = { spaceId: actor.spaceId, threadId, botId };
+          if (!control.extended) {
+            await appendEventInTransaction(tx, {
+              ...target,
+              type: "computer.takeover.granted",
+              payload: { holder: "user", reason: "teaching" },
+            });
+          }
+          const started = await appendEventInTransaction(tx, {
+            ...target,
+            type: "skill.teaching.started",
+            payload: { skillId: row.id, goal },
+          });
+          return { row, control, started };
+        })
+        .catch((error: unknown) => {
+          if (error instanceof ORPCError) throw error;
+          if (
+            error instanceof Error &&
+            "code" in error &&
+            (error as { code?: string }).code === "P2002"
+          ) {
+            throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
+          }
+          throw error;
         });
-      } catch (error) {
-        if (error instanceof ORPCError) throw error;
-        if (
-          error instanceof Error &&
-          "code" in error &&
-          (error as { code?: string }).code === "P2002"
-        ) {
-          throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
-        }
-        throw error;
+      if (started) await deps.events.notify(started.threadId, started.seq);
+      // Both deadlines are durable. The reconciler retries missed publications.
+      const scheduled = await Promise.allSettled([
+        scheduleComputerControlExpiry(deps.jobs, computer.id, control.leaseId, control.expiresAt),
+        deps.jobs.enqueue(skillTeachingExpireJob(row.id, expiresAt)),
+      ]);
+      for (const result of scheduled) {
+        if (result.status === "rejected")
+          getLogger().error("teaching expiry enqueue", result.reason);
       }
-      await deps.jobs.enqueue(skillTeachingExpireJob(row.id, expiresAt));
+      if (actor.memberGrant) await getOwnedSkill(deps, actor, row.id);
       const withSnapshot = await captureTeachingSnapshot(deps, actor, bot, row);
-      if (bot.thread) {
-        await deps.events.append({
-          spaceId: actor.spaceId,
-          threadId: bot.thread.id,
-          botId: bot.id,
-          type: "skill.teaching.started",
-          payload: { skillId: row.id, goal },
-        });
-      }
-      return mapTaughtSkill(withSnapshot);
+      return skillAfterMutation(deps, actor, withSnapshot);
     },
 
     async appendEvent(
-      actor: Actor,
+      actor: SkillActor,
       skillId: string,
       event: TeachRecordingEvent,
     ): Promise<TaughtSkill> {
-      await getOwnedSkill(deps, actor, skillId);
-      await expireTeachingSessionIfNeeded(deps, skillId);
-      const current = await deps.prisma.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
+      const current = await refreshOwnedSkill(deps, actor, skillId);
       if (current.status !== "recording") {
         throw new ORPCError("BAD_REQUEST", { message: "Teaching session is not recording" });
       }
-      const updated = await appendRecordingEvent(deps, skillId, event, { requireRecording: true });
+      const updated = await appendRecordingEvent(deps, skillId, event, actor);
       if (updated.status !== "recording") {
         throw new ORPCError("BAD_REQUEST", { message: "Teaching session is not recording" });
       }
-      return mapTaughtSkill(updated);
+      return skillAfterMutation(deps, actor, updated);
     },
 
-    async snapshot(actor: Actor, skillId: string): Promise<TaughtSkill> {
-      await getOwnedSkill(deps, actor, skillId);
-      await expireTeachingSessionIfNeeded(deps, skillId);
-      const current = await deps.prisma.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
+    async snapshot(actor: SkillActor, skillId: string): Promise<TaughtSkill> {
+      const current = await refreshOwnedSkill(deps, actor, skillId);
       if (current.status !== "recording") {
         throw new ORPCError("BAD_REQUEST", { message: "Teaching session is not recording" });
       }
-      const bot = await deps.prisma.bot.findUnique({
-        where: { id: current.botId },
-        include: { computer: true },
-      });
+      const bot = await teachingTarget(deps.prisma, current);
       if (!bot) throw new IsolationError();
       const updated = await captureTeachingSnapshot(deps, actor, bot, current);
-      return mapTaughtSkill(updated);
+      return skillAfterMutation(deps, actor, updated);
     },
 
-    stop: (actor: Actor, skillId: string) => stopTeachingSession(deps, actor, skillId),
+    stop: (actor: SkillActor, skillId: string) => stopTeachingSession(deps, actor, skillId),
 
-    async updateDraft(
-      actor: Actor,
+    updateDraft: (
+      actor: SkillActor,
       skillId: string,
       input: { name?: string; playbook: SkillPlaybook },
-    ): Promise<TaughtSkill> {
-      const skill = await getOwnedSkill(deps, actor, skillId);
-      if (skill.status !== "draft" && skill.status !== "saved") {
-        throw new ORPCError("BAD_REQUEST", { message: "Skill is not editable yet" });
-      }
-      const row = await deps.prisma.taughtSkill.update({
-        where: { id: skill.id },
-        data: {
-          name: input.name ?? skill.name,
-          playbook: input.playbook as never,
-          status: skill.status === "saved" ? "saved" : "draft",
-        },
-      });
-      await updateSkillDraftMessage(deps, actor, row, {
-        name: row.name,
-        playbook: parsePlaybook(row.playbook),
-        status: row.status === "saved" ? "saved" : "draft",
-      });
-      return mapTaughtSkill(row);
-    },
+    ) => writeSkill(deps, actor, skillId, input),
 
-    async save(actor: Actor, skillId: string, name?: string): Promise<TaughtSkill> {
-      const skill = await getOwnedSkill(deps, actor, skillId);
-      if (skill.status !== "draft" && skill.status !== "saved") {
-        throw new ORPCError("BAD_REQUEST", { message: "Finish recording before saving" });
-      }
-      const row = await deps.prisma.taughtSkill.update({
-        where: { id: skill.id },
-        data: {
-          status: "saved",
-          name: name ?? (skill.name || skill.goal.slice(0, 80)),
-        },
-      });
-      const bot = await deps.prisma.bot.findUnique({
-        where: { id: row.botId },
-        include: { thread: true },
-      });
-      await updateSkillDraftMessage(deps, actor, row, {
-        name: row.name,
-        playbook: parsePlaybook(row.playbook),
-        status: "saved",
-      });
-      if (bot?.thread) {
-        await deps.events.append({
-          spaceId: actor.spaceId,
-          threadId: bot.thread.id,
-          botId: bot.id,
-          type: "skill.saved",
-          payload: { skillId: row.id, name: row.name },
-        });
-      }
-      return mapTaughtSkill(row);
-    },
+    save: (actor: SkillActor, skillId: string, name?: string) =>
+      writeSkill(deps, actor, skillId, { name }),
 
-    async testRun(actor: Actor, skillId: string, prompt?: string): Promise<{ runId: string }> {
+    async testRun(actor: SkillActor, skillId: string, prompt?: string): Promise<{ runId: string }> {
       const skill = await getOwnedSkill(deps, actor, skillId);
       if (skill.status !== "saved" && skill.status !== "draft") {
         throw new ORPCError("BAD_REQUEST", { message: "Skill must be saved or drafted first" });
       }
-      const bot = await deps.prisma.bot.findUnique({
-        where: { id: skill.botId },
-        include: { thread: true },
-      });
+      const bot = await teachingTarget(deps.prisma, skill);
       if (!bot?.thread) throw new IsolationError();
       const playbook = parsePlaybook(skill.playbook);
       const taskPrompt =
         prompt ?? formatSkillRunPrompt(skill.name || skill.goal.slice(0, 80), playbook, true);
-      const task = await deps.prisma.task.create({
-        data: {
-          spaceId: actor.spaceId,
-          botId: bot.id,
-          threadId: bot.thread.id,
-          userId: actor.userId,
-          prompt: taskPrompt,
-          status: "queued",
-        },
-      });
-      const run = await deps.prisma.run.create({
-        data: {
-          spaceId: actor.spaceId,
-          botId: bot.id,
-          threadId: bot.thread.id,
-          taskId: task.id,
-          userId: actor.userId,
-          status: "queued",
-          trigger: "skill",
-        },
+      const threadId = bot.thread.id;
+      const run = await deps.prisma.$transaction(async (tx) => {
+        if (actor.memberGrant) await lockMemberGrant(tx, actor, threadId, actor.memberGrant);
+        const task = await tx.task.create({
+          data: {
+            spaceId: actor.spaceId,
+            botId: bot.id,
+            threadId: threadId,
+            userId: actor.userId,
+            prompt: taskPrompt,
+            status: "queued",
+          },
+        });
+        return tx.run.create({
+          data: {
+            spaceId: actor.spaceId,
+            botId: bot.id,
+            threadId: threadId,
+            taskId: task.id,
+            userId: actor.userId,
+            status: "queued",
+            trigger: "skill",
+            memberGrant: actor.memberGrant,
+          },
+        });
       });
       await deps.jobs.enqueue(runContinueJob(run.id));
       return { runId: run.id };
     },
 
-    async remove(actor: Actor, skillId: string): Promise<{ ok: true }> {
+    async remove(actor: SkillActor, skillId: string): Promise<{ ok: true }> {
       const skill = await getOwnedSkill(deps, actor, skillId);
       if (skill.status === "recording") {
         await deps.jobs.cancel(skillTeachingExpireJobKey(skill.id));
@@ -555,9 +532,13 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           actor,
           skill.botId,
           parseRecording(skill.recording).controlLeaseId,
+          skill.memberThreadId,
         );
       }
-      await deps.prisma.taughtSkill.delete({ where: { id: skill.id } });
+      const removed = await deps.prisma.taughtSkill.deleteMany({
+        where: { id: skill.id, ...privateToolScope(actor, actor.memberGrant) },
+      });
+      if (!removed.count) throw new IsolationError();
       return { ok: true as const };
     },
 
@@ -565,7 +546,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       expireTeachingSessionIfNeeded(deps, skillId),
 
     async recordInput(
-      actor: Actor,
+      actor: SkillActor,
       botId: string,
       mapped: TeachComputerInput,
       expectedComputer: InteractiveComputerSnapshot,

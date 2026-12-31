@@ -1,6 +1,7 @@
 import type { TaughtSkill } from "@rakazo/contracts";
 import { DEFAULT_COMPUTER_SCREEN, mapTeachPointer, teachCaptureKey } from "@rakazo/core";
 import { useEffect, useRef } from "react";
+import { useMemberToolGrant } from "../../lib/member-tools";
 import { rpc } from "../../lib/rpc";
 import { enqueueTeachComputerInput } from "./teach-computer-input-chain";
 
@@ -10,13 +11,16 @@ export function TeachCaptureOverlay({
   enabled,
   screenWidth,
   screenHeight,
+  onInputError,
 }: {
   botId: string;
   skill: TaughtSkill | null;
   enabled: boolean;
   screenWidth?: number;
   screenHeight?: number;
+  onInputError?: (error: unknown) => void;
 }) {
+  const memberGrant = useMemberToolGrant();
   const rootRef = useRef<HTMLDivElement>(null);
   const width = screenWidth ?? DEFAULT_COMPUTER_SCREEN.width;
   const height = screenHeight ?? DEFAULT_COMPUTER_SCREEN.height;
@@ -26,9 +30,10 @@ export function TeachCaptureOverlay({
     const overlay = rootRef.current;
     if (!overlay) return;
     const target: HTMLDivElement = overlay;
+    const skillId = skill.id;
 
     function enqueueInput(task: () => Promise<void>) {
-      void enqueueTeachComputerInput(botId, task);
+      void enqueueTeachComputerInput(botId, task).catch((error) => onInputError?.(error));
     }
 
     function pointerAt(event: PointerEvent) {
@@ -45,21 +50,28 @@ export function TeachCaptureOverlay({
       button: "left" | "right" = "left",
     ) {
       await rpc.computer.input({
+        ...(memberGrant && { memberGrant }),
         botId,
         kind: "pointer",
-        payload: { x, y, button, type },
+        payload: { x, y, button, type, skillId },
       });
     }
 
     async function sendKey(key: string) {
-      await rpc.computer.input({ botId, kind: "key", payload: { key } });
+      await rpc.computer.input({
+        ...(memberGrant && { memberGrant }),
+        botId,
+        kind: "key",
+        payload: { key, skillId },
+      });
     }
 
     async function sendScroll(direction: "up" | "down", amount: number) {
       await rpc.computer.input({
+        ...(memberGrant && { memberGrant }),
         botId,
         kind: "scroll",
-        payload: { direction, amount },
+        payload: { direction, amount, skillId },
       });
     }
 
@@ -158,7 +170,7 @@ export function TeachCaptureOverlay({
       target.removeEventListener("contextmenu", onContextMenu);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [botId, enabled, height, skill, width]);
+  }, [botId, enabled, height, memberGrant, onInputError, skill, width]);
 
   if (!enabled || !skill || skill.status !== "recording") return null;
 

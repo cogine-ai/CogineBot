@@ -1,7 +1,7 @@
 import type { Actor, MessageBlock, SearchHit } from "@rakazo/contracts";
 import { extractLinksFromText, matchesSearchQuery, snippetAroundMatch } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import { Prisma } from "@rakazo/db";
+import { Prisma, teamDefinition } from "@rakazo/db";
 import { readableFiles } from "./artifacts.js";
 
 const SEARCH_LIMIT = 25;
@@ -226,25 +226,43 @@ export async function querySpaceSearch(
     where: {
       spaceId: actor.spaceId,
       userId: actor.userId,
+      AND: {
+        OR: [
+          { memberThreadId: null },
+          { memberThread: { memberGrant: { not: null }, userId: actor.userId } },
+        ],
+      },
       OR: [
         { name: { contains: literalQuery, mode: "insensitive" } },
         { prompt: { contains: literalQuery, mode: "insensitive" } },
       ],
       bot: { archivedAt: null },
     },
-    include: { bot: { select: { name: true } } },
+    select: {
+      id: true,
+      name: true,
+      prompt: true,
+      botId: true,
+      bot: { select: { name: true, teamProfile: true } },
+      memberThreadId: true,
+      memberThread: { select: { memberGrant: true } },
+    },
     take: SEARCH_LIMIT,
   });
   for (const routine of routines) {
+    const memberGrant = routine.memberThread?.memberGrant;
+    // Prisma fetches the thread separately. Access can end between the two reads.
+    if (routine.memberThreadId && !memberGrant) continue;
     pushInto(
       contentHits,
       {
         kind: "routine",
         botId: routine.botId,
-        botName: routine.bot.name,
+        botName: memberGrant ? teamDefinition(routine.bot).name : routine.bot.name,
         title: routine.name,
         snippet: snippetAroundMatch(routine.prompt, query),
         routineId: routine.id,
+        ...(memberGrant && { memberGrant }),
       },
       contentBudget,
     );
@@ -330,7 +348,25 @@ export async function querySpaceSearch(
     });
   }
 
-  return [...conversationHits, ...contentHits].slice(0, SEARCH_LIMIT);
+  const hits = [...conversationHits, ...contentHits].slice(0, SEARCH_LIMIT);
+  // Message searches can outlive the grant that supplied a private routine's prompt.
+  const privateRoutines = hits.flatMap(({ routineId, memberGrant }) =>
+    routineId && memberGrant
+      ? [{ id: routineId, memberThread: { userId: actor.userId, memberGrant } }]
+      : [],
+  );
+  if (!privateRoutines.length) return hits;
+  const current = await prisma.routine.findMany({
+    where: {
+      spaceId: actor.spaceId,
+      userId: actor.userId,
+      bot: { archivedAt: null },
+      OR: privateRoutines,
+    },
+    select: { id: true },
+  });
+  const visible = new Set(current.map(({ id }) => id));
+  return hits.filter((hit) => !hit.routineId || !hit.memberGrant || visible.has(hit.routineId));
 }
 
 function pushMessageHits(

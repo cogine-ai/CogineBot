@@ -268,7 +268,7 @@ describe("production deploy reserved image references and verified rollback", ()
 });
 
 describe("production deploy previous credential configuration", () => {
-  it.each(["shared-chat", "t3-control"])(
+  it.each(["shared-chat", "t3-control", "member-tools"])(
     "restores %s only after both cached writers verify support",
     (feature) => {
       const deploy = fixture();

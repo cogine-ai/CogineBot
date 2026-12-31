@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "./client.js";
 import { Prisma } from "./client.js";
+import { runAsSystemInTransaction } from "./row-security.js";
 import { IsolationError } from "./scope.js";
 import { withTransactionRetry } from "./transaction-retry.js";
 
@@ -64,8 +65,8 @@ export class CannotRenameSpaceAsNonOwnerError extends Error {
 }
 
 export class SpaceDeletionInProgressError extends Error {
-  constructor() {
-    super("Space deletion is already in progress");
+  constructor(message = "Space deletion is already in progress") {
+    super(message);
     this.name = "SpaceDeletionInProgressError";
   }
 }
@@ -296,8 +297,6 @@ export async function lockSpaceLifecycle(
 
 type ClaimedSpaceDeleteInput = SpaceMemberTargetInput & { claimId: string };
 
-type SpaceDeleteDb = Pick<PrismaClient, "spaceMember" | "bot" | "chatGroup" | "computer">;
-
 async function loadActorSpace(
   db: Pick<PrismaClient, "spaceMember">,
   input: SpaceMemberTargetInput,
@@ -336,8 +335,45 @@ async function loadActorSpace(
   };
 }
 
+// Detached computers are invisible to the owner. Their rows are the cleanup
+// queue even when a cloud create never returned a provider ID.
+async function hasMemberComputers(tx: Prisma.TransactionClient, spaceIds: string[]) {
+  if (!spaceIds.length) return false;
+  const pending = await runAsSystemInTransaction(
+    tx,
+    "preserve private computer cleanup on Space deletion",
+    () =>
+      tx.computer.findFirst({
+        where: { spaceId: { in: spaceIds }, scope: "member" },
+        select: { spaceId: true },
+      }),
+  );
+  return pending !== null;
+}
+
+export function soleOrganizationMember(userId: string) {
+  return { every: { userId }, some: { userId } };
+}
+
+/** Account deletion cascades through all Spaces. Keep new Spaces and private
+ * allocations out until the transaction has either deleted the org or aborted. */
+export async function lockOrganizationSpacesForDeletion(
+  tx: Prisma.TransactionClient,
+  organizationIds: string[],
+) {
+  await tx.$queryRaw`SELECT id FROM public.organization
+    WHERE id IN (${Prisma.join(organizationIds)}) ORDER BY id FOR UPDATE`;
+  // ensureMemberComputer takes FOR KEY SHARE on the same Space before allocating.
+  const spaces = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM public.spaces
+    WHERE "organizationId" IN (${Prisma.join(organizationIds)}) ORDER BY id FOR UPDATE`;
+  return !(await hasMemberComputers(
+    tx,
+    spaces.map((space) => space.id),
+  ));
+}
+
 async function assertEmptySpaceDeletable(
-  db: SpaceDeleteDb,
+  db: Prisma.TransactionClient,
   input: SpaceMemberTargetInput,
 ): Promise<{
   organizationId: string;
@@ -364,15 +400,17 @@ async function assertEmptySpaceDeletable(
     orderBy: { createdAt: "asc" },
   });
   if (memberships.length <= 1) throw new CannotDeleteLastSpaceError();
-  const [botCount, groupCount, computers] = await Promise.all([
+  const [botCount, groupCount] = await Promise.all([
     db.bot.count({ where: { spaceId: input.spaceId } }),
     db.chatGroup.count({ where: { spaceId: input.spaceId } }),
-    db.computer.findMany({
-      where: { spaceId: input.spaceId, providerRef: { not: null } },
-      select: { homeKey: true, kind: true, providerRef: true },
-    }),
   ]);
   if (botCount > 0 || groupCount > 0) throw new SpaceNotEmptyError();
+  if (await hasMemberComputers(db, [input.spaceId]))
+    throw new SpaceDeletionInProgressError("This Space can be deleted after computer cleanup.");
+  const computers = await db.computer.findMany({
+    where: { spaceId: input.spaceId, providerRef: { not: null } },
+    select: { homeKey: true, kind: true, providerRef: true },
+  });
   return {
     organizationId: owned.organizationId,
     memberships,
@@ -470,12 +508,11 @@ export async function releaseSpaceDeletionClaim(
  * files that `destroyBot` cleans up per bot. Callers must destroy any leftover
  * team sandboxes and clear those providerRefs before invoking this so a failed
  * `sandbox.destroy` cannot lose the only persisted handle, and a failed delete
- * cannot leave a stale ref to a destroyed sandbox. Callers should surface
- * `SpaceNotEmptyError` as "delete its bots and groups first" so an empty space
- * is always deletable in two steps without an onboarding trap. Returns the
- * space the client should switch to when the active space was deleted (the
- * current space when deleting another; otherwise the default, else the oldest
- * remaining). */
+ * cannot leave a stale ref to a destroyed sandbox. Private computer cleanup
+ * must finish even after the last bot is gone.
+ *
+ * Returns the current space when deleting another, otherwise the default
+ * or the oldest remaining space. */
 export async function deleteEmptySpaceForMember(
   prisma: PrismaClient,
   input: ClaimedSpaceDeleteInput,

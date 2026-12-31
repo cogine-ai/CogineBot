@@ -33,16 +33,20 @@ export function canPreviewComputerFile(path: string, size: number) {
 
 export function ComputerFilePreview({
   botId,
+  memberGrant,
   live,
   path,
   name,
   onClose,
+  onRequestError,
 }: {
   botId: string;
+  memberGrant?: string;
   live: boolean;
   path: string;
   name: string;
   onClose: () => void;
+  onRequestError?: (error: unknown) => void;
 }) {
   const { t } = useI18n();
   const tokens = useMobileTokens();
@@ -62,7 +66,12 @@ export function ComputerFilePreview({
         signal: controller.signal,
         timeoutMs: ARTIFACT_DOWNLOAD_TIMEOUT_MS,
       };
-      const input = { botId, path, source: live ? undefined : "saved" };
+      const input = {
+        botId,
+        ...(memberGrant && { memberGrant }),
+        path,
+        source: live ? undefined : "saved",
+      };
       const mimeType = computerImageMimeType(path);
       if (mimeType) {
         const file = await rpc<{ path: string; contentBase64: string }>(
@@ -85,12 +94,14 @@ export function ComputerFilePreview({
       (result) => {
         if (current()) setPreview(result);
       },
-      () => {
-        if (current()) setPreview({ kind: "error" });
+      (error: unknown) => {
+        if (!current()) return;
+        onRequestError?.(error);
+        setPreview({ kind: "error" });
       },
     );
     return () => controller.abort();
-  }, [botId, live, path, attempt]);
+  }, [botId, memberGrant, live, path, attempt, onRequestError]);
 
   return (
     <Modal

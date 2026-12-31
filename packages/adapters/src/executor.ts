@@ -116,7 +116,6 @@ import {
   escapeApprovalBidi,
   escapePromptData,
   expandSkillReferencesInPrompt,
-  formatSkillRunPrompt,
   formatSkillsCatalogInstruction,
   humanizeToolName,
   isBackgroundRunTrigger,
@@ -141,7 +140,6 @@ import {
   PlatformModelForbiddenError,
   pageReplyTaskPrompt,
   planActionGate,
-  promptInvokesSkill,
   readBotSecretHttpEffect,
   redactSecrets,
   renderBotDirectory,
@@ -185,8 +183,10 @@ import {
   claimRunQuotaResume,
   claimWorkPoolOwnerNotification,
   createSpaceForMember,
+  currentDbContext,
   currentInheritedApprovalConnection,
   effectiveMemoryScope,
+  ensureMemberChat,
   failScriptedRunPreservingSteering,
   findAuthorizedSpaceModelCredential,
   findEffectiveApprovalModels,
@@ -206,6 +206,7 @@ import {
   loadRunTurnCheckpoint,
   lockActiveRoutineGroup,
   lockInheritedApprovalConnection,
+  lockMemberGrant,
   lockMemoryWritePolicyRows,
   lockSpaceModelSelection,
   MemoryWriteAuthorizationError,
@@ -237,6 +238,7 @@ import {
   searchHistory,
   settleReleasedTakeoverCards,
   settleWorkPoolOwnerNotificationPush,
+  teamDefinition,
   withCrossChatHistoryBudget,
   withTransactionRetry,
 } from "@rakazo/db";
@@ -407,6 +409,7 @@ import {
   renewComputerExecutionLease,
   screenLeaseIdForRun,
 } from "./computer-lifecycle.js";
+import { powerProvider } from "./computer-power.js";
 import { isComputerScreenUnavailable } from "./computer-screens.js";
 import {
   displayBotWorkspacePath,
@@ -697,7 +700,7 @@ import {
   ROUTINE_MODEL_MISSING,
 } from "./routine-failure-pause.js";
 import { prepareRoutineOffer, ROUTINE_OFFER_NOTE, routineOfferEligible } from "./routine-offer.js";
-import { publishRoutineTiming } from "./routine-timing.js";
+import { publishRoutineTiming, routineTimingEvent } from "./routine-timing.js";
 import { checkWebpage, webpageChangeSuffix } from "./routine-webpage.js";
 import { createRunActivityWriter, toolRunActivity } from "./run-activity.js";
 import { lazyRunComputer } from "./run-computer.js";
@@ -859,7 +862,11 @@ import {
   runHasTaskContext,
   taskOwnerMessageContext,
 } from "./task-context.js";
-import { getActiveTeachingSession, parsePlaybook } from "./teaching-session.js";
+import {
+  getActiveTeachingSession,
+  taughtSkillCatalog,
+  withInvokedSkill,
+} from "./teaching-session.js";
 import {
   applyThinkingDefault,
   runtimeThinkingLevels,
@@ -1274,6 +1281,20 @@ async function savedUserTimezone(
 const ROUTINE_MODEL_UNAVAILABLE_NOTICE =
   "I couldn't run this routine because the selected model is unavailable.";
 
+function routineModelFailure(error: unknown, message: string) {
+  if (isBillingExhaustedError(message))
+    return { modelUnavailable: false, failureCause: ROUTINE_BILLING_FAILURE };
+  const kind =
+    error instanceof ModelProviderRunError && error.ownCredential
+      ? normalizeRunError(message).kind
+      : undefined;
+  return {
+    modelUnavailable: error instanceof TransientModelError || kind === "model",
+    // An unclassified outage or timeout does not establish a user-fixable cause.
+    failureCause: kind === "timeout" ? undefined : kind,
+  };
+}
+
 function quotaBinding(resolved: Awaited<ReturnType<typeof resolveModelKey>>, revision?: number) {
   if (resolved.modelCredentialId !== null) return { quotaConnectionRevision: revision };
   return resolved.apiKey ? { quotaConnectionRevision: null } : {};
@@ -1529,24 +1550,115 @@ export function createRunExecutor(deps: ExecutorDeps) {
     async wakeRoutine(routineId: string, scheduledFor: string) {
       const scheduledAt = new Date(scheduledFor);
       if (!Number.isFinite(scheduledAt.getTime())) return;
-      const routine = await deps.prisma.routine.findUnique({
-        where: { id: routineId },
-      });
-      if (!routine?.active || routine.nextRunAt?.getTime() !== scheduledAt.getTime()) return;
+      const readRoutine = () => deps.prisma.routine.findUnique({ where: { id: routineId } });
+      const visible = await readRoutine();
+      // A closed private chat hides its routine from the worker. Read only the
+      // owner's schedule until private access is restored, never the instructions.
+      const actor = currentDbContext();
+      const schedule =
+        visible ??
+        (actor?.kind === "tenant"
+          ? await runAsSystem("resolve a hidden private timer for its scheduled owner", () =>
+              deps.prisma.routine.findUnique({
+                where: {
+                  id: routineId,
+                  spaceId: actor.spaceId,
+                  userId: actor.userId,
+                  memberThreadId: { not: null },
+                },
+                select: {
+                  id: true,
+                  spaceId: true,
+                  userId: true,
+                  botId: true,
+                  memberThreadId: true,
+                  active: true,
+                  nextRunAt: true,
+                  crons: true,
+                  timezone: true,
+                  intervalBased: true,
+                },
+              }),
+            )
+          : null);
+      if (!schedule?.active || schedule.nextRunAt?.getTime() !== scheduledAt.getTime()) return;
       if (await deferFutureRoutine(deps.jobs, routineId, scheduledAt, deps.routineClock)) return;
       const bot = await deps.prisma.bot.findUnique({
-        where: { id: routine.botId },
-        include: { thread: true },
+        where: { id: schedule.botId },
+        include: { thread: !schedule.memberThreadId },
       });
-      if (bot?.archivedAt) {
+      if (!bot) return;
+      const updateSchedule = (args: Prisma.RoutineUpdateManyArgs) =>
+        visible
+          ? deps.prisma.routine.updateMany(args)
+          : runAsSystem("update the scheduled owner's hidden private timer", () =>
+              deps.prisma.routine.updateMany({
+                ...args,
+                where: {
+                  ...args.where,
+                  userId: schedule.userId,
+                  spaceId: schedule.spaceId,
+                  memberThreadId: schedule.memberThreadId,
+                },
+              }),
+            );
+      if (bot.archivedAt) {
         // Archiving pauses a bot's routines; re-pause one that slipped back to active.
-        await deps.prisma.routine.updateMany({
-          where: { id: routine.id, active: true },
+        await updateSchedule({
+          where: { id: schedule.id, active: true },
           data: { active: false, nextRunAt: null, latestRunId: null, autoCompletedRunId: null },
         });
         return;
       }
-      if (!bot?.thread) return;
+      // A schedule with no valid parseable cron among its crons (e.g. a
+      // legacy row accepted before cron validation was added) fires the
+      // already-due run once, then nextRunAt stays null and the routine
+      // pauses rather than crash-looping the wakeup job.
+      const oneShot = isOneShotRoutineCrons(schedule.crons);
+      const nextRunAt = oneShot
+        ? null
+        : nextRoutineOccurrence(
+            schedule.crons,
+            scheduledAt,
+            deps.routineClock?.() ?? new Date(),
+            schedule.timezone,
+            schedule.intervalBased,
+          );
+      const activeAfterClaim = oneShot || nextRunAt !== null;
+      const member =
+        schedule.memberThreadId && !bot.sharedChat && bot.teamAccessKey
+          ? await ensureMemberChat(deps.prisma, schedule, bot.id, { allowShared: false }).catch(
+              (error) => {
+                if (error instanceof IsolationError) return null;
+                throw error;
+              },
+            )
+          : null;
+      if (schedule.memberThreadId && member?.thread.id !== schedule.memberThreadId) {
+        // Advance a dormant personal timer without sending it to the team or replaying it later.
+        const skipped = await updateSchedule({
+          where: {
+            id: schedule.id,
+            memberThreadId: schedule.memberThreadId,
+            active: true,
+            nextRunAt: scheduledAt,
+          },
+          data: { nextRunAt, active: nextRunAt !== null },
+        });
+        if (skipped.count && nextRunAt)
+          await deps.jobs.enqueue(routineWakeupJob(schedule.id, nextRunAt));
+        return;
+      }
+      const direct = member?.thread ?? bot.thread;
+      if (!direct) return;
+      const routine = visible ?? (await readRoutine());
+      if (
+        !routine?.active ||
+        routine.nextRunAt?.getTime() !== scheduledAt.getTime() ||
+        routine.memberThreadId !== schedule.memberThreadId ||
+        routine.botId !== bot.id
+      )
+        return;
       const groupOrigin = {
         spaceId: routine.spaceId,
         group: { archivedAt: null, members: { some: { botId: bot.id } } },
@@ -1579,22 +1691,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         return;
       }
-      const thread = targetThread ?? bot.thread;
-      // A schedule with no valid parseable cron among its crons (e.g. a
-      // legacy row accepted before cron validation was added) fires the
-      // already-due run once, then nextRunAt stays null and the routine
-      // pauses rather than crash-looping the wakeup job.
-      const oneShot = isOneShotRoutineCrons(routine.crons);
-      const nextRunAt = oneShot
-        ? null
-        : nextRoutineOccurrence(
-            routine.crons,
-            scheduledAt,
-            deps.routineClock?.() ?? new Date(),
-            routine.timezone,
-            routine.intervalBased,
-          );
-      const activeAfterClaim = oneShot || nextRunAt !== null;
+      const thread = member?.thread ?? targetThread ?? direct;
       // Fetch outside the transaction. The claim below rejects stale checks after an edit.
       let reading: Awaited<ReturnType<typeof checkWebpage>> | undefined;
       if (routine.watchUrl) {
@@ -1615,7 +1712,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             spaceId: routine.spaceId,
             userId: routine.userId,
           });
-      const claimed = await deps.prisma.$transaction(async (tx) => {
+      const claim = async (tx: Prisma.TransactionClient) => {
+        if (member) await lockMemberGrant(tx, routine, thread.id, member.memberGrant);
         if (routine.groupScoped && !(await lockActiveRoutineGroup(tx, routine))) return null;
         if (routine.workPoolPoolId && routine.workPoolItemId) {
           const fresh = await tx.routine.findUnique({
@@ -1745,6 +1843,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             userId: routine.userId,
             status: "queued",
             trigger: "routine",
+            ...(member && { memberGrant: member.memberGrant }),
             routineId: routine.id,
             clientNonce: timerNonce,
             ...(routine.workPoolPoolId && routine.workPoolItemId
@@ -1761,11 +1860,31 @@ export function createRunExecutor(deps: ExecutorDeps) {
           data: { latestRunId: run.id, autoCompletedRunId: oneShot ? run.id : null },
         });
         return { ...run, coalesced: false };
+      };
+      const firedEvent = (runId: string) => ({
+        spaceId: routine.spaceId,
+        threadId: thread.id,
+        botId: bot.id,
+        type: "routine.fired" as const,
+        runId,
+        payload: { routineId: routine.id, scheduledFor },
+      });
+      const { claimed, memberEvent } = await deps.prisma.$transaction(async (tx) => {
+        const claimed = await claim(tx);
+        if (!member || !claimed) return { claimed, memberEvent: null };
+        // The same thread can be granted again while the wakeup is being dispatched.
+        const event =
+          typeof claimed === "string" || claimed.coalesced
+            ? routineTimingEvent(routine, thread.id, activeAfterClaim)
+            : firedEvent(claimed.id);
+        return { claimed, memberEvent: await appendEventInTransaction(tx, event) };
       });
       if (!claimed) return;
+      if (memberEvent)
+        await deps.events.notify(memberEvent.threadId, memberEvent.seq).catch(() => undefined);
       if (claimed === "fired" || claimed === "checked") {
         if (nextRunAt) await deps.jobs.enqueue(routineWakeupJob(routine.id, nextRunAt));
-        await publishRoutineTiming(deps.events, routine, bot.thread, activeAfterClaim);
+        if (!member) await publishRoutineTiming(deps.events, routine, direct, activeAfterClaim);
         return;
       }
       if ("cancelledEvents" in claimed && claimed.cancelledEvents) {
@@ -1793,20 +1912,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
         getLogger().info("routine.coalesced", { "routine.id": routine.id, "run.id": claimed.id });
       }
       try {
-        if (!claimed.coalesced)
-          await deps.events.append({
-            spaceId: routine.spaceId,
-            threadId: thread.id,
-            botId: bot.id,
-            type: "routine.fired",
-            runId: claimed.id,
-            payload: { routineId: routine.id, scheduledFor },
-          });
+        if (!member && !claimed.coalesced) await deps.events.append(firedEvent(claimed.id));
       } catch {
         // Best effort: the run is already queued.
       }
-      if (thread.id !== bot.thread.id || claimed.coalesced) {
-        await publishRoutineTiming(deps.events, routine, bot.thread, activeAfterClaim);
+      if (!member && (thread.id !== direct.id || claimed.coalesced)) {
+        await publishRoutineTiming(deps.events, routine, direct, activeAfterClaim);
       }
       if (oneShot) {
         try {
@@ -2455,6 +2566,19 @@ export function createRunExecutor(deps: ExecutorDeps) {
           });
         });
       };
+      const settleRoutineFailure = async (
+        failed: { routineRetryAt?: Date | null; continuationRunId?: string | null },
+        failureCause?: string,
+      ) => {
+        if (failed.routineRetryAt) {
+          await deps.jobs.enqueue(routineRetryJob(runId, failed.routineRetryAt)).catch(() => {
+            // Finalization committed the intent. The reconciler republishes a lost wake.
+            getLogger().warn("routine.retry_wakeup_failed", { "run.id": runId });
+          });
+        } else if (failurePauseSource && failureCause && !failed.continuationRunId) {
+          await pauseRoutineAfterRepeatedFailures(deps, failurePauseSource);
+        }
+      };
       const settleRunFailure = async (
         message: string,
         knownBot?: { id: string; name: string },
@@ -2497,19 +2621,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
         });
         if (!failed) return;
         endRunAfterFinalization();
-        if (failed.routineRetryAt) {
-          await deps.jobs.enqueue(routineRetryJob(runId, failed.routineRetryAt)).catch(() => {
-            // Finalization committed the intent. The reconciler republishes a lost wake.
-            getLogger().warn("routine.retry_wakeup_failed", { "run.id": runId });
-          });
-        }
-        if (
-          failurePauseSource &&
-          failureCause &&
-          !failed.routineRetryAt &&
-          !failed.continuationRunId
-        )
-          await pauseRoutineAfterRepeatedFailures(deps, failurePauseSource);
+        await settleRoutineFailure(failed, failureCause);
         await redeliverFailedT3Check(failed);
         await settleLocalPeerDelivery();
         if (failed.continuationRunId) {
@@ -2661,6 +2773,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             ? AbortSignal.any([deps.shutdownSignal, runAbortController.signal])
             : runAbortController.signal;
           let memberWorkStarted = false;
+          let failureCause: string | undefined;
           const result = await executeMemberTurn(
             deps,
             run,
@@ -2689,6 +2802,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 openedModelStream = await mayDispatchModel(signal);
                 return openedModelStream;
               },
+              registerScreen: (lease, release) => {
+                computerLease = lease;
+                if (release) screenRelease = release;
+              },
               onWork: () => {
                 memberWorkStarted = true;
               },
@@ -2708,8 +2825,18 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (
               error instanceof UnavailableModelForAuthError ||
               (error instanceof Error && error.message === MISSING_MODEL_MESSAGE)
-            )
+            ) {
+              failureCause =
+                error instanceof UnavailableModelForAuthError
+                  ? ROUTINE_MODEL_CONNECTION_FAILURE
+                  : ROUTINE_MODEL_MISSING;
               return { outcome: "failed" as const, error: error.message };
+            }
+            const routineFailure =
+              run.trigger === "routine" && error instanceof ModelProviderRunError
+                ? routineModelFailure(error, error.message)
+                : undefined;
+            failureCause = routineFailure?.failureCause;
             if (!signal.aborted && !(error instanceof IsolationError)) {
               // Provider messages can contain private prompts and file contents.
               getLogger().warn("run.member_turn_failed", {
@@ -2717,7 +2844,12 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 "error.type": error instanceof Error ? error.constructor.name : typeof error,
               });
             }
-            return { outcome: "failed" as const, error: "Could not complete this private chat." };
+            return {
+              outcome: "failed" as const,
+              error: "Could not complete this private chat.",
+              retryRoutine:
+                routineFailure?.modelUnavailable && openedModelStream && !memberWorkStarted,
+            };
           });
           if (!result || signal.aborted || !leaseValid) return;
           const finished = await deps.events.finalizeRun({
@@ -2729,10 +2861,31 @@ export function createRunExecutor(deps: ExecutorDeps) {
             attemptId: attempt.id,
             leaseOwner: workerId,
             leaseFence: fence,
+            ...(result.outcome === "completed" && run.trigger === "routine" && run.routineId
+              ? { routineId: run.routineId }
+              : {}),
+            ...(failurePauseSource && failureCause && { routineFailureCause: failureCause }),
             ...result,
           });
           if (finished) {
             endRunAfterFinalization();
+            if (result.outcome === "failed") await settleRoutineFailure(finished, failureCause);
+            if (
+              run.trigger === "routine" &&
+              run.memberGrant &&
+              runSendsFinishNotification(run.trigger) &&
+              !finished.continuationRunId
+            ) {
+              const body =
+                result.outcome === "failed"
+                  ? result.error.slice(0, 180)
+                  : completionNotificationPreview(completionNotificationBody("", result.blocks));
+              if (body)
+                await notifyRun(deps, run, {
+                  kind: result.outcome === "failed" ? "failure" : "completion",
+                  body,
+                });
+            }
             trace.setMeta({ member_chat: true });
             trace.finish(result.outcome);
           }
@@ -2849,7 +3002,13 @@ export function createRunExecutor(deps: ExecutorDeps) {
           ),
           deps.memoryProviders.resolve(run.spaceId),
           deps.prisma.taughtSkill.findMany({
-            where: { botId: run.botId, spaceId: run.spaceId, status: "saved" },
+            where: {
+              botId: run.botId,
+              spaceId: run.spaceId,
+              userId: run.userId,
+              status: "saved",
+              memberThreadId: null,
+            },
           }),
           listAgentSkillRecords(deps.prisma, {
             spaceId: run.spaceId,
@@ -4043,8 +4202,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           });
           if (!failed) return;
           endRunAfterFinalization();
-          if (failurePauseSource && failureCause && !failed.continuationRunId)
-            await pauseRoutineAfterRepeatedFailures(deps, failurePauseSource);
+          await settleRoutineFailure(failed, failureCause);
           await redeliverFailedT3Check(failed);
           await settleLocalPeerDelivery();
           if (failed.continuationRunId) {
@@ -8908,7 +9066,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (heldForTakeover) {
               return finish({ error: DESKTOP_HELD_FOR_TAKEOVER_MESSAGE });
             }
-            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId)) {
+            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId, null)) {
               return finish({
                 error: "Teaching is in progress. Stop teaching before using the computer.",
               });
@@ -8923,7 +9081,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (heldForTakeover) {
               return { error: DESKTOP_HELD_FOR_TAKEOVER_MESSAGE };
             }
-            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId)) {
+            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId, null)) {
               return {
                 error: "Teaching is in progress. Stop teaching before using the computer.",
               };
@@ -10043,7 +10201,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (heldForTakeover) {
               return finish({ error: DESKTOP_HELD_FOR_TAKEOVER_MESSAGE });
             }
-            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId)) {
+            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId, null)) {
               return finish({
                 error: "Teaching is in progress. Stop teaching before using the computer.",
               });
@@ -10179,7 +10337,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
             if (heldForTakeover) {
               return finish({ error: DESKTOP_HELD_FOR_TAKEOVER_MESSAGE });
             }
-            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId)) {
+            if (await getActiveTeachingSession(deps.prisma, run.spaceId, run.botId, null)) {
               return finish({
                 error: "Teaching is in progress. Stop teaching before using the computer.",
               });
@@ -12990,19 +13148,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           connectedPlugins.length > 0
             ? `Connected plugins: ${connectedPlugins.map((row) => `${row.displayName} (${row.connectorId}:${row.provider})`).join(", ")}. Prefer those plugin tools over the computer browser or web search when reading app data (repos, releases, mail, calendar, and similar).`
             : "No plugins are connected yet.";
-        const taughtSkillIndex = savedSkills.slice(0, 20);
-        const taughtSkillsLine =
-          taughtSkillIndex.length > 0
-            ? `Saved taught skills:\n${taughtSkillIndex
-                .map((skill) => {
-                  const playbook = parsePlaybook(skill.playbook);
-                  const name = skill.name || skill.goal.slice(0, 80);
-                  return `- ${name}: ${playbook.whenToUse || skill.goal}`;
-                })
-                .join(
-                  "\n",
-                )}\nWhen the user asks to run a taught skill by name, follow that skill's playbook exactly. The full playbook is included in the user task when they invoke it.`
-            : undefined;
+        const taughtSkillsLine = taughtSkillCatalog(savedSkills);
         const agentSkillsLine = formatSkillsCatalogInstruction(agentSkills, {
           catalogAvailable: tools.some((tool) => tool.name === "task_catalog"),
         });
@@ -13020,15 +13166,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           [ownerTaskPrompt, ...attachmentContext].filter(Boolean).join("\n\n"),
           agentSkills,
         );
-        const invokedSkill = savedSkills.find((skill) =>
-          promptInvokesSkill(taskPrompt, skill.name || skill.goal),
-        );
-        const initialPrompt = invokedSkill
-          ? `${formatSkillRunPrompt(
-              invokedSkill.name || invokedSkill.goal.slice(0, 80),
-              parsePlaybook(invokedSkill.playbook),
-            )}\n\n${taskPrompt}`
-          : taskPrompt;
+        const initialPrompt = withInvokedSkill(taskPrompt, savedSkills);
         const basePrompt =
           hasAbsorbedPeerDeliveries(run) && peerInbox.length > 0
             ? `${initialPrompt}\n\n${absorbedPeerInboxPrompt(peerInbox)}`
@@ -14729,16 +14867,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
             const text = redactInterruptedOutput(assembled, runSecrets, precedingProgress()).trim();
             if (text && !containsSecret(text, runSecrets)) partialText = text;
           }
-          const billingExhausted = run.trigger === "routine" && isBillingExhaustedError(message);
-          const routineError =
-            run.trigger === "routine" &&
-            error instanceof ModelProviderRunError &&
-            error.ownCredential
-              ? normalizeRunError(message)
-              : undefined;
-          const modelUnavailable =
-            !billingExhausted &&
-            (error instanceof TransientModelError || routineError?.kind === "model");
+          const { modelUnavailable, failureCause } =
+            run.trigger === "routine" ? routineModelFailure(error, message) : {};
           await settleRunFailure(message, bot, {
             partialText,
             ...(run.trigger === WORK_POOL_TRIGGER &&
@@ -14762,12 +14892,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               run.trigger === "routine" && modelUnavailable
                 ? ROUTINE_MODEL_UNAVAILABLE_NOTICE
                 : undefined,
-            // An unclassified outage or a timeout does not establish a user-fixable cause.
-            failureCause: billingExhausted
-              ? ROUTINE_BILLING_FAILURE
-              : routineError?.kind === "timeout"
-                ? undefined
-                : routineError?.kind,
+            failureCause,
           });
         }
       } catch (setupError) {
@@ -14934,9 +15059,10 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 })
                 .catch(() => null));
             if (canRelease) {
+              const provider = powerProvider(deps.sandbox, computer);
               const release = retained
-                ? deps.sandbox.releaseScreen?.(computer, context, { onlyIfRunning: true })
-                : deps.sandbox.releaseScreen?.(computer, context);
+                ? provider?.releaseScreen?.(computer, context, { onlyIfRunning: true })
+                : provider?.releaseScreen?.(computer, context);
               await release?.catch(() => undefined);
             }
           }
@@ -14990,15 +15116,44 @@ export function createRunExecutor(deps: ExecutorDeps) {
 
 export async function runNotificationsEnabled(
   prisma: PrismaClient,
-  run: { spaceId: string; userId: string; botId: string; threadId: string },
+  run: NoticeTarget,
 ): Promise<boolean> {
   return (await runNotice(prisma, run)).enabled;
 }
 
+type NoticeTarget = {
+  spaceId: string;
+  userId: string;
+  botId: string;
+  threadId: string;
+  memberGrant?: string | null;
+};
+
 async function runNotice(
   prisma: PrismaClient,
-  run: { spaceId: string; userId: string; botId: string; threadId: string },
-): Promise<{ enabled: boolean; groupId: string | null }> {
+  run: NoticeTarget,
+): Promise<{ enabled: boolean; groupId: string | null; memberBotName?: string }> {
+  if (run.memberGrant) {
+    // Finalization may outlive access. Read the published name and preference under the same grant.
+    const bot = await prisma.bot.findFirst({
+      where: {
+        id: run.botId,
+        spaceId: run.spaceId,
+        archivedAt: null,
+        sharedChat: false,
+        teamAccessKey: { not: null },
+        memberThreads: {
+          some: { id: run.threadId, userId: run.userId, memberGrant: run.memberGrant },
+        },
+      },
+      select: { name: true, teamProfile: true, notifyOnFinish: true },
+    });
+    return {
+      enabled: bot?.notifyOnFinish ?? false,
+      groupId: null,
+      memberBotName: bot ? teamDefinition(bot).name : undefined,
+    };
+  }
   const source = await prisma.run.findFirst({
     where: {
       botId: run.botId,
@@ -15020,8 +15175,8 @@ async function runNotice(
 
 async function notifyRun(
   deps: ExecutorDeps,
-  run: { spaceId: string; userId: string; botId: string; threadId: string; trigger: string },
-  message: NotificationMessage,
+  run: NoticeTarget & { trigger: string },
+  message: NotificationMessage | { kind: "completion" | "failure"; body: string },
 ): Promise<boolean> {
   if (
     !deps.notifications ||
@@ -15038,6 +15193,15 @@ async function notifyRun(
     return null;
   });
   if (!notice?.enabled) return false;
+  if (notice.memberBotName && (message.kind === "failure" || message.kind === "completion")) {
+    message = {
+      ...message,
+      title: `${notice.memberBotName} ${message.kind === "failure" ? "failed" : "finished"}`,
+      botId: run.botId,
+      threadId: run.threadId,
+    };
+  }
+  if (!("title" in message)) return false;
   return deps.notifications
     .send(notice.groupId ? { ...message, groupId: notice.groupId } : message, {
       operationId: "notify",

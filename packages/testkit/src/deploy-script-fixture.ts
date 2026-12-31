@@ -339,7 +339,7 @@ if (args[0] === 'compose') {
  }
  if (op==='run') {
   const verification=tail.slice(tail.indexOf('db:row-security')).join(' ');
-  if (!['db:row-security verify','db:row-security verify --plan-rollback','db:row-security verify --shared-chat-rollback','db:row-security verify --t3-control-rollback'].includes(verification)) fail('unexpected maintenance command');
+  if (!['db:row-security verify','db:row-security verify --plan-rollback','db:row-security verify --shared-chat-rollback','db:row-security verify --t3-control-rollback','db:row-security verify --member-tools-rollback'].includes(verification)) fail('unexpected maintenance command');
   if (files.at(-1)?.endsWith('/rollback.json') && tail.includes(process.env.FAIL_PREVIOUS_WRITER)) fail('incompatible row policies');
   if (process.env.FAIL_DATABASE_VERIFY) fail('database verification failed');
   if (tail.at(-1)==='--plan-rollback') {

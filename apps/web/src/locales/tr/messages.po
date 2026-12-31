@@ -11159,3 +11159,19 @@ msgstr "Erişilebilir"
 #: src/pages/bots/Detail.tsx
 msgid "Stop this run?"
 msgstr "Bu çalıştırma durdurulsun mu?"
+
+#: src/pages/Shell.tsx
+msgid "Computer limit reached."
+msgstr "Bilgisayar sınırına ulaşıldı."
+
+#: src/pages/Shell.tsx
+msgid "Private computer unavailable."
+msgstr "Özel bilgisayar kullanılamıyor."
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost."
+msgstr "{0} özel bilgisayar silinecek. Yalnızca bu bilgisayarlarda saklanan dosyalar kaybolacak."
+
+#: src/components/TeamAudience.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
+msgstr "{0} özel bilgisayar silinecek. Yalnızca bu bilgisayarlarda saklanan dosyalar kaybolacak. Sohbet ekleri korunacak."

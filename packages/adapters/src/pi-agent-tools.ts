@@ -607,6 +607,9 @@ function toAgentTool(
           return { ...rest, queries: query };
         }
         const properties = tool.inputSchema.properties as Record<string, unknown> | undefined;
+        if (tool.name === "read_file" && properties?.source) {
+          return { path: raw.path, source: raw.source };
+        }
         if (tool.name === "read_history" && properties?.source && raw.source === undefined) {
           return { source: validated.args };
         }

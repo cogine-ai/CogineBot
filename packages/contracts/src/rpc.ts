@@ -305,6 +305,7 @@ import {
 import { WebhookFilterSchema } from "./webhook-filter.js";
 
 const botId = z.object({ botId: Id });
+const toolTarget = botId.extend({ memberGrant: Id.optional() });
 const groupId = z.object({ groupId: Id });
 
 const threadTarget = z
@@ -559,7 +560,9 @@ export const appContract = {
       .input(z.object({ spaceId: Id, userId: Id }))
       .output(z.object({ ok: z.literal(true) })),
     removeMember: oc
-      .input(z.object({ spaceId: Id, userId: Id }))
+      .input(
+        z.object({ spaceId: Id, userId: Id, computerRevision: z.string().length(64).optional() }),
+      )
       .output(z.object({ ok: z.literal(true) })),
     create: oc.input(z.object({ name: spaceName })).output(SpaceSchema),
     update: oc
@@ -1036,24 +1039,25 @@ export const appContract = {
     planCleanup: oc.input(PlanComputerCleanupInputSchema).output(ComputerCleanupPlanSchema),
     confirmCleanup: oc.input(ConfirmComputerCleanupInputSchema).output(ComputerCleanupPlanSchema),
     cancelCleanup: oc.input(UpdateComputerCleanupInputSchema).output(ComputerCleanupPlanSchema),
-    status: oc.input(botId).output(ComputerStatusSchema),
+    status: oc.input(toolTarget).output(ComputerStatusSchema),
     boot: oc
-      .input(botId.extend({ onlyIfRunning: z.boolean().optional() }))
+      .input(toolTarget.extend({ onlyIfRunning: z.boolean().optional() }))
       .output(ComputerStatusSchema),
-    stop: oc.input(botId).output(ComputerStatusSchema),
+    stop: oc.input(toolTarget).output(ComputerStatusSchema),
     recover: oc.input(botId).output(ComputerUpdateSchema),
-    reset: oc.input(botId).output(ComputerStatusSchema),
+    reset: oc.input(toolTarget).output(ComputerStatusSchema),
     update: oc.input(botId).output(ComputerUpdateSchema),
     updates: oc.output(z.array(ComputerUpdateSchema)),
     releaseInterrupted: oc
       .input(z.object({ id: Id, workersStopped: z.literal(true) }))
       .output(z.object({ ok: z.literal(true) })),
     dismissUpdate: oc.input(z.object({ id: Id })).output(z.object({ ok: z.literal(true) })),
-    takeover: oc.input(botId).output(z.object({ leaseId: Id, expiresAt: z.string() })),
+    takeover: oc.input(toolTarget).output(z.object({ leaseId: Id, expiresAt: z.string() })),
     release: oc
       .input(
         z.object({
           botId: Id,
+          memberGrant: Id.optional(),
           reason: ComputerReleaseReasonSchema.optional(),
         }),
       )
@@ -1062,6 +1066,7 @@ export const appContract = {
       .input(
         z.object({
           botId: Id,
+          memberGrant: Id.optional(),
           kind: z.enum(["key", "pointer", "clipboard", "scroll"]),
           payload: z.record(z.string(), z.unknown()),
         }),
@@ -1071,6 +1076,7 @@ export const appContract = {
       .input(
         z.object({
           botId: Id,
+          memberGrant: Id.optional(),
           path: z.string().default("/"),
           source: z.literal("saved").optional(),
         }),
@@ -1079,26 +1085,39 @@ export const appContract = {
         z.array(z.object({ path: z.string(), kind: z.enum(["file", "dir"]), size: z.number() })),
       ),
     readFile: oc
-      .input(z.object({ botId: Id, path: z.string(), source: z.literal("saved").optional() }))
+      .input(
+        z.object({
+          botId: Id,
+          memberGrant: Id.optional(),
+          path: z.string(),
+          source: z.literal("saved").optional(),
+        }),
+      )
       .output(z.object({ path: z.string(), content: z.string() })),
     downloadFile: oc
       .input(
-        z.object({ botId: Id, path: z.string().min(1), source: z.literal("saved").optional() }),
+        z.object({
+          botId: Id,
+          memberGrant: Id.optional(),
+          path: z.string().min(1),
+          source: z.literal("saved").optional(),
+        }),
       )
       .output(z.object({ path: z.string(), contentBase64: z.string() })),
     uploadFile: oc
       .input(
         z.object({
           botId: Id,
+          memberGrant: Id.optional(),
           path: z.string().min(1),
           contentBase64: z.string().max(ATTACHMENT_MAX_BASE64_LENGTH),
         }),
       )
       .output(z.object({ ok: z.literal(true) })),
-    terminalUrl: oc.input(botId).output(z.object({ url: z.string().nullable() })),
-    commands: oc.input(botId).output(ComputerCommandHistorySchema),
-    screenUrl: oc.input(botId).output(z.object({ url: z.string().nullable() })),
-    heartbeat: oc.input(botId).output(z.object({ ok: z.literal(true) })),
+    terminalUrl: oc.input(toolTarget).output(z.object({ url: z.string().nullable() })),
+    commands: oc.input(toolTarget).output(ComputerCommandHistorySchema),
+    screenUrl: oc.input(toolTarget).output(z.object({ url: z.string().nullable() })),
+    heartbeat: oc.input(toolTarget).output(z.object({ ok: z.literal(true) })),
   },
   memory: {
     list: oc
@@ -1140,7 +1159,7 @@ export const appContract = {
       .output(z.object({ ok: z.literal(true) })),
   },
   routines: {
-    list: oc.input(botId).output(z.array(RoutineSchema)),
+    list: oc.input(toolTarget).output(z.array(RoutineSchema)),
     offer: oc.input(z.strictObject({ botId: Id, messageId: Id })).output(RoutineOfferDraft),
     dismissOffer: oc
       .input(z.strictObject({ botId: Id, messageId: Id }))
@@ -1148,7 +1167,13 @@ export const appContract = {
     previewPageRun: oc.input(PageRoutineRefSchema).output(PageRoutinePreviewSchema),
     runFromPage: oc.input(PageRoutineRunSchema).output(z.strictObject({ runId: Id })),
     history: oc
-      .input(z.object({ routineId: Id, before: RoutineRunCursorSchema.optional() }))
+      .input(
+        z.object({
+          memberGrant: Id.optional(),
+          routineId: Id,
+          before: RoutineRunCursorSchema.optional(),
+        }),
+      )
       .output(RoutineHistorySchema),
     create: oc
       .input(CreateRoutineInput.safeExtend({ offerMessageId: z.never().optional() }))
@@ -1161,6 +1186,7 @@ export const appContract = {
       .input(
         z
           .object({
+            memberGrant: Id.optional(),
             routineId: Id,
             modelProvider: z.string().trim().min(1).max(80).nullable().optional(),
             modelId: z.string().trim().min(1).max(512).nullable().optional(),
@@ -1210,10 +1236,13 @@ export const appContract = {
           }),
       )
       .output(RoutineSchema),
-    remove: oc.input(z.object({ routineId: Id })).output(z.object({ ok: z.literal(true) })),
+    remove: oc
+      .input(z.object({ memberGrant: Id.optional(), routineId: Id }))
+      .output(z.object({ ok: z.literal(true) })),
     testRun: oc
       .input(
         z.object({
+          memberGrant: Id.optional(),
           routineId: Id,
           clientNonce: z.string().min(1).max(200).optional(),
         }),
@@ -1304,19 +1333,24 @@ export const appContract = {
     comments: oc.input(z.object({ ticketId: Id })).output(z.array(TicketCommentSchema)),
   },
   skills: {
-    list: oc.input(botId).output(z.array(TaughtSkillSchema)),
-    get: oc.input(z.object({ skillId: Id })).output(TaughtSkillSchema),
+    list: oc.input(toolTarget).output(z.array(TaughtSkillSchema)),
+    get: oc.input(z.object({ memberGrant: Id.optional(), skillId: Id })).output(TaughtSkillSchema),
     start: oc
-      .input(z.object({ botId: Id, goal: z.string().min(1).max(4000) }))
+      .input(z.object({ botId: Id, memberGrant: Id.optional(), goal: z.string().min(1).max(4000) }))
       .output(TaughtSkillSchema),
     appendEvent: oc
-      .input(z.object({ skillId: Id, event: TeachRecordingEventSchema }))
+      .input(
+        z.object({ memberGrant: Id.optional(), skillId: Id, event: TeachRecordingEventSchema }),
+      )
       .output(TaughtSkillSchema),
-    snapshot: oc.input(z.object({ skillId: Id })).output(TaughtSkillSchema),
-    stop: oc.input(z.object({ skillId: Id })).output(TaughtSkillSchema),
+    snapshot: oc
+      .input(z.object({ memberGrant: Id.optional(), skillId: Id }))
+      .output(TaughtSkillSchema),
+    stop: oc.input(z.object({ memberGrant: Id.optional(), skillId: Id })).output(TaughtSkillSchema),
     updateDraft: oc
       .input(
         z.object({
+          memberGrant: Id.optional(),
           skillId: Id,
           name: z.string().optional(),
           playbook: SkillPlaybookSchema,
@@ -1324,12 +1358,14 @@ export const appContract = {
       )
       .output(TaughtSkillSchema),
     save: oc
-      .input(z.object({ skillId: Id, name: z.string().optional() }))
+      .input(z.object({ memberGrant: Id.optional(), skillId: Id, name: z.string().optional() }))
       .output(TaughtSkillSchema),
     testRun: oc
-      .input(z.object({ skillId: Id, prompt: z.string().optional() }))
+      .input(z.object({ memberGrant: Id.optional(), skillId: Id, prompt: z.string().optional() }))
       .output(z.object({ runId: Id })),
-    remove: oc.input(z.object({ skillId: Id })).output(z.object({ ok: z.literal(true) })),
+    remove: oc
+      .input(z.object({ memberGrant: Id.optional(), skillId: Id }))
+      .output(z.object({ ok: z.literal(true) })),
   },
   /** Claude Agent Skills (SKILL.md recipes) shared across assistants (not taught/demo skills). Pi already understands this format; we persist and inject them. */
   agentSkills: {

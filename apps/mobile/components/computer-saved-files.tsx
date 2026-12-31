@@ -18,18 +18,22 @@ const MIME_TYPE = "application/octet-stream";
 
 export function ComputerSavedFiles({
   botId,
+  memberGrant,
   live,
   open,
   onOpenChange,
   canUpload,
   onTakeControl,
+  onRequestError,
 }: {
   botId: string;
+  memberGrant?: string;
   live: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   canUpload: boolean;
   onTakeControl?: () => void;
+  onRequestError?: (error: unknown) => void;
 }) {
   const { t } = useI18n();
   const tokens = useMobileTokens();
@@ -62,19 +66,21 @@ export function ComputerSavedFiles({
         if (!current()) return;
         const files = await rpc<Entry[]>(
           "computer/files",
-          { botId, path, source: live ? undefined : "saved" },
+          { botId, ...(memberGrant && { memberGrant }), path, source: live ? undefined : "saved" },
           { requestContext, signal: controller.signal },
         );
         if (current()) setEntries(files);
       } catch (cause) {
-        if (current()) setError(errorText(cause, t("Could not load files")));
+        if (!current()) return;
+        onRequestError?.(cause);
+        setError(errorText(cause, t("Could not load files")));
       }
     })();
     return () => {
       controller.abort();
       if (active.current === session) active.current = null;
     };
-  }, [botId, live, open, path, t]);
+  }, [botId, memberGrant, live, open, path, t, onRequestError]);
 
   function navigate(next: string) {
     setPreview(null);
@@ -120,7 +126,12 @@ export function ComputerSavedFiles({
       const requestContext = await captureApiRequestContext();
       if (!allowed()) return;
       const options = { requestContext, signal: session.controller.signal };
-      const list = () => rpc<Entry[]>("computer/files", { botId, path }, options);
+      const list = () =>
+        rpc<Entry[]>(
+          "computer/files",
+          { botId, ...(memberGrant && { memberGrant }), path },
+          options,
+        );
       // A file might have arrived while the system picker or confirmation was open.
       const latest = await list();
       if (!allowed()) return;
@@ -134,7 +145,7 @@ export function ComputerSavedFiles({
         if (!allowed()) return;
         await rpc(
           "computer/uploadFile",
-          { botId, path: asset.path, contentBase64 },
+          { botId, ...(memberGrant && { memberGrant }), path: asset.path, contentBase64 },
           { ...options, timeoutMs: ARTIFACT_DOWNLOAD_TIMEOUT_MS },
         );
         if (!current()) return;
@@ -145,6 +156,7 @@ export function ComputerSavedFiles({
       if (current()) setEntries(files);
     } catch (cause) {
       if (!current()) return;
+      onRequestError?.(cause);
       setError(
         cause &&
           typeof cause === "object" &&
@@ -174,7 +186,12 @@ export function ComputerSavedFiles({
       if (!current()) return;
       const { contentBase64 } = await rpc<{ contentBase64: string }>(
         "computer/downloadFile",
-        { botId, path: entry.path, source: live ? undefined : "saved" },
+        {
+          botId,
+          ...(memberGrant && { memberGrant }),
+          path: entry.path,
+          source: live ? undefined : "saved",
+        },
         { requestContext, timeoutMs: ARTIFACT_DOWNLOAD_TIMEOUT_MS, signal: controller.signal },
       );
       if (!current()) return;
@@ -194,7 +211,9 @@ export function ComputerSavedFiles({
       file.write(contentBase64, { encoding: "base64" });
       await Sharing.shareAsync(file.uri, { mimeType: MIME_TYPE });
     } catch (cause) {
-      if (current()) setError(errorText(cause, t("Could not download file")));
+      if (!current()) return;
+      onRequestError?.(cause);
+      setError(errorText(cause, t("Could not download file")));
     } finally {
       try {
         if (directory?.exists) directory.delete();
@@ -355,7 +374,9 @@ export function ComputerSavedFiles({
               path={preview}
               name={entryName(preview)}
               botId={botId}
+              memberGrant={memberGrant}
               live={live}
+              onRequestError={onRequestError}
               onClose={() => setPreview(null)}
             />
           ) : null}

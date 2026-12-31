@@ -25,9 +25,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { canReleaseScreenLease, canTakeScreenLease } from "@rakazo/core";
 import { z } from "zod";
-import { type SandboxInput, xdotoolCommand } from "./computer-spec.js";
+import { xdotoolCommand } from "./computer-spec.js";
 
-export const computerActionSchema = z.discriminatedUnion("kind", [
+export const computerInputSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("key"), key: z.string(), modifiers: z.array(z.string()).optional() }),
   z.object({
     kind: z.literal("pointer"),
@@ -42,6 +42,10 @@ export const computerActionSchema = z.discriminatedUnion("kind", [
     direction: z.enum(["up", "down"]),
     amount: z.number().optional(),
   }),
+]);
+
+export const computerActionSchema = z.discriminatedUnion("kind", [
+  ...computerInputSchema.options,
   z.object({ kind: z.literal("wait"), ms: z.number() }),
   z.object({ kind: z.literal("open"), path: z.string() }),
   z.object({ kind: z.literal("launch"), application: z.string(), uri: z.string().optional() }),
@@ -210,29 +214,6 @@ export function computerControlTimeoutMs(
       typingMs +
       Math.min(Math.max(settleMs, 0), MAX_MAPPED_WAIT_MS),
   );
-}
-
-export function toSandboxInput(input: {
-  kind: "key" | "pointer" | "clipboard";
-  key?: string;
-  modifiers?: string[];
-  x?: number;
-  y?: number;
-  button?: "left" | "right";
-  type?: "move" | "down" | "up" | "click";
-  text?: string;
-}): SandboxInput {
-  if (input.kind === "key") {
-    return { kind: "key", key: input.key ?? "", modifiers: input.modifiers };
-  }
-  if (input.kind === "clipboard") return { kind: "clipboard", text: input.text ?? "" };
-  return {
-    kind: "pointer",
-    x: input.x ?? 0,
-    y: input.y ?? 0,
-    button: input.button,
-    type: input.type ?? "click",
-  };
 }
 
 export function nextScreenIndex(
@@ -491,18 +472,13 @@ export function containerActionStep(
     return { waitMs: Math.min(Math.max(action.ms, 0), 5_000) };
   }
   let argv: string[];
-  if (action.kind === "key" || action.kind === "pointer" || action.kind === "clipboard") {
-    argv = ["env", `DISPLAY=${display}`, ...xdotoolCommand(toSandboxInput(action))];
-  } else if (action.kind === "scroll") {
-    argv = [
-      "env",
-      `DISPLAY=${display}`,
-      "xdotool",
-      "click",
-      "--repeat",
-      String(Math.min(Math.max(Math.round(action.amount ?? 3), 1), 20)),
-      action.direction === "up" ? "4" : "5",
-    ];
+  if (
+    action.kind === "key" ||
+    action.kind === "pointer" ||
+    action.kind === "clipboard" ||
+    action.kind === "scroll"
+  ) {
+    argv = ["env", `DISPLAY=${display}`, ...xdotoolCommand(action)];
   } else if (action.kind === "open") {
     const isHttpUrl = /^https?:\/\//i.test(action.path);
     const target = isHttpUrl

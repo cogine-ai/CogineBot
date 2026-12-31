@@ -15,7 +15,13 @@ export const SpaceMembersSchema = z.object({
   name: z.string(),
   owner: z.boolean(),
   userId: Id,
-  people: z.array(Person.extend({ owner: z.boolean() })),
+  people: z.array(
+    Person.extend({
+      owner: z.boolean(),
+      privateComputers: z.number().int().optional(),
+      computerRevision: z.string().optional(),
+    }),
+  ),
   colleagues: z.array(Person),
   openInvites: z.number().int(),
   canEmail: z.boolean(),
@@ -61,6 +67,7 @@ export const BotAudienceSchema = z.object({
   paused: z.boolean(),
   selected: z.array(Id),
   sharedChat: z.boolean().optional(),
+  privateComputers: z.number().int().optional(),
   hasHistory: z.boolean().optional(),
   hasMemory: z.boolean().optional(),
   editors: z.array(Id).optional(),
@@ -76,7 +83,11 @@ export const ChangeAudienceSchema = z.object({
   existingContent: z.enum(["memory", "history"]).optional(),
   change: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("audience"), audience: z.enum(["everyone", "selected"]) }),
-    z.object({ kind: z.literal("mode"), sharedChat: z.boolean() }),
+    z.object({
+      kind: z.literal("mode"),
+      sharedChat: z.boolean(),
+      deleteComputers: z.number().int().optional(),
+    }),
     z.object({ kind: z.literal("role"), userId: Id.optional(), role: z.enum(["user", "editor"]) }),
     z.object({ kind: z.literal("add"), userId: Id }),
     z.object({ kind: z.literal("remove"), userId: Id }),

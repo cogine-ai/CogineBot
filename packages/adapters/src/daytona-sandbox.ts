@@ -28,7 +28,12 @@ import type {
 import { SandboxUnavailableError } from "@rakazo/adapter-kit";
 import { boundedSandboxCommandTimeoutMs } from "@rakazo/core";
 import { screenSessionKey } from "./computer-screens.js";
-import { normalizeWorkspacePath, shellQuote, workspacePath } from "./computer-support.js";
+import {
+  createWithoutLookupKey,
+  normalizeWorkspacePath,
+  shellQuote,
+  workspacePath,
+} from "./computer-support.js";
 import {
   PORTABLE_TRANSFER_BATCH_BYTES,
   shouldSkipPortableWorkspaceFile,
@@ -148,12 +153,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   }
 
   async provision(
-    request: {
-      botId: string;
-      homePath: string;
-      providerRef?: string;
-      providerKind?: ComputerRef["kind"];
-    },
+    request: Parameters<SandboxProvider["provision"]>[0],
     _context: AdapterContext,
   ): Promise<ComputerRef> {
     const id = request.providerKind === "daytona" ? request.providerRef : undefined;
@@ -176,20 +176,21 @@ export class DaytonaSandboxProvider implements SandboxProvider {
           if (this.boxes.has(id) || this.connections.has(id)) {
             throw new Error("Daytona connection was invalidated during teardown");
           }
-          this.forget(id);
         }
       }
       assertCurrent();
       if (id) _context.signal.throwIfAborted();
-      const sandbox = await this.client.create(
-        {
-          ...(this.snapshotName ? { snapshot: this.snapshotName } : {}),
-          labels: { botId: request.botId, rakazo: "computer" },
-          envVars: { VNC_RESOLUTION: "1280x800" },
-          autoStopInterval: 0,
-          autoDeleteInterval: -1,
-        },
-        { timeout: 120 },
+      const sandbox = await createWithoutLookupKey(request, _context.signal, () =>
+        this.client.create(
+          {
+            ...(this.snapshotName ? { snapshot: this.snapshotName } : {}),
+            labels: { botId: request.botId, rakazo: "computer" },
+            envVars: { VNC_RESOLUTION: "1280x800" },
+            autoStopInterval: 0,
+            autoDeleteInterval: -1,
+          },
+          { timeout: 120 },
+        ),
       );
       this.boxes.set(sandbox.id, sandbox);
       // Return an already-dispatched create's handle so its caller can compensate after Stop.
@@ -249,14 +250,8 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     context: AdapterContext,
   ): Promise<ScreenSession> {
     if (!request.onlyIfRunning) return this.desktops.connectScreen(computer, request, context);
-    const sandbox = await withAbort(
-      this.client.get(computer.providerRef || computer.id),
-      context.signal,
-    );
-    if (
-      sandbox.id !== (computer.providerRef || computer.id) ||
-      sandbox.state !== SandboxState.STARTED
-    ) {
+    const sandbox = await withAbort(this.retainedSandbox(computer), context.signal);
+    if (sandbox?.state !== SandboxState.STARTED) {
       return { url: null, mimeType: "text/html", close: async () => undefined };
     }
     return this.desktops.connectScreen(
@@ -276,9 +271,8 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     controlToken?: string,
   ): Promise<void> {
     if (!interactive && controlToken) {
-      const id = computer.providerRef || computer.id;
-      const sandbox = await withAbort(this.client.get(id), context.signal);
-      if (sandbox.id !== id) throw new SandboxUnavailableError();
+      const sandbox = await withAbort(this.retainedSandbox(computer), context.signal);
+      if (!sandbox) return;
       if (sandbox.state === SandboxState.STOPPED || sandbox.state === SandboxState.ARCHIVED) return;
       if (sandbox.state !== SandboxState.STARTED) throw new SandboxUnavailableError();
       return this.desktops.setScreenControl(
@@ -294,10 +288,10 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   async sendInput(
     computer: ComputerRef,
     input: ComputerInput,
-    _lease: ControlLeaseRef,
+    lease: ControlLeaseRef,
     context: AdapterContext,
   ): Promise<void> {
-    return this.desktops.sendInput(computer, input, context);
+    return this.desktops.sendInput(computer, input, context, lease.leaseId);
   }
   async observe(computer: ComputerRef, context: AdapterContext): Promise<ComputerObservation> {
     return this.desktops.observe(computer, context);
@@ -402,12 +396,23 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     return { id: observation.frameId, createdAt: observation.capturedAt };
   }
 
+  // A missing instance has no screen. Errors inside a live desktop still need a retry.
+  private async retainedSandbox(computer: ComputerRef) {
+    const id = computer.providerRef || computer.id;
+    let sandbox: Sandbox;
+    try {
+      sandbox = await this.client.get(id);
+    } catch (error) {
+      if (isUnrecoverableDaytonaError(error)) return undefined;
+      throw error;
+    }
+    if (sandbox.id !== id) throw new SandboxUnavailableError();
+    return sandbox;
+  }
+
   async keepAlive(computer: ComputerRef, options?: { onlyIfRunning?: boolean }): Promise<void> {
     const sandbox = options?.onlyIfRunning
-      ? await this.client.get(computer.providerRef || computer.id).catch((error) => {
-          if (isUnrecoverableDaytonaError(error)) return undefined;
-          throw error;
-        })
+      ? await this.retainedSandbox(computer)
       : await this.box(computer);
     if (!sandbox || (options?.onlyIfRunning && sandbox.state !== SandboxState.STARTED)) return;
     await sandbox.refreshActivity();
@@ -419,10 +424,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     options?: { onlyIfRunning?: boolean },
   ): Promise<void> {
     if (!options?.onlyIfRunning) return this.desktops.releaseScreen(computer, context);
-    const sandbox = await this.client.get(computer.providerRef || computer.id).catch((error) => {
-      if (isUnrecoverableDaytonaError(error)) return undefined;
-      throw error;
-    });
+    const sandbox = await this.retainedSandbox(computer);
     if (!sandbox || sandbox.state !== SandboxState.STARTED) return;
     return this.desktops.releaseScreen(
       computer,
@@ -517,9 +519,9 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     };
   }
 
+  // Explicit opens must observe stops by another API or worker process. Only
+  // operations within an open workspace can reuse an unverified SDK handle.
   private async connect(id: string, signal?: AbortSignal): Promise<DaytonaConnection> {
-    const existing = this.boxes.get(id);
-    if (existing) return { sandbox: existing };
     const pending = this.connections.get(id);
     if (pending) {
       pending.signals.add(signal);
@@ -539,8 +541,10 @@ export class DaytonaSandboxProvider implements SandboxProvider {
       if (this.connections.get(id) !== connection) {
         throw new Error("Daytona connection was invalidated during teardown");
       }
+      if (sandbox.id !== id) throw new SandboxUnavailableError();
       const started = sandbox.state !== SandboxState.STARTED;
       if (started) {
+        this.forget(id);
         // A shared connection may still have another caller that needs this start.
         if (![...signals].some((caller) => !caller?.aborted)) signal?.throwIfAborted();
         await sandbox.start(120);
@@ -555,6 +559,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
         if (this.connections.get(id) !== connection) {
           throw new Error("Daytona connection was invalidated during teardown");
         }
+        if (isUnrecoverableDaytonaError(error)) this.forget(id);
         throw error;
       })
       .finally(() => {
@@ -566,7 +571,8 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   }
 
   private async box(computer: ComputerRef): Promise<Sandbox> {
-    return (await this.connect(computer.providerRef || computer.id)).sandbox;
+    const id = computer.providerRef || computer.id;
+    return this.boxes.get(id) ?? (await this.connect(id)).sandbox;
   }
 
   private beginTeardownOperation(id: string): () => void {
@@ -596,6 +602,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
       .filter(([key]) => key.startsWith(`${id}:`))
       .map(([, preview]) => preview);
     this.computerOperations.delete(id);
+    this.connections.delete(id);
     this.forget(id);
     if (existing) return { sandbox: existing, previews };
     try {
@@ -737,7 +744,6 @@ export class DaytonaSandboxProvider implements SandboxProvider {
 
   private forget(id: string): void {
     this.boxes.delete(id);
-    this.connections.delete(id);
     this.workspaceRoots.delete(id);
     this.prepared.delete(id);
     this.preparations.delete(id);

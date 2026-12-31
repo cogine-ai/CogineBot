@@ -3538,7 +3538,7 @@ describe("computer terminal and file transfer", () => {
   it("does not grant or reuse a takeover if a restore became pending after reading the computer", async () => {
     const { prisma, call } = setup({ restorePending: false });
     vi.mocked(prisma.computer.updateMany).mockResolvedValueOnce({ count: 0 });
-    prisma.computer.findUniqueOrThrow = vi.fn().mockResolvedValue({
+    prisma.computer.findUnique = vi.fn().mockResolvedValue({
       ...controlled,
       restorePending: true,
     });
@@ -6984,6 +6984,7 @@ describe("routines.update", () => {
     billing?: Pick<NonNullable<RouterDeps["billing"]>, "assertAccess">,
   ) {
     const savedRoutine = { ...routine, ...model };
+    const notify = vi.fn(async () => undefined);
     const update = vi.fn(
       async (args: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
         if (archivedBeforeWrite) throw Object.assign(new Error("not found"), { code: "P2025" });
@@ -7013,11 +7014,15 @@ describe("routines.update", () => {
         if (query.sql.includes("/*native-event:has-any-trigger*/")) return [{ allowed: true }];
         throw new Error("Unexpected native event SQL in Routine update fixture");
       }),
-      // The ordinary write and final trigger check now commit in the same transaction.
+      // The routine, trigger check and thread event commit together.
       $transaction: vi.fn(
         async <T>(work: (tx: PrismaClient) => Promise<T>): Promise<T> =>
           work(prisma as unknown as PrismaClient),
       ),
+      thread: { update: vi.fn(async () => ({ nextEventSeq: 2 })) },
+      event: {
+        create: vi.fn(async ({ data }: { data: { threadId: string; seq: number } }) => data),
+      },
       spaceModelPreference: {
         findMany: vi.fn(async () => []),
         findFirst: vi.fn(async () => ({ id: "preference-1" })),
@@ -7034,6 +7039,7 @@ describe("routines.update", () => {
       },
       routine: {
         findMany: vi.fn(async () => []),
+        count: vi.fn(async () => 0),
         findFirst: vi.fn(async (args: { where: { bot?: { archivedAt: null } } }) =>
           botArchived && args.where.bot?.archivedAt === null ? null : savedRoutine,
         ),
@@ -7053,7 +7059,7 @@ describe("routines.update", () => {
         prisma,
         billing,
         env: { sandboxProvider: "fake" },
-        events: { append: vi.fn(async () => undefined) },
+        events: { notify },
         jobs: { enqueue, cancel: vi.fn(async () => undefined) },
       } as unknown as RouterDeps),
     );
@@ -7073,7 +7079,7 @@ describe("routines.update", () => {
         }),
         { prefix: "/rpc", context: { actor } },
       );
-    return { update, enqueue, call, findFirst: prisma.routine.findFirst, prisma };
+    return { update, enqueue, notify, call, findFirst: prisma.routine.findFirst, prisma };
   }
 
   it("refuses to re-arm a routine on an archived bot without writing", async () => {
@@ -7108,7 +7114,7 @@ describe("routines.update", () => {
   });
 
   it("re-arms a routine on an active bot", async () => {
-    const { update, enqueue, call } = fixture(false);
+    const { update, enqueue, notify, call } = fixture(false);
     const { response } = await call();
     expect(response.status).toBe(200);
     expect(update).toHaveBeenCalledWith(
@@ -7117,13 +7123,27 @@ describe("routines.update", () => {
         data: expect.objectContaining({ active: true }),
       }),
     );
+    expect(notify).toHaveBeenCalledExactlyOnceWith("thread-1", 1);
     expect(enqueue).toHaveBeenCalledOnce();
   });
 
+  it("refuses to re-arm a routine when other members have filled the bot's quota", async () => {
+    const { call, prisma, update, enqueue } = fixture(false);
+    prisma.routine.count.mockResolvedValue(50);
+
+    const { response } = await call();
+
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain("50 active routines");
+    expect(update).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
   it("does not re-arm when the bot is archived between the read and the write", async () => {
-    const { enqueue, call } = fixture(false, true);
+    const { enqueue, notify, call } = fixture(false, true);
     const { response } = await call();
     expect(response.status).toBe(404);
+    expect(notify).not.toHaveBeenCalled();
     expect(enqueue).not.toHaveBeenCalled();
   });
 

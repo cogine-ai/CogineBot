@@ -1,3 +1,4 @@
+import { useMemberToolGrant } from "../../lib/member-tools";
 import "@xterm/xterm/css/xterm.css";
 import { useLingui } from "@lingui/react/macro";
 import type { ComputerCommand } from "@rakazo/contracts";
@@ -109,6 +110,7 @@ export default function TerminalApp({
 
 /** What the bot did on its computer: shell commands with their output, and file and app actions. */
 function ActivityTerminal({ botId, hidden }: { botId: string; hidden: boolean }) {
+  const memberGrant = useMemberToolGrant();
   const { t } = useLingui();
   const host = useRef<HTMLDivElement>(null);
   const terminal = useXterm(host, false);
@@ -162,7 +164,7 @@ function ActivityTerminal({ botId, hidden }: { botId: string; hidden: boolean })
         AbortSignal.timeout(COMMANDS_REFRESH_TIMEOUT_MS),
       ]);
       void rpc.computer
-        .commands({ botId }, { signal })
+        .commands({ ...(memberGrant && { memberGrant }), botId }, { signal })
         .then((history) => {
           if (cancelled) return;
           setError(null);
@@ -193,6 +195,7 @@ function ActivityTerminal({ botId, hidden }: { botId: string; hidden: boolean })
 }
 
 function ShellTerminal({ botId, hidden }: { botId: string; hidden: boolean }) {
+  const memberGrant = useMemberToolGrant();
   const { t } = useLingui();
   const host = useRef<HTMLDivElement>(null);
   const terminal = useXterm(host, true);
@@ -214,7 +217,7 @@ function ShellTerminal({ botId, hidden }: { botId: string; hidden: boolean }) {
     ];
     const connect = () => {
       rpc.computer
-        .terminalUrl({ botId })
+        .terminalUrl({ ...(memberGrant && { memberGrant }), botId })
         .then(({ url }) => {
           if (cancelled || !url) return;
           const target = terminalSocketUrl(url, window.location.href);

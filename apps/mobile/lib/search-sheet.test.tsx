@@ -824,7 +824,7 @@ it.each(["conversation", "file", "link", "routine"] as const)(
       kind,
       ...(kind === "file" ? { artifactId: "file-a" } : {}),
       ...(kind === "link" ? { url: "https://example.test/note" } : {}),
-      ...(kind === "routine" ? { routineId: "routine-a" } : {}),
+      ...(kind === "routine" ? { routineId: "routine-a", memberGrant: "private-grant" } : {}),
     };
     state.search.mockResolvedValueOnce([hit]);
     await type("matching");
@@ -836,7 +836,12 @@ it.each(["conversation", "file", "link", "routine"] as const)(
       kind === "routine"
         ? {
             pathname: "/routine",
-            params: { botId: "bot-a", botName: "Scout", routineId: "routine-a" },
+            params: {
+              botId: "bot-a",
+              botName: "Scout",
+              routineId: "routine-a",
+              memberGrant: "private-grant",
+            },
           }
         : {
             pathname: "/thread",

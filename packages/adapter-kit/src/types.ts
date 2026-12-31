@@ -22,6 +22,10 @@ export interface AdapterContext {
   runId?: string;
   /** Opaque fence for releasing a graphical screen without tearing down its replacement. */
   screenLeaseId?: string;
+  /** Private worker verified that no human holds control through this generation. */
+  releasedControlGeneration?: number;
+  /** Recheck the originating session after asynchronous screen setup, before dispatching input. */
+  assertScreenInput?: () => Promise<void>;
   /** When releasing a screen after cancel, also stop orphaned browser work on that screen. */
   cancelRunWork?: boolean;
   signal: AbortSignal;
@@ -110,6 +114,8 @@ export interface ComputerRef {
   kind: SandboxKind;
   providerRef: string;
   providerAuthority?: string;
+  /** Monotonic control lease generation, independent of screen URL publication. */
+  controlGeneration?: number;
   /** True when the provider created an empty replacement rather than reconnecting existing state. */
   fresh?: boolean;
   /** True when this call started a stopped computer. Providers that cannot tell leave it unset. */
@@ -165,11 +171,11 @@ export type ComputerInput =
       button?: "left" | "right";
       type: "move" | "down" | "up" | "click";
     }
-  | { kind: "clipboard"; text: string };
+  | { kind: "clipboard"; text: string }
+  | { kind: "scroll"; direction: "up" | "down"; amount?: number };
 
 export type ComputerAction =
   | ComputerInput
-  | { kind: "scroll"; direction: "up" | "down"; amount?: number }
   | { kind: "wait"; ms: number }
   | { kind: "open"; path: string }
   | { kind: "launch"; application: string; uri?: string }

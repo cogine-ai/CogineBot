@@ -11159,3 +11159,19 @@ msgstr "Accessible"
 #: src/pages/bots/Detail.tsx
 msgid "Stop this run?"
 msgstr "Arrêter cette exécution ?"
+
+#: src/pages/Shell.tsx
+msgid "Computer limit reached."
+msgstr "Nombre maximal d’ordinateurs atteint."
+
+#: src/pages/Shell.tsx
+msgid "Private computer unavailable."
+msgstr "L’ordinateur privé est indisponible."
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost."
+msgstr "Ordinateurs privés à supprimer · {0}. Les fichiers enregistrés uniquement sur ces ordinateurs seront perdus."
+
+#: src/components/TeamAudience.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
+msgstr "Ordinateurs privés à supprimer · {0}. Les fichiers enregistrés uniquement sur ces ordinateurs seront perdus. Les pièces jointes de la discussion seront conservées."

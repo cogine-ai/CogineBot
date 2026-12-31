@@ -2,6 +2,8 @@ import type { CredentialField } from "@rakazo/core";
 import { authErrorMessage, userErrorMessage } from "@rakazo/core";
 import { t } from "./i18n";
 
+export { memberAccessDenied } from "@rakazo/core";
+
 /** Text for a failure: human messages pass through; network and implementation detail become copy. */
 export function errorText(
   error: unknown,

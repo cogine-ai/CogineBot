@@ -74,6 +74,7 @@ import {
   reconcileCloudAgents,
   reconcileComputerUpdates,
   reconcileHoldings,
+  reconcileMemberComputers,
   reconcilePendingSignals,
   reconcileT3ThreadWatches,
   resolveDeploymentModel,
@@ -483,6 +484,8 @@ async function main() {
     reconcileUsageChecks: createUsageCheckReconciler({ prisma, events }),
     reconcilePrivateReminders: () => enqueueDuePrivateReminders(prisma, jobs),
     reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
+    reconcileMemberComputers: () =>
+      reconcileMemberComputers({ prisma, sandbox, home, jobs, events }),
     reconcileAbandonedBoots: createAbandonedBootRecovery({ prisma, events }),
     reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
     reconcileGroupRunTeardowns: createGroupRunTeardownRecovery({ prisma, sandbox }).reconcile,

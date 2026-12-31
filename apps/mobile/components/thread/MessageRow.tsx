@@ -586,6 +586,7 @@ export const MessageRow = memo(function MessageRow({
                         : undefined
                     }
                     botId={bubbleBotId}
+                    memberChat={Boolean(memberGrant)}
                     groupId={groupId}
                     message={message}
                     repliedBlocks={repliedBlocks}

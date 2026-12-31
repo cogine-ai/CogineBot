@@ -19,12 +19,25 @@ type Connection = {
 };
 type Status = "connecting" | "connected" | "failed" | "disconnected";
 
-export function ComputerTerminal({ botId }: { botId: string }) {
+type TerminalProps = {
+  botId: string;
+  memberGrant?: string;
+  onRequestError?: (error: unknown) => void;
+};
+
+export function ComputerTerminal(props: TerminalProps) {
   const [attempt, setAttempt] = useState(0);
-  return <Session key={attempt} botId={botId} retry={() => setAttempt((n) => n + 1)} />;
+  return <Session key={attempt} {...props} retry={() => setAttempt((n) => n + 1)} />;
 }
 
-function Session({ botId, retry }: { botId: string; retry: () => void }) {
+function Session({
+  botId,
+  memberGrant,
+  onRequestError,
+  retry,
+}: TerminalProps & {
+  retry: () => void;
+}) {
   const tokens = useMobileTokens();
   const { t } = useI18n();
   const [status, setStatus] = useState<Status>("connecting");
@@ -64,7 +77,7 @@ function Session({ botId, retry }: { botId: string; retry: () => void }) {
         if (!current()) return;
         const { url } = await rpc<{ url: string | null }>(
           "computer/terminalUrl",
-          { botId },
+          { botId, ...(memberGrant && { memberGrant }) },
           { requestContext, signal: controller.signal, timeoutMs: 10_000 },
         );
         if (!current()) return;
@@ -98,7 +111,8 @@ function Session({ botId, retry }: { botId: string; retry: () => void }) {
               output.current?.write(Array.from(bytes.subarray(offset, offset + 8192)));
           }
         };
-      } catch {
+      } catch (error) {
+        if (current()) onRequestError?.(error);
         disconnect();
       }
     }
@@ -124,7 +138,7 @@ function Session({ botId, retry }: { botId: string; retry: () => void }) {
       disconnect,
     };
     return dispose;
-  }, [botId]);
+  }, [botId, memberGrant, onRequestError]);
 
   return (
     <View style={{ flex: 1, backgroundColor: tokens.background }}>

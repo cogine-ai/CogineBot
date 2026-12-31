@@ -4,6 +4,7 @@ import { formatSkillRunPrompt } from "@rakazo/core";
 import { Button, Input, Label, Textarea } from "@rakazo/ui-web";
 import { Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useMemberToolGrant } from "../../lib/member-tools";
 import { rpc } from "../../lib/rpc";
 import { ConversationCard, ConversationCardHeader } from "../ai/ConversationCard";
 
@@ -33,6 +34,7 @@ export function SkillDraftCard({
   onRefresh: () => Promise<void>;
   onAddRoutine: (name: string, prompt: string) => void;
 }) {
+  const memberGrant = useMemberToolGrant();
   const [name, setName] = useState(block.name);
   const [playbook, setPlaybook] = useState(block.playbook);
   const [saved, setSaved] = useState(block.status === "saved");
@@ -47,8 +49,13 @@ export function SkillDraftCard({
   async function saveDraft() {
     setBusy(true);
     try {
-      await rpc.skills.updateDraft({ skillId: block.skillId, name, playbook });
-      await rpc.skills.save({ skillId: block.skillId, name });
+      await rpc.skills.updateDraft({
+        ...(memberGrant && { memberGrant }),
+        skillId: block.skillId,
+        name,
+        playbook,
+      });
+      await rpc.skills.save({ ...(memberGrant && { memberGrant }), skillId: block.skillId, name });
       setSaved(true);
       await onRefresh();
     } finally {
@@ -59,8 +66,13 @@ export function SkillDraftCard({
   async function testDraft() {
     setBusy(true);
     try {
-      await rpc.skills.updateDraft({ skillId: block.skillId, name, playbook });
-      await rpc.skills.testRun({ skillId: block.skillId });
+      await rpc.skills.updateDraft({
+        ...(memberGrant && { memberGrant }),
+        skillId: block.skillId,
+        name,
+        playbook,
+      });
+      await rpc.skills.testRun({ ...(memberGrant && { memberGrant }), skillId: block.skillId });
       await onRefresh();
     } finally {
       setBusy(false);

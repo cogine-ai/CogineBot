@@ -106,6 +106,20 @@ describe("sandbox conformance", () => {
       );
       expect(acted.completed).toBe(2);
       expect(acted.observation?.image.byteLength).toBeGreaterThan(0);
+      const controlChanged = new Error("Control changed");
+      const stale = {
+        ...ctx,
+        assertScreenInput: async () => {
+          throw controlChanged;
+        },
+      };
+      const key = { kind: "key", key: "Enter" } as const;
+      const lease = { leaseId: "control-a", holder: "user", fence: 0 } as const;
+      await expect(provider.sendInput(computer, key, lease, stale)).rejects.toBe(controlChanged);
+      await expect(provider.act(computer, { actions: [key] }, stale)).rejects.toBe(controlChanged);
+      expect((await provider.observe(computer, ctx)).activeWindow).toEqual(
+        acted.observation?.activeWindow,
+      );
       const exported = [];
       for await (const file of provider.exportWorkspace(computer, ctx)) exported.push(file);
       expect(exported.map((file) => file.path)).toContain("notes/result.txt");

@@ -7,6 +7,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MemberToolGrant } from "../lib/member-tools";
 
 const api = vi.hoisted(() => ({ history: vi.fn() }));
 vi.mock("../lib/rpc", () => ({ rpc: { routines: api } }));
@@ -78,16 +79,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
   api.history.mockReset();
 });
-async function mounted(routineId = "routine-1", onAddKey?: () => void) {
+async function mounted(routineId = "routine-1", onAddKey?: () => void, grant?: string) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const render = async (id: string) =>
+  const render = async (id: string, memberGrant = grant) =>
     act(async () =>
       root.render(
         <MemoryRouter>
-          <RoutineRunHistory key={id} routineId={id} onAddKey={onAddKey} />
+          <MemberToolGrant.Provider value={memberGrant}>
+            <RoutineRunHistory key={id} routineId={id} onAddKey={onAddKey} />
+          </MemberToolGrant.Provider>
         </MemoryRouter>,
       ),
     );
@@ -154,6 +157,32 @@ it("shows failures honestly, preserves previous results and recovers on the next
     await act(async () => vi.advanceTimersByTimeAsync(15_000));
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
     expect(view.container.textContent).toContain("No runs yet");
+  } finally {
+    await view.close();
+  }
+});
+it("drops private run details on withdrawal and resumes polling only for a new grant", async () => {
+  vi.useFakeTimers();
+  api.history
+    .mockResolvedValueOnce(page([{ ...run, status: "failed", error: "Private failure" }]))
+    .mockRejectedValueOnce({ status: 503 })
+    .mockRejectedValueOnce({ status: 404 })
+    .mockResolvedValue(page([run]));
+  const view = await mounted("routine-1", undefined, "original");
+  try {
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    expect(view.container.textContent).toContain("Private failure");
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    expect(view.container.querySelector("li")).toBeNull();
+    expect(view.container.textContent).not.toContain("Private failure");
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(api.history).toHaveBeenCalledTimes(3);
+    await view.render("routine-1", "renewed");
+    expect(api.history).toHaveBeenLastCalledWith({
+      routineId: "routine-1",
+      memberGrant: "renewed",
+    });
+    expect(view.container.querySelector("li")).toBeTruthy();
   } finally {
     await view.close();
   }

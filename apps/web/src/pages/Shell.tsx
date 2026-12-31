@@ -71,6 +71,8 @@ import {
   isRunTerminalEvent,
   isServerUnreachable,
   latestAnswerableAskMessageId,
+  memberAccessDenied,
+  memberComputerAccessDenied,
   nativeRoutineTriggerInputs,
   nestRosterByParent,
   observeMemoryCleanup,
@@ -228,6 +230,7 @@ import { useGroupPeerReplies } from "../lib/group-peer-replies";
 import { syncSavedGroupSnapshot } from "../lib/group-settings-state";
 import { formatHoldingNextTime, formatHoldingSummaryLine } from "../lib/holding-summary";
 import { localTimezone } from "../lib/local-timezone";
+import { MemberToolGrant } from "../lib/member-tools";
 import { groupCreationIntent, newChatDraft } from "../lib/new-chat";
 import { hideNotificationDetails } from "../lib/notification-privacy";
 import { projectPageCards } from "../lib/page-cards";
@@ -256,6 +259,7 @@ import {
   rpc,
   selectedSpaceId,
   selectSpace,
+  subscribeMemberToolDenial,
 } from "../lib/rpc";
 import { readSeenRunErrorIds, rememberSeenRunErrorId } from "../lib/run-error-storage";
 import { useRunStatusLabel } from "../lib/run-status-label";
@@ -595,6 +599,7 @@ export function ShellPage() {
   const [teachBusy, setTeachBusy] = useState(false);
   const [computer, setComputer] = useState<ComputerStatus | null>(null);
   const computerRef = useRef<ComputerStatus | null>(null);
+  const memberControlRead = useRef(0);
   const threadRefreshEpoch = useRef(0);
   const groupRefreshEpoch = useRef(0);
   const savedGroupUpdates = useRef(new Map<string, Group>());
@@ -634,6 +639,7 @@ export function ShellPage() {
     botId: string,
     patch: Partial<{ computer: ComputerStatus | null; screenUrl: string | null }>,
   ) {
+    if (botsRef.current.find((bot) => bot.id === botId)?.chatAccess?.kind === "member") return;
     const cache = computerCacheRef.current;
     const prev = cache.get(botId) ?? { computer: null, screenUrl: null };
     cache.delete(botId);
@@ -869,9 +875,19 @@ export function ShellPage() {
   const memberGrant = active?.chatAccess?.kind === "member" ? active.chatAccess.grant : undefined;
   const isMemberChat = memberGrant !== undefined;
   const sharedChat = active?.chatAccess?.kind === "member" && Boolean(active.chatAccess.sharedChat);
+  const privateGrant =
+    memberGrant &&
+    !sharedChat &&
+    snapshot?.memberGrant === memberGrant &&
+    snapshot.botId === active?.id
+      ? memberGrant
+      : undefined;
+  const [privatePanel, setPrivatePanel] = useState<string>();
+  const privatePanelOpen = Boolean(privateGrant && privatePanel === privateGrant);
   // A creator panel can outlive its route until effects run. Never mount it for a member.
   const panel =
     isMemberChat &&
+    !(privatePanelOpen && (requestedPanel === "computer" || requestedPanel === "routine")) &&
     requestedPanel !== "settings" &&
     requestedPanel !== "create" &&
     requestedPanel !== "create-group"
@@ -1180,7 +1196,25 @@ export function ShellPage() {
   const computerVisible = useRef(false);
   const computerSelection = currentSpaceSelectionGeneration();
   const [savedFilesBotId, setSavedFilesBotId] = useState<string | null>(null);
-  const watchingComputer = !isMemberChat && (panel === "computer" || computerOpen);
+  useEffect(() => {
+    if (!privateGrant) return;
+    return () => {
+      invalidateComputerBoot();
+      setPrivatePanel(undefined);
+      setComputerOpen(false);
+      setComputerBotId(undefined);
+      commitComputer(null);
+      setScreenUrl(null);
+      setTaughtSkills([]);
+      setTaughtSkillsBotId(null);
+      setRoutines([]);
+      setRoutinesBotId(null);
+      resetRoutineEditor(null);
+      setDeleteRoutineTarget(null);
+    };
+  }, [privateGrant, resetRoutineEditor]);
+  const watchingComputer =
+    (!isMemberChat || privatePanelOpen) && (panel === "computer" || computerOpen);
   computerVisible.current = watchingComputer;
   const autoSpoken = useRef<string | null>(null);
   const autoSpokenBotId = useRef<string | null>(null);
@@ -1450,7 +1484,8 @@ export function ShellPage() {
     JSON.stringify([settingsOwnerKey, bootstrapMe?.spaceId, currentSpaceSelectionGeneration()]),
   );
   const creationSpaceId = userId && bootstrapMe?.userId === userId ? bootstrapMe.spaceId : null;
-  const routineMessagingBot = panel === "routine" && !inGroup ? active?.id : undefined;
+  const routineMessagingBot =
+    !isMemberChat && panel === "routine" && !inGroup ? active?.id : undefined;
   const routineMessagingScope =
     routineMessagingBot && creationSpaceId && creationSpaceId === settingsCurrentSpaceId
       ? JSON.stringify([settingsOwnerKey, creationSpaceId, routineMessagingBot])
@@ -2260,8 +2295,10 @@ export function ShellPage() {
     );
     commitSnapshot(reconciled.snapshot);
     setValidatedTimelineActivation(botActivation);
-    commitComputer(reconciled.computer);
-    cacheComputerFor(id, { computer: reconciled.computer });
+    if (!snap.memberGrant) {
+      commitComputer(reconciled.computer);
+      cacheComputerFor(id, { computer: reconciled.computer });
+    }
     if (
       stickToEnd &&
       (!scrollElement || transcriptIsNearEnd(scrollElement)) &&
@@ -2269,11 +2306,13 @@ export function ShellPage() {
     ) {
       snapTranscriptToEndAfterFrame();
     }
-    if (snap.memberGrant) return snap;
+    if (snap.sharedChat) return snap;
     void Promise.all([
-      rpc.routines.list({ botId: id }).catch(() => null),
-      rpc.skills.list({ botId: id }).catch(() => null),
-      refreshComputerScreen(id, isCurrent, explicitScreen).catch(() => null),
+      rpc.routines.list({ botId: id, memberGrant: snap.memberGrant }).catch(() => null),
+      rpc.skills.list({ botId: id, memberGrant: snap.memberGrant }).catch(() => null),
+      snap.memberGrant && !privateGrant
+        ? null
+        : refreshComputerScreen(id, isCurrent, explicitScreen).catch(() => null),
     ]).then(([routines, skills]) => {
       if (
         isCurrent?.() === false ||
@@ -2281,6 +2320,7 @@ export function ShellPage() {
         (selectedSpaceId() ?? groupSettingsActor.current.spaceId) !== spaceId ||
         activeBotId.current !== id ||
         epoch !== historyEpoch.current ||
+        snapshotRef.current?.memberGrant !== snap.memberGrant ||
         request !== threadRefreshEpoch.current
       ) {
         return;
@@ -2296,6 +2336,75 @@ export function ShellPage() {
     });
     return snap;
   }
+
+  const [grantToRecheck, setGrantToRecheck] = useState<string>();
+  const dismissPrivateTools = useCallback(
+    (grant: string, mayBeMissingItem = false) => {
+      if (snapshotRef.current?.memberGrant !== grant || snapshotRef.current.sharedChat)
+        return false;
+      threadRefreshEpoch.current += 1;
+      jumpGeneration.current += 1;
+      commitSnapshot(null);
+      setPanel(null);
+      if (mayBeMissingItem) setGrantToRecheck(grant);
+      void refreshBots().catch(() => undefined);
+      return true;
+    },
+    [refreshBots, setPanel],
+  );
+
+  useLayoutEffect(() => {
+    if (isMemberChat && !sharedChat) return subscribeMemberToolDenial(dismissPrivateTools);
+  }, [isMemberChat, sharedChat, dismissPrivateTools]);
+
+  // A deleted routine or skill also returns 404. Once its panels have unmounted,
+  // revalidate the chat alone, without replaying the denied tool request.
+  useEffect(() => {
+    if (!grantToRecheck) return;
+    if (!active || memberGrant !== grantToRecheck || sharedChat) {
+      setGrantToRecheck(undefined);
+      return;
+    }
+    const abort = new AbortController();
+    const owner = clearReceiptOwnerKey();
+    const request = threadRefreshEpoch.current;
+    void readThreadSnapshot(abort.signal, (signal) =>
+      rpc.threads.get({ botId: active.id, includeRunActivity: true }, { signal }),
+    )
+      .then((fresh) => {
+        if (
+          !abort.signal.aborted &&
+          owner === clearReceiptOwnerKey() &&
+          request === threadRefreshEpoch.current &&
+          !snapshotRef.current &&
+          fresh.botId === activeBotId.current &&
+          fresh.memberGrant === grantToRecheck &&
+          !fresh.sharedChat
+        )
+          commitSnapshot(fresh);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!abort.signal.aborted) setGrantToRecheck(undefined);
+      });
+    return () => abort.abort();
+  }, [active?.id, grantToRecheck, memberGrant, sharedChat]);
+
+  function dismissDeniedPrivateComputer(error: unknown) {
+    return !!privateGrant && memberAccessDenied(error) && dismissPrivateTools(privateGrant);
+  }
+
+  const handleTeachingInputError = useCallback(
+    (error: unknown) => {
+      // A plain 403 on input can mean only the write lease expired.
+      if (
+        memberComputerAccessDenied(error) ||
+        (error as { status?: number } | null)?.status === 404
+      )
+        dismissDeniedPrivateComputer(error);
+    },
+    [privateGrant, refreshBots],
+  );
 
   async function refreshComputerScreen(id: string, isCurrent?: () => boolean, explicit = false) {
     if (!computerVisible.current || document.visibilityState !== "visible") return null;
@@ -2337,7 +2446,16 @@ export function ShellPage() {
     const client = createSpaceRpc(spaceId, current);
     try {
       return await loadComputerScreen({
-        load: () => client.computer.screenUrl({ botId: id }, { signal: abort.signal }),
+        load: () =>
+          client.computer
+            .screenUrl(
+              { ...(privateGrant && { memberGrant: privateGrant }), botId: id },
+              { signal: abort.signal },
+            )
+            .catch((error) => {
+              if (current()) dismissDeniedPrivateComputer(error);
+              throw error;
+            }),
         isCurrent: current,
         commit: (screen) => {
           setScreenUrl(screen.url);
@@ -2541,7 +2659,8 @@ export function ShellPage() {
           commitSnapshot(bootstrap.thread);
           commitComputer(bootstrap.thread.computer ?? null);
           setRoutines(bootstrap.routines);
-          setRoutinesBotId(bootstrap.thread.botId ?? null);
+          // Member bootstrap omits routines until the private grant is available.
+          setRoutinesBotId(bootstrap.thread.memberGrant ? null : (bootstrap.thread.botId ?? null));
           markOnce("rk:renderer:bots-response");
           markOnce("rk:renderer:thread-response");
         }
@@ -2758,7 +2877,7 @@ export function ShellPage() {
     setComputerError(null);
     setComputerErrorFromScreen(false);
     setFailedComputerRelease(null);
-    const cached = computerCacheRef.current.get(active.id);
+    const cached = isMemberChat ? undefined : computerCacheRef.current.get(active.id);
     if (cached) {
       // Paint the last-known computer instantly; refreshThread/refreshComputerScreen
       // below still run and reconcile with fresh data in the background.
@@ -2801,7 +2920,9 @@ export function ShellPage() {
               ? readThreadSnapshot(abort.signal, (signal) =>
                   rpc.threads.get({ botId: active.id, includeRunActivity: true }, { signal }),
                 )
-              : readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal)),
+              : readThreadSnapshot(abort.signal, (signal) =>
+                  refreshThreadRef.current(active.id, signal),
+                ),
         );
         // A mode change between the roster and the first read must also switch the draft.
         if (reader.ownsReader() && Boolean(initial.sharedChat) !== sharedChat) {
@@ -2841,7 +2962,9 @@ export function ShellPage() {
           rpc.threads.head({ botId: active.id }, { signal }),
         ),
       refresh: () =>
-        reader.read(readThreadSnapshot(abort.signal, (signal) => refreshThread(active.id, signal))),
+        reader.read(
+          readThreadSnapshot(abort.signal, (signal) => refreshThreadRef.current(active.id, signal)),
+        ),
       currentSnapshot: () => snapshotRef.current,
       subscribe: (cursor) =>
         rpc.threads.subscribe(
@@ -2935,9 +3058,9 @@ export function ShellPage() {
           event.type === "skill.teaching.stopped"
         ) {
           // waiting_input: reconcile ask cards if a stale post-send refresh raced SSE.
-          void refreshThread(active.id).catch(() => undefined);
+          void refreshThreadRef.current(active.id).catch(() => undefined);
         } else if (isComputerStatusEvent(event) && screenReadiness.current?.confirmed === true) {
-          void refreshComputerScreen(active.id).catch(() => undefined);
+          void refreshComputerScreenRef.current(active.id).catch(() => undefined);
         }
       },
     });
@@ -3672,14 +3795,19 @@ export function ShellPage() {
       messages: targetInPage && page ? page.messages : reconciled.snapshot.messages,
       olderCursor: targetInPage && page ? page.olderCursor : reconciled.snapshot.olderCursor,
     });
-    if (threadTarget.botId && !reconciled.snapshot.memberGrant) {
-      commitComputer(reconciled.computer);
+    const grant = reconciled.snapshot.memberGrant;
+    if (threadTarget.botId && !reconciled.snapshot.sharedChat) {
+      if (!grant) commitComputer(reconciled.computer);
       // Don't block parent-scroll on routines metadata; a list failure must not abort the jump.
       void rpc.routines
-        .list({ botId: threadTarget.botId })
+        .list({ botId: threadTarget.botId, ...(grant && { memberGrant: grant }) })
         .then((routines) => {
           if (epoch !== historyEpoch.current || jumpId !== jumpGeneration.current) return;
-          if (activeBotId.current !== threadTarget.botId) return;
+          if (
+            activeBotId.current !== threadTarget.botId ||
+            snapshotRef.current?.memberGrant !== grant
+          )
+            return;
           setRoutines(routines);
           setRoutinesBotId(threadTarget.botId);
         })
@@ -3719,7 +3847,22 @@ export function ShellPage() {
   const attentionDeepLink = searchParams.get("attention") === "1";
 
   useEffect(() => {
-    if (inGroup || !active || !routineDeepLink || routinesBotId !== active.id) return;
+    if (inGroup || !active || !routineDeepLink || (isMemberChat && !privateGrant)) return;
+    if (routinesBotId !== active.id) {
+      if (!privateGrant) return;
+      const abort = new AbortController();
+      const botId = active.id;
+      void rpc.routines
+        .list({ botId, memberGrant: privateGrant }, { signal: abort.signal })
+        .then((rows) => {
+          if (abort.signal.aborted || snapshotRef.current?.memberGrant !== privateGrant) return;
+          setRoutines(rows);
+          setRoutinesBotId(botId);
+        })
+        .catch(() => undefined);
+      return () => abort.abort();
+    }
+    setPrivatePanel(privateGrant);
     const routine = routines.find((item) => item.id === routineDeepLink);
     if (routine) {
       resetRoutineEditor(routine);
@@ -3730,7 +3873,16 @@ export function ShellPage() {
     const next = new URLSearchParams(searchParamsRef.current);
     next.delete("routine");
     panelSearch.current.setSearchParams(next, { replace: true });
-  }, [active?.id, inGroup, resetRoutineEditor, routines, routinesBotId, routineDeepLink]);
+  }, [
+    active?.id,
+    inGroup,
+    isMemberChat,
+    privateGrant,
+    resetRoutineEditor,
+    routines,
+    routinesBotId,
+    routineDeepLink,
+  ]);
 
   // Routine metadata refreshes must not restart a pending message-page read.
   useEffect(() => {
@@ -4595,6 +4747,8 @@ export function ShellPage() {
         : bots.length === 0 || Boolean(active && activeSnapshot)));
   const refreshThreadRef = useRef(refreshThread);
   refreshThreadRef.current = refreshThread;
+  const refreshComputerScreenRef = useRef(refreshComputerScreen);
+  refreshComputerScreenRef.current = refreshComputerScreen;
   const refreshGroupThreadRef = useRef(refreshGroupThread);
   refreshGroupThreadRef.current = refreshGroupThread;
   const loadOlderMessagesRef = useRef(loadOlderMessages);
@@ -5051,7 +5205,11 @@ export function ShellPage() {
               if (!isCurrentAttempt()) return;
               if (attempt.completedRoutineIds.has(routineId)) return;
               await rpc.routines.testRun(
-                { routineId, clientNonce: `routine-mention:${attempt.clientNonce}:${routineId}` },
+                {
+                  routineId,
+                  memberGrant: attempt.memberGrant,
+                  clientNonce: `routine-mention:${attempt.clientNonce}:${routineId}`,
+                },
                 context,
               );
               attempt.completedRoutineIds.add(routineId);
@@ -5310,15 +5468,20 @@ export function ShellPage() {
       (skill) => skill.status === "recording" && taughtSkillsBotId === id,
     );
     if (!recording) return;
+    const current = () =>
+      activeBotId.current === id && snapshotRef.current?.memberGrant === privateGrant;
     setTeachBusy(true);
     try {
-      await rpc.skills.stop({ skillId: recording.id });
+      await rpc.skills.stop({ skillId: recording.id, memberGrant: privateGrant });
+      if (!current()) return;
       await refreshThreadRef.current(id);
-      setComputerOpen(false);
+      if (current()) setComputerOpen(false);
+    } catch (error) {
+      if (current()) setComputerError(errorText(error));
     } finally {
       setTeachBusy(false);
     }
-  }, [teachBusy, taughtSkills, taughtSkillsBotId]);
+  }, [teachBusy, taughtSkills, taughtSkillsBotId, privateGrant]);
   // Transcript and MessageView are memoized; these must stay referentially stable or every
   // Shell state change re-renders the whole transcript.
   const refreshActiveThread = useCallback(async () => {
@@ -5346,14 +5509,16 @@ export function ShellPage() {
     const id = activeBotId.current;
     if (!id) return;
     await refreshThreadRef.current(id);
-    const skills = await rpc.skills.list({ botId: id });
+    const skills = await rpc.skills.list({ botId: id, memberGrant: privateGrant });
+    if (privateGrant && snapshotRef.current?.memberGrant !== privateGrant) return;
     if (activeBotId.current !== id) return;
     setTaughtSkills(skills);
     setTaughtSkillsBotId(id);
-  }, []);
+  }, [privateGrant]);
   const addChatRoutine = useCallback<AddRoutine>(
     (name, prompt, offer) => {
       if (routineSavePending.current) return;
+      setPrivatePanel(snapshotRef.current?.memberGrant);
       resetRoutineEditor(null, {
         ...emptyRoutineDraft(),
         name,
@@ -5507,7 +5672,7 @@ export function ShellPage() {
     force?: boolean;
     onlyIfRunning?: boolean;
   }) {
-    const cached = computerCacheRef.current.get(targetBotId);
+    const cached = privateGrant ? undefined : computerCacheRef.current.get(targetBotId);
     const targetComputer = computer?.botId === targetBotId ? computer : (cached?.computer ?? null);
     if (
       computerStateRequiresRecovery(targetComputer?.state) ||
@@ -5549,6 +5714,7 @@ export function ShellPage() {
         const promise = Promise.resolve().then(async () => {
           const passive = !intent.allowWake;
           const status = await client.computer.boot({
+            ...(privateGrant && { memberGrant: privateGrant }),
             botId: targetBotId,
             ...(passive ? { onlyIfRunning: true } : {}),
           });
@@ -5562,7 +5728,10 @@ export function ShellPage() {
             status.state !== "stopping" &&
             !computerStateRequiresRecovery(status.state)
           ) {
-            return client.computer.boot({ botId: targetBotId });
+            return client.computer.boot({
+              ...(privateGrant && { memberGrant: privateGrant }),
+              botId: targetBotId,
+            });
           }
           return status;
         });
@@ -5591,7 +5760,10 @@ export function ShellPage() {
         await createSpaceRpc(
           selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null,
           stillThisBoot,
-        ).computer.takeover({ botId: targetBotId });
+        ).computer.takeover({
+          ...(privateGrant && { memberGrant: privateGrant }),
+          botId: targetBotId,
+        });
         if (!stillThisBoot()) return;
       }
       await refreshComputerFor(targetBotId, stillThisBoot, true);
@@ -5618,7 +5790,7 @@ export function ShellPage() {
         });
       }
     } catch (error) {
-      if (!stillThisBoot()) return;
+      if (!stillThisBoot() || dismissDeniedPrivateComputer(error)) return;
       setComputerError(errorText(error, t`Could not take control`));
       setComputerErrorFromScreen(false);
       throw error;
@@ -5633,18 +5805,38 @@ export function ShellPage() {
     explicitScreen = false,
   ) {
     if (isCurrent?.() === false) return;
-    if (activeBotId.current === targetBotId) {
+    const activeTarget = activeBotId.current === targetBotId;
+    // Member snapshots can advance past a control event without carrying computer state.
+    if (privateGrant || !activeTarget) {
+      if (computerBotIdRef.current !== targetBotId) return;
+      const client = isCurrent
+        ? createSpaceRpc(selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null, isCurrent)
+        : rpc;
+      // An earlier heartbeat may still report the holder from before takeover or release.
+      const controlRead = privateGrant ? ++memberControlRead.current : undefined;
+      const before = computerRef.current;
+      const status = await client.computer.status({
+        ...(privateGrant && { memberGrant: privateGrant }),
+        botId: targetBotId,
+      });
+      if (
+        isCurrent?.() === false ||
+        computerBotIdRef.current !== targetBotId ||
+        (privateGrant && snapshotRef.current?.memberGrant !== privateGrant)
+      )
+        return;
+      if (
+        !privateGrant ||
+        (controlRead === memberControlRead.current && computerRef.current === before)
+      ) {
+        commitComputer(status);
+        cacheComputerFor(targetBotId, { computer: status });
+      }
+    }
+    if (activeTarget) {
       await refreshThread(targetBotId, undefined, isCurrent, explicitScreen);
       return;
     }
-    if (computerBotIdRef.current !== targetBotId) return;
-    const client = isCurrent
-      ? createSpaceRpc(selectedSpaceId() ?? groupSettingsActor.current.spaceId ?? null, isCurrent)
-      : rpc;
-    const status = await client.computer.status({ botId: targetBotId });
-    if (isCurrent?.() === false || computerBotIdRef.current !== targetBotId) return;
-    commitComputer(status);
-    cacheComputerFor(targetBotId, { computer: status });
     await refreshComputerScreen(targetBotId, isCurrent, explicitScreen);
   }
 
@@ -5879,6 +6071,7 @@ export function ShellPage() {
       intervalMs: () => (computerRef.current?.state === "stopping" ? 2000 : 60_000),
       ping: async (signal) => {
         const requestEpoch = visibilityEpoch;
+        const controlRead = memberControlRead.current;
         const current = () => !signal.aborted && requestEpoch === visibilityEpoch && presented();
         if (!current()) return;
         const observation =
@@ -5890,14 +6083,24 @@ export function ShellPage() {
         let status: ComputerStatus;
         try {
           status = currentComputerStatus(
-            await client.computer.status({ botId: heartbeatBotId }, { signal }),
+            await client.computer.status(
+              { ...(privateGrant && { memberGrant: privateGrant }), botId: heartbeatBotId },
+              { signal },
+            ),
           );
         } catch (error) {
           observation?.settle(false);
-          if (current()) recheckQueued = false;
+          if (current()) {
+            recheckQueued = false;
+            dismissDeniedPrivateComputer(error);
+          }
           throw error;
         }
-        if (!current() || status.botId !== heartbeatBotId) {
+        if (
+          !current() ||
+          status.botId !== heartbeatBotId ||
+          controlRead !== memberControlRead.current
+        ) {
           observation?.settle(false);
           return;
         }
@@ -5929,7 +6132,15 @@ export function ShellPage() {
           refreshScreen = false;
           void refreshComputerScreen(heartbeatBotId, current).catch(() => undefined);
         }
-        await client.computer.heartbeat({ botId: heartbeatBotId }, { signal });
+        await client.computer
+          .heartbeat(
+            { ...(privateGrant && { memberGrant: privateGrant }), botId: heartbeatBotId },
+            { signal },
+          )
+          .catch((error) => {
+            if (current()) dismissDeniedPrivateComputer(error);
+            throw error;
+          });
       },
     });
     const restartObservation = () => {
@@ -5975,6 +6186,7 @@ export function ShellPage() {
     };
   }, [
     watchingComputer,
+    privateGrant,
     computerBot?.id,
     active?.id,
     userId,
@@ -5989,6 +6201,10 @@ export function ShellPage() {
     if (!id) return false;
     const bot = botsRef.current.find((candidate) => candidate.id === id);
     if (!bot) return false;
+    if (privateGrant) {
+      if (id !== active?.id) return false;
+      setPrivatePanel(privateGrant);
+    }
     if (computerBotIdRef.current !== id) {
       invalidateComputerBoot();
       setComputerError(null);
@@ -5997,7 +6213,7 @@ export function ShellPage() {
     }
     computerBotIdRef.current = id;
     setComputerBotId(id);
-    const cached = computerCacheRef.current.get(id);
+    const cached = privateGrant ? undefined : computerCacheRef.current.get(id);
     const targetComputer = computer?.botId === id ? computer : (cached?.computer ?? null);
     const targetScreen = computer?.botId === id ? screenUrl : (cached?.screenUrl ?? null);
     if (computer?.botId !== id) {
@@ -6057,7 +6273,11 @@ export function ShellPage() {
       let released = releaseCompleted;
       try {
         if (!released) {
-          await rpc.computer.release({ botId, reason });
+          await rpc.computer.release({
+            ...(privateGrant && { memberGrant: privateGrant }),
+            botId,
+            reason,
+          });
           released = true;
         }
         if (!current()) return;
@@ -6069,14 +6289,14 @@ export function ShellPage() {
         if (groupId) {
           await refreshGroupThreadRef.current(groupId).catch(() => undefined);
         }
-      } catch {
-        if (!current()) return;
+      } catch (error) {
+        if (!current() || dismissDeniedPrivateComputer(error)) return;
         setComputerError(t`Could not continue`);
         setComputerErrorFromScreen(false);
         setFailedComputerRelease({ botId, reason, ...(released ? { released: true } : {}) });
       }
     },
-    [t],
+    [t, privateGrant],
   );
 
   function dismissComposerError() {
@@ -6113,7 +6333,13 @@ export function ShellPage() {
   const hasControl = userHoldsComputerControl(computer, computerBot?.id);
   const hideScreenLoadError = computerErrorFromScreen && Boolean(embeddedScreenUrl);
   const computerScreenError =
-    computerError && !hideScreenLoadError ? (
+    privateGrant && computer?.privateUnavailable ? (
+      computer.privateUnavailable === "limit" ? (
+        t`Computer limit reached.`
+      ) : (
+        t`Private computer unavailable.`
+      )
+    ) : computerError && !hideScreenLoadError ? (
       <div role="alert" className="flex flex-col items-center gap-3 px-6 text-center text-sm">
         <p className="text-destructive">{computerError}</p>
         <Button
@@ -7636,30 +7862,31 @@ export function ShellPage() {
                           </span>
                         </Button>
                       ) : null}
-                      {!inGroup && active ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          title={t`Agent computer`}
-                          aria-expanded={panel === "computer"}
-                          onClick={() => {
-                            const next = panel === "computer" ? null : "computer";
-                            setPanel(next);
-                            if (next === "computer" && active) {
-                              // Refresh run/computer so Take control isn't stuck on a stale busyBotName.
-                              void refreshThread(active.id).catch(() => undefined);
-                            }
-                          }}
-                          className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
-                        >
-                          <Monitor className="size-4" strokeWidth={1.6} />
-                          <span className="hidden md:@xl/conversation:inline">
-                            <Trans>Computer</Trans>
-                          </span>
-                        </Button>
-                      ) : null}
                     </>
                   )}
+                  {!inGroup && active && (!isMemberChat || privateGrant) ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      title={t`Agent computer`}
+                      aria-expanded={panel === "computer"}
+                      onClick={() => {
+                        const next = panel === "computer" ? null : "computer";
+                        setPrivatePanel(privateGrant);
+                        setPanel(next);
+                        if (next === "computer" && active) {
+                          // Refresh run/computer so Take control isn't stuck on a stale busyBotName.
+                          void refreshThread(active.id).catch(() => undefined);
+                        }
+                      }}
+                      className="app-no-drag h-8 rounded-lg px-2.5 text-fg2 aria-expanded:bg-accent aria-expanded:text-foreground"
+                    >
+                      <Monitor className="size-4" strokeWidth={1.6} />
+                      <span className="hidden md:@xl/conversation:inline">
+                        <Trans>Computer</Trans>
+                      </span>
+                    </Button>
+                  ) : null}
                 </div>
               </>
             )}
@@ -8311,11 +8538,14 @@ export function ShellPage() {
                     Boolean(computerScreenError),
                   ) ? (
                     <ComputerMaintenanceActions
+                      key={privateGrant ?? active.id}
                       botId={active.id}
+                      memberGrant={privateGrant}
                       computer={computer}
                       onChanging={invalidateComputerBoot}
                       onChanged={async () => {
-                        await refreshThread(active.id);
+                        if (privateGrant) recheckComputerStatus.current?.(active.id);
+                        else await refreshThread(active.id);
                       }}
                     />
                   ) : null}
@@ -8437,7 +8667,7 @@ export function ShellPage() {
                   <p className="min-w-0 truncate text-[13.5px] text-muted-foreground" dir="auto">
                     {t`${active.name}'s screen`}
                   </p>
-                  <ComputerStorageButton botId={active.id} />
+                  {!isMemberChat && <ComputerStorageButton botId={active.id} />}
                 </div>
                 {computer?.state === "running" && computer.activeLimitAt ? (
                   <p className="mt-2 text-xs text-muted-foreground">
@@ -8695,6 +8925,7 @@ export function ShellPage() {
                         runAt = parsed.toISOString();
                       }
                       saved = await rpc.routines.update({
+                        ...(privateGrant && { memberGrant: privateGrant }),
                         routineId: targetRoutine.id,
                         ...modelPatch,
                         ...(nativeResult?.success ? { nativeTriggers: nativeResult.data } : {}),
@@ -8739,6 +8970,7 @@ export function ShellPage() {
                       });
                     } else {
                       const createInput = {
+                        ...(privateGrant && { memberGrant: privateGrant }),
                         botId: targetBotId,
                         ...modelPatch,
                         ...(nativeResult?.success ? { nativeTriggers: nativeResult.data } : {}),
@@ -8802,10 +9034,17 @@ export function ShellPage() {
                   setRunningRoutine(true);
                   setRoutineError(null);
                   try {
-                    await rpc.routines.testRun({ routineId: targetRoutine.id });
+                    await rpc.routines.testRun({
+                      ...(privateGrant && { memberGrant: privateGrant }),
+                      routineId: targetRoutine.id,
+                    });
+                    if (privateGrant && snapshotRef.current?.memberGrant !== privateGrant) return;
                     await refreshThread(targetBotId);
                   } catch (error) {
-                    if (activeBotId.current === targetBotId) {
+                    if (
+                      activeBotId.current === targetBotId &&
+                      snapshotRef.current?.memberGrant === privateGrant
+                    ) {
                       setRoutineError(errorText(error, t`Could not run routine`));
                     }
                   } finally {
@@ -9343,12 +9582,20 @@ export function ShellPage() {
             onCancel={() => setDeleteRoutineTarget(null)}
             onConfirm={async () => {
               const target = deleteRoutineTarget;
-              await rpc.routines.remove({ routineId: target.id });
+              await rpc.routines.remove({
+                ...(privateGrant && { memberGrant: privateGrant }),
+                routineId: target.id,
+              });
+              if (privateGrant && snapshotRef.current?.memberGrant !== privateGrant) return;
               setDeleteRoutineTarget(null);
               setEditingRoutine((current) => (current?.id === target.id ? null : current));
               if (activeBotId.current !== target.botId) return;
               await refreshThread(target.botId);
-              if (activeBotId.current === target.botId) setPanel("computer");
+              if (
+                activeBotId.current === target.botId &&
+                snapshotRef.current?.memberGrant === privateGrant
+              )
+                setPanel("computer");
             }}
           />
         ) : null}
@@ -9426,7 +9673,11 @@ export function ShellPage() {
             <div className="h-full w-2/3 rounded-full bg-primary" />
           </div>
         </div>
-      ) : computerOpen && computerBot ? (
+      ) : computerOpen &&
+        computerBot &&
+        (!isMemberChat || privatePanelOpen) &&
+        (computerBot.chatAccess?.kind !== "member" ||
+          (privatePanelOpen && computerBot.id === active?.id)) ? (
         <div className="fixed inset-0 z-30 bg-background">
           <div
             data-testid="computer-viewport"
@@ -9473,6 +9724,7 @@ export function ShellPage() {
                     botId={computerBot.id}
                     busy={teachBusy}
                     onStop={stopTeaching}
+                    onInputError={handleTeachingInputError}
                     variant="overlay"
                   />
                 ) : (
@@ -9496,7 +9748,7 @@ export function ShellPage() {
                   </span>
                 ) : null}
               </div>
-              <div className="flex items-center gap-3">
+              <div key={privateGrant ?? computerBot.id} className="flex items-center gap-3">
                 {composerRunning ? (
                   <Button
                     type="button"
@@ -9531,7 +9783,6 @@ export function ShellPage() {
                 ) : null}
                 {computerBot && !recordingSkill ? (
                   <TeachComputerOverlayControl
-                    key={computerBot.id}
                     botId={computerBot.id}
                     computer={computer}
                     busy={teachBusy}
@@ -9541,10 +9792,12 @@ export function ShellPage() {
                 {computerBot && !recordingSkill ? (
                   <ComputerMaintenanceActions
                     botId={computerBot.id}
+                    memberGrant={privateGrant}
                     computer={computer}
                     onChanging={invalidateComputerBoot}
                     onChanged={async () => {
-                      await refreshComputerFor(computerBot.id);
+                      if (privateGrant) recheckComputerStatus.current?.(computerBot.id);
+                      else await refreshComputerFor(computerBot.id);
                     }}
                   />
                 ) : null}
@@ -9614,6 +9867,7 @@ export function ShellPage() {
                         botId={computerBot.id}
                         skill={recordingSkill}
                         enabled={Boolean(recordingSkill)}
+                        onInputError={handleTeachingInputError}
                         screenWidth={computer?.screenWidth}
                         screenHeight={computer?.screenHeight}
                       />
@@ -9637,7 +9891,11 @@ export function ShellPage() {
     </div>
   );
 
-  return <PagesProvider value={pages}>{shell}</PagesProvider>;
+  return (
+    <MemberToolGrant.Provider value={privateGrant}>
+      <PagesProvider value={pages}>{shell}</PagesProvider>
+    </MemberToolGrant.Provider>
+  );
 }
 
 function privatePageSearch(params: URLSearchParams): string {

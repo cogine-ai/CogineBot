@@ -6,6 +6,7 @@ import {
   routineWakeupJob,
   runContinueJob,
   runQuotaResumeJob,
+  skillTeachingExpireJob,
 } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import { runQuotaWaitStateSchema } from "@rakazo/contracts";
@@ -122,6 +123,7 @@ export function createJobReconciler(
     notifications?: NotificationProvider;
     leadership?: ReconciliationLeadership;
     reconcileComputerUpdates?: () => Promise<void>;
+    reconcileMemberComputers?: () => Promise<void>;
     reconcileAbandonedBoots?: () => Promise<void>;
     reconcileComputerActiveLimits?: () => Promise<void>;
     reconcileGroupRunTeardowns?: () => Promise<void>;
@@ -150,6 +152,8 @@ export function createJobReconciler(
   let reconciling: Promise<void> | undefined;
   let reconcilingGroupRunTeardowns: Promise<void> | undefined;
   let reconcilingActiveLimits: Promise<void> | undefined;
+  let reconcilingComputerUpdates: Promise<void> | undefined;
+  let reconcilingMemberComputers: Promise<void> | undefined;
   let reconcilingCloudT3ExternalSessions: Promise<void> | undefined;
   let lastCompletedAt = Date.now();
   let nextAuditPruneAt = 0;
@@ -160,6 +164,7 @@ export function createJobReconciler(
   let routineCursor: Cursor | undefined;
   let controlCursor: ControlCursor | undefined;
   let controlScanDeadline: Date | undefined;
+  let recordingCursor: string | undefined;
 
   const reconcileRoutineRetries = async (now: Date) => {
     // Finish the due cohort before admitting newly due work. A failed publication
@@ -229,6 +234,22 @@ export function createJobReconciler(
             reconcilingGroupRunTeardowns = undefined;
           });
       }
+      if (!reconcilingComputerUpdates && deps.reconcileComputerUpdates) {
+        reconcilingComputerUpdates = Promise.resolve()
+          .then(deps.reconcileComputerUpdates)
+          .catch((error) => getLogger().error("computer maintenance reconciliation", error))
+          .finally(() => {
+            reconcilingComputerUpdates = undefined;
+          });
+      }
+      if (!reconcilingMemberComputers && deps.reconcileMemberComputers) {
+        reconcilingMemberComputers = Promise.resolve()
+          .then(deps.reconcileMemberComputers)
+          .catch((error) => getLogger().error("private computer cleanup", error))
+          .finally(() => {
+            reconcilingMemberComputers = undefined;
+          });
+      }
       if (!reconcilingActiveLimits && deps.reconcileComputerActiveLimits) {
         reconcilingActiveLimits = Promise.resolve()
           .then(deps.reconcileComputerActiveLimits)
@@ -254,7 +275,6 @@ export function createJobReconciler(
           deps.reconcileSignalPools,
           deps.reconcileUsageChecks,
           deps.reconcilePrivateReminders,
-          deps.reconcileComputerUpdates,
           deps.reconcileAbandonedBoots,
           deps.reconcileNativeEvents,
           async () => {
@@ -290,6 +310,33 @@ export function createJobReconciler(
         getLogger().error("stuck work reconciliation", error);
       }
       if (!(await reconcileRoutineRetries(now))) return;
+      // A recording can outlive the control lease if either expiry publication was lost.
+      // Page independently so a stuck recording cannot starve later ones.
+      try {
+        const expired = await deps.prisma.taughtSkill.findMany({
+          where: {
+            status: "recording",
+            expiresAt: { lte: now },
+            ...(recordingCursor && { id: { gt: recordingCursor } }),
+          },
+          select: { id: true },
+          orderBy: { id: "asc" },
+          take: batchSize,
+        });
+        recordingCursor = expired.length === batchSize ? expired.at(-1)?.id : undefined;
+        const replaceLockedBefore = new Date(now.getTime() - ABANDONED_QUEUED_LOCK_MS);
+        await publishAll(
+          expired.map(({ id }) =>
+            deps.jobs.enqueue({
+              ...skillTeachingExpireJob(id, now),
+              keepExisting: true,
+              replaceLockedBefore,
+            }),
+          ),
+        );
+      } catch (error) {
+        getLogger().error("teaching expiry reconciliation", error);
+      }
       const runCursorFilter = runCursor
         ? {
             OR: [
@@ -752,6 +799,8 @@ export function createJobReconciler(
       timer = undefined;
       await reconciling?.catch(() => undefined);
       await reconcilingGroupRunTeardowns;
+      await reconcilingComputerUpdates;
+      await reconcilingMemberComputers;
       await reconcilingActiveLimits;
       await reconcilingCloudT3ExternalSessions;
       await deps.leadership?.release();

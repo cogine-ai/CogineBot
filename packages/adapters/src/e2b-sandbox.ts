@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { CommandResult } from "@e2b/desktop";
 import {
   ApiClient,
@@ -44,9 +45,19 @@ import { streamWorkspaceBody } from "./workspace-save-policy.js";
 
 const E2B_WORKSPACE = "/home/user/rakazo-home";
 const E2B_BROWSER_PROFILES = `${E2B_WORKSPACE}/.browser-profiles`;
+const ALLOCATION_PREFIX = "allocation:";
+const CLEANUP_PREFIX = "allocation:cleanup:";
+
+function cleanupReference(ids: string[]) {
+  return CLEANUP_PREFIX + JSON.stringify(ids);
+}
 
 export interface E2BSandboxSdk {
-  create(options: ReturnType<typeof e2bCreateOptions>): Promise<Sandbox>;
+  create(
+    options: ReturnType<typeof e2bCreateOptions>,
+    onAllocation?: (sandboxId: string | null) => Promise<void>,
+  ): Promise<Sandbox>;
+  list?: typeof Sandbox.list;
   connect(id: string, options: { apiKey: string; timeoutMs: number }): Promise<Sandbox>;
   connectWithStartReceipt?(
     id: string,
@@ -162,11 +173,15 @@ class RetainedE2BSandbox extends Sandbox {
   }
 }
 
-export function e2bCreateOptions(botId: string, apiKey: string) {
+function computerMetadata(botId: string, allocation?: string) {
+  return { botId, rakazo: "computer", ...(allocation && { allocation }) };
+}
+
+export function e2bCreateOptions(botId: string, apiKey: string, allocation?: string) {
   return {
     apiKey,
     timeoutMs: sandboxIdleMs(),
-    metadata: { botId, rakazo: "computer" },
+    metadata: computerMetadata(botId, allocation),
     resolution: [1280, 800] as [number, number],
     lifecycle: { onTimeout: "pause" as const, autoResume: false },
   };
@@ -174,6 +189,7 @@ export function e2bCreateOptions(botId: string, apiKey: string) {
 
 const e2bSdk: E2BSandboxSdk = {
   create: createE2BComputer,
+  list: (options) => RetainedE2BSandbox.list(options),
   connect: (id, options) => RetainedE2BSandbox.connect(id, options),
   connectWithStartReceipt: RetainedE2BSandbox.connectWithStartReceipt,
   pause: (id, options) => RetainedE2BSandbox.pause(id, options),
@@ -264,6 +280,7 @@ export class E2BSandboxProvider implements SandboxProvider {
 
   private async box(computer: ComputerRef, explicitProvision = false): Promise<Sandbox> {
     const id = computer.providerRef || computer.id;
+    if (id.startsWith(ALLOCATION_PREFIX)) throw new Error("Computer allocation is incomplete");
     const operation = this.beginOperation(id);
     try {
       for (;;) {
@@ -351,12 +368,7 @@ export class E2BSandboxProvider implements SandboxProvider {
   }
 
   async provision(
-    request: {
-      botId: string;
-      homePath: string;
-      providerRef?: string;
-      providerKind?: ComputerRef["kind"];
-    },
+    request: Parameters<SandboxProvider["provision"]>[0],
     _context: AdapterContext,
   ): Promise<ComputerRef> {
     const id = request.providerKind === "e2b" ? request.providerRef : undefined;
@@ -367,7 +379,10 @@ export class E2BSandboxProvider implements SandboxProvider {
       }
     };
     try {
-      if (id) {
+      if (id?.startsWith(ALLOCATION_PREFIX)) {
+        await this.discardAllocation(request.botId, id, _context.signal);
+        await request.onAllocationResolved?.(id, null);
+      } else if (id) {
         // Before dispatch only. Once sent, keep the receipt available for lifecycle recovery.
         _context.signal.throwIfAborted();
         try {
@@ -394,8 +409,35 @@ export class E2BSandboxProvider implements SandboxProvider {
       }
       // The generation must survive box's rejection handoff until this dispatch decision.
       assertCurrent();
-      if (id) _context.signal.throwIfAborted();
-      const desktop = await this.sdk.create(e2bCreateOptions(request.botId, this.apiKey));
+      if (id || request.isolatedOnly) _context.signal.throwIfAborted();
+      // Persist a lookup key before create. A crash can lose the provider's response
+      // before the lifecycle replaces this provisional reference with the sandbox ID.
+      let allocation: string | undefined;
+      if (request.isolatedOnly && request.beforeWorkspaceReplacement) {
+        allocation = randomUUID();
+        const pending = ALLOCATION_PREFIX + allocation;
+        await request.beforeWorkspaceReplacement({
+          id: pending,
+          botId: request.botId,
+          kind: "e2b",
+          providerRef: pending,
+        });
+        try {
+          assertCurrent();
+          _context.signal.throwIfAborted();
+        } catch (error) {
+          await request.onAllocationResolved?.(pending, null);
+          throw error;
+        }
+      }
+      const resolve = request.onAllocationResolved;
+      const desktop = await this.sdk.create(
+        e2bCreateOptions(request.botId, this.apiKey, allocation),
+        allocation && resolve
+          ? (id) =>
+              resolve(ALLOCATION_PREFIX + allocation, id === null ? null : cleanupReference([id]))
+          : undefined,
+      );
       this.boxes.set(desktop.sandboxId, desktop);
       this.lastTouchedAt.set(desktop.sandboxId, Date.now());
       // A create already sent before teardown still returns its handle for caller cleanup.
@@ -509,10 +551,10 @@ export class E2BSandboxProvider implements SandboxProvider {
   async sendInput(
     computer: ComputerRef,
     input: ComputerInput,
-    _lease: ControlLeaseRef,
+    lease: ControlLeaseRef,
     context: AdapterContext,
   ): Promise<void> {
-    return this.desktops.sendInput(computer, input, context);
+    return this.desktops.sendInput(computer, input, context, lease.leaseId);
   }
   async observe(computer: ComputerRef, context: AdapterContext): Promise<ComputerObservation> {
     return this.desktops.observe(computer, context);
@@ -713,7 +755,7 @@ export class E2BSandboxProvider implements SandboxProvider {
     context: AdapterContext,
   ): Promise<SandboxPowerState> {
     const id = computer.providerRef || computer.id;
-    if (!this.sdk.getInfo) return "unknown";
+    if (id.startsWith(ALLOCATION_PREFIX) || !this.sdk.getInfo) return "unknown";
     try {
       const current = await this.sdk.getInfo(id, { apiKey: this.apiKey, signal: context.signal });
       if (current.sandboxId !== id) return "unknown";
@@ -727,6 +769,10 @@ export class E2BSandboxProvider implements SandboxProvider {
 
   async stop(computer: ComputerRef, context: AdapterContext): Promise<"gone" | undefined> {
     const id = computer.providerRef || computer.id;
+    if (id.startsWith(ALLOCATION_PREFIX)) {
+      await this.destroy(computer, context);
+      return "gone";
+    }
     this.forget(id);
     try {
       await this.sdk.pause(id, { apiKey: this.apiKey, signal: context.signal });
@@ -740,12 +786,60 @@ export class E2BSandboxProvider implements SandboxProvider {
     const id = computer.providerRef || computer.id;
     const cached = this.boxes.get(id);
     this.forget(id);
-    if (this.sdk.kill) {
+    if (id.startsWith(ALLOCATION_PREFIX)) {
+      await this.discardAllocation(computer.botId, id, context.signal);
+    } else if (this.sdk.kill) {
       await this.sdk.kill(id, { apiKey: this.apiKey, signal: context.signal });
     } else if (cached) {
       await cached.kill();
     } else {
       throw new Error("E2B cannot confirm teardown without its kill-by-ID endpoint");
+    }
+  }
+
+  async resolveAllocation(computer: ComputerRef, signal: AbortSignal) {
+    const { providerRef, botId } = computer;
+    if (!providerRef.startsWith(ALLOCATION_PREFIX) || providerRef.startsWith(CLEANUP_PREFIX))
+      return undefined;
+    const ids = await this.findAllocation(botId, providerRef, signal);
+    // Retrying DELETE by exact ID is safe even after a restart and an empty listing.
+    return ids.length ? cleanupReference(ids) : null;
+  }
+
+  private async findAllocation(botId: string, reference: string, signal: AbortSignal) {
+    if (!this.sdk.list) {
+      throw new Error("E2B cannot reconcile an interrupted computer allocation");
+    }
+    const apiKey = this.apiKey;
+    const allocation = reference.slice(ALLOCATION_PREFIX.length);
+    const metadata = computerMetadata(botId, allocation);
+    const pages = this.sdk.list({ apiKey, query: { metadata } });
+    const ids = new Set<string>();
+    while (pages.hasNext) {
+      signal.throwIfAborted();
+      for (const sandbox of await pages.nextItems({ signal })) {
+        const tags = sandbox.metadata;
+        if (tags.rakazo === "computer" && tags.botId === botId && tags.allocation === allocation)
+          ids.add(sandbox.sandboxId);
+      }
+    }
+    return [...ids];
+  }
+
+  // These sandboxes never reached workspace restore. Do not resume them to clean them up.
+  async discardAllocation(botId: string, reference: string, signal: AbortSignal) {
+    if (!this.sdk.kill || !reference.startsWith(ALLOCATION_PREFIX))
+      throw new Error("E2B cannot reconcile an interrupted computer allocation");
+    const ids: unknown = reference.startsWith(CLEANUP_PREFIX)
+      ? JSON.parse(reference.slice(CLEANUP_PREFIX.length))
+      : await this.findAllocation(botId, reference, signal);
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string" && id))
+      throw new Error("Invalid E2B allocation cleanup reference");
+    if (!ids.length) throw new Error("E2B computer allocation is not yet visible");
+    for (const id of ids) {
+      signal.throwIfAborted();
+      this.forget(id);
+      await this.sdk.kill(id, { apiKey: this.apiKey, signal });
     }
   }
 

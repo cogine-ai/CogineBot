@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { verifyDatabaseRestore } from "./database-restore.js";
 
 const state = vi.hoisted(() => ({
-  foreignWriter: false,
+  backendPids: vi.fn<() => number[]>(),
   connected: false,
   probeError: undefined as Error | undefined,
   connectCount: 1,
@@ -34,8 +34,10 @@ vi.mock("pg", async (importActual) => {
         state.ownerClosed = true;
       }
       async query(sql: string) {
-        if (sql.includes("pg_stat_activity"))
-          return { rows: [{ busy: state.foreignWriter || state.connected }] };
+        if (sql.includes("pg_stat_activity")) {
+          const pids = state.connected ? [999] : state.backendPids();
+          return { rows: pids.map((pid) => ({ pid })) };
+        }
         if (sql.includes('AS "databaseOwner"'))
           return {
             rows: [
@@ -69,7 +71,7 @@ vi.mock("./client.js", () => ({
       prisma: {
         $queryRaw: async () => {
           for (let i = 0; i < state.connectCount; i++) {
-            const client = new EventEmitter();
+            const client = Object.assign(new EventEmitter(), { processID: 100 + i });
             client.once("end", () => {
               state.connected = state.clients.some(
                 (entry) => entry !== client && entry.listenerCount("end") > 0,
@@ -96,7 +98,7 @@ const ownerUrl = "postgresql://owner:synthetic-owner@127.0.0.1:5432/restore_test
 const runtimeUrl = "postgresql://runtime:synthetic-runtime@127.0.0.1:5432/restore_test";
 
 beforeEach(() => {
-  state.foreignWriter = false;
+  state.backendPids.mockReset().mockReturnValue([]);
   state.connected = false;
   state.probeError = undefined;
   state.connectCount = 1;
@@ -167,8 +169,27 @@ describe("restore verifier connection teardown", () => {
     expect(state.ownerClosed).toBe(true);
   });
 
+  it("waits for closed probe backends to leave the server before accepting the restore", async () => {
+    state.connectCount = 2;
+    const verification = pendingVerification();
+    await verification.closeRequested;
+    state.backendPids.mockReturnValueOnce([100, 101]).mockReturnValueOnce([101]);
+    for (const client of state.clients) client.emit("end");
+    expect((await verification.result).value).toMatchObject({ connectionEnforced: true });
+  });
+
+  it("rejects a probe that remains on the server after the wait", async () => {
+    const verification = pendingVerification();
+    await verification.closeRequested;
+    state.backendPids.mockReturnValue([100]);
+    for (const client of state.clients) client.emit("end");
+    expect((await verification.result).error).toMatchObject({
+      message: "Stop database writers before verifying the restored database",
+    });
+  });
+
   it("still rejects another writer present before verification", async () => {
-    state.foreignWriter = true;
+    state.backendPids.mockReturnValue([999]);
     await expect(verifyDatabaseRestore(ownerUrl, [runtimeUrl])).rejects.toThrow(
       "Stop database writers",
     );
@@ -178,7 +199,7 @@ describe("restore verifier connection teardown", () => {
   it("still rejects another writer that arrives while the probe is closing", async () => {
     const verification = pendingVerification();
     await verification.closeRequested;
-    state.foreignWriter = true;
+    state.backendPids.mockReturnValueOnce([100]).mockReturnValueOnce([100, 999]);
     for (const client of state.clients) client.emit("end");
     expect((await verification.result).error).toMatchObject({
       message: "Stop database writers before verifying the restored database",

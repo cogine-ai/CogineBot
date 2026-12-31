@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { isIP, SocketAddress } from "node:net";
 import path from "node:path";
-import { MAX_DESKTOP_DISPLAY, screenPorts } from "@rakazo/core/node/desktop-runtime";
+import {
+  MAX_DESKTOP_DISPLAY,
+  sanitizeIdentifier,
+  screenPorts,
+} from "@rakazo/core/node/desktop-runtime";
 import type Docker from "dockerode";
 
 export const COMPUTER_IMAGE = process.env.RAKAZO_COMPUTER_IMAGE ?? "rakazo/computer:local";
@@ -414,6 +418,7 @@ interface PointerInput {
 export type SandboxInput =
   | { kind: "key"; key: string; modifiers?: string[] }
   | PointerInput
+  | { kind: "scroll"; direction: "up" | "down"; amount?: number }
   | { kind: "clipboard"; text: string };
 
 /** Keep the saved home mounted while applying deployment-selected isolation and resolver settings. */
@@ -480,14 +485,7 @@ export function containerCreateOptions(input: ComputerCreateInput) {
   };
 }
 
-export function sanitizeIdentifier(botId: string) {
-  const safe = botId.replace(/[^a-zA-Z0-9_.-]/g, "").slice(0, 40);
-  return safe || "box";
-}
-
-export function containerNameFor(botId: string) {
-  return `rakazo-bot-${sanitizeIdentifier(botId)}`;
-}
+export { containerNameFor, sanitizeIdentifier } from "@rakazo/core/node/desktop-runtime";
 
 export function computerNetworkNameFor(botId: string) {
   // Keep distinct botIds on distinct networks even when sanitization collapses
@@ -622,6 +620,10 @@ export function resolveComputerControlEndpoint(input: {
 }
 
 export function xdotoolCommand(input: SandboxInput): string[] {
+  if (input.kind === "scroll") {
+    const repeat = Math.min(Math.max(Math.round(input.amount ?? 3), 1), 20);
+    return ["xdotool", "click", "--repeat", String(repeat), input.direction === "up" ? "4" : "5"];
+  }
   if (input.kind === "key") {
     const key = mapKey(input.key);
     const mods = (input.modifiers ?? []).map(mapKey);

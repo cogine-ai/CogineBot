@@ -1,5 +1,6 @@
 import type { ComputerStatus } from "@rakazo/contracts";
 import { SCREEN_URL_RENEW_MS, screenRenewReadAt } from "./computer";
+import { memberAccessDenied } from "./user-error";
 
 export { SCREEN_URL_RENEW_MS };
 
@@ -34,6 +35,7 @@ export function createComputerRefresh(options: {
   onScreen: (url: string | null) => void;
   onReady: () => void;
   onInitialError: (error: unknown) => void;
+  onAccessDenied?: (error: unknown) => void;
 }) {
   let active = false;
   let paused = false;
@@ -64,6 +66,10 @@ export function createComputerRefresh(options: {
     clearTimeout(timer);
     request?.abort();
     request = undefined;
+  }
+
+  function handleAccessError(error: unknown) {
+    if (active && memberAccessDenied(error)) options.onAccessDenied?.(error);
   }
 
   function schedule() {
@@ -97,8 +103,9 @@ export function createComputerRefresh(options: {
           screenStatus = screenKey(status);
           screenReadAt = screenRenewReadAt(url, Date.now());
           options.onScreen(url);
-        } catch {
-          // Keep the last URL after a failed read; a successful null clears it.
+        } catch (error) {
+          // Keep a working stream across transient failures, never across revoked access.
+          if (options.onAccessDenied && memberAccessDenied(error)) throw error;
         }
       }
       if (!current()) return;
@@ -106,7 +113,9 @@ export function createComputerRefresh(options: {
       options.onReady();
       return status;
     } catch (error) {
-      if (current()) throw error;
+      if (!current()) return;
+      handleAccessError(error);
+      throw error;
     } finally {
       if (pendingRevision === requestRevision) pendingRevision = undefined;
       if (current()) schedule();
@@ -126,6 +135,7 @@ export function createComputerRefresh(options: {
   }
 
   return {
+    handleAccessError,
     refresh: (input?: { screenAttempts?: number }) => refresh(input),
     /** The viewer could not use the current URL: read a fresh one on the next poll. */
     invalidateScreen() {

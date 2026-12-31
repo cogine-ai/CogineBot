@@ -286,6 +286,24 @@ describe("host-aware sandbox", () => {
     expect(provisionHost).not.toHaveBeenCalled();
   });
 
+  it("keeps private provisioning off the host if selection changes or fails at dispatch", async () => {
+    const isolated = new FakeSandboxProvider();
+    const host = new DesktopSandboxProvider();
+    const selected = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error("Offline"));
+    const sandbox = new HostAwareSandbox(isolated, host, selected);
+    const local = vi.spyOn(host, "provision");
+    const remote = vi.spyOn(isolated, "provision");
+    const provision = () =>
+      sandbox.provision({ botId: "bot", homePath: hostRoot, isolatedOnly: true }, ctx);
+    await expect(provision()).rejects.toMatchObject({ name: "SandboxUnavailableError" });
+    await expect(provision()).rejects.toMatchObject({ name: "SandboxUnavailableError" });
+    expect(local).not.toHaveBeenCalled();
+    expect(remote).not.toHaveBeenCalled();
+  });
+
   it("refuses to dispatch an existing reference if host selection changed before boot", async () => {
     const isolated = new FakeSandboxProvider();
     const host = new DesktopSandboxProvider();

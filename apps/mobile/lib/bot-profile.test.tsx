@@ -1038,22 +1038,106 @@ it("waits for the Bot profile before loading creator routines on retry", async (
   expect(state.rpc.mock.calls.filter(([p]) => p === "routines/list")).toHaveLength(1);
 });
 
+it.each(["before", "after", "both denied"])(
+  "respects the latest private profile read when an older routine denial arrives %s",
+  async (order) => {
+    const routines = deferred<unknown>();
+    const reload = deferred<unknown>();
+    const profile = (grant: string) => ({
+      ...bot,
+      chatAccess: { kind: "member", grant, canWithdraw: true, revision: grant },
+    });
+    const denied = Object.assign(new Error("Access changed"), { status: 404 });
+    let refreshing = false;
+    state.rpc.mockImplementation(async (procedure, input) => {
+      if (procedure === "bots/get") return refreshing ? reload.promise : profile("old");
+      if (procedure === "routines/list")
+        return input.memberGrant === "old" ? routines.promise : [routine];
+      if (procedure === "bots/setTeamAccess") {
+        refreshing = true;
+        throw Object.assign(new Error("Revision changed"), { status: 409 });
+      }
+      return { revision: 1, content: "Team rule", editable: false, suggestions: [] };
+    });
+    await render();
+    await act(async () => button("Turn off team access").click());
+    await act(async () =>
+      state.alert.mock.calls[0]![2].find(
+        (a: { style: string }) => a.style === "destructive",
+      ).onPress(),
+    );
+    if (order === "after") await act(async () => reload.resolve(profile("new")));
+    await act(async () => routines.reject(denied));
+    if (order !== "after") {
+      expect(container.textContent).not.toMatch(/Computer|Morning review|Team rule/);
+    }
+    if (order === "both denied") {
+      await act(async () => reload.reject(denied));
+      expect(container.textContent).not.toMatch(/Computer|Morning review|Team rule/);
+      return;
+    }
+    if (order === "before") await act(async () => reload.resolve(profile("new")));
+    expect(container.textContent).toContain("Computer");
+    expect(container.textContent).toContain("Morning review");
+    expect(container.textContent).not.toContain("Try again.");
+  },
+);
+
+it.each(["bots/get", "routines/list"])(
+  "clears private tools and routine names when %s denies access on return",
+  async (route) => {
+    let failure: number | undefined;
+    state.rpc.mockImplementation(async (procedure) => {
+      if (procedure === route && failure) {
+        throw Object.assign(new Error("Access changed"), { status: failure });
+      }
+      if (procedure === "routines/list") return [routine];
+      if (procedure === "bots/teamMemory")
+        return { revision: 1, content: "Team rule", editable: false, suggestions: [] };
+      return { ...bot, chatAccess: { kind: "member", grant: "g", sharedChat: false } };
+    });
+    await render();
+    expect(container.textContent).toContain("Morning review");
+    expect(container.textContent).toContain("Computer");
+    expect(container.textContent).toContain("Team rule");
+    failure = 503;
+    await refocus();
+    expect(container.textContent).toContain("Computer");
+    expect(container.textContent).toContain("Try again.");
+    failure = 404;
+    await refocus();
+    expect(container.textContent).not.toMatch(
+      /Collect useful references|Morning review|Computer|Team rule/,
+    );
+    expect(container.textContent).toContain("Try again.");
+    failure = undefined;
+    await act(async () => button("Try again.").click());
+    expect(container.textContent).toContain("Morning review");
+  },
+);
+
 it.each([true, false])(
-  "keeps a private bot profile read-only and gates Space owner withdrawal (%s)",
+  "opens only the member’s private tools and gates Space owner withdrawal (%s)",
   async (canWithdraw) => {
     state.rpc.mockImplementation(async (proc) =>
-      proc === "bots/teamMemory"
-        ? { revision: 1, content: "Team rule", editable: false, suggestions: [] }
-        : {
-            ...bot,
-            chatAccess: { kind: "member", canWithdraw, revision: "r", grant: "g" },
-          },
+      proc === "routines/list"
+        ? []
+        : proc === "bots/teamMemory"
+          ? { revision: 1, content: "Team rule", editable: false, suggestions: [] }
+          : {
+              ...bot,
+              chatAccess: { kind: "member", canWithdraw, revision: "r", grant: "g" },
+            },
     );
     await render();
-    expect(state.rpc.mock.calls.some(([p]) => p === "routines/list")).toBe(false);
-    expect(container.textContent).not.toContain("Shared skills");
+    expect(state.rpc).toHaveBeenCalledWith(
+      "routines/list",
+      expect.objectContaining({ memberGrant: "g" }),
+      expect.anything(),
+    );
     expect(container.textContent).not.toContain("Chat settings");
-    expect(container.textContent).not.toContain("Computer");
+    expect(container.textContent).toContain("Computer");
+    expect(container.textContent).not.toContain("Shared skills");
     expect(container.textContent).not.toContain("New routine");
     expect(container.textContent?.includes("Turn off team access")).toBe(canWithdraw);
     expect(toggle()).toBeNull();
@@ -1078,6 +1162,8 @@ it.each([true, false])(
     expect(container.textContent).toContain("Team rule");
     expect(state.rpc.mock.calls.some(([p]) => p === "memory/list")).toBe(false);
     expect(container.textContent?.includes("Your private memory")).toBe(!sharedChat);
+    expect(container.textContent?.includes("Computer")).toBe(!sharedChat);
+    expect(state.rpc.mock.calls.some(([path]) => path === "routines/list")).toBe(!sharedChat);
     if (sharedChat) return;
     await act(async () => button("Your private memory").click());
     await act(async () => button(note.path).click());

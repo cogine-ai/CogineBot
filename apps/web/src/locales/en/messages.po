@@ -11614,3 +11614,19 @@ msgstr "Reachable"
 #: src/pages/bots/Detail.tsx
 msgid "Stop this run?"
 msgstr "Stop this run?"
+
+#: src/pages/Shell.tsx
+msgid "Computer limit reached."
+msgstr "Computer limit reached."
+
+#: src/pages/Shell.tsx
+msgid "Private computer unavailable."
+msgstr "Private computer unavailable."
+
+#: src/components/SpaceMembersSettings.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost."
+msgstr "Private computers to delete · {0}. Files stored only there will be lost."
+
+#: src/components/TeamAudience.tsx
+msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
+msgstr "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."

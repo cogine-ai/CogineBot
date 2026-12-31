@@ -6,11 +6,13 @@ import {
   computerStopClaimIsStale,
   computerSupportsTerminal,
   computerSupportsUpdate,
+  currentWorkspaceSaveProgress,
+  memberComputerResetStatus,
   powerProvider,
   toComputerRef,
 } from "@rakazo/adapters";
 import type { ComputerStatus } from "@rakazo/contracts";
-import { WorkspaceSaveFailureReasonSchema, WorkspaceSaveProgressSchema } from "@rakazo/contracts";
+import { WorkspaceSaveFailureReasonSchema } from "@rakazo/contracts";
 import { COMPUTER_ACTIVE_RUN_STATUSES, computerScreenSize } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 
@@ -85,9 +87,15 @@ export function toComputerStatus(
   } | null,
   busyBotName: string | null = null,
   sandbox?: SandboxProvider,
+  privateUnavailable?: ComputerStatus["privateUnavailable"],
 ): ComputerStatus {
-  const kind = ((computer?.kind.trim() ?? "fake") || "none") as ComputerStatus["kind"];
-  const mode = computer?.scope === "dedicated" ? "dedicated" : "team";
+  const kind = privateUnavailable
+    ? "none"
+    : (((computer?.kind.trim() ?? "fake") || "none") as ComputerStatus["kind"]);
+  const mode =
+    privateUnavailable || computer?.scope === "dedicated" || computer?.scope === "member"
+      ? "dedicated"
+      : "team";
   const screen = computerScreenSize(kind);
   const providerDisabled = !computer?.providerRef && sandbox?.describe().id === "none";
   if (kind === "none" || providerDisabled) {
@@ -96,6 +104,7 @@ export function toComputerStatus(
       mode,
       kind,
       state: "stopped",
+      ...(privateUnavailable && { privateUnavailable }),
       ...(providerDisabled ? { providerDisabled: true as const } : {}),
       controlHolder: "none",
       controlBotId: null,
@@ -109,6 +118,10 @@ export function toComputerStatus(
       terminalAvailable: false,
     };
   }
+  const canReset =
+    computer?.scope === "member" &&
+    busyBotName === null &&
+    memberComputerResetStatus(computer) === "available";
   let state: ComputerStatus["state"];
   switch (computer?.state) {
     case "quarantined":
@@ -119,7 +132,7 @@ export function toComputerStatus(
       state = computerStopClaimIsStale(computer.updatedAt) ? "quarantined" : "booting";
       break;
     case "suspending":
-      state = "stopping";
+      state = canReset ? "quarantined" : "stopping";
       break;
     case "stopped":
     case "booting":
@@ -153,22 +166,8 @@ export function toComputerStatus(
     !computer?.maintenanceId &&
     computer?.state !== "restoring" &&
     (state === "running" || state === "booting");
-  const storedProgress = computer?.workspaceSaveProgress;
+  const progress = computer ? currentWorkspaceSaveProgress(computer) : undefined;
   const storedFailure = computer?.workspaceSaveFailure;
-  const progress =
-    !computer?.stopRequestedAt &&
-    computer?.state === "suspending" &&
-    storedProgress &&
-    typeof storedProgress === "object" &&
-    "claimAt" in storedProgress &&
-    storedProgress.claimAt === computer.updatedAt?.toISOString() &&
-    "observedAt" in storedProgress &&
-    typeof storedProgress.observedAt === "string" &&
-    Number.isFinite(Date.parse(storedProgress.observedAt)) &&
-    !computerStopClaimIsStale(new Date(storedProgress.observedAt)) &&
-    "progress" in storedProgress
-      ? WorkspaceSaveProgressSchema.nullable().safeParse(storedProgress.progress)
-      : undefined;
   const failure =
     state === "running" &&
     storedFailure &&
@@ -187,7 +186,8 @@ export function toComputerStatus(
     state: unavailable ? "error" : state,
     ...(powerState ? { powerState } : {}),
     ...(recoveryBlocked ? { recoveryBlocked: true } : {}),
-    ...(progress?.success ? { workspaceSaveProgress: progress.data } : {}),
+    ...(computer?.scope === "member" && !recoveryBlocked ? { canReset } : {}),
+    ...(progress !== undefined ? { workspaceSaveProgress: progress } : {}),
     ...(failure?.success ? { workspaceSaveFailure: failure.data } : {}),
     ...(requiresExplicitWake ? { requiresExplicitWake: true as const } : {}),
     ...(deadline ? { activeLimitAt: deadline.toISOString() } : {}),
@@ -204,7 +204,11 @@ export function toComputerStatus(
     screenHeight: screen.height,
     homeRevision: computer?.homeRevision ?? null,
     busyBotName,
-    canUpdate: !unavailable && !recoveryBlocked && computerSupportsUpdate(kind),
+    canUpdate:
+      computer?.scope !== "member" &&
+      !unavailable &&
+      !recoveryBlocked &&
+      computerSupportsUpdate(kind),
     terminalAvailable: computerSupportsTerminal(kind),
   };
 }

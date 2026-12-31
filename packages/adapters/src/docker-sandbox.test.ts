@@ -31,6 +31,39 @@ describe("Docker sandbox", () => {
     vi.unstubAllEnvs();
   });
 
+  it("forwards the control generation for input, screen grants and releases", async () => {
+    const modes: unknown[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      modes.push(JSON.parse(String(init.body)));
+      return Response.json({ screenUrl: "https://screen.example.test" });
+    });
+    const provider = new DockerSandboxProvider("http://supervisor.test", "fixture");
+    const ref = {
+      id: "id",
+      botId: "bot",
+      kind: "docker" as const,
+      providerRef: "id",
+      controlGeneration: 7,
+    };
+    await provider.sendInput(
+      ref,
+      { kind: "scroll", direction: "down" },
+      { leaseId: "lease", holder: "user", fence: 0 },
+      context,
+    );
+    await provider.connectScreen(
+      ref,
+      { view: "stream", interactive: true, controlToken: "lease" },
+      context,
+    );
+    await provider.setScreenControl(ref, false, context, "lease");
+    expect(modes).toMatchObject([
+      { input: { kind: "scroll" }, leaseId: "lease", controlGeneration: 7 },
+      { interactive: true, controlToken: "lease", controlGeneration: 7 },
+      { interactive: false, controlToken: "lease", controlGeneration: 7 },
+    ]);
+  });
+
   it("fails closed before sending Git credentials to a plaintext network supervisor", async () => {
     vi.stubEnv("SANDBOX_GIT_SOCKET", undefined);
     const send = vi.fn();
@@ -306,6 +339,34 @@ describe("Docker sandbox", () => {
         { type: "stdout", data: "started" },
         { type: "exit", code: terminal ? 0 : 1 },
       ]);
+    },
+  );
+
+  it.each([undefined, "previous-container"])(
+    "records the private container name before dispatch (previous ID %s)",
+    async (providerRef) => {
+      const provider = new DockerSandboxProvider("http://supervisor.test", "fixture");
+      const beforeWorkspaceReplacement = vi.fn(async () => undefined);
+      const send = vi.fn(async () => Response.json({ id: "allocated" }));
+      vi.stubGlobal("fetch", send);
+      const ref = await provider.provision(
+        {
+          botId: "member-home",
+          homePath: "/tmp/home",
+          providerRef,
+          isolatedOnly: true,
+          beforeWorkspaceReplacement,
+        },
+        context,
+      );
+      expect(beforeWorkspaceReplacement).toHaveBeenCalledWith(
+        expect.objectContaining({
+          botId: "member-home",
+          providerRef: "rakazo-bot-member-home",
+        }),
+      );
+      expect(beforeWorkspaceReplacement).toHaveBeenCalledBefore(send);
+      expect(ref.providerRef).toBe("allocated");
     },
   );
 

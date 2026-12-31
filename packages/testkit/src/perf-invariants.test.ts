@@ -639,7 +639,7 @@ describe("M1–M6 Architectural Invariant Suite (Offline)", () => {
           async () => emulator.model,
           { owner: "worker", fence: 1 },
           new AbortController().signal,
-          { beforeDispatch: async () => true, onWork: vi.fn() },
+          { beforeDispatch: async () => true, onWork: vi.fn(), registerScreen: vi.fn() },
         );
       };
 

@@ -172,6 +172,7 @@ export const FR_MESSAGES: Record<string, string> = {
   "Manage permissions": "Gérer les autorisations",
   "Bot memory": "Mémoire du bot",
   "Can edit": "Peut modifier",
+  "Computer limit reached.": "Nombre maximal d’ordinateurs atteint.",
   Conversation: "Conversation",
   "Couldn’t update memory.": "Impossible de mettre à jour la mémoire.",
   Decline: "Refuser",
@@ -196,6 +197,11 @@ export const FR_MESSAGES: Record<string, string> = {
     "La mémoire a été modifiée ailleurs. Copiez votre brouillon avant de recharger.",
   "No notes yet": "Aucune note pour le moment",
   "Private chats": "Discussions privées",
+  "Private computer unavailable.": "L’ordinateur privé est indisponible.",
+  "Private computers to delete · {count}. Files stored only there will be lost.":
+    "Ordinateurs privés à supprimer · {count}. Les fichiers enregistrés uniquement sur ces ordinateurs seront perdus.",
+  "Private computers to delete · {count}. Files stored only there will be lost. Chat attachments stay.":
+    "Ordinateurs privés à supprimer · {count}. Les fichiers enregistrés uniquement sur ces ordinateurs seront perdus. Les pièces jointes de la discussion seront conservées.",
   "Resume the shared chat?": "Reprendre la discussion partagée ?",
   "Shared chat": "Discussion partagée",
   "Shared chat · Everyone can edit": "Discussion partagée · Tout le monde peut modifier",

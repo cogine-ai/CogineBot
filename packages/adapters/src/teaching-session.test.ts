@@ -38,18 +38,17 @@ function recordingDeps(skill: ReturnType<typeof skillRow>) {
   const tx = {
     $executeRaw: vi.fn(),
     taughtSkill: {
-      findUniqueOrThrow: vi.fn(async () => current),
+      findUnique: vi.fn(async () => current),
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         current = { ...current, ...data };
         return current;
       }),
     },
     message: {
-      findMany: vi
-        .fn()
-        .mockResolvedValue([
-          { id: "message-1", blocks: [{ kind: "skill_draft", skillId: "skill-1" }] },
-        ]),
+      findFirst: vi.fn().mockResolvedValue({
+        id: "message-1",
+        blocks: [{ kind: "skill_draft", skillId: "skill-1" }],
+      }),
     },
     bot: {
       findUnique: vi.fn(),
@@ -58,7 +57,7 @@ function recordingDeps(skill: ReturnType<typeof skillRow>) {
       update: vi.fn(async () => ({ nextEventSeq: 2 })),
     },
     event: {
-      findMany: vi.fn().mockResolvedValue([]),
+      findFirst: vi.fn().mockResolvedValue(null),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
         id: "event-1",
         seq: 1,
@@ -81,16 +80,6 @@ function recordingDeps(skill: ReturnType<typeof skillRow>) {
           findUnique: vi.fn(),
         },
         computer: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
-        message: {
-          findMany: vi
-            .fn()
-            .mockResolvedValue([
-              { id: "message-1", blocks: [{ kind: "skill_draft", skillId: "skill-1" }] },
-            ]),
-        },
-        event: {
-          findMany: vi.fn().mockResolvedValue([]),
-        },
       },
       events: { append: vi.fn(), notify: vi.fn(), finalizeComputerControlRelease: vi.fn() },
       jobs: { enqueue: vi.fn(), cancel: vi.fn() },
@@ -223,7 +212,7 @@ describe("expireTaughtSkillTeaching", () => {
       thread: { id: "thread-1" },
       computer: null,
     });
-    tx.event.findMany = vi.fn().mockResolvedValue([{ payload: { skillId: "skill-1" } }]);
+    tx.event.findFirst.mockResolvedValue({ id: "event-1" });
     await expireTaughtSkillTeaching(deps as never, "skill-1");
     expect(tx.event.create).not.toHaveBeenCalled();
     expect(deps.events.notify).not.toHaveBeenCalled();
@@ -254,6 +243,35 @@ describe("completeTeachingSession", () => {
 });
 
 describe("recordTeachingInputEvent", () => {
+  it.each([null, "private"])(
+    "only looks up a recording on the input computer's thread (%s)",
+    async (memberThreadId) => {
+      const { deps } = recordingDeps(skillRow({ status: "draft" }));
+      await recordTeachingInputEvent(
+        deps as never,
+        { spaceId: "workspace-1", userId: "user-1" } as never,
+        "bot-1",
+        { kind: "key", key: "x" },
+        {
+          id: "computer",
+          memberThreadId,
+          providerRef: "box",
+          screenGeneration: 1,
+          controlLeaseId: "lease",
+        },
+      );
+      expect(deps.prisma.taughtSkill.findFirst).toHaveBeenCalledWith({
+        where: {
+          spaceId: "workspace-1",
+          userId: "user-1",
+          botId: "bot-1",
+          status: "recording",
+          memberThreadId,
+        },
+      });
+    },
+  );
+
   it.each(["restore pending", "new generation", "control lost", "still current"] as const)(
     "handles %s after the initial input authorization",
     async (change) => {
@@ -623,6 +641,27 @@ describe("applyTeachingDesktopInput", () => {
       expect.anything(),
       expect.anything(),
     );
+  });
+
+  it("binds scrolling to the human lease and refuses input after release", async () => {
+    const sandbox = { sendInput: vi.fn() };
+    const scroll = { kind: "scroll", direction: "up", amount: 2 } as const;
+    await applyTeachingDesktopInput(sandbox as never, computer, scroll, {} as never);
+    expect(sandbox.sendInput).toHaveBeenCalledWith(
+      expect.anything(),
+      scroll,
+      expect.objectContaining({ leaseId: computer.controlLeaseId, holder: "user" }),
+      expect.anything(),
+    );
+    await expect(
+      applyTeachingDesktopInput(
+        sandbox as never,
+        { ...computer, controlLeaseId: null },
+        scroll,
+        {} as never,
+      ),
+    ).resolves.toBe("stale");
+    expect(sandbox.sendInput).toHaveBeenCalledOnce();
   });
 
   it("sends browser key names as X11 keysyms", async () => {

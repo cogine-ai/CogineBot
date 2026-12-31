@@ -35,8 +35,10 @@ import {
   ManagedWorkspaceFullSchema,
 } from "@rakazo/contracts";
 import { boundedSandboxCommandTimeoutMs, resolveSupervisorToken } from "@rakazo/core";
+import { containerNameFor } from "@rakazo/core/node/desktop-runtime";
 import { outgoingCorrelationHeaders } from "@rakazo/logging";
 import { Agent, fetch as gitFetch } from "undici";
+import { ComputerScreenUnavailableError } from "./computer-screens.js";
 import {
   boundedComputerActions,
   clampRounded,
@@ -336,9 +338,20 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   async provision(
-    request: { botId: string; homePath: string; scope?: "dedicated" | "team" },
+    request: Parameters<SandboxProvider["provision"]>[0],
     context: AdapterContext,
   ): Promise<ComputerRef> {
+    // Even a resume can replace the container. The name still resolves if the new ID is lost.
+    if (request.isolatedOnly && request.beforeWorkspaceReplacement) {
+      const name = containerNameFor(request.botId);
+      await request.beforeWorkspaceReplacement({
+        id: name,
+        botId: request.botId,
+        kind: "docker",
+        providerRef: name,
+      });
+      context.signal.throwIfAborted();
+    }
     const res = await fetch(this.url("/computers"), {
       method: "POST",
       headers: { ...this.headers(context, request.botId), "content-type": "application/json" },
@@ -542,6 +555,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       body: JSON.stringify({
         interactive: request.interactive === true,
         controlToken: request.controlToken,
+        controlGeneration: computer.controlGeneration,
         revokeControl: false,
       }),
       signal: context.signal,
@@ -590,7 +604,11 @@ export class DockerSandboxProvider implements SandboxProvider {
     const res = await fetch(this.url(`/computers/${computer.id}/screen-mode`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
-      body: JSON.stringify({ interactive, controlToken }),
+      body: JSON.stringify({
+        interactive,
+        controlToken,
+        controlGeneration: computer.controlGeneration,
+      }),
       signal: context.signal,
     });
     if (!res.ok) {
@@ -615,14 +633,20 @@ export class DockerSandboxProvider implements SandboxProvider {
     lease: ControlLeaseRef,
     context: AdapterContext,
   ): Promise<void> {
+    await context.assertScreenInput?.();
     const res = await fetch(this.url(`/computers/${computer.id}/input`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
-      body: JSON.stringify({ input, leaseId: lease.leaseId }),
+      body: JSON.stringify({
+        input,
+        leaseId: lease.leaseId,
+        controlGeneration: computer.controlGeneration,
+      }),
       signal: context.signal,
     });
     if (!res.ok) {
       const detail = await safeBody(res, context.signal);
+      if (res.status === 409) throw new ComputerScreenUnavailableError();
       throw new Error(`sandbox input failed: ${res.status} ${detail}`.trim());
     }
   }
@@ -656,6 +680,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   async act(computer: ComputerRef, request: ComputerActionRequest, context: AdapterContext) {
     const actions = boundedComputerActions(request.actions);
+    await context.assertScreenInput?.();
     const res = await fetch(this.url(`/computers/${computer.id}/actions`), {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },

@@ -30,13 +30,20 @@ import type {
 } from "@rakazo/adapter-kit";
 import {
   SandboxDamagedError,
+  SandboxRateLimitError,
   SandboxUnavailableError,
+  SandboxUnresponsiveError,
   WorkspaceTooLargeError,
 } from "@rakazo/adapter-kit";
 import { boundedSandboxCommandTimeoutMs } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
 import { boxResponseError, wrapBoxCall } from "./box-errors.js";
-import { normalizeWorkspacePath, shellQuote, workspacePath } from "./computer-support.js";
+import {
+  createWithoutLookupKey,
+  normalizeWorkspacePath,
+  shellQuote,
+  workspacePath,
+} from "./computer-support.js";
 import {
   PORTABLE_TRANSFER_BATCH_BYTES,
   shouldSkipPortableWorkspaceFile,
@@ -155,12 +162,7 @@ export class BoxSandboxProvider implements SandboxProvider {
   }
 
   async provision(
-    request: {
-      botId: string;
-      homePath: string;
-      providerRef?: string;
-      providerKind?: ComputerRef["kind"];
-    },
+    request: Parameters<SandboxProvider["provision"]>[0],
     context: AdapterContext,
   ): Promise<ComputerRef> {
     const reconnecting = request.providerRef && request.providerKind === "box";
@@ -176,11 +178,7 @@ export class BoxSandboxProvider implements SandboxProvider {
   }
 
   private async provisionOnce(
-    request: {
-      botId: string;
-      providerRef?: string;
-      providerKind?: ComputerRef["kind"];
-    },
+    request: Parameters<SandboxProvider["provision"]>[0],
     context: AdapterContext,
   ): Promise<ComputerRef> {
     if (request.providerRef && request.providerKind === "box") {
@@ -207,19 +205,36 @@ export class BoxSandboxProvider implements SandboxProvider {
       }
     }
 
-    const created = await this.client.create(
-      {
-        createBoxRequest: {
-          ttlSeconds: BOX_TTL_SECONDS,
-          noEnv: true,
-          env: {
-            RAKAZO_BOT_ID: request.botId,
-            RAKAZO_SANDBOX: "computer",
+    const create = () =>
+      this.client
+        .create(
+          {
+            createBoxRequest: {
+              ttlSeconds: BOX_TTL_SECONDS,
+              noEnv: true,
+              env: {
+                RAKAZO_BOT_ID: request.botId,
+                RAKAZO_SANDBOX: "computer",
+              },
+            },
           },
-        },
-      },
-      { signal: context.signal },
-    );
+          { signal: context.signal },
+        )
+        .catch(async (error: unknown) => {
+          const cause =
+            error instanceof SandboxRateLimitError || error instanceof SandboxUnresponsiveError
+              ? error.cause
+              : error;
+          if (
+            request.isolatedOnly &&
+            cause instanceof ResponseError &&
+            [400, 401, 402, 403, 404, 422, 429].includes(cause.response.status)
+          ) {
+            await request.onAllocationResolved?.(null, null);
+          }
+          throw error;
+        });
+    const created = await createWithoutLookupKey(request, context.signal, create);
     return this.ref(created.box.id, request.botId, true);
   }
 
@@ -344,10 +359,10 @@ export class BoxSandboxProvider implements SandboxProvider {
   async sendInput(
     computer: ComputerRef,
     input: ComputerInput,
-    _lease: ControlLeaseRef,
+    lease: ControlLeaseRef,
     context: AdapterContext,
   ): Promise<void> {
-    return this.desktops.sendInput(computer, input, context);
+    return this.desktops.sendInput(computer, input, context, lease.leaseId);
   }
   async observe(computer: ComputerRef, context: AdapterContext): Promise<ComputerObservation> {
     return this.desktops.observe(computer, context);

@@ -1,6 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { TERMINAL_SERVER_PROGRAM } from "./terminal-server.js";
+
+export function sanitizeIdentifier(botId: string) {
+  const safe = botId.replace(/[^a-zA-Z0-9_.-]/g, "").slice(0, 40);
+  return safe || "box";
+}
+
+export function containerNameFor(botId: string) {
+  return `rakazo-bot-${sanitizeIdentifier(botId)}`;
+}
+
 // Each live Chrome needs a private debugger port. This is the TCP address-space
 // boundary, not a product limit on bots or saved browser profiles.
 export const MAX_DESKTOP_DISPLAY = 65535 - 9221;
@@ -853,6 +863,48 @@ function acceptLeaseCommand(leaseId?: string, release = false) {
   ];
 }
 
+// Keep the generation across display recycling. A release can precede the first grant.
+function controlGenerationCommand(
+  generation: number | undefined,
+  operation: "check" | "grant" | "revoke",
+) {
+  if (generation === undefined)
+    return operation === "revoke" ? [] : ['[ ! -f "$slot.control-floor" ] || exit 75'];
+  if (!Number.isSafeInteger(generation) || generation < 0)
+    throw new Error("invalid control generation");
+  const next = operation === "revoke" ? generation + 1 : generation;
+  return [
+    'floor=0; if [ -f "$slot.control-floor" ]; then floor=$(cat "$slot.control-floor"); fi',
+    ...(operation === "revoke" ? [] : [`[ ${generation} -ge "$floor" ] || exit 75`]),
+    // Retrying a failed revoke must still tear down the matching transport.
+    ...(operation === "check"
+      ? []
+      : [
+          `if [ ${next} -gt "$floor" ]; then`,
+          `  echo ${next} >"$slot.control-floor.next"`,
+          '  mv "$slot.control-floor.next" "$slot.control-floor"',
+          "fi",
+        ]),
+  ];
+}
+
+// Unbound actions require a free screen. Passive observations omit the check.
+function requireScreenControl(
+  token?: string,
+  generation?: number,
+  operation: "check" | "grant" = "check",
+) {
+  if (token === undefined) return [];
+  // Teaching can send a gesture before the stream is published. A versioned
+  // lease can use a free display, but never a released or replaced one.
+  if (token && generation !== undefined)
+    return [
+      `[ -z "$control_token" ] || [ "$control_token" = ${shellQuote(token)} ] || exit 75`,
+      ...controlGenerationCommand(generation, operation),
+    ];
+  return [`[ "$control_token" = ${shellQuote(token)} ] || exit 75`];
+}
+
 /** Run one finite operation only while its observed allocation still owns the display. */
 export function desktopWorkCommand(
   screenId: string,
@@ -861,6 +913,8 @@ export function desktopWorkCommand(
   index: number,
   viewToken: string,
   command: string,
+  expectedControl?: string,
+  controlGeneration?: number,
 ) {
   screenPorts(index, env);
   if (!/^[A-Za-z0-9_-]+$/.test(viewToken)) throw new Error("invalid desktop view token");
@@ -870,10 +924,39 @@ export function desktopWorkCommand(
     `[ "$index" = ${shellQuote(String(index))} ] && [ "$view_token" = ${shellQuote(viewToken)} ] || exit 75`,
     'case "$state" in active|idle) ;; *) exit 75 ;; esac',
     ...(leaseId === undefined ? [] : [`[ "$current" = ${shellQuote(leaseId)} ] || exit 75`]),
+    ...requireScreenControl(expectedControl, controlGeneration, "grant"),
     UNLOCK_REGISTRY,
     // The parent retains the lifecycle lock; background GUI children must not inherit it.
     `bash -eu -c ${shellQuote(command)} desktop-work 8>&- 9>&-`,
   ].join("\n");
+}
+
+type DesktopControl = { generation?: number; expectedToken?: string } | { releasedThrough: number };
+
+function prepareScreenControl(control?: DesktopControl) {
+  if (!control) return [];
+  // A paused host can retain a released lease. Recycle only its transports,
+  // never the browser or a more recent takeover.
+  if ("releasedThrough" in control)
+    return [
+      ...controlGenerationCommand(control.releasedThrough, "revoke"),
+      'if [ -n "$control_token" ]; then',
+      `  [ "$floor" -le ${control.releasedThrough} ] || exit 75`,
+      "  replace_access=1",
+      "fi",
+    ];
+  const { expectedToken, generation } = control;
+  if (expectedToken === undefined) return controlGenerationCommand(generation, "check");
+  if (!expectedToken || generation === undefined) return requireScreenControl(expectedToken);
+  // Teaching input may precede the stream. Only a strictly newer lease can
+  // retire another token. The gesture itself rechecks the resulting slot.
+  return [
+    ...controlGenerationCommand(generation, "grant"),
+    `if [ -n "$control_token" ] && [ "$control_token" != ${shellQuote(expectedToken)} ]; then`,
+    `  [ "$floor" -lt ${generation} ] || exit 75`,
+    "  replace_access=1",
+    "fi",
+  ];
 }
 
 /** Allocate a live slot while keeping the durable profile keyed by bot identity. */
@@ -882,11 +965,14 @@ export function managedDesktopCommand(
   leaseId: string | undefined,
   env: DesktopEnvironment,
   viewToken: string,
+  control?: DesktopControl,
 ) {
   return [
     ...registryLockCommand(screenId),
     ...acceptLeaseCommand(leaseId),
     'case "$state" in active|idle) ;; *) exit 75 ;; esac',
+    "replace_access=0",
+    ...prepareScreenControl(control),
     'if [ -n "$control_token" ]; then [[ "$control_token" =~ ^[A-Za-z0-9_-]{1,128}$ ]] && [[ "$control_version" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || exit 75; fi',
     "retain_idle=0; retained_idle_at=$idle_at",
     'if [ "$state" = idle ] && [ -z "$control_token" ] && [ -z "$revoking_token" ]; then retain_idle=1; fi',
@@ -939,7 +1025,6 @@ else:
     "  fi",
     '  [ -n "$index" ] || exit 75',
     "fi",
-    "replace_access=0",
     'if [ -n "$incoming" ] && [ -n "$current" ] && [ "$incoming" != "$current" ]; then',
     // biome-ignore lint/suspicious/noTemplateCurlyInString: generated shell parameter expansion
     '  [ "${incoming%:*}" = "${current%:*}" ] || replace_access=1',
@@ -1027,6 +1112,7 @@ export function desktopControlCommand(
   interactive: boolean,
   token: string,
   grantVersion?: string,
+  options?: { generation?: number; viewToken?: string },
 ) {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(token)) throw new Error("invalid control token");
   if (grantVersion && !/^[A-Za-z0-9_-]{1,64}$/.test(grantVersion))
@@ -1036,6 +1122,9 @@ export function desktopControlCommand(
   const versionedCleanup = !interactive && Boolean(grantVersion);
   return [
     ...registryLockCommand(screenId),
+    ...(!interactive && !versionedCleanup
+      ? controlGenerationCommand(options?.generation, "revoke")
+      : []),
     `[ -f "$slot" ] || exit ${interactive ? 75 : 0}`,
     ...(versionedCleanup
       ? [
@@ -1053,6 +1142,15 @@ export function desktopControlCommand(
             `if [ -n "$control_token" ] && [ "$control_token" != ${shellQuote(token)} ]; then exit 0; fi`,
             `if [ "$control_token" != ${shellQuote(token)} ] && [ "$revoking_token" != ${shellQuote(token)} ] && [ "$(cat /tmp/rakazo/control-token-$((index + ${env.displayStart})) 2>/dev/null || true)" != ${shellQuote(token)} ]; then exit 0; fi`,
           ]),
+    ...(options?.viewToken
+      ? [`[ "$view_token" = ${shellQuote(options.viewToken)} ] || exit 75`]
+      : []),
+    ...(interactive ? controlGenerationCommand(options?.generation, "grant") : []),
+    ...(interactive && options?.viewToken
+      ? [
+          `if [ "$control_token" = ${shellQuote(token)} ]; then echo RAKAZO_CONTROL_REUSED; exit 0; fi`,
+        ]
+      : []),
     ...(!versionedCleanup ? ['[ -n "$incoming" ] && current=$incoming || true'] : []),
     ...(interactive ? [`control_version=${shellQuote(grantVersion ?? randomUUID())}`] : []),
     `control_token=""; revoking_token=${shellQuote(token)}; idle_at=""; state=blocked; write_slot`,
@@ -1062,6 +1160,21 @@ export function desktopControlCommand(
     `control_token=${shellQuote(interactive ? token : "")}; revoking_token=""; state=active`,
     ...(!interactive ? ['control_version=""'] : []),
     "write_slot",
+  ].join("\n");
+}
+
+/** Adopt a concurrent grant only after its URL has been published successfully. */
+export function confirmDesktopControlCommand(
+  screenId: string,
+  viewToken: string,
+  token: string,
+  version: string,
+) {
+  return [
+    ...registryLockCommand(screenId),
+    `[ "$view_token" = ${shellQuote(viewToken)} ] && [ "$state" = active ] || exit 75`,
+    ...requireScreenControl(token),
+    `control_version=${shellQuote(version)}; write_slot`,
   ].join("\n");
 }
 

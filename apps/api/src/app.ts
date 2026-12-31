@@ -34,6 +34,7 @@ import {
   applyMessagingOutboundStatus,
   CodexCatalogCache,
   ComposioConnector,
+  canRetireMemberComputer,
   canRunDynamicMessagingSurface,
   connectorBatchApprovalFromEffect,
   createAbandonedBootRecovery,
@@ -94,6 +95,7 @@ import {
   RunStarter,
   reconcileCloudAgents,
   reconcileComputerUpdates,
+  reconcileMemberComputers,
   reconcilePendingSignals,
   removePiUserSessions,
   ScriptedAgentRuntime,
@@ -134,6 +136,7 @@ import {
   pushSessionExpiresAt,
   requireMembership,
   runAsSystem,
+  soleOrganizationMember,
   verifyRealtimeDatabase,
   verifyRuntimeDatabase,
 } from "@rakazo/db";
@@ -149,7 +152,7 @@ import { requestLogging } from "@rakazo/logging/hono";
 import { MarkdownMemoryStore } from "@rakazo/memory";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { eraseMemberChats } from "./artifacts.js";
+import { beginMemberChatErasure, eraseMemberChats } from "./artifacts.js";
 import { createBillingService } from "./billing.js";
 import { mountBillingRoutes } from "./billing-webhook.js";
 import { createAuditRequestIpReader } from "./client-ip.js";
@@ -596,8 +599,26 @@ async function buildApp(
     onEmailError: (error) => getLogger().error("transactional email delivery failed", error),
     extraOrigins: [...MOBILE_AUTH_ORIGINS, ...env.extraWebOrigins],
     beforeDeleteUser: async (userId) => {
-      // First, so a provider failure aborts deletion before anything is destroyed.
+      // Only a last member's deletion cascades through the Space. A bot handoff
+      // can leave them with an attached computer as well as prior retirements.
+      const where = {
+        scope: "member",
+        space: { organization: { members: soleOrganizationMember(userId) } },
+      };
+      const machines = await prisma.computer.findMany({ where });
+      if (machines.some((m) => m.userId !== userId || !canRetireMemberComputer(sandbox, m)))
+        return "cleanup-pending";
+
       await billing?.cancelForDeletedUser(userId);
+      await beginMemberChatErasure(prisma, userId);
+      if (machines.length)
+        await reconcileMemberComputers(
+          { prisma, sandbox, home, jobs, events },
+          machines.map((m) => m.id),
+        );
+      // Recheck the full scope in case a computer appeared before revocation.
+      if (await prisma.computer.findFirst({ where, select: { id: true } }))
+        return "cleanup-pending";
       await eraseMemberChats({ prisma, artifacts }, userId);
       const bots = await prisma.bot.findMany({
         where: { userId },
@@ -780,6 +801,8 @@ async function buildApp(
           await reconcilePendingSignals({ prisma, jobs });
         },
         reconcileComputerUpdates: () => reconcileComputerUpdates({ prisma, jobs }),
+        reconcileMemberComputers: () =>
+          reconcileMemberComputers({ prisma, sandbox, home, jobs, events }),
         reconcileAbandonedBoots: createAbandonedBootRecovery({ prisma, events }),
         reconcileComputerActiveLimits: createComputerActiveLimitRecovery({ prisma, sandbox, jobs }),
         reconcileGroupRunTeardowns: groupRunTeardowns.reconcile,

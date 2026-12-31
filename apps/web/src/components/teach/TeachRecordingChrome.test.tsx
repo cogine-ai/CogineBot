@@ -5,6 +5,8 @@ import type { ComponentProps, ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
+import { MemberToolGrant } from "../../lib/member-tools";
+import { TeachCaptureOverlay } from "./TeachCaptureOverlay";
 import { enqueueTeachComputerInput } from "./teach-computer-input-chain";
 
 const computerInput = vi.hoisted(() => vi.fn());
@@ -113,6 +115,54 @@ async function typeProtected(container: HTMLElement, value: string) {
 beforeEach(() => {
   computerInput.mockReset();
   computerInput.mockResolvedValue({ ok: true });
+});
+
+it("binds queued keys, clicks and scrolls to the recording that captured them", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const { container, root } = mount();
+  const botId = "bot-queue";
+  const draw = (id: string) =>
+    act(async () => {
+      root.render(
+        <MemberToolGrant.Provider value={`grant-${id}`}>
+          <TeachCaptureOverlay botId={botId} skill={recording(id)} enabled />
+        </MemberToolGrant.Provider>,
+      );
+    });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  void enqueueTeachComputerInput(botId, () => hold);
+  try {
+    await draw("first");
+    const overlay = container.querySelector<HTMLElement>('[data-testid="teach-capture-overlay"]')!;
+    overlay.setPointerCapture = vi.fn();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    overlay.dispatchEvent(new MouseEvent("pointerdown", { clientX: 10, clientY: 10 }));
+    overlay.dispatchEvent(new WheelEvent("wheel", { deltaY: 80 }));
+    await draw("next");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+    release();
+    await enqueueTeachComputerInput(botId, async () => {});
+    expect(
+      computerInput.mock.calls.map(([input]) => [
+        input.kind,
+        input.payload.skillId,
+        input.memberGrant,
+      ]),
+    ).toEqual([
+      ["key", "first", "grant-first"],
+      ["pointer", "first", "grant-first"],
+      ["scroll", "first", "grant-first"],
+      ["key", "next", "grant-next"],
+    ]);
+  } finally {
+    release();
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
 });
 
 it("shows protected input in the recording chrome", async () => {

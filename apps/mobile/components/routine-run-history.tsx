@@ -9,17 +9,22 @@ import type { MobileScope } from "../lib/mobile-scope";
 import { isMobileScopeCurrent } from "../lib/mobile-scope";
 import { useMobileTokens } from "../lib/native";
 import { spaceRequestContext } from "../lib/space-request-context";
+import { memberAccessDenied } from "../lib/user-error";
 import { NativeActionButton } from "./native-action-button";
 import { RunErrorNotice } from "./run-error-notice";
 
 /** An existing Routine's history is read-only, including its failure diagnostics. */
 export function RoutineRunHistory({
   routineId,
+  memberGrant,
+  onAccessDenied,
   owner,
   spaceId,
   isCurrent,
 }: {
   routineId: string;
+  memberGrant?: string;
+  onAccessDenied?: (error: unknown) => void;
   owner: MobileScope;
   spaceId: string;
   isCurrent: () => boolean;
@@ -60,6 +65,7 @@ export function RoutineRunHistory({
         "routines/history",
         {
           routineId,
+          ...(memberGrant && { memberGrant }),
           ...(older && history?.nextCursor ? { before: history.nextCursor } : {}),
         },
         { requestContext: context, signal: controller.signal },
@@ -78,8 +84,10 @@ export function RoutineRunHistory({
           : next,
       );
       setFailed(false);
-    } catch {
-      if (eligible()) setFailed(true);
+    } catch (error) {
+      if (!eligible()) return;
+      if (onAccessDenied && memberAccessDenied(error)) onAccessDenied(error);
+      else setFailed(true);
     } finally {
       if (request.current === controller) request.current = null;
       if (eligible()) setLoading(false);
@@ -96,7 +104,7 @@ export function RoutineRunHistory({
       request.current?.abort();
       request.current = null;
     };
-  }, [routineId, ownerKey, spaceId, revision]);
+  }, [routineId, memberGrant, ownerKey, spaceId, revision]);
 
   // Follow a new run only while the screen is visible. A first-page refresh
   // must never discard older pages the user has requested.

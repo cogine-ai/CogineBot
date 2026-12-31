@@ -10,7 +10,11 @@ import {
   spaceInvitationToken,
 } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import { bootstrapUserSpace } from "@rakazo/db";
+import {
+  bootstrapUserSpace,
+  lockOrganizationSpacesForDeletion,
+  soleOrganizationMember,
+} from "@rakazo/db";
 import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import {
@@ -38,7 +42,7 @@ export interface AuthEnv {
   extraOrigins?: string[];
   email?: TransactionalEmailProvider;
   onEmailError?: (error: unknown) => void;
-  beforeDeleteUser?: (userId: string) => Promise<void>;
+  beforeDeleteUser?: (userId: string) => Promise<void | "cleanup-pending">;
   /** Runs when a session row is deleted. Delivery also drops a token whose session is missing or expired. */
   afterDeleteSession?: (session: AuthSession) => Promise<void>;
   /** Runs when a password change replaces the caller's own session instead of ending it. */
@@ -329,21 +333,24 @@ export function createAuth(prisma: PrismaClient, env: AuthEnv) {
       deleteUser: {
         enabled: true,
         beforeDelete: async (user) => {
-          await env.beforeDeleteUser?.(user.id);
-          const memberships = await prisma.member.findMany({
-            where: { userId: user.id },
-            select: {
-              organizationId: true,
-              organization: { select: { members: { select: { userId: true } } } },
-            },
-          });
-          const personalOrganizationIds = memberships
-            .filter(({ organization }) =>
-              organization.members.every((member) => member.userId === user.id),
-            )
-            .map(({ organizationId }) => organizationId);
+          const onlyMember = soleOrganizationMember(user.id);
+          const cleanupPending = () =>
+            new APIError("CONFLICT", {
+              message: "Try deleting your account after computer cleanup.",
+            });
+          if ((await env.beforeDeleteUser?.(user.id)) === "cleanup-pending") throw cleanupPending();
 
           await prisma.$transaction(async (tx) => {
+            const memberships = await tx.member.findMany({
+              where: { userId: user.id, organization: { members: onlyMember } },
+              select: { organizationId: true },
+            });
+            const personalOrganizationIds = memberships.map(({ organizationId }) => organizationId);
+            if (
+              personalOrganizationIds.length &&
+              !(await lockOrganizationSpacesForDeletion(tx, personalOrganizationIds))
+            )
+              throw cleanupPending();
             await tx.deploymentSettings.updateMany({
               where: { ownerUserId: user.id },
               data: { ownerUserId: null },
@@ -354,7 +361,7 @@ export function createAuth(prisma: PrismaClient, env: AuthEnv) {
               where: { userId: user.id },
             });
             await tx.organization.deleteMany({
-              where: { id: { in: personalOrganizationIds } },
+              where: { id: { in: personalOrganizationIds }, members: onlyMember },
             });
           });
         },

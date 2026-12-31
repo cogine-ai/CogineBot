@@ -12,7 +12,7 @@ export function searchHitMessageId(hit: SearchHit): string | undefined {
 export function mobileSearchDestination(hit: SearchHit):
   | {
       pathname: "/routine";
-      params: { botId: string; botName: string; routineId: string };
+      params: { botId: string; botName: string; routineId: string; memberGrant?: string };
     }
   | {
       pathname: "/group-thread";
@@ -25,7 +25,12 @@ export function mobileSearchDestination(hit: SearchHit):
   if (hit.routineId) {
     return {
       pathname: "/routine",
-      params: { botId: hit.botId!, botName: hit.botName!, routineId: hit.routineId },
+      params: {
+        botId: hit.botId!,
+        botName: hit.botName!,
+        routineId: hit.routineId,
+        ...(hit.memberGrant && { memberGrant: hit.memberGrant }),
+      },
     };
   }
   const messageId = searchHitMessageId(hit);

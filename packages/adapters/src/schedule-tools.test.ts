@@ -238,7 +238,7 @@ describe("schedule tool persistence", () => {
         id: "routine-1",
         ...args.data,
       }));
-      const db = { routine: { create, findMany: vi.fn(async () => []) } };
+      const db = { routine: { create, findMany: vi.fn(async () => []), count: async () => 0 } };
       const transaction = vi.fn(async (work: (tx: typeof db) => unknown) => work(db));
       if (failure === "burst of write conflicts") {
         // Five other schedules can commit before the sixth writer gets a fresh snapshot.
