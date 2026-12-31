@@ -264,6 +264,46 @@ postgres("private catch-up snapshots", () => {
     expect(drains).toBe(1);
   });
 
+  it("accepts verified completion after a blocked terminal signal resumes, including long keys", async () => {
+    const { botId, userId } = await fixture(actor);
+    let drains = 0;
+    const threadId = "segment-".repeat(24);
+    const serverId = "server-".repeat(10);
+    const send = (step: number) =>
+      enqueueExternalT3Signal(
+        {
+          prisma: db.prisma,
+          jobs: {
+            async enqueue() {
+              drains++;
+            },
+          },
+        },
+        {
+          targetBot: { id: botId, spaceId, userId },
+          serverId,
+          threadId,
+          now: new Date(Date.now() + step * 1000),
+          observation: {
+            source: "read",
+            status: step === 2 ? "running" : "completed",
+            latestRunId: "run",
+            activeRunId: null,
+            pending:
+              step === 1 ? { id: "ask", kind: "input", blocking: true, userOnly: true } : null,
+            latestMessage: null,
+            ...(step === 3 ? { completedResult: { threadId, runId: "run" } } : {}),
+          },
+        },
+      );
+    await send(1);
+    await send(2);
+    expect((await get(actor)).inProgress.filter((x) => x.botId === botId)).toHaveLength(1);
+    await send(3);
+    expect((await get(actor)).delivered.filter((x) => x.botId === botId)).toHaveLength(1);
+    expect(drains).toBe(1);
+  });
+
   it("retires a resumed external wait without enqueueing work or disturbing other sessions", async () => {
     const { botId, userId } = await fixture(actor);
     let drains = 0;

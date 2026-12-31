@@ -21,7 +21,7 @@ import {
   cloudModeSetting,
   eligibleCloudComputer,
 } from "./cloud-t3-mcp.js";
-import { enqueueBotSignal } from "./signal-pool.js";
+import { enqueueBotSignal, signalDedupeKey } from "./signal-pool.js";
 import { parseT3EventsOrigin } from "./t3-environment.js";
 import { findBoundT3ServerIds, t3ToolPayload } from "./t3-thread-binding.js";
 import type { T3ThreadReader } from "./t3-thread-poll.js";
@@ -84,6 +84,15 @@ function isRetryableExternalReadFailure(verified: {
   if (!reason.trim()) return true;
   return !NON_RETRYABLE_EXTERNAL_READ_REASON_RE.test(reason);
 }
+
+const noRequests = {
+  pendingRuntimeRequest: z.null().optional(),
+  pendingRequests: z.array(z.unknown()).length(0).nullish(),
+};
+const externalResumeRead = z.object({
+  ...noRequests,
+  thread: z.object({ ...noRequests, threadId: z.string(), pendingRequestCount: z.literal(0) }),
+});
 
 const externalThreadRowSchema = z
   .object({
@@ -291,13 +300,13 @@ type ExternalBot = { id: string; spaceId: string; userId: string };
 
 // A resumed session is not a new notification. Annotate the last pending
 // observation only; a stale scan must not clear a newer request.
-async function markResumed(
+async function pendingExternalSignals(
   prisma: Pick<PrismaClient, "botSignal">,
   bot: ExternalBot,
   serverId: string,
   resumed: Map<string, Date>,
 ) {
-  if (!resumed.size) return;
+  const pending = [];
   const scope = { botId: bot.id, userId: bot.userId, spaceId: bot.spaceId, source: "t3" };
   // Remove matched threads from each batch so a busy thread cannot crowd
   // out older observations from the other threads in this scan.
@@ -328,25 +337,41 @@ async function markResumed(
       if (!at || meta.serverId !== serverId) continue;
       resumed.delete(meta.t3ThreadId);
       if (
-        row.createdAt > at ||
+        (meta.observedAt ?? row.createdAt.getTime()) >= at.getTime() ||
         meta.resumed ||
         !(meta.blocking || WAITING_EXTERNAL_STATUSES.has(meta.status))
       )
         continue;
       const metadata = row.metadata;
       if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) continue;
-      await prisma.botSignal.updateMany({
-        where: { ...scope, id: row.id, metadata: { equals: metadata } },
-        data: { metadata: { ...metadata, resumed: true } },
-      });
+      pending.push({ scope, id: row.id, metadata, observedAt: at.getTime() });
     }
     if (rows.length < T3_EXTERNAL_SCAN_LIMIT || resumed.size === remaining) break;
+  }
+  return pending;
+}
+
+async function markResumed(
+  prisma: Pick<PrismaClient, "botSignal">,
+  bot: ExternalBot,
+  serverId: string,
+  resumed: Map<string, Date>,
+) {
+  for (const { scope, id, metadata, observedAt } of await pendingExternalSignals(
+    prisma,
+    bot,
+    serverId,
+    resumed,
+  )) {
+    await prisma.botSignal.updateMany({
+      where: { ...scope, id, metadata: { equals: metadata } },
+      data: { metadata: { ...metadata, resumed: true, observedAt } },
+    });
   }
 }
 
 function isResumed(observation: T3Observation) {
   return (
-    observation.source === "read" &&
     !observation.pending?.blocking &&
     ["running", "queued", "leased"].includes(observation.status.trim().toLowerCase())
   );
@@ -359,6 +384,7 @@ export async function enqueueExternalT3Signal(
   },
   input: {
     targetBot: ExternalBot;
+    observedAt?: Date;
     serverId: string;
     threadId: string;
     observation: T3Observation;
@@ -369,14 +395,10 @@ export async function enqueueExternalT3Signal(
   },
 ): Promise<{ enqueued: boolean; deduplicated: boolean }> {
   const { observation, serverId, threadId, targetBot } = input;
+  const observedAt = input.observedAt ?? input.now ?? new Date();
   if (!isT3ReportableExternalStatus(observation)) {
-    if (isResumed(observation))
-      await markResumed(
-        deps.prisma,
-        targetBot,
-        serverId,
-        new Map([[threadId, input.now ?? new Date()]]),
-      );
+    if (observation.source === "read" && isResumed(observation))
+      await markResumed(deps.prisma, targetBot, serverId, new Map([[threadId, observedAt]]));
     return { enqueued: false, deduplicated: false };
   }
   const dedupeKey = buildExternalT3SignalDedupeKey(serverId, threadId, observation);
@@ -412,6 +434,7 @@ export async function enqueueExternalT3Signal(
     summary,
     metadata: {
       origin: "external",
+      observedAt: observedAt.getTime(),
       serverId: input.serverId,
       t3ThreadId: input.threadId,
       title: safeTitle,
@@ -427,17 +450,20 @@ export async function enqueueExternalT3Signal(
   });
   // A list observation can win the insert before a verified read arrives.
   // Only add attribution from the existing scoped row, never requeue the signal.
-  if (result.deduplicated && verified) {
+  const waiting =
+    observation.source === "read" &&
+    (observation.pending?.blocking || WAITING_EXTERNAL_STATUSES.has(safeStatus));
+  if (result.deduplicated && (verified || waiting)) {
     const scope = {
       spaceId: targetBot.spaceId,
       userId: targetBot.userId,
       botId: targetBot.id,
       source: "t3",
-      dedupeKey,
+      dedupeKey: signalDedupeKey(dedupeKey),
     };
     const [row] = await deps.prisma.botSignal.findMany({
       where: scope,
-      select: { id: true, metadata: true },
+      select: { id: true, metadata: true, createdAt: true },
       take: 1,
     });
     const metadata = row?.metadata;
@@ -450,24 +476,33 @@ export async function enqueueExternalT3Signal(
       parsed.success
     ) {
       const meta = parsed.data;
-      if (
+      const sameRun =
         meta.serverId === serverId &&
         meta.t3ThreadId === threadId &&
+        meta.latestRunId === observation.latestRunId;
+      const previous = meta.observedAt ?? row.createdAt.getTime();
+      const newer = observedAt.getTime() > previous;
+      const restore = waiting && newer && meta.resumed;
+      const complete =
+        verified &&
         meta.status === "completed" &&
-        meta.latestRunId === observation.latestRunId &&
-        (!meta.result ||
-          meta.result.serverId !== serverId ||
-          meta.result.threadId !== threadId ||
-          meta.result.runId !== meta.latestRunId)
-      ) {
+        (newer || (!meta.resumed && observedAt.getTime() === previous)) &&
+        (!meta.result || meta.resumed || meta.blocking);
+      if (sameRun && (restore || complete)) {
         await deps.prisma.botSignal.updateMany({
           where: { ...scope, id: row.id, metadata: { equals: metadata } },
           data: {
             metadata: {
               ...metadata,
-              activeRunId: null,
-              blocking: false,
-              result: { serverId, threadId, runId: meta.latestRunId },
+              resumed: false,
+              observedAt: observedAt.getTime(),
+              ...(complete
+                ? {
+                    activeRunId: null,
+                    blocking: false,
+                    result: { serverId, threadId, runId: meta.latestRunId },
+                  }
+                : { blocking: true }),
             },
           },
         });
@@ -498,7 +533,8 @@ export async function handleExternalT3PushObservation(
     now?: Date;
   },
 ): Promise<{ enqueued: number; skippedBound: number; retryableReadFailure?: boolean }> {
-  if (!isT3ReportableExternalStatus(observation)) {
+  const resumeHint = !isT3ReportableExternalStatus(observation);
+  if (resumeHint && !isResumed(observation)) {
     return { enqueued: 0, skippedBound: 0 };
   }
   const trustedOrigin = parseT3EventsOrigin(options.trustedOrigin);
@@ -597,6 +633,19 @@ export async function handleExternalT3PushObservation(
   if (!deps.readThread) {
     return { enqueued: 0, skippedBound: 0 };
   }
+  // Origin-wide pushes are hints. Do not read unrelated live threads.
+  if (
+    resumeHint &&
+    !(
+      await pendingExternalSignals(
+        deps.prisma,
+        targetBot,
+        primaryServer.id,
+        new Map([[threadId, options.updatedAt ?? now]]),
+      )
+    ).length
+  )
+    return { enqueued: 0, skippedBound: 0 };
   const verified = await deps
     .readThread({
       id: `external:${primaryServer.id}:${threadId}`,
@@ -653,11 +702,22 @@ export async function handleExternalT3PushObservation(
     return { enqueued: 0, skippedBound: 0 };
   }
 
+  if (resumeHint || isResumed(verifiedObservation)) {
+    const parsed = externalResumeRead.safeParse(verified.data);
+    if (
+      !parsed.success ||
+      parsed.data.thread.threadId !== threadId ||
+      !isResumed(verifiedObservation)
+    )
+      return { enqueued: 0, skippedBound: 0 };
+  }
+
   const outcome = await enqueueExternalT3Signal(deps, {
     targetBot,
     serverId: primaryServer.id,
     threadId,
     observation: verifiedObservation,
+    observedAt: now,
     environmentId: options.environmentId,
     debounceMs: options.debounceMs,
     now,
@@ -910,6 +970,7 @@ export async function scanCloudT3ExternalSessions(deps: {
           environmentId: string | null;
           latestCommitTitle: string | null;
           observation: T3Observation;
+          observedAt: Date;
           dedupeKey: string;
         };
         const candidates: ExternalCandidate[] = [];
@@ -953,12 +1014,19 @@ export async function scanCloudT3ExternalSessions(deps: {
                 : null,
           };
           if (!isT3ReportableExternalStatus(observation)) {
-            if (isResumed(observation) && !row.pendingRequestCount)
+            if (
+              isResumed(observation) &&
+              row.pendingRequestCount === 0 &&
+              !row.pendingRuntimeRequest &&
+              (row.pendingRequests == null ||
+                (Array.isArray(row.pendingRequests) && row.pendingRequests.length === 0))
+            )
               resumed.set(threadId, updatedAt);
             continue;
           }
           candidates.push({
             threadId,
+            observedAt: updatedAt,
             environmentId: row.environmentId ?? null,
             latestCommitTitle: row.latestCommitTitle ?? null,
             observation,
@@ -1021,6 +1089,7 @@ export async function scanCloudT3ExternalSessions(deps: {
             targetBot: { id: bot.id, spaceId: bot.spaceId, userId: bot.userId },
             serverId: server.id,
             threadId: candidate.threadId,
+            observedAt: candidate.observedAt,
             observation,
             environmentId: candidate.environmentId,
             latestCommitTitle: candidate.latestCommitTitle,
@@ -1048,6 +1117,7 @@ export async function scanCloudT3ExternalSessions(deps: {
 const briefObservation = z.object({
   origin: z.literal("external"),
   resumed: z.boolean().optional(),
+  observedAt: z.number().optional(),
   serverId: z.string().min(1),
   t3ThreadId: z.string().min(1),
   latestRunId: z.string().nullish(),

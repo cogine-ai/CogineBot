@@ -114,6 +114,10 @@ function sanitizeText(raw: string, maxChars: number): string {
   return `${redacted.slice(0, Math.max(0, maxChars - 1))}…`;
 }
 
+export function signalDedupeKey(raw: string) {
+  return sanitizeText(raw, MAX_SIGNAL_DEDUPE_KEY_CHARS);
+}
+
 function sanitizeOptionalText(raw: string | null | undefined, maxChars: number): string | null {
   if (typeof raw !== "string") return null;
   const cleaned = sanitizeText(raw, maxChars);
@@ -184,7 +188,7 @@ export async function enqueueBotSignal(
   const now = input.now ?? new Date();
   const debounceMs = Math.max(0, input.debounceMs ?? DEFAULT_SIGNAL_DEBOUNCE_MS);
   const source = sanitizeSignalSource(input.source);
-  const dedupeKey = sanitizeText(input.dedupeKey, MAX_SIGNAL_DEDUPE_KEY_CHARS);
+  const dedupeKey = signalDedupeKey(input.dedupeKey);
   if (!dedupeKey) {
     throw new Error("Bot signal dedupeKey must not be empty");
   }

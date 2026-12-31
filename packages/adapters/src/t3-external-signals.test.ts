@@ -139,6 +139,7 @@ function makeHarness(init: {
       return signals.filter((item) => {
         if (where.botId && item.botId !== where.botId) return false;
         if (where.source && item.source !== where.source) return false;
+        if (typeof where.dedupeKey === "string" && item.dedupeKey !== where.dedupeKey) return false;
         if (where.status && item.status !== where.status) return false;
         if (where.id && typeof where.id === "object" && "in" in (where.id as object)) {
           return (where.id as { in: string[] }).in.includes(item.id);
@@ -726,7 +727,8 @@ describe("external T3 sessions -> signal-pool", () => {
       bindings: [{ serverId: runningIdentity, t3ThreadId: "demo-bound-cloud", watching: false }],
     });
 
-    let resume = false;
+    let pendingCount: number | undefined = 1;
+    let update = 30;
     let threadReadCalls = 0;
     const connector = {
       execute: vi.fn(async function* (call: {
@@ -809,8 +811,8 @@ describe("external T3 sessions -> signal-pool", () => {
                 status: "running",
                 activeRunId: "run",
                 latestRunId: "run",
-                pendingRequestCount: resume ? 0 : 1,
-                updatedAt: "2026-12-30T10:09:30.000Z",
+                pendingRequestCount: pendingCount,
+                updatedAt: `2026-12-30T10:09:${update}.000Z`,
               },
             ],
           },
@@ -854,18 +856,37 @@ describe("external T3 sessions -> signal-pool", () => {
     expect(second).toEqual({ scannedComputers: 1, enqueued: 0, deduplicated: 3 });
     expect(h.signals).toHaveLength(3);
     expect(h.signals[2]?.metadata).not.toHaveProperty("resumed");
-    resume = true;
-    await scanCloudT3ExternalSessions({
-      prisma: h.prisma,
-      jobs: h.jobs,
-      connector,
-      sandbox,
-      mode: "full-access",
-      processReadyCutoff: new Date("2026-12-30T10:05:00.000Z"),
-      now: new Date("2026-12-30T10:11:00.000Z"),
-    });
+    const rescan = () =>
+      scanCloudT3ExternalSessions({
+        prisma: h.prisma,
+        jobs: h.jobs,
+        connector,
+        sandbox,
+        mode: "full-access",
+        processReadyCutoff: new Date("2026-12-30T10:05:00.000Z"),
+        now: new Date("2026-12-30T10:11:00.000Z"),
+      });
     expect(h.signals).toHaveLength(3);
+    update = 31;
+    pendingCount = undefined;
+    await rescan();
+    expect(h.signals[2]?.metadata).not.toHaveProperty("resumed");
+    pendingCount = 0;
+    update = 32;
+    await rescan();
     expect(h.signals[2]?.metadata).toMatchObject({ resumed: true });
+    pendingCount = 1;
+    update = 30;
+    await rescan();
+    expect(h.signals[2]?.metadata).toMatchObject({ resumed: true });
+    update = 33;
+    await rescan();
+    expect(h.signals[2]?.metadata).toMatchObject({ resumed: false });
+    update = 32;
+    pendingCount = 0;
+    await rescan();
+    expect(h.signals[2]?.metadata).toMatchObject({ resumed: false });
+    expect(h.signals).toHaveLength(3);
     expect(threadReadCalls).toBe(1);
   });
 
@@ -1179,6 +1200,68 @@ describe("external T3 sessions -> signal-pool", () => {
     );
     expect(unauthRes).toEqual({ enqueued: 0, skippedBound: 0 });
     expect(hUnauthorized.signals).toHaveLength(0);
+  });
+
+  it("only clears a pushed wait after a matching unblocked owner read", async () => {
+    const h = makeHarness({
+      bots: [{ id: "bot-chief", spaceId: "space-1", userId: "user-1", name: "Chief" }],
+      servers: [
+        {
+          id: "srv-1",
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: "https://t3.example.test/mcp",
+          enabled: true,
+        },
+      ],
+    });
+    const now = new Date("2026-12-30T10:10:00Z");
+    const push = (status: string, seconds: number) =>
+      handleExternalT3PushObservation(
+        h,
+        { serverIds: ["srv-1"] },
+        "pending",
+        completedObs("p", { source: "push", status, activeRunId: "r", latestRunId: "r" }),
+        {
+          trustedOrigin: "https://t3.example.test",
+          isSnapshot: false,
+          updatedAt: new Date(+now + seconds * 1000),
+          processReadyCutoff: new Date(+now - 10000),
+          now: new Date(+now + seconds * 1000),
+        },
+      );
+    await push("running", 0);
+    expect(h.readThread).not.toHaveBeenCalled();
+    const read = (threadId: string, count?: number, request = false) =>
+      h.readThread.mockResolvedValueOnce({
+        ok: true,
+        data: {
+          thread: {
+            threadId,
+            status: count ? "waiting_input" : "running",
+            latestRunId: "r",
+            activeRunId: "r",
+            pendingRequestCount: count,
+            ...(request ? { pendingRuntimeRequest: { id: "ask", blocking: true } } : {}),
+          },
+          items: [],
+        },
+      });
+    read("pending", 1);
+    await push("waiting_input", 1);
+    read("other", 0);
+    await push("running", 2);
+    read("pending");
+    await push("running", 3);
+    read("pending", 0, true);
+    await push("running", 4);
+    expect(h.signals[0]?.metadata).not.toHaveProperty("resumed");
+    read("pending", 0);
+    await push("running", 5);
+    expect(h.signals[0]?.metadata).toMatchObject({ resumed: true });
+    await push("running", 6);
+    expect(h.readThread).toHaveBeenCalledTimes(5);
+    expect(h.signals).toHaveLength(1);
   });
 
   it("retains distinct pending-request dedupe keys across multiple approval requests in one run", async () => {
