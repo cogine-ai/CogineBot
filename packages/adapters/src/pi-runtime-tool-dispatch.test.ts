@@ -387,10 +387,12 @@ import { toolCompletionAuditPayload } from "./executor.js";
 import {
   backgroundMaxToolCallsPerTurn,
   consumeToolCallBudgetNotice,
+  formatT3InspectLoopNotice,
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   maxToolCallsPerTurn,
   PiAgentRuntime,
   providerFailureText,
+  resolveBackgroundToolCallBudget,
   resolveEffectiveToolCallBudget,
 } from "./pi-runtime.js";
 import { TOOL_RESULT_TEXT_LIMIT } from "./pi-runtime-limits.js";
@@ -1899,35 +1901,59 @@ describe("Pi connector tool dispatch", () => {
     expect(maxToolCallsPerTurn({ MAX_TOOL_CALLS_PER_TURN: " 12.9 " })).toBe(12);
   });
 
-  it("defaults BACKGROUND_MAX_TOOL_CALLS_PER_TURN to 160 and allows explicit disable", () => {
-    expect(backgroundMaxToolCallsPerTurn({})).toBe(160);
-    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "" })).toBe(160);
+  it("defaults BACKGROUND_MAX_TOOL_CALLS_PER_TURN to 80 and allows explicit disable", () => {
+    expect(backgroundMaxToolCallsPerTurn({})).toBe(80);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "" })).toBe(80);
     expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "0" })).toBe(0);
     expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "OFF" })).toBe(0);
-    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "0.5" })).toBe(160);
+    expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "0.5" })).toBe(80);
     expect(backgroundMaxToolCallsPerTurn({ BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "120" })).toBe(120);
   });
 
-  it("emits visible soft-convergence notices at warnAt (70%) and final tier (90%) independently per agent", () => {
-    const budget = { count: 111, exceeded: false, limit: 160, inFlight: 1, warnAt: 112 };
+  it("scopes background tool-call budgets to autonomous triggers only", () => {
+    expect(resolveBackgroundToolCallBudget(false, {})).toBeUndefined();
+    expect(resolveBackgroundToolCallBudget(true, {})).toEqual({ limit: 80, warnAt: 48 });
+    expect(
+      resolveBackgroundToolCallBudget(true, { BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "100" }),
+    ).toEqual({ limit: 100, warnAt: 60 });
+    expect(
+      resolveBackgroundToolCallBudget(true, { BACKGROUND_MAX_TOOL_CALLS_PER_TURN: "off" }),
+    ).toBeUndefined();
+  });
+
+  it("emits periodic non-blocking t3_project_inspect escalation hints every 6th call", () => {
+    for (let i = 0; i <= 5; i++) {
+      expect(formatT3InspectLoopNotice(i, "en")).toBeUndefined();
+      expect(formatT3InspectLoopNotice(i, "zh")).toBeUndefined();
+    }
+    expect(formatT3InspectLoopNotice(6, "en")).toContain("6 times");
+    expect(formatT3InspectLoopNotice(6, "zh")).toContain("6 次");
+    for (let i = 7; i <= 11; i++) {
+      expect(formatT3InspectLoopNotice(i, "en")).toBeUndefined();
+    }
+    expect(formatT3InspectLoopNotice(12, "en")).toContain("12 times");
+  });
+
+  it("emits visible soft-convergence notices at warnAt (60%) and final tier (85%) independently per agent", () => {
+    const budget = { count: 47, exceeded: false, limit: 80, inFlight: 1, warnAt: 48 };
     expect(consumeToolCallBudgetNotice(budget, "en")).toBeUndefined();
 
-    // A helper consuming the 70% tier must not silence the parent's own 70% notice.
-    budget.count = 112;
+    // A helper consuming the 60% tier must not silence the parent's own 60% notice.
+    budget.count = 48;
     expect(consumeToolCallBudgetNotice(budget, "en", "subagent-1")).toContain(
-      "112/160 tool calls used (48 remaining)",
+      "48/80 tool calls used (32 remaining)",
     );
     const first = consumeToolCallBudgetNotice(budget, "en", "main");
-    expect(first).toContain("112/160 tool calls used (48 remaining)");
-    // Repeated calls before 90% do not spam the same notice.
-    budget.count = 120;
+    expect(first).toContain("48/80 tool calls used (32 remaining)");
+    // Repeated calls before 85% do not spam the same notice.
+    budget.count = 60;
     expect(consumeToolCallBudgetNotice(budget, "en", "main")).toBeUndefined();
 
-    budget.count = 144;
+    budget.count = 68;
     const urgent = consumeToolCallBudgetNotice(budget, "zh", "main");
-    expect(urgent).toContain("144/160");
-    expect(urgent).toContain("仅剩 16 次");
-    budget.count = 150;
+    expect(urgent).toContain("68/80");
+    expect(urgent).toContain("仅剩 12 次");
+    budget.count = 72;
     expect(consumeToolCallBudgetNotice(budget, "zh", "main")).toBeUndefined();
   });
 
@@ -1937,16 +1963,16 @@ describe("Pi connector tool dispatch", () => {
         { limit: 160, warnAt: 112 },
         { MAX_TOOL_CALLS_PER_TURN: "100" },
       ),
-    ).toEqual({ limit: 100, warnAt: 70 });
+    ).toEqual({ limit: 100, warnAt: 60 });
     expect(
       resolveEffectiveToolCallBudget(
         { limit: 160, warnAt: 80 },
         { MAX_TOOL_CALLS_PER_TURN: "100" },
       ),
     ).toEqual({ limit: 100, warnAt: 80 });
-    expect(resolveEffectiveToolCallBudget({ limit: 160, warnAt: 112 }, {})).toEqual({
-      limit: 160,
-      warnAt: 112,
+    expect(resolveEffectiveToolCallBudget({ limit: 80, warnAt: 48 }, {})).toEqual({
+      limit: 80,
+      warnAt: 48,
     });
   });
 

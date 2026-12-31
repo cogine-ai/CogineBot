@@ -65,6 +65,10 @@ export const ES_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "En las últimas 24 horas, {slow} de {total} primeras respuestas tardaron al menos 30 segundos. Revisa la espera en cola.",
   "Token usage": "Uso de tokens",
+  "{count} total": "{count} en total",
+  "{count} failed": "{count} con error",
+  "Avg. {time}": "Media de {time}",
+  "{rate} successful": "{rate} de éxito",
   "Last 24 hours": "Últimas 24 horas",
   "Avg. per active day": "Media por día activo",
   "This prompt is no longer awaiting an answer": "Esta solicitud ya no espera una respuesta",
@@ -150,6 +154,8 @@ export const ES_MESSAGES: Record<string, string> = {
   "Close ticket": "Cerrar ticket",
   Comments: "Comentarios",
   "Add comment": "Añadir comentario",
+  "Replied {time}": "Respuesta a las {time}",
+  "Waiting for next reply": "Esperando la siguiente respuesta",
   Replied: "Ha respondido",
   "Waiting for {name}": "Esperando a {name}",
   "Waiting for a teammate": "Esperando a alguien del equipo",
@@ -2427,5 +2433,8 @@ export const ES_MESSAGES: Record<string, string> = {
     "Esta regla dejará de exigir confirmación. Las demás reglas seguirán vigentes.",
   "This rule will no longer block the action. Other rules still apply.":
     "Esta regla dejará de bloquear la acción. Las demás reglas seguirán vigentes.",
+  "Paused after failures": "Pausada tras fallos",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "Se pausó automáticamente tras fallos repetidos. Revisa el historial de ejecuciones o la configuración del modelo y vuelve a activarla para reanudar.",
   "Show full message": "Mostrar mensaje completo",
 };

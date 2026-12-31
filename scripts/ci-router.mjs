@@ -55,7 +55,6 @@ const webTimings = new Map([
   ["pages", 360],
   ["space-settings", 300],
   ["onboarding-design", 240],
-  ["model-settings", 210],
   ["group-member-settings", 180],
   ["peer-messages", 180],
   ["choice-card", 150],

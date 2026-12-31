@@ -61,6 +61,10 @@ export const TR_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "Son 24 saatte {total} ilk yanıtın {slow} tanesi en az 30 saniye sürdü. Kuyrukta bekleme süresini kontrol edin.",
   "Token usage": "Token kullanımı",
+  "{count} total": "Toplam {count}",
+  "{count} failed": "{count} başarısız",
+  "Avg. {time}": "Ort. {time}",
+  "{rate} successful": "Başarı oranı {rate}",
   "Last 24 hours": "Son 24 saat",
   "Avg. per active day": "Aktif gün ortalaması",
   "This prompt is no longer awaiting an answer": "Bu istem artık yanıt beklemiyor",
@@ -146,6 +150,8 @@ export const TR_MESSAGES: Record<string, string> = {
   "Close ticket": "Talebi kapat",
   Comments: "Yorumlar",
   "Add comment": "Yorum ekle",
+  "Replied {time}": "{time} yanıt geldi",
+  "Waiting for next reply": "Sonraki yanıt bekleniyor",
   Replied: "Yanıt geldi",
   "Waiting for {name}": "{name} bekleniyor",
   "Waiting for a teammate": "Takım arkadaşı bekleniyor",
@@ -2393,5 +2399,8 @@ export const TR_MESSAGES: Record<string, string> = {
     "Bu kural artık onay gerektirmeyecek. Diğer kurallar geçerli kalacak.",
   "This rule will no longer block the action. Other rules still apply.":
     "Bu kural artık işlemi engellemeyecek. Diğer kurallar geçerli kalacak.",
+  "Paused after failures": "Hatalar nedeniyle duraklatıldı",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "Tekrarlanan hataların ardından otomatik olarak duraklatıldı. Çalıştırma geçmişini veya model ayarlarını kontrol edin, ardından devam etmek için Etkin seçeneğini yeniden açın.",
   "Show full message": "Tüm mesajı göster",
 };

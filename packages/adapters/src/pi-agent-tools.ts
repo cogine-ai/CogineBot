@@ -113,7 +113,10 @@ const MAX_AGENT_TOOL_NAME_LENGTH = 64;
 
 const FALLBACK_AGENT_TOOL_NAME = "connector_tool";
 
-export const DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN = 160;
+export const DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN = 80;
+export const BACKGROUND_TOOL_CALL_WARN_RATIO = 0.6;
+export const BACKGROUND_TOOL_CALL_URGENT_RATIO = 0.85;
+export const T3_PROJECT_INSPECT_SHALLOW_NOTICE_AT = 6;
 
 /** Optional self-host fuse. Unset, empty, or 0 means unlimited (default). */
 export function maxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): number {
@@ -126,7 +129,7 @@ export function maxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): numbe
 
 /**
  * Default safety ceiling for autonomous background runs (routines, holdings, bot messages).
- * Unset/empty uses DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN (160); "0" or "off" disables it.
+ * Unset/empty uses DEFAULT_BACKGROUND_MAX_TOOL_CALLS_PER_TURN (80); "0" or "off" disables it.
  */
 export function backgroundMaxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.BACKGROUND_MAX_TOOL_CALLS_PER_TURN?.trim();
@@ -138,7 +141,46 @@ export function backgroundMaxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.e
 }
 
 /**
- * Emits a visible remaining-budget signal at ~70% (`warnAt`) and ~90% of a turn's tool-call
+ * Build the per-turn tool-call budget for autonomous background triggers only.
+ * Foreground human chats (including messaging channels) stay uncapped unless
+ * MAX_TOOL_CALLS_PER_TURN is explicitly configured.
+ */
+export function resolveBackgroundToolCallBudget(
+  autonomousBackground: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): { limit: number; warnAt: number } | undefined {
+  if (!autonomousBackground) return undefined;
+  const limit = backgroundMaxToolCallsPerTurn(env);
+  if (limit <= 0) return undefined;
+  return {
+    limit,
+    warnAt: limit >= 10 ? Math.floor(limit * BACKGROUND_TOOL_CALL_WARN_RATIO) : 0,
+  };
+}
+
+/**
+ * Periodic non-blocking escalation hint when a run calls t3_project_inspect repeatedly
+ * beyond its shallow peek window (every 6th call starting at call 6).
+ */
+export function formatT3InspectLoopNotice(
+  callCount: number,
+  locale: "zh" | "en" = "en",
+): string | undefined {
+  if (
+    !Number.isInteger(callCount) ||
+    callCount < T3_PROJECT_INSPECT_SHALLOW_NOTICE_AT ||
+    callCount % T3_PROJECT_INSPECT_SHALLOW_NOTICE_AT !== 0
+  ) {
+    return undefined;
+  }
+  if (locale === "zh") {
+    return `本轮已调用 ${callCount} 次 t3_project_inspect。请保持直接查看简短；如需跨文件深查、排查或运行测试，请改为启动或继续 Cloud T3 会话，避免继续循环逐文件翻读。`;
+  }
+  return `You have called t3_project_inspect ${callCount} times in this run. Keep direct inspection shallow; if you need broader cross-file tracing, debugging, or tests, launch or continue a Cloud T3 thread instead of looping.`;
+}
+
+/**
+ * Emits a visible remaining-budget signal at ~60% (`warnAt`) and ~85% of a turn's tool-call
  * ceiling so the model can pace and wrap up cleanly instead of hitting an invisible hard abort.
  * Tracks emitted thresholds per agent namespace so helper calls cannot silence parent warnings.
  */
@@ -152,7 +194,7 @@ export function consumeToolCallBudgetNotice(
   if (warnAt <= 0 || warnAt >= budget.limit || budget.count < warnAt) return undefined;
   const finalWarnAt = Math.min(
     budget.limit - 1,
-    Math.max(warnAt + 1, Math.floor(budget.limit * 0.9)),
+    Math.max(warnAt + 1, Math.floor(budget.limit * BACKGROUND_TOOL_CALL_URGENT_RATIO)),
   );
   let triggerThreshold = 0;
   if (budget.count >= finalWarnAt && finalWarnAt > warnAt) {

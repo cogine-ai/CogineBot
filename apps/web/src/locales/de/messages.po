@@ -11236,6 +11236,15 @@ msgstr "Zu löschende private Computer · {0}. Dateien, die nur dort gespeichert
 msgid "Use all shared skills"
 msgstr "Alle geteilten Skills verwenden"
 
+#: src/pages/RoutineEditor.tsx
+#: src/pages/shell/on-hand.tsx
+msgid "Paused after failures"
+msgstr "Nach Fehlern pausiert"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume."
+msgstr "Nach wiederholten Fehlern automatisch pausiert. Prüfe den Ausführungsverlauf oder die Modelleinstellungen und aktiviere sie anschließend wieder."
+
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Vollständige Nachricht anzeigen"

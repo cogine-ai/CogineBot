@@ -130,30 +130,40 @@ export default function Computer() {
   useEffect(() => setScreenError(null), [embeddedScreenUrl]);
 
   const teachable = Boolean(
-    !memberGrant &&
-      botId &&
+    botId &&
       viewVisible &&
       computer?.botId === botId &&
       !computersDisabled &&
       computer?.kind !== "desktop",
   );
   function editSkill(skillId: string) {
-    if (botId) router.push({ pathname: "/taught-skill", params: { botId, skillId } });
+    if (botId)
+      router.push({
+        pathname: "/taught-skill",
+        params: { botId, skillId, ...(memberGrant && { memberGrant }) },
+      });
   }
-  const teaching = useComputerTeaching(botId, targetKey, teachable, (lesson) => {
-    const started = lesson.status === "recording";
-    setComputerOpen(started);
-    setScreenError(null);
-    if (started) {
-      const next = { ...screenRecoveryRef.current, watchOnly: false };
-      screenRecoveryRef.current = next;
-      setScreenRecovery(next);
-    }
-    void refreshController
-      .refresh({ screenAttempts: SCREEN_URL_OPEN_ATTEMPTS })
-      .catch(() => undefined);
-    if (!started) editSkill(lesson.id);
-  });
+  const teaching = useComputerTeaching(
+    botId,
+    targetKey,
+    teachable,
+    (lesson) => {
+      const started = lesson.status === "recording";
+      setComputerOpen(started);
+      setScreenError(null);
+      if (started) {
+        const next = { ...screenRecoveryRef.current, watchOnly: false };
+        screenRecoveryRef.current = next;
+        setScreenRecovery(next);
+      }
+      void refreshController
+        .refresh({ screenAttempts: SCREEN_URL_OPEN_ATTEMPTS })
+        .catch(() => undefined);
+      if (!started) editSkill(lesson.id);
+    },
+    memberGrant,
+    (cause) => refreshController.handleAccessError(cause),
+  );
   const { recording } = teaching;
   const [editingGoal, setEditingGoal] = useState(false);
   const composing = editingGoal && teachable && !recording;

@@ -68,9 +68,18 @@ import { UsageCheckCard } from "./UsageCheckCard";
 function collaborationDeliveryLabel(
   status: ReturnType<typeof peerReceiptStatus>,
   replied = false,
+  repliedAt?: string,
 ): string | undefined {
   if (status === "policy_disabled") return t("Automatic collaboration stopped");
   if (status === "outcome_unknown") return t("Result unknown");
+  if (repliedAt) {
+    const date = new Date(repliedAt);
+    const time = [date.getHours(), date.getMinutes()]
+      .map((v) => String(v).padStart(2, "0"))
+      .join(":");
+    const receipt = t("Replied {time}", { time });
+    return status === "waiting_peer" ? [receipt, t("Waiting for next reply")].join(" · ") : receipt;
+  }
   if (replied) return t("Replied");
   if (status === "waiting_peer") return t("Waiting…");
   if (status === "completed") return t("Done");
@@ -86,11 +95,13 @@ type MessageBubbleProps = {
   artifactDescriptions: ReadonlyMap<string, string>;
   botId: string;
   botName?: string;
-  memberChat?: boolean;
+  memberGrant?: string;
+  sharedChat?: boolean;
   bots: MobileBot[];
   groupId?: string;
   message: MobileMessage;
   repliedBlocks?: ReadonlySet<MessageBlock>;
+  groupReplyTimes?: ReadonlyMap<string, string>;
   members?: MobileSnapshot["members"];
   canAnswer: boolean;
   modelConnected?: boolean;
@@ -292,11 +303,13 @@ function MessagePart({
   artifactDescriptions,
   botId,
   botName,
-  memberChat,
+  memberGrant,
+  sharedChat,
   bots,
   groupId,
   message,
   repliedBlocks,
+  groupReplyTimes,
   members,
   canAnswer,
   onAnswer,
@@ -414,6 +427,7 @@ function MessagePart({
     const status = collaborationDeliveryLabel(
       peerReceiptStatus(peerMessage),
       repliedBlocks?.has(peerMessage),
+      sent && groupId ? groupReplyTimes?.get(peerBotId) : undefined,
     );
     const label = status ? `${origin} · ${status}` : origin;
     const peerColor =
@@ -1056,11 +1070,18 @@ function MessagePart({
             block={block}
             actionProps={actionProps}
             onOpen={
-              !readOnly && !memberChat && computerBotId
+              !readOnly &&
+              !sharedChat &&
+              computerBotId &&
+              (!memberGrant || (!groupId && botId === computerBotId))
                 ? () =>
                     router.push({
                       pathname: "/taught-skill",
-                      params: { botId: computerBotId, skillId: block.skillId },
+                      params: {
+                        botId: computerBotId,
+                        skillId: block.skillId,
+                        ...(memberGrant && { memberGrant }),
+                      },
                     })
                 : undefined
             }

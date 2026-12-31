@@ -1,6 +1,12 @@
 import type { Routine } from "@rakazo/contracts";
 import type { CronFreq } from "@rakazo/core";
-import { formatCron, isOneShotRoutineCron, presetFromCron, weeklyCronTime } from "@rakazo/core";
+import {
+  formatCron,
+  isOneShotRoutineCron,
+  isRoutineFailurePaused,
+  presetFromCron,
+  weeklyCronTime,
+} from "@rakazo/core";
 import { dateLocaleForUi, getActiveUiLocale, t } from "./i18n";
 
 export function frequencyLabel(freq: CronFreq) {
@@ -90,8 +96,16 @@ function routineTriggers(routine: Routine): string {
   ].join(", ");
 }
 
+function routinePauseLabel(routine: Routine): string {
+  return isRoutineFailurePaused(routine) ? t("Paused after failures") : t("Paused");
+}
+
 export function routineStatusLine(routine: Routine): string {
-  return [routine.active ? t("Active") : t("Paused"), routineTriggers(routine), routine.timezone]
+  return [
+    routine.active ? t("Active") : routinePauseLabel(routine),
+    routineTriggers(routine),
+    routine.timezone,
+  ]
     .filter(Boolean)
     .join(" · ");
 }
@@ -100,7 +114,7 @@ export function routineRowDetail(routine: Routine, timeZone: string | undefined)
   return [
     routineTriggers(routine),
     routine.timezone === timeZone ? "" : routine.timezone,
-    routine.active ? "" : t("Paused"),
+    routine.active ? "" : routinePauseLabel(routine),
   ]
     .filter(Boolean)
     .join(" · ");

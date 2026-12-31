@@ -11236,6 +11236,15 @@ msgstr "Личных компьютеров к удалению · {0}. Файл
 msgid "Use all shared skills"
 msgstr "Использовать все общие навыки"
 
+#: src/pages/RoutineEditor.tsx
+#: src/pages/shell/on-hand.tsx
+msgid "Paused after failures"
+msgstr "Приостановлена из-за ошибок"
+
+#: src/pages/RoutineEditor.tsx
+msgid "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume."
+msgstr "Автоматически приостановлена после повторяющихся ошибок. Проверьте историю запусков или настройки модели, затем снова включите «Активно» для возобновления."
+
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Показать сообщение полностью"

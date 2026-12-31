@@ -1,7 +1,8 @@
 import type { Bot, RunsListOutput, TaughtSkill } from "@rakazo/contracts";
-import { TaughtSkillSchema } from "@rakazo/contracts";
+import { RunStatus, TaughtSkillSchema } from "@rakazo/contracts";
+import { memberAccessDenied } from "@rakazo/core";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Text, TextInput, View } from "react-native";
 import { NativeActionButton } from "../components/native-action-button";
 import { SettingsGroup, SettingsRow } from "../components/settings-group";
@@ -16,32 +17,53 @@ import type { WorkRequest } from "../lib/use-work-resource";
 import { useWorkResource } from "../lib/use-work-resource";
 
 export default function TaughtSkillScreen() {
-  const { botId, skillId } = useLocalSearchParams<{ botId: string; skillId: string }>();
-  return <SkillEditor key={JSON.stringify([botId, skillId])} botId={botId} skillId={skillId} />;
+  const { botId, skillId, memberGrant } = useLocalSearchParams<LessonRoute>();
+  return (
+    <SkillEditor
+      key={JSON.stringify([botId, skillId, memberGrant])}
+      botId={botId}
+      skillId={skillId}
+      memberGrant={memberGrant}
+    />
+  );
 }
 
 function refreshDraft({ skill }: { skill: TaughtSkill }) {
   return skill.status === "drafting" ? 3000 : undefined;
 }
 
-function SkillEditor({ botId, skillId }: { botId: string; skillId: string }) {
+type LessonRoute = { botId: string; skillId: string; memberGrant?: string };
+
+function SkillEditor({ botId, skillId, memberGrant }: LessonRoute) {
   const { t } = useI18n();
   const router = useRouter();
   const [edits, setEdits] = useState<TeachingFields>();
   const [runId, setRunId] = useState<string>();
+  const [denied, setDenied] = useState(false);
+  const lesson = { skillId, ...(memberGrant && { memberGrant }) };
   const state = useWorkResource(
     useCallback(
       async (call: WorkRequest) => {
         if (!botId || !skillId) throw new Error(t("This page isn't available"));
-        const skill = TaughtSkillSchema.parse(await call("skills/get", { skillId }));
+        const skill = TaughtSkillSchema.parse(
+          await call("skills/get", { skillId, ...(memberGrant && { memberGrant }) }),
+        );
         if (skill.botId !== botId || skill.id !== skillId)
           throw new Error(t("This page isn't available"));
         const bot = await call<Bot>("bots/get", { botId });
-        if (bot.id !== botId || !bot.spaceId || bot.archivedAt || bot.chatAccess?.kind === "member")
+        const member = bot.chatAccess?.kind === "member" ? bot.chatAccess : null;
+        if (
+          bot.id !== botId ||
+          !bot.spaceId ||
+          bot.archivedAt ||
+          (member
+            ? !memberGrant || member.sharedChat || member.grant !== memberGrant
+            : memberGrant !== undefined)
+        )
           throw new Error(t("This page isn't available"));
         return { skill, bot };
       },
-      [botId, skillId, t],
+      [botId, skillId, memberGrant, t],
     ),
     refreshDraft,
   );
@@ -55,21 +77,26 @@ function SkillEditor({ botId, skillId }: { botId: string; skillId: string }) {
     const input = draftInput(fields);
     void state.mutate(
       async (call) => {
-        const updated = TaughtSkillSchema.parse(
-          await call("skills/updateDraft", { skillId, ...input }),
-        );
-        if (updated.id !== skillId || updated.botId !== botId)
-          throw new Error(t("Update not confirmed. Check the current status."));
-        if (test) {
-          const run = await call<{ runId: string }>("skills/testRun", { skillId });
-          if (!run?.runId) throw new Error(t("Update not confirmed. Check the current status."));
-          return run.runId;
+        try {
+          const updated = TaughtSkillSchema.parse(
+            await call("skills/updateDraft", { ...lesson, ...input }),
+          );
+          if (updated.id !== skillId || updated.botId !== botId)
+            throw new Error(t("Update not confirmed. Check the current status."));
+          if (test) {
+            const run = await call<{ runId: string }>("skills/testRun", lesson);
+            if (!run?.runId) throw new Error(t("Update not confirmed. Check the current status."));
+            return run.runId;
+          }
+          const result = TaughtSkillSchema.parse(
+            await call("skills/save", { ...lesson, name: input.name }),
+          );
+          if (result.id !== skillId || result.botId !== botId || result.status !== "saved")
+            throw new Error(t("Could not save"));
+        } catch (cause) {
+          if (memberGrant && memberAccessDenied(cause)) setDenied(true);
+          throw cause;
         }
-        const result = TaughtSkillSchema.parse(
-          await call("skills/save", { skillId, name: input.name }),
-        );
-        if (result.id !== skillId || result.botId !== botId || result.status !== "saved")
-          throw new Error(t("Could not save"));
       },
       (id) => {
         setEdits(undefined);
@@ -96,6 +123,12 @@ function SkillEditor({ botId, skillId }: { botId: string; skillId: string }) {
       </View>
     );
   }
+  if (denied)
+    return (
+      <Text style={{ padding: 16, color: native.secondaryLabel }}>
+        {t("This page isn't available")}
+      </Text>
+    );
   return (
     <WorkScreen state={state}>
       <Stack.Screen
@@ -132,8 +165,16 @@ function SkillEditor({ botId, skillId }: { botId: string; skillId: string }) {
               onPress={() => submit(false)}
             />
           </View>
-          {runId ? <TestRun key={runId} runId={runId} botId={botId} /> : null}
-          {saved ? (
+          {runId ? (
+            <TestRun
+              key={runId}
+              runId={runId}
+              botId={botId}
+              memberGrant={memberGrant}
+              onDenied={setDenied}
+            />
+          ) : null}
+          {saved && !memberGrant ? (
             <SettingsGroup>
               <SettingsRow
                 title={t("Add to routine")}
@@ -153,7 +194,12 @@ function SkillEditor({ botId, skillId }: { botId: string; skillId: string }) {
       ) : skill?.status === "recording" ? (
         <NativeActionButton
           label={t("Continue teaching")}
-          onPress={() => router.push({ pathname: "/computer", params: { botId, name: bot?.name } })}
+          onPress={() =>
+            router.push({
+              pathname: "/computer",
+              params: { botId, name: bot?.name, ...(memberGrant && { memberGrant }) },
+            })
+          }
         />
       ) : (
         <Text style={{ color: native.secondaryLabel }}>{t("Preparing…")}</Text>
@@ -162,12 +208,49 @@ function SkillEditor({ botId, skillId }: { botId: string; skillId: string }) {
   );
 }
 
-function TestRun({ runId, botId }: { runId: string; botId: string }) {
+function TestRun({
+  runId,
+  botId,
+  memberGrant,
+  onDenied,
+}: {
+  onDenied: (value: true) => void;
+  runId: string;
+  botId: string;
+  memberGrant?: string;
+}) {
   const { t } = useI18n();
   const router = useRouter();
   const state = useWorkResource(
     useCallback(
       async (call: WorkRequest) => {
+        if (memberGrant) {
+          const thread = await call<MobileSnapshot>("threads/get", { botId }).catch(
+            (cause: unknown) => {
+              if (memberAccessDenied(cause)) return null;
+              throw cause;
+            },
+          );
+          if (
+            !thread ||
+            thread.memberGrant !== memberGrant ||
+            thread.sharedChat ||
+            thread.botId !== botId
+          )
+            return { active: false, denied: true };
+          const run =
+            thread.run?.id === runId
+              ? thread.run
+              : thread.activeRuns?.find((row) => row.id === runId);
+          const message = thread.messages.findLast(
+            (row) =>
+              row.role === "bot" && row.runId === runId && (!row.botId || row.botId === botId),
+          );
+          const status = RunStatus.safeParse(run?.status).data;
+          const active =
+            !!status && status !== "completed" && status !== "failed" && status !== "cancelled";
+          return { active, status, messageId: message?.id };
+        }
         const matches = (row: RunsListOutput["runs"][number]) =>
           row.botId === botId && row.runId === runId && row.trigger === "skill";
         const live = (await call<RunsListOutput>("runs/list", { filter: "active" })).runs.find(
@@ -183,14 +266,17 @@ function TestRun({ runId, botId }: { runId: string; botId: string }) {
         );
         return { active: false, status: recent?.status, messageId: result?.id };
       },
-      [botId, runId],
+      [botId, runId, memberGrant],
     ),
     useCallback((row: { active: boolean }) => (row.active ? 3500 : undefined), []),
   );
   const { data } = state;
+  useEffect(() => {
+    if (data?.denied) onDenied(true);
+  }, [data, onDenied]);
   return (
     <SettingsGroup label={t("Test run")}>
-      {state.error ? (
+      {state.error || state.stale ? (
         <SettingsRow title={t("Retry")} accessibilityRole="button" onPress={state.refresh} />
       ) : null}
       <SettingsRow
@@ -198,7 +284,7 @@ function TestRun({ runId, botId }: { runId: string; botId: string }) {
         value={data?.status ? activityStatusLabel(data.status) : undefined}
         accessibilityRole="button"
         chevron="right"
-        disabled={!state.valid}
+        disabled={!state.valid || (!!memberGrant && (!data || data.denied || state.stale))}
         onPress={() =>
           router.push({
             pathname: "/thread",

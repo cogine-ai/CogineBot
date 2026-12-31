@@ -62,6 +62,10 @@ export const KO_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "지난 24시간 동안 첫 응답 {total}회 중 {slow}회에 30초 이상 걸렸어요. 대기 시간을 확인하세요.",
   "Token usage": "토큰 사용량",
+  "{count} total": "총 {count}회",
+  "{count} failed": "실패 {count}회",
+  "Avg. {time}": "평균 {time}",
+  "{rate} successful": "성공률 {rate}",
   "Last 24 hours": "최근 24시간",
   "Avg. per active day": "이전 활동일 평균",
   "This prompt is no longer awaiting an answer": "더 이상 답변을 기다리지 않는 요청입니다",
@@ -147,6 +151,8 @@ export const KO_MESSAGES: Record<string, string> = {
   "Close ticket": "티켓 닫기",
   Comments: "댓글",
   "Add comment": "댓글 추가",
+  "Replied {time}": "{time}에 답변 받음",
+  "Waiting for next reply": "다음 답변 대기 중",
   Replied: "답변 받음",
   "Waiting for {name}": "{name}의 응답 대기 중",
   "Waiting for a teammate": "팀원의 응답 대기 중",
@@ -2370,5 +2376,8 @@ export const KO_MESSAGES: Record<string, string> = {
     "이 규칙은 더 이상 확인을 요구하지 않습니다. 다른 규칙은 계속 적용됩니다.",
   "This rule will no longer block the action. Other rules still apply.":
     "이 규칙은 더 이상 작업을 차단하지 않습니다. 다른 규칙은 계속 적용됩니다.",
+  "Paused after failures": "오류로 인해 일시 중지됨",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "반복된 오류로 자동 일시 중지되었습니다. 실행 기록 또는 모델 설정을 확인한 뒤 활성화를 다시 켜서 재개하세요.",
   "Show full message": "전체 메시지 보기",
 };

@@ -64,6 +64,10 @@ export const FR_MESSAGES: Record<string, string> = {
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "Au cours des dernières 24 heures, {slow} premières réponses sur {total} ont pris au moins 30 secondes. Vérifiez le temps en file.",
   "Token usage": "Consommation de jetons",
+  "{count} total": "{count} au total",
+  "{count} failed": "Échecs : {count}",
+  "Avg. {time}": "Moy. {time}",
+  "{rate} successful": "{rate} de réussite",
   "Last 24 hours": "Dernières 24 h",
   "Avg. per active day": "Moy. par jour actif",
   "This prompt is no longer awaiting an answer": "Cette demande n’attend plus de réponse",
@@ -151,6 +155,8 @@ export const FR_MESSAGES: Record<string, string> = {
   "Close ticket": "Fermer le ticket",
   Comments: "Commentaires",
   "Add comment": "Ajouter un commentaire",
+  "Replied {time}": "Réponse à {time}",
+  "Waiting for next reply": "En attente de la prochaine réponse",
   Replied: "Réponse reçue",
   "Waiting for {name}": "En attente de {name}",
   "Waiting for a teammate": "En attente d’un membre de l’équipe",
@@ -2439,5 +2445,8 @@ export const FR_MESSAGES: Record<string, string> = {
     "Cette règle n’exigera plus de confirmation. Les autres règles resteront en vigueur.",
   "This rule will no longer block the action. Other rules still apply.":
     "Cette règle ne bloquera plus l’action. Les autres règles resteront en vigueur.",
+  "Paused after failures": "En pause après des échecs",
+  "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
+    "Mise en pause automatiquement après des échecs répétés. Vérifiez l’historique des exécutions ou les paramètres du modèle, puis réactivez-la pour reprendre.",
   "Show full message": "Afficher le message complet",
 };
