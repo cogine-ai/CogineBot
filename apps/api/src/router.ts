@@ -55,6 +55,7 @@ import {
   CollaborationRevisionConflictError,
   cancelSpaceInvitations,
   changeSpaceMember,
+  chatAudience,
   claimEmptySpaceDeletionForMember,
   createExternalConversationRepos,
   createSpaceForMember,
@@ -2156,13 +2157,25 @@ export function createRouter(deps: RouterDeps) {
           const botIds = grouped
             .map((row) => row.botId)
             .filter((id): id is string => typeof id === "string" && id.length > 0);
-          const bots = botIds.length
-            ? await deps.prisma.bot.findMany({
-                where: { spaceId: context.actor.spaceId, id: { in: botIds } },
-                select: { id: true, name: true },
-              })
-            : [];
-          const nameById = new Map(bots.map((bot) => [bot.id, bot.name]));
+          const botIdSet = new Set(botIds);
+          const [ownedBots, audience] = botIds.length
+            ? await Promise.all([
+                deps.prisma.bot.findMany({
+                  where: {
+                    spaceId: context.actor.spaceId,
+                    userId: context.actor.userId,
+                    id: { in: botIds },
+                  },
+                  select: { id: true, name: true },
+                }),
+                chatAudience(deps.prisma, context.actor).catch(() => null),
+              ])
+            : [[], null];
+          const nameById = new Map<string, string>();
+          for (const bot of ownedBots) nameById.set(bot.id, bot.name);
+          for (const bot of audience?.shared ?? []) {
+            if (botIdSet.has(bot.id)) nameById.set(bot.id, bot.name);
+          }
           hotspots = buildUsageHotspots(
             grouped.map((row) => ({
               botId: row.botId,

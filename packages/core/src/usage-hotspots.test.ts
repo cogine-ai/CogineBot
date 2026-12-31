@@ -34,11 +34,16 @@ describe("usage hotspots", () => {
     expect(primaryUsageHotspot(concentrated)?.botId).toBe("b1");
     expect(formatUsageSharePercent(concentrated.bots[0]!.share)).toBe(60);
 
-    // Single bot -> never a concentration alarm.
+    // Single bot -> never a concentration alarm, even when unattributed usage is present.
     const singleBot = buildUsageHotspots([
       { botId: "b1", botName: "Chief", totalTokens: 500_000, modelCalls: 20 },
     ]);
     expect(primaryUsageHotspot(singleBot)).toBeNull();
+    const singleBotPlusUnattributed = buildUsageHotspots([
+      { botId: "b1", botName: "Chief", totalTokens: 120_000, modelCalls: 10 },
+      { botId: null, botName: null, totalTokens: 80_000, modelCalls: 5 },
+    ]);
+    expect(primaryUsageHotspot(singleBotPlusUnattributed)).toBeNull();
 
     // Below minimum volume -> never a concentration alarm.
     const tiny = buildUsageHotspots([

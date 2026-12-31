@@ -69,7 +69,8 @@ export function buildUsageHotspots(
 export function primaryUsageHotspot(hotspots?: UsageHotspots | null): UsageBotHotspot | null {
   if (!hotspots) return null;
   if (hotspots.totalTokens < USAGE_HOTSPOT_MIN_TOTAL_TOKENS) return null;
-  if (hotspots.bots.length < 2) return null;
+  const activeBotCount = hotspots.bots.filter((entry) => entry.botId !== null).length;
+  if (activeBotCount < 2) return null;
   const top = hotspots.bots[0];
   if (!top || top.botId === null) return null;
   if (top.share < USAGE_HOTSPOT_SHARE_THRESHOLD) return null;
