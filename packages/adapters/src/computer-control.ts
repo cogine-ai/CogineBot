@@ -136,11 +136,12 @@ export async function touchInteractiveComputer(
   prisma: PrismaClient,
   botId: string,
   computer: InteractiveComputerSnapshot,
+  memberGrant?: string,
 ): Promise<boolean> {
   if (!computer.providerRef || !computer.controlLeaseId) return false;
   const now = new Date();
   const available = await prisma.computer.updateMany({
-    where: interactiveComputerWhere(botId, computer, now),
+    where: interactiveComputerWhere(botId, computer, now, memberGrant),
     data: { updatedAt: now },
   });
   return available.count === 1;

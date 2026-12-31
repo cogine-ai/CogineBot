@@ -53,3 +53,61 @@ export function screenIframeSandbox(url: string | null) {
     return undefined;
   }
 }
+
+/** A takeover status can arrive before its interactive screen replaces the view-only URL. */
+export function isControlScreen(url: string | null) {
+  if (!url) return false;
+  try {
+    return new URL(url).pathname.startsWith("/novnc/session/control/");
+  } catch {
+    return false;
+  }
+}
+
+/** Coalesce drag events and send only the latest size after an in-flight resize completes. */
+export function observeDesktopSize(
+  surface: HTMLElement,
+  resize: (width: number, height: number) => Promise<void>,
+) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let previous = "";
+  let retries = 0;
+  let updating = false;
+  let disposed = false;
+  async function update() {
+    if (disposed || updating) return;
+    const { clientWidth: width, clientHeight: height } = surface;
+    const size = `${width}x${height}`;
+    if (!width || !height || size === previous) return;
+    updating = true;
+    try {
+      await resize(width, height);
+      previous = size;
+      retries = 0;
+    } catch {
+      // A failed response leaves the applied size unknown, even on a drag back.
+      previous = "";
+      // An older supervisor may never support adaptive sizing.
+      if (!disposed && retries < 2) {
+        clearTimeout(timer);
+        timer = setTimeout(update, 400 * 2 ** retries++);
+      }
+    } finally {
+      updating = false;
+      if (!disposed && (width !== surface.clientWidth || height !== surface.clientHeight))
+        schedule();
+    }
+  }
+  function schedule() {
+    retries = 0;
+    clearTimeout(timer);
+    timer = setTimeout(update, 180);
+  }
+  const observer = new ResizeObserver(schedule);
+  observer.observe(surface);
+  return () => {
+    disposed = true;
+    observer.disconnect();
+    clearTimeout(timer);
+  };
+}

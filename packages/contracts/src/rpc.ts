@@ -110,6 +110,8 @@ import {
   CreateRoutineInput,
   CreateScratchpadItemInput,
   DeploymentSettingsSchema,
+  DesktopWindowActionSchema,
+  DesktopWindowStateSchema,
   ExportManifestSchema,
   ExternalConversationPolicySchema,
   GROUP_MEMBER_MAX,
@@ -1114,6 +1116,9 @@ export const appContract = {
         }),
       )
       .output(z.object({ ok: z.literal(true) })),
+    windows: oc
+      .input(toolTarget.extend({ action: DesktopWindowActionSchema }))
+      .output(DesktopWindowStateSchema),
     terminalUrl: oc.input(toolTarget).output(z.object({ url: z.string().nullable() })),
     commands: oc.input(toolTarget).output(ComputerCommandHistorySchema),
     screenUrl: oc.input(toolTarget).output(z.object({ url: z.string().nullable() })),

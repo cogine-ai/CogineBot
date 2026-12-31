@@ -322,6 +322,9 @@ export interface ScreenAssignment {
   controlled?: boolean;
   controlToken?: string;
   controlVersion?: number;
+  /** Concurrent starts on one lease must only roll back their own pin. */
+  geometryPins?: Set<string>;
+  desktopReturnWindow?: string;
   working?: boolean;
   lastOpenTabs?: number;
 }

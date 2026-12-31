@@ -38,6 +38,8 @@ import {
   type TeachComputerInput,
   teachingTarget,
   toComputerRef,
+  toControlRef,
+  touchInteractiveComputer,
 } from "@rakazo/adapters";
 import type { Actor, MessageBlock, TaughtSkill } from "@rakazo/contracts";
 import {
@@ -348,9 +350,9 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       if (alreadyRecording) {
         throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
       }
-      // Creator computers must release execution before boot. Private runs can
-      // keep working until the recording and control claim commit together.
-      if (!memberThreadId)
+      // Only a cold boot needs the execution slot before the recording transaction.
+      const needsBoot = bot.computer?.state !== "running" || !bot.computer.providerRef;
+      if (!memberThreadId && needsBoot)
         await deps.prisma.$transaction((tx) => cancelActiveRuns(tx, actor, bot, null));
       bot = await ensureGraphicalComputer(deps, actor, bot);
       // Finish a previous recording's pending release before granting fresh control.
@@ -361,7 +363,51 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       const startedAt = new Date();
       const expiresAt = new Date(startedAt.getTime() + teachRecordingTtlMs());
       const computer = bot.computer;
-      if (!computer) throw new IsolationError();
+      if (
+        !computer?.providerRef ||
+        computer.spaceId !== actor.spaceId ||
+        computer.userId !== actor.userId
+      )
+        throw new IsolationError();
+      let rollbackGeometry: (() => Promise<void>) | undefined;
+      // A fresh takeover starts at the default size. Only an existing interactive
+      // lease can have adaptive geometry or a resize in flight from another tab.
+      if (computer.kind === "docker" && computer.controlLeaseId) {
+        if (
+          computer.controlBotId !== botId ||
+          !(await touchInteractiveComputer(deps.prisma, botId, computer, actor.memberGrant))
+        )
+          throw new ORPCError("CONFLICT");
+        const ref = toControlRef(computer);
+        const provider = requireComputerProvider(deps.sandbox, ref);
+        const context = computerContext(actor, botId, "skills.start");
+        const pin = { controlToken: computer.controlLeaseId, geometryPin: randomUUID() };
+        rollbackGeometry = async () => {
+          try {
+            await provider.unpinTeachingGeometry?.(ref, pin, {
+              ...context,
+              signal: AbortSignal.timeout(5000),
+            });
+          } catch {
+            getLogger().warn("Could not release teaching geometry before handback");
+          }
+        };
+        try {
+          const session = await provider.connectScreen(
+            ref,
+            { view: "stream", interactive: true, ...pin },
+            { ...context, signal: AbortSignal.timeout(60000) },
+          );
+          await session.close();
+          if (!session.url) throw new Error("Missing teaching screen");
+        } catch (error) {
+          await rollbackGeometry();
+          getLogger().warn("Teaching screen setup failed", {
+            reason: error instanceof Error ? error.name : "unknown",
+          });
+          throw new ORPCError("CONFLICT", { message: "Could not prepare the teaching screen" });
+        }
+      }
       const threadId = bot.thread?.id;
       const { row, control, started } = await deps.prisma
         .$transaction(async (tx) => {
@@ -377,7 +423,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           if (existing) {
             throw new ORPCError("CONFLICT", { message: "A teaching session is already active" });
           }
-          if (memberThreadId) await cancelActiveRuns(tx, actor, bot, memberThreadId);
+          if (memberThreadId || !needsBoot) await cancelActiveRuns(tx, actor, bot, memberThreadId);
           const control = await claimTeachingControl(
             tx,
             computer,
@@ -419,7 +465,8 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
           });
           return { row, control, started };
         })
-        .catch((error: unknown) => {
+        .catch(async (error: unknown) => {
+          await rollbackGeometry?.();
           if (error instanceof ORPCError) throw error;
           if (
             error instanceof Error &&

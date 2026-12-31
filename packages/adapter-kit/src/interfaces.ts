@@ -1,4 +1,9 @@
-import type { ComputerDiskProbeOutcome, ManagedDiskProbe } from "@rakazo/contracts";
+import type {
+  ComputerDiskProbeOutcome,
+  DesktopWindowAction,
+  DesktopWindowState,
+  ManagedDiskProbe,
+} from "@rakazo/contracts";
 import type {
   AdapterContext,
   AdapterDescriptor,
@@ -201,6 +206,17 @@ export interface SandboxProvider {
     request: ScreenRequest,
     context: AdapterContext,
   ): Promise<ScreenSession>;
+  /** Undo a failed recording start without releasing an existing control session. */
+  unpinTeachingGeometry?(
+    computer: ComputerRef,
+    request: { controlToken: string; geometryPin: string },
+    context: AdapterContext,
+  ): Promise<void>;
+  desktopWindows?(
+    computer: ComputerRef,
+    request: { controlToken: string; action: DesktopWindowAction },
+    context: AdapterContext,
+  ): Promise<DesktopWindowState>;
   /** Open a user shell bound to the current control lease; it closes when control is released. */
   connectTerminal?(
     computer: ComputerRef,

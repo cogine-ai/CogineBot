@@ -33,19 +33,44 @@ test("teach a task records interaction and saves a draft", async ({ page }, test
   await chrome.getByRole("button", { name: "Take control", exact: true }).click();
   await expect(chrome.getByText("You have control", { exact: true })).toBeVisible();
   await expect(chrome.getByRole("button", { name: "I’m done", exact: true })).toBeVisible();
-  await expect(chrome.getByTestId("teach-start-button")).toBeVisible();
-  const more = chrome.getByTestId("computer-more-button");
-  if (await more.isVisible().catch(() => false)) {
-    await more.click();
-    await expect(page.getByTestId("computer-more-menu")).toBeVisible();
-    // Close via the More control again (Escape must not close the computer overlay).
-    await more.click();
-    await expect(page.getByTestId("computer-more-menu")).toHaveCount(0);
-  }
+  await expect(chrome.getByTestId("teach-start-button")).toHaveCount(0);
   await captureScreenshot(page, testInfo, "teach-computer-chrome");
-
-  const teachStart = chrome.getByTestId("teach-start-button");
+  await chrome.getByRole("button", { name: "Show desktop", exact: true }).click();
+  const viewport = page.getByTestId("computer-viewport");
+  await expect(viewport.getByRole("navigation", { name: "Applications" })).toBeVisible();
+  const screen = viewport.getByRole("button", { name: "View screen", exact: true });
+  await expect(screen).toBeVisible();
+  await captureScreenshot(page, testInfo, "teach-computer-desktop");
+  const dock = viewport.getByRole("navigation", { name: "Applications" });
+  const handle = dock.getByRole("separator", { name: "Resize panel" });
+  await expect(handle).toHaveAttribute("aria-valuenow", "52");
+  const bounds = (await handle.boundingBox())!;
+  const x = bounds.x + bounds.width / 2;
+  const y = bounds.y + bounds.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 32, { steps: 4 });
+  await page.mouse.up();
+  await expect(dock).toHaveCSS("height", "84px");
+  await screen.click();
+  await chrome.getByTestId("computer-more-button").click();
+  await page.getByRole("menuitem", { name: "Full screen", exact: true }).click();
+  await expect(viewport.getByRole("button", { name: "Show controls" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(viewport.getByRole("button", { name: "Show controls" })).toHaveCount(0);
+  await chrome.getByRole("button", { name: "Close computer" }).click();
+  await page.reload();
+  await expect(page.getByTitle("Agent computer")).toBeVisible();
+  if (!(await preview.isVisible())) await page.getByTitle("Agent computer").click();
+  await preview.hover();
+  await openButton.click();
+  await expect(dock).toHaveCSS("height", "84px");
+  await chrome.getByTestId("computer-more-button").click();
+  const menu = page.getByTestId("computer-more-menu");
+  await expect(menu.getByRole("menuitem", { name: "Full screen" })).toBeVisible();
+  const teachStart = menu.getByTestId("teach-start-button");
   await expect(teachStart).toBeEnabled();
+  await captureScreenshot(page, testInfo, "teach-computer-menu");
   await teachStart.click();
   await page.getByTestId("teach-goal-input").fill("Export weekly CRM list");
   await page.getByRole("button", { name: "Start recording" }).click();

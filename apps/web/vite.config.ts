@@ -493,6 +493,8 @@ export default defineConfig(({ mode }) => {
   );
   const rpcProxy = createRpcProxy(api, resolveWebClientIp);
   return {
+    // Discover the lazy terminal dependencies before opening a live desktop session.
+    optimizeDeps: { include: ["@xterm/xterm", "@xterm/addon-fit"] },
     ...(mode === "live"
       ? { publicDir: false, build: { outDir: "dist-live", rollupOptions: { input: "live.html" } } }
       : {}),

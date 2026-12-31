@@ -28,10 +28,16 @@ import {
   ComputerStorageFullError,
   SandboxUnresponsiveError,
 } from "@rakazo/adapter-kit";
-import type { ComputerDiskProbeOutcome, ManagedDiskProbe } from "@rakazo/contracts";
+import type {
+  ComputerDiskProbeOutcome,
+  DesktopWindowAction,
+  DesktopWindowState,
+  ManagedDiskProbe,
+} from "@rakazo/contracts";
 import {
   COMPUTER_DISK_USAGE_MAX_RESPONSE_BYTES,
   ComputerDiskProbeOutcomeSchema,
+  DesktopWindowStateSchema,
   ManagedWorkspaceFullSchema,
 } from "@rakazo/contracts";
 import { boundedSandboxCommandTimeoutMs, resolveSupervisorToken } from "@rakazo/core";
@@ -557,6 +563,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         controlToken: request.controlToken,
         controlGeneration: computer.controlGeneration,
         revokeControl: false,
+        geometryPin: request.geometryPin,
       }),
       signal: context.signal,
     });
@@ -572,12 +579,52 @@ export class DockerSandboxProvider implements SandboxProvider {
       }
       return { url: null, mimeType: "text/html", close: async () => undefined };
     }
-    const body = await readSandboxJson<{ screenUrl?: string }>(res, context.signal);
+    const body = await readSandboxJson<{ screenUrl?: string; geometryPin?: string }>(
+      res,
+      context.signal,
+    );
+    if (request.geometryPin && body.geometryPin !== request.geometryPin)
+      throw new Error("Teaching screen size was not confirmed");
     return {
       url: body.screenUrl ?? this.url(`/computers/${computer.id}/screen`),
       mimeType: "text/html",
       close: async () => undefined,
     };
+  }
+
+  async unpinTeachingGeometry(
+    computer: ComputerRef,
+    request: { controlToken: string; geometryPin: string },
+    context: AdapterContext,
+  ) {
+    const res = await fetch(this.url(`/computers/${computer.id}/teaching-geometry`), {
+      method: "DELETE",
+      headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
+      body: JSON.stringify(request),
+      redirect: "error",
+      signal: context.signal,
+    });
+    await res.body?.cancel();
+    if (!res.ok) throw new Error(`Teaching screen cleanup failed (${res.status})`);
+  }
+
+  async desktopWindows(
+    computer: ComputerRef,
+    request: { controlToken: string; action: DesktopWindowAction },
+    context: AdapterContext,
+  ): Promise<DesktopWindowState> {
+    const res = await fetch(this.url(`/computers/${computer.id}/windows`), {
+      method: "POST",
+      headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
+      body: JSON.stringify({ ...request, controlGeneration: computer.controlGeneration }),
+      redirect: "error",
+      signal: context.signal,
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      throw new Error(`Desktop windows unavailable (${res.status})`);
+    }
+    return DesktopWindowStateSchema.parse(await readSandboxJson<unknown>(res, context.signal));
   }
 
   async connectTerminal(computer: ComputerRef, request: TerminalRequest, context: AdapterContext) {

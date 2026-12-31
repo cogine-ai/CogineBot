@@ -85,7 +85,7 @@ describe("ComputerWorkspace dock & save-failure recovery (real fetch boundary, z
 
     act(() => {
       root.render(
-        <ComputerWorkspace botId="chief" computer={computer} hasControl dock>
+        <ComputerWorkspace botId="chief" computer={computer} hasControl controlReady={false} dock>
           <div>screen</div>
         </ComputerWorkspace>,
       );

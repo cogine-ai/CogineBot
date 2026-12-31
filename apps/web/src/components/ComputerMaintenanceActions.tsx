@@ -14,10 +14,12 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@rakazo/ui-web";
 import { MoreHorizontal } from "lucide-react";
-import { useState } from "react";
+import type { ReactNode } from "react";
+import { Children, useState } from "react";
 import { computerUpdates } from "../lib/computer-updates";
 import { rpc } from "../lib/rpc";
 import { errorText } from "../lib/user-error";
@@ -28,12 +30,14 @@ export function ComputerMaintenanceActions({
   botId,
   memberGrant,
   computer,
+  children,
   onChanging,
   onChanged,
 }: {
   botId: string;
   memberGrant?: string;
   computer: ComputerStatus | null;
+  children?: ReactNode;
   onChanging?: () => void;
   onChanged: () => Promise<void>;
 }) {
@@ -43,22 +47,23 @@ export function ComputerMaintenanceActions({
   const [confirmAction, setConfirmAction] = useState<"reset" | "recover" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  if (!computer) return null;
-
-  const blocked = computer.recoveryBlocked === true;
+  const blocked = computer?.recoveryBlocked === true;
   const busy =
-    Boolean(computer.busyBotName) || computer.state === "booting" || computer.state === "stopping";
-  const failed = canResetMemberComputer(computer);
+    Boolean(computer?.busyBotName) ||
+    computer?.state === "booting" ||
+    computer?.state === "stopping";
+  const failed = !!computer && canResetMemberComputer(computer);
   const canReplace =
     failed ||
-    computer.state === "running" ||
-    computer.state === "suspended" ||
-    computer.state === "stopped";
+    computer?.state === "running" ||
+    computer?.state === "suspended" ||
+    computer?.state === "stopped";
   const showRecover = !memberGrant && canReplace;
   const showReset = memberGrant ? failed : canReplace;
-  const showUpdate = !memberGrant && computer.canUpdate;
-  const hasActions = showRecover || showReset || showUpdate;
-  if (!hasActions) return null;
+  const showUpdate = !memberGrant && computer?.canUpdate;
+  const hasMaintenance = showRecover || showReset || showUpdate;
+  const hasExtras = Children.toArray(children).length > 0;
+  if (!hasMaintenance && !hasExtras) return null;
 
   async function run(action: Action) {
     if (blocked || (memberGrant && action !== "reset")) return;
@@ -151,7 +156,7 @@ export function ComputerMaintenanceActions({
         <DropdownMenuTrigger
           data-testid="computer-more-button"
           aria-label={t`More computer actions`}
-          disabled={busy && pending === null}
+          disabled={!hasExtras && busy && pending === null}
           render={<Button variant="ghost" size="icon-sm" className="text-muted-foreground" />}
         >
           <MoreHorizontal />
@@ -161,6 +166,8 @@ export function ComputerMaintenanceActions({
           data-testid="computer-more-menu"
           className="w-auto min-w-44"
         >
+          {children}
+          {hasExtras && hasMaintenance ? <DropdownMenuSeparator /> : null}
           {blocked ? (
             <p className="max-w-64 px-2 py-1.5 text-xs text-muted-foreground">
               <Trans>

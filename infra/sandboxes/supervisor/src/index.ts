@@ -9,6 +9,7 @@ import { getRequestListener, serve } from "@hono/node-server";
 import {
   COMPUTER_DISK_USAGE_MAX_RESPONSE_BYTES,
   ComputerDiskProbeOutcomeSchema,
+  DesktopWindowActionSchema,
   ManagedDiskProbeSchema,
   ManagedWorkspaceFullSchema,
 } from "@rakazo/contracts";
@@ -16,9 +17,11 @@ import {
   boundedSandboxCommandTimeoutMs,
   canReleaseScreenLease,
   canTakeScreenLease,
+  DEFAULT_COMPUTER_SCREEN,
   readBoundedJsonResponse,
   resolveSupervisorToken,
 } from "@rakazo/core";
+import { resizeDesktopCommand } from "@rakazo/core/node/desktop-runtime";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import { getLogger, SERVICE_NAMES } from "@rakazo/logging";
 import { createRootLogger } from "@rakazo/logging/axiom";
@@ -77,6 +80,7 @@ import {
   screenUrlWithToken,
   xdotoolCommand,
 } from "./computer-spec.js";
+import { desktopWindows } from "./desktop-windows.js";
 import { assertComputerHomeWritable } from "./home-ownership.js";
 import { projectCommandCwd, projectContainerOptions } from "./project-execution.js";
 import { cloneBare, importGit, projectGitSchema, transferBare } from "./project-git.js";
@@ -1475,8 +1479,10 @@ app.post("/computers/:id/screen-mode", async (c) => {
         .regex(/^[A-Za-z0-9_-]{1,128}$/)
         .optional(),
       revokeControl: z.boolean().optional(),
+      geometryPin: z.string().min(1).max(64).optional(),
       controlGeneration: z.number().int().nonnegative().optional(),
     })
+    .refine((value) => !value.geometryPin || value.interactive)
     .refine((value) => !value.interactive || value.controlToken, {
       message: "interactive screen requires a control token",
     })
@@ -1516,11 +1522,42 @@ app.post("/computers/:id/screen-mode", async (c) => {
         if (body.interactive || body.revokeControl !== false) {
           const assigned = computerScreens.get(id)!;
           const slot = assigned.get(screen.screenKey)!;
+          // Serialize the restore with /windows. A resize admitted by another tab before
+          // the recording was published must not change the screen after this point.
+          const fixedGeometry =
+            body.interactive &&
+            (body.geometryPin ||
+              (slot.geometryPins?.size && slot.controlToken === body.controlToken));
+          if (fixedGeometry) {
+            const { width, height } = DEFAULT_COMPUTER_SCREEN;
+            const result = await runBoundedScreenCommand(
+              container,
+              [
+                "bash",
+                "-c",
+                `${resizeDesktopCommand(width, height)}
+[ "$(xdotool getdisplaygeometry)" = "${width} ${height}" ] || exit 1`,
+              ],
+              {
+                env: computerCommandEnv(screen.layout),
+                timeoutMs: 4000,
+                maxOutputBytes: 4096,
+              },
+            );
+            if (result.code !== 0) throw new Error("Cannot verify teaching screen size");
+          }
           // A refresh borrows the existing transport. Only the installer can roll it back.
-          if (body.interactive && slot.controlToken === body.controlToken) return screen;
+          if (body.interactive && slot.controlToken === body.controlToken) {
+            if (body.geometryPin) {
+              slot.geometryPins ??= new Set();
+              slot.geometryPins.add(body.geometryPin);
+            }
+            return screen;
+          }
           const changesCurrentControl =
             body.interactive || !body.controlToken || body.controlToken === slot.controlToken;
           if (changesCurrentControl) {
+            delete slot.geometryPins;
             delete slot.controlled;
             delete slot.controlToken;
           }
@@ -1531,7 +1568,18 @@ app.post("/computers/:id/screen-mode", async (c) => {
               body.controlToken,
               screen.layout,
             );
+            if (!body.interactive && changesCurrentControl && slot.desktopReturnWindow) {
+              // Restoration is best-effort. A closed window must never block release.
+              const original = slot.desktopReturnWindow;
+              delete slot.desktopReturnWindow;
+              await runBoundedScreenCommand(container, ["wmctrl", "-ia", original], {
+                env: computerCommandEnv(screen.layout),
+                timeoutMs: 1000,
+                maxOutputBytes: 4096,
+              }).catch(() => undefined);
+            }
             if (body.interactive) {
+              if (body.geometryPin) slot.geometryPins = new Set([body.geometryPin]);
               slot.controlled = true;
               slot.controlToken = body.controlToken;
               slot.controlVersion = (slot.controlVersion ?? 0) + 1;
@@ -1573,6 +1621,7 @@ app.post("/computers/:id/screen-mode", async (c) => {
       );
     }
     return c.json({
+      geometryPin: body.geometryPin,
       screenUrl: screenUrlWithToken(screenUrl, body.interactive ? body.controlToken! : viewToken),
     });
   } catch (error) {
@@ -1600,6 +1649,91 @@ app.post("/computers/:id/screen-mode", async (c) => {
     }
     const message = error instanceof Error ? error.message : String(error);
     return c.json({ error: message }, 400);
+  }
+});
+
+app.delete("/computers/:id/teaching-geometry", async (c) => {
+  const { controlToken, geometryPin } = z
+    .strictObject({
+      controlToken: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+      geometryPin: z.string().min(1).max(64),
+    })
+    .parse(await c.req.json());
+  const id = c.req.param("id");
+  const screenId = c.req.header("x-rakazo-screen-id");
+  const botId = c.req.header("x-rakazo-bot-id");
+  const spaceId = c.req.header("x-rakazo-space-id");
+  if (!screenId || !botId || !spaceId) return c.json({ error: "Missing screen identity" }, 403);
+  await withComputerScreenLifecycle(c, () =>
+    withComputerScreenLock(id, async () => {
+      const slot = computerScreens.get(id)?.get(screenId);
+      if (slot?.controlToken !== controlToken || !slot.geometryPins?.has(geometryPin)) return;
+      await managedContainer(id, botId, spaceId);
+      slot.geometryPins.delete(geometryPin);
+    }),
+  );
+  return c.body(null, 204);
+});
+
+app.post("/computers/:id/windows", async (c) => {
+  const body = z
+    .strictObject({
+      controlToken: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+      action: DesktopWindowActionSchema,
+      controlGeneration: z.number().int().nonnegative().optional(),
+    })
+    .parse(await c.req.json());
+  const id = c.req.param("id");
+  const botId = c.req.header("x-rakazo-bot-id");
+  const spaceId = c.req.header("x-rakazo-space-id");
+  const screenId = c.req.header("x-rakazo-screen-id");
+  if (!screenId || !botId || !spaceId) return c.json({ error: "Missing screen identity" }, 403);
+  try {
+    return await withComputerScreenLifecycle(c, async () => {
+      // Never provision, wake or reassign a screen for a desktop shortcut.
+      const { container, layout, t3, slot } = await withComputerScreenLock(id, async () => {
+        const { container, info } = await managedContainer(id, botId, spaceId);
+        requireControlGeneration(id, body.controlGeneration);
+        const slot = computerScreens.get(id)?.get(screenId);
+        if (
+          !info.State.Running ||
+          computerScreenBoots.get(id) !== info.State.StartedAt ||
+          !slot?.controlled ||
+          slot.releasing ||
+          slot.controlToken !== body.controlToken
+        ) {
+          throw new ScreenControlReleasedError();
+        }
+        return {
+          container,
+          slot,
+          layout: screenPorts(slot.index),
+          t3: botId === screenId && info.Config.Labels?.["ai.cogine.computer.t3"] === "1",
+        };
+      });
+      c.req.raw.signal.throwIfAborted();
+      const state = await desktopWindows(
+        slot.geometryPins?.size && body.action.kind === "resize" ? { kind: "list" } : body.action,
+        t3,
+        async (argv) => {
+          const result = await runBoundedScreenCommand(container, argv, {
+            env: computerCommandEnv(layout),
+            timeoutMs: 4000,
+            maxOutputBytes: 65536,
+          });
+          if (result.code !== 0) throw new Error("Desktop command failed");
+          return result.stdout;
+        },
+        (id) => {
+          slot.desktopReturnWindow ??= id;
+        },
+      );
+      return c.json(state);
+    });
+  } catch (error) {
+    if (error instanceof ScreenControlReleasedError) return c.json({ error: error.message }, 409);
+    getLogger().warn("Desktop window action failed", { action: body.action.kind });
+    return c.json({ error: "Desktop window unavailable" }, 500);
   }
 });
 
@@ -2827,6 +2961,7 @@ function runBoundedScreenCommand(
   options: {
     timeoutMs: number;
     env?: string[];
+    maxOutputBytes?: number;
   },
 ) {
   return runContainerCommand(container, argv, {
