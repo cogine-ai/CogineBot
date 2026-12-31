@@ -285,7 +285,12 @@ export default function RoutineDetail() {
     editing.current = shownScope;
     router.push({
       pathname: "/routine-edit",
-      params: { botId: routine.botId, routineId: routine.id, spaceId: shownScope.owner.spaceId },
+      params: {
+        botId: routine.botId,
+        routineId: routine.id,
+        spaceId: shownScope.owner.spaceId,
+        ...(memberGrant && { memberGrant }),
+      },
     });
   }
 
@@ -311,9 +316,7 @@ export default function RoutineDetail() {
       <Stack.Screen
         options={{
           ...glassHeaderOptions(routine?.name ?? t("Routine")),
-          ...(!readOnly && !memberGrant && routine
-            ? trailingHeaderOptions(t("Edit"), edit, saving)
-            : {}),
+          ...(!readOnly && routine ? trailingHeaderOptions(t("Edit"), edit, saving) : {}),
         }}
       />
       {loading ? <ActivityIndicator color={tokens.mutedForeground} /> : null}

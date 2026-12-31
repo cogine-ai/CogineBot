@@ -1555,6 +1555,7 @@ async function openRoutineEditor(
   bot: Record<string, unknown> = {},
   offerMessageId?: string,
   skillId?: string,
+  memberGrant?: string,
 ) {
   const normal = state.rpc.getMockImplementation()!;
   state.params = {
@@ -1563,6 +1564,7 @@ async function openRoutineEditor(
     ...(editing ? { routineId: "routine-1" } : {}),
     ...(offerMessageId ? { offerMessageId } : {}),
     ...(skillId ? { skillId } : {}),
+    ...(memberGrant ? { memberGrant } : {}),
   };
   state.headers = true;
   state.rpc.mockImplementation(async (procedure: string, input: Record<string, unknown>) => {
@@ -1626,6 +1628,100 @@ async function selectRoutineOption(label: string, key: string) {
     picker.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
+
+const privateBot = {
+  chatAccess: { kind: "member", grant: "private", sharedChat: false },
+};
+
+it("creates a private timer without loading owner settings or offering external triggers", async () => {
+  await openRoutineEditor(false, privateBot, undefined, undefined, "private");
+  await setRoutineField("Name", "My daily review");
+  await setRoutineField("Instructions", "Review my notes.");
+  const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Add a trigger"]')!;
+  expect([...picker.options].map((item) => item.value).filter(Boolean)).toEqual(["schedule"]);
+  for (const route of [
+    "models/list",
+    "models/credentials",
+    "messaging/status",
+    "messaging/installations/list",
+    "connections/list",
+  ])
+    expect(routineRequests(route)).toHaveLength(0);
+  expect(container.textContent).not.toContain("Send replies to linked chat");
+  await act(async () => button("Create").click());
+  expect(routineRequests("routines/create")[0]?.[1]).toMatchObject({
+    memberGrant: "private",
+    botId: "bot-1",
+    prompt: "Review my notes.",
+    crons: ["0 9 * * *"],
+  });
+  expect(state.back).toHaveBeenCalledOnce();
+});
+
+it("opens an existing private timer with the original grant and patches only its prompt", async () => {
+  state.params.memberGrant = "private";
+  state.headers = true;
+  await act(async () => root.render(<RoutineDetail />));
+  await act(async () => button("Edit").click());
+  expect(state.push).toHaveBeenCalledWith({
+    pathname: "/routine-edit",
+    params: {
+      botId: "bot-1",
+      spaceId: "space-1",
+      routineId: "routine-1",
+      memberGrant: "private",
+    },
+  });
+  await openRoutineEditor(true, privateBot, undefined, undefined, "private");
+  expect(routineRequests("routines/list").at(-1)?.[1]).toEqual({
+    botId: "bot-1",
+    memberGrant: "private",
+  });
+  await setRoutineField("Instructions", "New private prompt");
+  await act(async () => button("Save").click());
+  expect(routineRequests("routines/update")[0]?.[1]).toEqual({
+    memberGrant: "private",
+    routineId: "routine-1",
+    prompt: "New private prompt",
+  });
+});
+
+it.each([
+  [{}, "private"],
+  [privateBot, "stale"],
+  [privateBot, undefined],
+  [{ chatAccess: { ...privateBot.chatAccess, sharedChat: true } }, "private"],
+] as const)(
+  "refuses a mismatched timer destination before listing routines %j",
+  async (bot, grant) => {
+    await openRoutineEditor(true, bot, undefined, undefined, grant);
+    expect(container.textContent).toContain("This page isn't available");
+    expect(routineRequests("routines/list")).toHaveLength(0);
+  },
+);
+
+it.each(["skill", "offer"])("rejects a member timer seeded from an owner %s", async (source) => {
+  await openRoutineEditor(
+    false,
+    privateBot,
+    source === "offer" ? "offer" : undefined,
+    source === "skill" ? "skill" : undefined,
+    "private",
+  );
+  expect(container.textContent).toContain("This page isn't available");
+  expect(routineRequests("routines/offer")).toHaveLength(0);
+  expect(routineRequests("skills/get")).toHaveLength(0);
+});
+
+it("removes private draft content when access is revoked on save", async () => {
+  await openRoutineEditor(true, privateBot, undefined, undefined, "private");
+  await setRoutineField("Instructions", "My private draft");
+  state.rpc.mockRejectedValueOnce(Object.assign(new Error("Forbidden"), { status: 403 }));
+  await act(async () => button("Save").click());
+  expect(container.querySelector('input[aria-label="Instructions"]')).toBeNull();
+  expect(container.textContent).toContain("This page isn't available");
+  expect(state.back).not.toHaveBeenCalled();
+});
 
 it("keeps a taught skill separate from an offered routine", async () => {
   await openRoutineEditor(false, {}, undefined, "lesson");
