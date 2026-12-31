@@ -1658,6 +1658,30 @@ it("creates a private timer without loading owner settings or offering external 
   expect(state.back).toHaveBeenCalledOnce();
 });
 
+it("protects an inline timer draft until it is saved or cancelled", async () => {
+  const normal = state.rpc.getMockImplementation()!;
+  const routine = { ...(await normal("routines/list"))[0], crons: ["0 9 * * *"] };
+  state.rpc.mockImplementation(async (procedure, input) => {
+    if (procedure === "routines/list") return [routine];
+    if (procedure === "routines/update") return { ...routine, ...input };
+    return normal(procedure, input);
+  });
+  state.params.memberGrant = "private";
+  state.headers = true;
+  await act(async () => root.render(<RoutineDetail />));
+  await act(async () => button("Edit schedule").click());
+  await act(async () => button("Set first run").click());
+  expect(button("Edit").disabled).toBe(true);
+  await act(async () => button("Edit").click());
+  expect(state.push).not.toHaveBeenCalled();
+  await act(async () => button("Cancel").click());
+  expect(button("Edit").disabled).toBe(false);
+  await act(async () => button("Edit schedule").click());
+  await act(async () => button("Set first run").click());
+  await act(async () => button("Save").click());
+  expect(button("Edit").disabled).toBe(false);
+});
+
 it("opens an existing private timer with the original grant and patches only its prompt", async () => {
   state.params.memberGrant = "private";
   state.headers = true;
