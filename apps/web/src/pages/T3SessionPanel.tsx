@@ -141,16 +141,35 @@ export function T3SessionPanel({
       setUnattachedSessions([]);
       return;
     }
+    const targetBotId = botId;
     const controller = new AbortController();
-    void rpc.holdings
-      .unattachedSessions({ botId }, { signal: controller.signal, context: { spaceId } })
-      .then((rows) => {
+    let inFlight = false;
+    async function load() {
+      if (controller.signal.aborted || inFlight) return;
+      inFlight = true;
+      try {
+        const rows = await rpc.holdings.unattachedSessions(
+          { botId: targetBotId },
+          { signal: controller.signal, context: { spaceId } },
+        );
         if (!controller.signal.aborted) setUnattachedSessions(rows);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setUnattachedSessions([]);
-      });
-    return () => controller.abort();
+      } catch {
+        // Keep the last known list on transient poll failures so the switcher does not flicker away.
+      } finally {
+        inFlight = false;
+      }
+    }
+    setUnattachedSessions([]);
+    void load();
+    const poll = scheduleAdaptivePoll({
+      activeMs: 15_000,
+      refreshOnWakeIfStale: true,
+      onTick: () => void load(),
+    });
+    return () => {
+      poll.dispose();
+      controller.abort();
+    };
   }, [botId, canSwitchSessions, spaceId]);
 
   const switchableSessions = canSwitchSessions

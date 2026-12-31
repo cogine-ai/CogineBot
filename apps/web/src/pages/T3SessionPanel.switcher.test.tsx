@@ -274,4 +274,71 @@ describe("T3SessionPanel multi-session switcher", () => {
     });
     expect(host.querySelector<HTMLInputElement>('input[type="text"]')?.value).toBe("Draft for B");
   });
+
+  it("refreshes standalone sessions while the panel stays open without resetting on callback changes", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const current: T3SessionRef = { environmentId: "env-1", threadId: "t-1" };
+      let unattachedCalls = 0;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/holdings/unattachedSessions")) {
+          unattachedCalls += 1;
+          return rpcJsonResponse(
+            unattachedCalls === 1
+              ? []
+              : [
+                  makeSession(
+                    "s-new",
+                    "Fresh external session",
+                    "blocked",
+                    "2026-12-31T01:05:00.000Z",
+                    "t-new",
+                  ),
+                ],
+          );
+        }
+        if (url.includes("/mcp/t3Session")) {
+          return rpcJsonResponse({
+            title: "Alpha task",
+            status: "running",
+            botName: "Chief",
+            startedAt: "2026-12-31T01:00:00.000Z",
+            nextPosition: null,
+            entries: [],
+          } satisfies T3SessionPage);
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      });
+
+      const host = mount(
+        <T3SessionPanel
+          session={current}
+          spaceId="space-1"
+          botId="bot-1"
+          sessions={[makeSession("s1", "Alpha task", "running", "2026-12-31T01:00:00.000Z", "t-1")]}
+          onSelectSession={vi.fn()}
+          onOpenComputer={vi.fn(async () => true)}
+          onClose={vi.fn()}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(host.querySelector('[data-testid="t3-session-switcher"]')).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(unattachedCalls).toBe(2);
+      const buttons = Array.from(
+        host.querySelectorAll('[data-testid="t3-session-switcher"] button'),
+      );
+      expect(buttons.map((b) => b.textContent)).toEqual(["Fresh external session", "Alpha task"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
