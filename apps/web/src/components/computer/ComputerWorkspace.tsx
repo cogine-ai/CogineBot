@@ -20,6 +20,8 @@ import { WorkspaceSaveStatus } from "./WorkspaceSaveStatus";
 
 // xterm is only needed once someone opens the terminal.
 const TerminalApp = lazy(() => import("./TerminalApp"));
+// Focus changes stacking only. Moving a live window can reset its preview or shell.
+const windowOrder: App[] = ["terminal", "files"];
 
 export type WorkspaceHandle = { show: (app: App | "home") => void };
 type Position = { x: number; y: number };
@@ -84,6 +86,7 @@ export function ComputerWorkspace({
     [],
   );
 
+  const windows = windowOrder.filter((app) => open.includes(app));
   if (!dock) return <div className="relative h-full min-h-0">{children}</div>;
 
   return (
@@ -98,7 +101,7 @@ export function ComputerWorkspace({
           <div className="h-full" inert={controlled && home}>
             {children}
           </div>
-          {open.map((app) => (
+          {windows.map((app) => (
             <WorkspaceWindow
               key={app}
               title={app === "terminal" ? t`Terminal` : t`Files`}
