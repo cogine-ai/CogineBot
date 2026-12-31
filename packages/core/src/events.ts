@@ -456,8 +456,12 @@ export function workToolLabel(
   label: string,
 ): (typeof workToolLabels)[keyof typeof workToolLabels] | undefined {
   // Older chat blocks contain the output of humanizeToolName, which preserves
-  // the double separators around the MCP server slug as two spaces.
-  const match = /^(?:mcp__t3__|mcp {2}t3 {2})([a-z0-9_]+(?: [a-z0-9]+)*)$/i.exec(label);
+  // the double separators around the MCP server slug as two spaces. Cloud T3
+  // servers use dynamic `cloud-t3-<id>` slugs in addition to the built-in `t3`.
+  const match =
+    /^(?:mcp__(?:t3|cloud-t3-[a-z0-9-]+)__|mcp {2}(?:t3|cloud-t3-[a-z0-9-]+) {2})([a-z0-9_]+(?: [a-z0-9]+)*)$/i.exec(
+      label,
+    );
   if (!match) return undefined;
   const action = match[1]?.toLowerCase().replaceAll(" ", "_") ?? "";
   if (Object.hasOwn(workToolLabels, action)) {
