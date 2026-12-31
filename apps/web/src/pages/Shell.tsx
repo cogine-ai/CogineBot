@@ -873,6 +873,10 @@ export function ShellPage() {
   const inNewChat = searchParams.has("new-chat");
   const inGroup = Boolean(groupId);
   const active = inGroup || inNewChat ? undefined : (bots.find((b) => b.id === botId) ?? bots[0]);
+  const singleDraftRecipient = inNewChat && pendingChat.botIds.length === 1;
+  const skillBot = singleDraftRecipient
+    ? bots.find((bot) => bot.id === pendingChat.botIds[0])
+    : active;
   const memberGrant = active?.chatAccess?.kind === "member" ? active.chatAccess.grant : undefined;
   const isMemberChat = memberGrant !== undefined;
   const sharedChat = active?.chatAccess?.kind === "member" && Boolean(active.chatAccess.sharedChat);
@@ -8282,9 +8286,9 @@ export function ShellPage() {
               onClearReply={clearReply}
               mentionTargets={active?.chatAccess?.kind === "member" ? [] : composerMentionTargets}
               agentSkills={
-                active?.chatAccess?.kind === "member"
+                skillBot?.chatAccess?.kind === "member" || (singleDraftRecipient && !skillBot)
                   ? []
-                  : selectBotSkills(agentSkills, active?.skillIds)
+                  : selectBotSkills(agentSkills, skillBot?.skillIds)
               }
               onSlashOpen={refreshAgentSkills}
               onSlashAction={(action) => {

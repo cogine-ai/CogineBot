@@ -1,5 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { captureScreenshot, completeOnboarding, rpc, signup } from "./helpers";
+import {
+  activeBotId,
+  captureScreenshot,
+  completeOnboarding,
+  openNewGroup,
+  rpc,
+  signup,
+} from "./helpers";
 
 test("a private chat can check usage from the picker or a typed command", async ({
   page,
@@ -32,7 +39,7 @@ test("composer / picker lists skills above actions", async ({ page }, testInfo) 
   await page.goto("/app");
   await page.waitForURL(/\/app\/[^/]+$/);
 
-  await rpc(page, "agentSkills/create", {
+  const standup = await rpc<{ id: string }>(page, "agentSkills/create", {
     name: "Daily standup",
     description:
       "Prepare a concise standup update from recent work. Use when the user asks for standup notes.",
@@ -90,4 +97,19 @@ test("composer / picker lists skills above actions", async ({ page }, testInfo) 
 
   await composer.fill("@");
   await expect(page.getByTestId("slash-picker")).toHaveCount(0);
+
+  const botId = activeBotId(page);
+  await rpc(page, "bots/update", { botId, skillIds: [standup.id] });
+  await page.reload();
+  await expect(page.getByTestId("shell-root")).toHaveAttribute("data-ready", "true");
+  await openNewGroup(page);
+  await page.getByTestId("recipient-search").click();
+  await page.getByTestId(`recipient-option-${botId}`).click();
+  await expect(page.getByTestId(`recipient-chip-${botId}`)).toBeVisible();
+  const draft = page.getByTestId("composer-bar").getByRole("combobox");
+  await draft.click();
+  await draft.fill("/");
+  await expect(skillButton).toBeVisible();
+  await expect(interrogate).toHaveCount(0);
+  await captureScreenshot(page, testInfo, "new-chat-selected-skills");
 });
