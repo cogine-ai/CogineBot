@@ -63,13 +63,23 @@ export function useGroupReplyTimes(
       // decides which replies belong to a send, including ambiguous duplicates.
       const times: Times = new Map();
       const refresh = async (botId: string, ids: string[]) => {
+        let complete = true;
         for (let i = 0; i < ids.length && current(); i += GROUP_PEER_REPLY_BATCH_SIZE) {
           const messageIds = ids.slice(i, i + GROUP_PEER_REPLY_BATCH_SIZE);
           const replies = await rpc<Reply[]>(
             "threads/groupPeerReplies",
             { groupId: target.groupId, botId, messageIds },
             options,
-          );
+          ).catch((error: unknown) => {
+            if (
+              error instanceof Error &&
+              "status" in error &&
+              (error.status === 401 || error.status === 403)
+            )
+              throw error;
+            complete = false;
+            return [];
+          });
           if (!current()) return;
           for (const id of messageIds) times.delete(id);
           for (const reply of replies) {
@@ -84,6 +94,7 @@ export function useGroupReplyTimes(
           }
           setLoaded({ target, times: new Map(times) });
         }
+        return complete;
       };
       let offset = 0;
       while (current()) {
@@ -104,7 +115,7 @@ export function useGroupReplyTimes(
             /* Older servers may only support the snapshot. */
           }
           try {
-            await refresh(botId, ids);
+            if (!(await refresh(botId, ids))) incomplete = true;
           } catch {
             incomplete = true;
             for (const id of ids) times.delete(id);

@@ -137,3 +137,21 @@ it("batches by sender and ignores any reply for a message outside the requested 
   ]);
   expect(container.textContent).toBe("");
 });
+
+it.each([true, false])(
+  "retains successful reply batches when the first batch fails (%s)",
+  async (firstFails) => {
+    const others = Array.from({ length: GROUP_PEER_REPLY_BATCH_SIZE }, (_, i) => send(String(i)));
+    const messages = firstFails ? [...others, send("one")] : [send("one"), ...others];
+    mocks.rpc.mockImplementation(async (name, input) => {
+      if (name === "threads/head") return { cursor: 9 };
+      if (input.messageIds.includes("one")) return [reply];
+      throw Object.assign(new Error("Temporary failure"), { status: 503 });
+    });
+    await render("a", messages);
+    expect(container.textContent).toBe(timestamp);
+    expect(
+      mocks.rpc.mock.calls.filter(([name]) => name === "threads/groupPeerReplies"),
+    ).toHaveLength(2);
+  },
+);
