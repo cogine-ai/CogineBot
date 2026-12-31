@@ -2155,6 +2155,7 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "Resume import": "Retomar importação",
   "Retry package settings": "Tentar configurações do pacote novamente",
   "Review import": "Revisar importação",
+  "Use all shared skills": "Usar todas as habilidades compartilhadas",
   "Shared skills": "Habilidades compartilhadas",
   "My skills": "Minhas habilidades",
   "New skill": "Nova habilidade",

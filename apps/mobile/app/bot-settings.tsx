@@ -1,4 +1,5 @@
 import type {
+  AgentSkillCatalogEntry,
   BotAudience,
   BotRole,
   ComputerMode,
@@ -26,6 +27,7 @@ import {
   modelOptionKey,
   resolveBotModelOption,
   resolveSelectableModelId,
+  toggleBotSkill,
 } from "@rakazo/core";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import type { Voice } from "expo-speech";
@@ -179,6 +181,42 @@ function BotSettings({
   const savedVoiceId = useRef<string | undefined>(undefined);
   const voiceChoice = useRef(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [skills, setSkills] = useState<AgentSkillCatalogEntry[]>([]);
+  useEffect(() => {
+    setSkills([]);
+    if (!advancedOpen || !bot?.spaceId) return;
+    const controller = new AbortController();
+    void settingsRpc<AgentSkillCatalogEntry[]>(
+      "agentSkills/list",
+      {},
+      { signal: controller.signal },
+    )
+      .then((entries) => {
+        if (!controller.signal.aborted && settingsCurrent()) setSkills(entries);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted && settingsCurrent()) setError(t("Could not load skills."));
+      });
+    return () => controller.abort();
+  }, [advancedOpen, bot?.spaceId, settingsRpc, settingsCurrent, t]);
+  async function changeSkills(skillIds: string[] | null) {
+    if (pending || !bot || saving.current || !settingsCurrent()) return;
+    const lifetime = botLifetime.current;
+    const current = () => lifetime === botLifetime.current && settingsCurrent();
+    setPending(true);
+    setError(null);
+    try {
+      const updated = await settingsRpc<BotSettingsRecord>("bots/update", { botId, skillIds });
+      if (current())
+        setBot((previous) =>
+          previous?.id === updated.id ? { ...previous, skillIds: updated.skillIds } : previous,
+        );
+    } catch (err) {
+      if (current()) setError(errorText(err, t("Could not save")));
+    } finally {
+      if (current()) setPending(false);
+    }
+  }
   const [pending, setPending] = useState(false);
   const botLifetime = useRef(0);
   const accessUnknown = useRef(false);
@@ -1094,6 +1132,37 @@ function BotSettings({
                 />
               ) : null}
             </View>
+            {bot && (skills.length > 0 || bot.skillIds != null) ? (
+              <View style={[styles.advancedCard, { backgroundColor: native.fill }]}>
+                <View style={styles.row}>
+                  <Text style={[styles.rowLabel, { color: tokens.foreground }]}>
+                    {t("Use all shared skills")}
+                  </Text>
+                  <NativeSwitch
+                    accessibilityLabel={t("Use all shared skills")}
+                    value={bot.skillIds == null}
+                    disabled={pending}
+                    onValueChange={(all) => void changeSkills(all ? null : [])}
+                  />
+                </View>
+                {bot.skillIds != null &&
+                  skills.map((entry) => (
+                    <View key={entry.id} style={styles.row}>
+                      <Text style={[styles.rowLabel, { color: tokens.foreground }]}>
+                        {entry.name}
+                      </Text>
+                      <NativeSwitch
+                        accessibilityLabel={entry.name}
+                        value={bot.skillIds?.includes(entry.id) ?? false}
+                        disabled={pending}
+                        onValueChange={(value) =>
+                          void changeSkills(toggleBotSkill(bot.skillIds ?? [], entry.id, value))
+                        }
+                      />
+                    </View>
+                  ))}
+              </View>
+            ) : null}
             {bot?.spaceId && bot.id === botId ? (
               <View style={[styles.advancedCard, { backgroundColor: native.fill }]}>
                 <SettingsRow

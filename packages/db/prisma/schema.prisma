@@ -595,6 +595,8 @@ model Bot {
   modelId           String?
   modelCredentialId String?
   thinkingLevel     String?
+  useAllSkills Boolean @default(true)
+  selectedSkillIds String[] @default([])
   disabledBuiltinTools String[] @default([])
   webhookSecretId   String?
   teamChatAmbientEnabled Boolean @default(false)

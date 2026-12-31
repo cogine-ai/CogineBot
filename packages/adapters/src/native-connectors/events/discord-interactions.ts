@@ -15,6 +15,7 @@ import { NativeConfigSettingsSchema } from "../config.js";
 import type { NativeOAuthStore } from "../oauth.js";
 import { verifyRemainingEventResource } from "./remaining-resources.js";
 import { withRemainingNativeRead } from "./remaining-transport.js";
+import type { NativeRoutinePrompt } from "./store.js";
 import {
   checkpointNativeEventSource,
   claimNativeRoutineEvent,
@@ -161,7 +162,7 @@ export async function processDiscordRoutine(
   jobs: Publisher,
   raw: unknown,
   signal: AbortSignal,
-  preparePrompt: (scope: NativeEventScope) => Promise<(prompt: string) => string>,
+  preparePrompt: (scope: NativeEventScope) => Promise<NativeRoutinePrompt>,
   onCreated: (runId: string) => Promise<void>,
   network?: RemoteTransportDependencies,
 ): Promise<void> {

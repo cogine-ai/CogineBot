@@ -845,6 +845,8 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
                 preparedSource,
               );
             },
+            useAllSkills: source.useAllSkills,
+            selectedSkillIds: source.selectedSkillIds,
             disabledBuiltinTools: source.disabledBuiltinTools,
           })
           .catch((error: unknown) => {
@@ -1045,6 +1047,14 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
       }),
       update: authed.bots.update.handler(async ({ context, input }) => {
         const existing = await repos.getBot(context.actor, input.botId);
+        if (input.skillIds?.length) {
+          const catalog = await agentSkills.list(context.actor);
+          const allowed = new Set(catalog.map((skill) => skill.id));
+          if (
+            input.skillIds.some((id) => !allowed.has(id) && !existing.selectedSkillIds.includes(id))
+          )
+            throw new IsolationError();
+        }
         if (input.sectionId) {
           const section = await deps.prisma.botSection.findFirst({
             where: {
@@ -1199,7 +1209,7 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
           requirePrivate: input.requirePrivate,
           expectedReadAloudRevision: input.expectedReadAloudRevision,
           settingsOwnerId: context.actor.userId,
-          emitBotUpdated: botProfileChanged(input),
+          emitBotUpdated: botProfileChanged(input) || input.skillIds !== undefined,
           // A Space default may commit while this write waits for its selection lock.
           // Read it after the lock, alongside the guarded current Bot and credential.
           isolationLevel: preparedDefault?.catalogThinkingLevels ? "ReadCommitted" : undefined,
@@ -1231,6 +1241,12 @@ export function createBotAndThreadRoutes(bindings: RouterBindings) {
               : {}),
             ...(input.teamChatRules !== undefined ? { teamChatRules: input.teamChatRules } : {}),
             ...(input.role !== undefined ? { role: input.role } : {}),
+            ...(input.skillIds !== undefined
+              ? {
+                  useAllSkills: input.skillIds === null,
+                  selectedSkillIds: [...new Set(input.skillIds ?? [])],
+                }
+              : {}),
             ...(input.disabledBuiltinTools !== undefined
               ? { disabledBuiltinTools: input.disabledBuiltinTools }
               : {}),

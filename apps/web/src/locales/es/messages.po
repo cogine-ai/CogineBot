@@ -11175,3 +11175,7 @@ msgstr "Computadoras privadas que se eliminarán · {0}. Se perderán los archiv
 #: src/components/TeamAudience.tsx
 msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
 msgstr "Computadoras privadas que se eliminarán · {0}. Se perderán los archivos guardados solo allí. Se conservarán los archivos adjuntos del chat."
+
+#: src/pages/KnowledgeSection.tsx
+msgid "Use all shared skills"
+msgstr "Usar todas las habilidades compartidas"

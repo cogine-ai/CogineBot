@@ -7,7 +7,7 @@ import {
   NativeSlackLifecycleJobSchema,
   NativeSlackSignalJobSchema,
 } from "@rakazo/contracts";
-import { expandSkillReferencesInPrompt } from "@rakazo/core";
+import { botSkillIds, expandSkillReferencesInPrompt, selectBotSkills } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { Prisma, runAsSystem } from "@rakazo/db";
 import { z } from "zod";
@@ -45,6 +45,7 @@ import type { NativeSlackHookStore } from "./slack-hooks.js";
 import { applyNativeSlackLifecycle } from "./slack-lifecycle.js";
 import { readSlackWebhook } from "./slack-reader.js";
 import { slackSignalAccessible, slackSignalCandidate } from "./slack-signals.js";
+import type { NativeRoutinePrompt } from "./store.js";
 import {
   checkpointNativeEventSource,
   claimNativeRoutineEvent,
@@ -140,9 +141,10 @@ export class NativeRoutineEventService {
     for (const row of await dueNativeSources(this.prisma))
       await this.jobs.enqueue(nativeSourceJob(row.id, row.version));
   }
-  private async prompt(scope: NativeEventScope) {
+  private async prompt(scope: NativeEventScope): Promise<NativeRoutinePrompt> {
     const skills = await listAgentSkillRecords(this.prisma, scope);
-    return (value: string) => expandSkillReferencesInPrompt(value, skills);
+    return (value, bot) =>
+      expandSkillReferencesInPrompt(value, selectBotSkills(skills, botSkillIds(bot)));
   }
   private async fired(runId: string): Promise<void> {
     const run = await this.prisma.run.findUnique({
