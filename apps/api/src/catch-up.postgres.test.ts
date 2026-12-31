@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { enqueueExternalT3Signal } from "@rakazo/adapters";
 import { type Actor, CatchUpBriefSchema } from "@rakazo/contracts";
 import { createDb, createThreadEvents, runAsTenant } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -194,6 +195,113 @@ postgres("private catch-up snapshots", () => {
     expect(reviewed.handled.map((x) => x.runId)).toContain(late.id);
     expect(reviewed.needsYou.map((x) => x.runId)).not.toContain(late.id);
     expect(reviewed.isSeen).toBe(false);
+  });
+
+  it("warns about an uncertain operation during a decision without flagging live execution", async () => {
+    const scope = await fixture(actor);
+    const run = await db.prisma.run.create({ data: { ...scope, status: "waiting_input" } });
+    const create = (status: string) =>
+      db.prisma.externalEffect.create({
+        data: {
+          spaceId,
+          runId: run.id,
+          kind: "test",
+          status,
+          idempotencyKey: randomUUID(),
+          request: {},
+        },
+      });
+    const unknown = await create("uncertain");
+    await create("executing");
+    const pending = async () => (await get(actor)).needsYou.filter((x) => x.runId === run.id);
+    expect(await pending()).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "waiting_input" })]),
+    );
+    expect(
+      (await pending()).filter((x) => x.kind === "uncertain_effect").map((x) => x.resourceId),
+    ).toEqual([unknown.id]);
+    await db.prisma.run.update({ where: { id: run.id }, data: { status: "running" } });
+    expect((await pending()).map((x) => x.resourceId)).toEqual([unknown.id]);
+  });
+
+  it("enriches a duplicate terminal observation without a second signal or drain", async () => {
+    const { botId, userId } = await fixture(actor);
+    const targetBot = { id: botId, spaceId, userId };
+    let drains = 0;
+    const send = (threadId?: string) =>
+      enqueueExternalT3Signal(
+        {
+          prisma: db.prisma,
+          jobs: {
+            async enqueue() {
+              drains++;
+            },
+          },
+        },
+        {
+          targetBot,
+          serverId: "server",
+          threadId: "thread",
+          observation: {
+            source: "read",
+            status: "completed",
+            latestRunId: "r",
+            activeRunId: null,
+            pending: null,
+            latestMessage: null,
+            ...(threadId && { completedResult: { threadId, runId: "r" } }),
+          },
+        },
+      );
+    await send();
+    await send("wrong");
+    const delivered = async () => (await get(actor)).delivered.filter((x) => x.botId === botId);
+    expect(await delivered()).toEqual([]);
+    await send("thread");
+    await send();
+    expect(await delivered()).toHaveLength(1);
+    expect(await db.prisma.botSignal.count({ where: { botId } })).toBe(1);
+    expect(drains).toBe(1);
+  });
+
+  it("retires a resumed external wait without enqueueing work or disturbing other sessions", async () => {
+    const { botId, userId } = await fixture(actor);
+    let drains = 0;
+    const send = (threadId: string, waiting: boolean, now = new Date()) =>
+      enqueueExternalT3Signal(
+        {
+          prisma: db.prisma,
+          jobs: {
+            async enqueue() {
+              drains++;
+            },
+          },
+        },
+        {
+          targetBot: { id: botId, spaceId, userId },
+          serverId: "server",
+          threadId,
+          now,
+          observation: {
+            source: "read",
+            status: waiting ? "waiting" : "running",
+            latestRunId: "r",
+            activeRunId: "r",
+            pending: waiting ? { id: "ask", kind: "input", blocking: true, userOnly: true } : null,
+            latestMessage: null,
+          },
+        },
+      );
+    await send("thread", true);
+    await send("other", true);
+    const needs = async () => (await get(actor)).needsYou.filter((x) => x.botId === botId);
+    await send("thread", false, new Date(0));
+    expect(await needs()).toHaveLength(2);
+    await send("thread", false, new Date(Date.now() + 1000));
+    expect(await needs()).toHaveLength(1);
+    expect((await get(actor)).inProgress.filter((x) => x.botId === botId)).toHaveLength(1);
+    expect(await db.prisma.botSignal.count({ where: { botId } })).toBe(2);
+    expect(drains).toBe(2);
   });
 
   it("waits for the linked retry and its external receipt before clearing a failure", async () => {

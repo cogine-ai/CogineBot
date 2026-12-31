@@ -161,6 +161,8 @@ function makeHarness(init: {
           if (where.id && typeof where.id === "object" && "in" in (where.id as object)) {
             if (!(where.id as { in: string[] }).in.includes(item.id)) continue;
           }
+          if (typeof where.id === "string" && item.id !== where.id) continue;
+          if (data.metadata !== undefined) item.metadata = data.metadata;
           if (data.status !== undefined) item.status = data.status;
           if (data.batchId !== undefined) item.batchId = data.batchId;
           if (data.processedAt !== undefined) item.processedAt = data.processedAt;
@@ -724,6 +726,7 @@ describe("external T3 sessions -> signal-pool", () => {
       bindings: [{ serverId: runningIdentity, t3ThreadId: "demo-bound-cloud", watching: false }],
     });
 
+    let resume = false;
     let threadReadCalls = 0;
     const connector = {
       execute: vi.fn(async function* (call: {
@@ -801,6 +804,14 @@ describe("external T3 sessions -> signal-pool", () => {
                 latestRunId: "run:thread:demo-real-cloud-shape:ordinal:1",
                 updatedAt: "2026-12-30T10:09:30.000Z",
               },
+              {
+                id: "demo-resume",
+                status: "running",
+                activeRunId: "run",
+                latestRunId: "run",
+                pendingRequestCount: resume ? 0 : 1,
+                updatedAt: "2026-12-30T10:09:30.000Z",
+              },
             ],
           },
         };
@@ -819,8 +830,8 @@ describe("external T3 sessions -> signal-pool", () => {
       processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
       now: new Date("2026-12-30T10:10:00.000Z"),
     });
-    expect(first).toEqual({ scannedComputers: 1, enqueued: 2, deduplicated: 0 });
-    expect(h.signals).toHaveLength(2);
+    expect(first).toEqual({ scannedComputers: 1, enqueued: 3, deduplicated: 0 });
+    expect(h.signals).toHaveLength(3);
     expect(h.signals[0]?.dedupeKey).toBe(`t3:external:${runningIdentity}:demo-fresh-ext:r-fresh`);
     expect(h.signals[1]?.dedupeKey).toBe(
       `t3:external:${runningIdentity}:demo-real-cloud-shape:run:thread:demo-real-cloud-shape:ordinal:1`,
@@ -840,8 +851,21 @@ describe("external T3 sessions -> signal-pool", () => {
       processReadyCutoff: new Date("2026-12-30T10:05:00.000Z"),
       now: new Date("2026-12-30T10:11:00.000Z"),
     });
-    expect(second).toEqual({ scannedComputers: 1, enqueued: 0, deduplicated: 2 });
-    expect(h.signals).toHaveLength(2);
+    expect(second).toEqual({ scannedComputers: 1, enqueued: 0, deduplicated: 3 });
+    expect(h.signals).toHaveLength(3);
+    expect(h.signals[2]?.metadata).not.toHaveProperty("resumed");
+    resume = true;
+    await scanCloudT3ExternalSessions({
+      prisma: h.prisma,
+      jobs: h.jobs,
+      connector,
+      sandbox,
+      mode: "full-access",
+      processReadyCutoff: new Date("2026-12-30T10:05:00.000Z"),
+      now: new Date("2026-12-30T10:11:00.000Z"),
+    });
+    expect(h.signals).toHaveLength(3);
+    expect(h.signals[2]?.metadata).toMatchObject({ resumed: true });
     expect(threadReadCalls).toBe(1);
   });
 

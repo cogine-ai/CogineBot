@@ -11,6 +11,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { AppState, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { rpc } from "../lib/api";
 import { useCatchUpLabels } from "../lib/catch-up-labels";
+import { dateLocaleForUi, useI18n } from "../lib/i18n";
 import { captureMobileScope, isMobileScopeCurrent } from "../lib/mobile-scope";
 import { useMobileTokens } from "../lib/native";
 import { threadDrafts } from "../lib/thread-drafts";
@@ -39,6 +40,7 @@ export function CatchUp({
   openSpace: (spaceId: string, open: () => void) => Promise<void>;
 }) {
   const labels = useCatchUpLabels();
+  const dateLocale = dateLocaleForUi(useI18n().locale);
   const tokens = useMobileTokens();
   const router = useRouter();
   const scope = useMemo(captureMobileScope, []);
@@ -118,6 +120,7 @@ export function CatchUp({
   const { count, canPick, summary, title, rowsFor, noteFor, describe, truncated } = presentBrief(
     model,
     labels,
+    dateLocale,
   );
   function filter(field: "day" | "all", current: boolean, a: string, b: string) {
     return (
@@ -277,7 +280,7 @@ export function CatchUp({
               {quiet && (
                 <Text style={muted}>
                   {brief.quietSummary.timestamps
-                    .map((at) => new Date(at).toLocaleTimeString())
+                    .map((at) => new Date(at).toLocaleTimeString(dateLocale))
                     .join(" · ")}
                 </Text>
               )}

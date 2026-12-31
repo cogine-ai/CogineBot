@@ -141,11 +141,12 @@ export function useCatchUp(client: Client, spaceId: string) {
     else setDay(!day);
   }
   const write = useRef(false);
+  const [writing, setWriting] = useState(false);
   async function perform(operation: "seen" | "review" | "preview" | "draft", value?: string) {
     if (!brief?.snapshotToken || write.current || busy) return;
     write.current = true;
+    setWriting(true);
     const version = ++generation.current;
-    setBusy(true);
     setError(null);
     const input = { ...query, snapshotToken: brief.snapshotToken };
     try {
@@ -192,7 +193,7 @@ export function useCatchUp(client: Client, spaceId: string) {
       }
     } finally {
       write.current = false;
-      if (version === generation.current) setBusy(false);
+      setWriting(false);
     }
   }
   function toggle(key: string) {
@@ -212,7 +213,7 @@ export function useCatchUp(client: Client, spaceId: string) {
     day,
     dismiss,
     change,
-    busy,
+    busy: busy || writing,
     error,
     picking,
     keys,

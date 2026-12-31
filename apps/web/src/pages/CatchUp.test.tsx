@@ -139,14 +139,20 @@ it.each(["seen", "review"] as const)(
         finish = resolve;
       }),
     );
-    client.get.mockResolvedValueOnce({ ...brief, isSeen: true });
+    let pending!: ReturnType<typeof model.perform>;
     await act(async () => {
-      const pending = model.perform(op, item.itemKey);
+      pending = model.perform(op, item.itemKey);
       model.dismiss();
+      await model.load();
+    });
+    expect(model.busy).toBe(true);
+    await act(async () => {
+      client.get.mockResolvedValueOnce({ ...brief, isSeen: true });
       finish({});
       await pending;
     });
     expect(model.brief?.isSeen).toBe(true);
+    expect(model.busy).toBe(false);
     expect(write).toHaveBeenCalledTimes(1);
   },
 );

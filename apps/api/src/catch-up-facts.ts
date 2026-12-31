@@ -131,7 +131,7 @@ export async function readCatchUpFacts(
           },
           effects: {
             where: uncertain,
-            select: { id: true, updatedAt: true },
+            select: { id: true, updatedAt: true, status: true },
             orderBy: { id: "asc" },
             take: LIMIT + 1,
           },
@@ -288,20 +288,21 @@ export async function readCatchUpFacts(
       status,
       title: run.bot.name,
     };
+    const active = ACTIVE_RUN_STATUSES.some((s) => s === status);
+    if (run.effects.length > LIMIT) errors.add("limit");
+    for (const effect of run.effects.slice(0, LIMIT)) {
+      if (active && effect.status === "executing") continue;
+      add("needsYou", {
+        ...ref,
+        kind: "uncertain_effect",
+        resourceId: effect.id,
+        occurredAt: effect.updatedAt.toISOString(),
+      });
+    }
     if (status === "waiting_input" || status === "waiting_takeover")
       add("needsYou", { ...ref, kind: status });
-    else if (ACTIVE_RUN_STATUSES.some((s) => s === status))
-      add("inProgress", { ...ref, kind: "in_progress" });
+    else if (active) add("inProgress", { ...ref, kind: "in_progress" });
     else {
-      if (run.effects.length > LIMIT) errors.add("limit");
-      for (const effect of run.effects.slice(0, LIMIT)) {
-        add("needsYou", {
-          ...ref,
-          kind: "uncertain_effect",
-          resourceId: effect.id,
-          occurredAt: effect.updatedAt.toISOString(),
-        });
-      }
       if (status === "failed" || run.effects.length || delivered.has(runId)) continue;
       if (
         !errors.has("files") &&
