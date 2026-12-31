@@ -475,8 +475,7 @@ export async function enqueueExternalT3Signal(
       const complete =
         verified &&
         meta.status === "completed" &&
-        (newer || (!meta.resumed && observedAt.getTime() === previous)) &&
-        (!meta.result || meta.resumed || meta.blocking);
+        (newer || (!meta.result && !meta.resumed && observedAt.getTime() === previous));
       if (sameRun && (restore || complete)) {
         await deps.prisma.botSignal.updateMany({
           where: { ...scope, id: row.id, metadata: { equals: metadata } },
@@ -1159,15 +1158,11 @@ function externalSignalRows(
       metadata: Prisma.JsonValue;
     }[]
   >`
-    WITH signals AS (
+    WITH observations AS (
       SELECT s.id, s."botId", b.name AS "botName", s."createdAt", s.metadata,
-        (row_number() OVER (
-          PARTITION BY s."botId", s.metadata->>'serverId', s.metadata->>'t3ThreadId'
-          ORDER BY CASE WHEN jsonb_typeof(s.metadata->'observedAt') = 'number'
-            THEN (s.metadata->>'observedAt')::numeric
-            ELSE extract(epoch FROM s."createdAt") * 1000 END DESC,
-            s."createdAt" DESC, s.id DESC
-        ) = 1) AS "current"
+        CASE WHEN jsonb_typeof(s.metadata->'observedAt') = 'number'
+          THEN (s.metadata->>'observedAt')::numeric
+          ELSE extract(epoch FROM s."createdAt") * 1000 END AS observed_ms
       FROM bot_signals s JOIN bots b
         ON b.id = s."botId" AND b."spaceId" = s."spaceId" AND b."userId" = s."userId"
       WHERE s."spaceId" = ${owner.spaceId} AND s."userId" = ${owner.userId}
@@ -1178,9 +1173,16 @@ function externalSignalRows(
           AND s.metadata->>'t3ThreadId'=ANY(${filter?.threadIds ?? []}::text[])
         ))
         AND s.source = 't3' AND s.metadata->>'origin' = 'external'
+    ), signals AS (
+      SELECT *, (row_number() OVER (
+        PARTITION BY "botId", metadata->>'serverId', metadata->>'t3ThreadId'
+        ORDER BY observed_ms DESC, "createdAt" DESC, id DESC
+      ) = 1) AS "current"
+      FROM observations
     )
-    SELECT * FROM signals WHERE "current" OR "createdAt" >= ${from}::timestamp
-    ORDER BY "createdAt" DESC, id DESC LIMIT ${take}
+    SELECT id, "botId", "botName", "createdAt", metadata, "current"
+    FROM signals WHERE "current" OR "createdAt" >= ${from}::timestamp
+    ORDER BY observed_ms DESC, "createdAt" DESC, id DESC LIMIT ${take}
   `;
 }
 export async function readExternalBriefSignals(
