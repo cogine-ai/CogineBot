@@ -312,9 +312,26 @@ describe.skipIf(!enabled)("API direct run composition (PostgreSQL)", () => {
           expect(await prisma.run.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
             status: "completed",
             firstResponseAt: null,
+            confirmedSilent: true,
           }),
         );
         expect(await prisma.message.count({ where: { runId: run.id, role: "bot" } })).toBe(0);
+
+        const scope = { mode: "space", spaceId: identity.spaceId };
+        const brief = await rpc<{ snapshotToken: string; quietSummary: { count: number } }>(
+          f.handles,
+          cookie,
+          "catchUp/get",
+          { scope },
+        );
+        expect(brief.quietSummary.count).toBe(1);
+        await rpc(f.handles, cookie, "catchUp/markSeen", {
+          scope,
+          snapshotToken: brief.snapshotToken,
+        });
+        expect(await rpc(f.handles, cookie, "catchUp/get", { scope })).toMatchObject({
+          isSeen: true,
+        });
 
         const { runId } = await rpc<{ runId: string }>(f.handles, cookie, "threads/send", {
           botId: identity.botId,

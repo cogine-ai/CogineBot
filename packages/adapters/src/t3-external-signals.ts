@@ -333,6 +333,13 @@ export async function enqueueExternalT3Signal(
       title: safeTitle,
       status: safeStatus,
       latestRunId: input.observation.latestRunId ?? null,
+      activeRunId: input.observation.activeRunId,
+      blocking: Boolean(input.observation.pending?.blocking),
+      ...(input.observation.source === "read" &&
+        input.observation.completedResult?.threadId === input.threadId &&
+        input.observation.completedResult.runId === input.observation.latestRunId && {
+          result: { serverId: input.serverId, ...input.observation.completedResult },
+        }),
       ...(input.environmentId ? { environmentId: input.environmentId } : {}),
     },
     debounceMs: input.debounceMs ?? T3_EXTERNAL_SIGNAL_DEBOUNCE_MS,
@@ -870,6 +877,7 @@ export async function scanCloudT3ExternalSessions(deps: {
               observation = {
                 ...observation,
                 latestMessage: enriched.latestMessage,
+                ...(enriched.completedResult && { completedResult: enriched.completedResult }),
               };
             }
           }

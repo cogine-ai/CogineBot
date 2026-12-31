@@ -102,6 +102,7 @@ import {
   requireArtifactListAccess,
 } from "./artifacts.js";
 import type { BillingService } from "./billing.js";
+import { acknowledgeCatchUp, getCatchUp, prepareCatchUp } from "./catch-up.js";
 import { searchIntegrationCatalog } from "./integration-catalog.js";
 import {
   disconnectMemoryProvider,
@@ -172,6 +173,7 @@ import {
 } from "./server-update.js";
 import { loadAllMessages, projectThreadPageFallbacks } from "./thread-message-pages.js";
 import { resolveChatAction, resolveChatTarget, threadSnapshot } from "./thread-target.js";
+import { visibleSpaceMemberships } from "./visible-space-memberships.js";
 import {
   disconnectVoiceCredential,
   listVoiceCatalog,
@@ -2259,6 +2261,20 @@ export function createRouter(deps: RouterDeps) {
     links: {
       favicon: authed.links.favicon.handler(async ({ input }) => favicons.favicon(input.origin)),
     },
+    catchUp: {
+      prepare: authed.catchUp.prepare.handler(({ context, input }) =>
+        prepareCatchUp(deps.prisma, context.actor, input),
+      ),
+      get: authed.catchUp.get.handler(({ context, input }) =>
+        getCatchUp(deps.prisma, context.actor, input),
+      ),
+      markSeen: authed.catchUp.markSeen.handler(({ context, input }) =>
+        acknowledgeCatchUp(deps.prisma, context.actor, input),
+      ),
+      markItemReviewed: authed.catchUp.markItemReviewed.handler(({ context, input }) =>
+        acknowledgeCatchUp(deps.prisma, context.actor, input, input.itemKey),
+      ),
+    },
     runs: {
       list: authed.runs.list.handler(async ({ context, input }) => ({
         runs: await listSpaceRuns(deps.prisma, context.actor, input.filter),
@@ -2407,28 +2423,6 @@ async function asMemberOf<T>(
   );
   if (!member) throw new ORPCError("NOT_FOUND", { message: new SpaceNotFoundError().message });
   return runAsTenant({ spaceId, userId: actor.userId }, fn);
-}
-
-function visibleSpaceMemberships<
-  T extends {
-    spaceId: string;
-    organizationId: string;
-    member: { role: string };
-    space: { isDefault: boolean; createdByUserId: string | null };
-  },
->(joined: T[], currentSpaceId: string, userId: string): T[] {
-  const currentMembership = joined.find((membership) => membership.spaceId === currentSpaceId);
-  if (!currentMembership) throw new IsolationError();
-  // Invited guests can switch back home. Other organizations keep their own navigation.
-  const home = joined.find(({ space }) => space.isDefault && space.createdByUserId === userId);
-  const includeGuests =
-    currentMembership.member.role === "guest" ||
-    currentMembership.organizationId === home?.organizationId;
-  return joined.filter(
-    ({ organizationId, member }) =>
-      organizationId === currentMembership.organizationId ||
-      (includeGuests && (member.role === "guest" || organizationId === home?.organizationId)),
-  );
 }
 
 /**

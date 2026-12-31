@@ -462,6 +462,23 @@ it("ignores an old pending page when switching the existing Bot filter", async (
   }
 });
 
+it("opens the linked delivery even when there is a newer revision", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const latest = { ...artifact("New.md", "version-2"), version: 2, versionCount: 2 };
+  const earlier = { ...artifact("Previous.md", "version-1"), version: 1 };
+  api.listSpace.mockResolvedValue({ items: [latest], nextCursor: null });
+  api.listVersions.mockResolvedValue([latest, earlier]);
+  api.getById.mockResolvedValue({ ...earlier, contentBase64: "earlier report" });
+  const page = await renderArtifacts("/app/artifacts/version-1?exact=1");
+  try {
+    expect(api.getById.mock.calls.map(([input]) => input.artifactId)).toEqual(["version-1"]);
+    expect(page.container.textContent).toContain("earlier report");
+  } finally {
+    await page.cleanup();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("previews and downloads exactly the selected file version", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const longName = "A very long project report name with revisions and supporting materials.md";

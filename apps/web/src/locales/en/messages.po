@@ -11634,3 +11634,139 @@ msgstr "Private computers to delete · {0}. Files stored only there will be lost
 #: src/pages/KnowledgeSection.tsx
 msgid "Use all shared skills"
 msgstr "Use all shared skills"
+
+#: src/pages/catch-up-labels.ts
+msgid "While you were away"
+msgstr "While you were away"
+
+#: src/pages/catch-up-labels.ts
+msgid "Work updates"
+msgstr "Work updates"
+
+#: src/pages/catch-up-labels.ts
+msgid "Current space"
+msgstr "Current space"
+
+#: src/pages/catch-up-labels.ts
+msgid "All spaces"
+msgstr "All spaces"
+
+#: src/pages/catch-up-labels.ts
+msgid "Since last viewed"
+msgstr "Since last viewed"
+
+#: src/pages/catch-up-labels.ts
+msgid "Delivered"
+msgstr "Delivered"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed"
+msgstr "Reviewed"
+
+#: src/pages/catch-up-labels.ts
+msgid "Checks with no changes"
+msgstr "Checks with no changes"
+
+#: src/pages/catch-up-labels.ts
+msgid "No new updates"
+msgstr "No new updates"
+
+#: src/pages/catch-up-labels.ts
+msgid "Mark as seen"
+msgstr "Mark as seen"
+
+#: src/pages/catch-up-labels.ts
+msgid "Seen"
+msgstr "Seen"
+
+#: src/pages/catch-up-labels.ts
+msgid "Acknowledge"
+msgstr "Acknowledge"
+
+#: src/pages/catch-up-labels.ts
+msgid "Ask Chief"
+msgstr "Ask Chief"
+
+#: src/pages/catch-up-labels.ts
+msgid "Select items in this space"
+msgstr "Select items in this space"
+
+#: src/pages/catch-up-labels.ts
+msgid "Preview handoff"
+msgstr "Preview handoff"
+
+#: src/pages/catch-up-labels.ts
+msgid "Open draft"
+msgstr "Open draft"
+
+#: src/pages/catch-up-labels.ts
+msgid "Could not load updates"
+msgstr "Could not load updates"
+
+#: src/pages/catch-up-labels.ts
+msgid "Updates changed. Check again."
+msgstr "Updates changed. Check again."
+
+#: src/pages/catch-up-labels.ts
+msgid "No private assistant available in this space"
+msgstr "No private assistant available in this space"
+
+#: src/pages/catch-up-labels.ts
+msgid "Finish your existing draft first"
+msgstr "Finish your existing draft first"
+
+#: src/pages/catch-up-labels.ts
+msgid "Some records are unavailable"
+msgstr "Some records are unavailable"
+
+#: src/pages/catch-up-labels.ts
+msgid "Waiting for your reply"
+msgstr "Waiting for your reply"
+
+#: src/pages/catch-up-labels.ts
+msgid "Check the original destination before retrying"
+msgstr "Check the original destination before retrying"
+
+#: src/pages/catch-up-labels.ts
+msgid "File"
+msgstr "File"
+
+#: src/pages/catch-up-labels.ts
+msgid "T3 result"
+msgstr "T3 result"
+
+#: src/pages/catch-up-labels.ts
+msgid "T3 needs input"
+msgstr "T3 needs input"
+
+#: src/pages/catch-up-labels.ts
+msgid "T3 failed"
+msgstr "T3 failed"
+
+#: src/pages/catch-up-labels.ts
+msgid "T3 in progress"
+msgstr "T3 in progress"
+
+#: src/pages/catch-up-labels.ts
+msgid "T3 stopped"
+msgstr "T3 stopped"
+
+#: src/pages/catch-up-labels.ts
+msgid "T3 result unverified"
+msgstr "T3 result unverified"
+
+#: src/pages/catch-up-labels.ts
+msgid "Run ended"
+msgstr "Run ended"
+
+#: src/pages/catch-up-labels.ts
+msgid "Review these references in this space and suggest next steps. Check any uncertain results first. Do not take external actions."
+msgstr "Review these references in this space and suggest next steps. Check any uncertain results first. Do not take external actions."
+
+#: src/pages/catch-up-labels.ts
+msgid "Paused schedules"
+msgstr "Paused schedules"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed, still unresolved"
+msgstr "Reviewed, still unresolved"

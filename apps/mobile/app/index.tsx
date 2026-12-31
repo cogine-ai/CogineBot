@@ -36,6 +36,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActivityFilters } from "../components/activity-filters";
 import { BotAvatar } from "../components/bot-avatar";
+import { CatchUp } from "../components/catch-up";
 import { GroupAvatar } from "../components/group-avatar";
 import { HomeErrorState } from "../components/home-error-state";
 import { InboxContextMenu } from "../components/inbox-context-menu";
@@ -1577,6 +1578,17 @@ function Home() {
                 </Text>
                 <Chevron />
               </Pressable>
+            ) : null}
+            {me && !loadFailure && !spaceRecoveryId && selectedSpaceId() === me.spaceId ? (
+              <CatchUp
+                key={workbenchScope}
+                userId={me.userId}
+                spaceId={me.spaceId}
+                activity={activityMode}
+                refreshing={refreshing}
+                disabled={spaceBusy}
+                openSpace={openMobileSpace}
+              />
             ) : null}
             {activityMode &&
             me &&

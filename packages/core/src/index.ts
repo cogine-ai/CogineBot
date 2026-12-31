@@ -23,6 +23,7 @@ export * from "./bot-package-skills.js";
 export * from "./bot-sections.js";
 export * from "./bot-template-example.js";
 export * from "./call-nonce.js";
+export * from "./catch-up.js";
 export * from "./cloud-agent.js";
 export * from "./compose-update.js";
 export * from "./composer-mention-picker.js";

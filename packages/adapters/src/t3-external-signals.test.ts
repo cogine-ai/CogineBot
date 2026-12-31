@@ -8,6 +8,7 @@ import {
   buildExternalT3SignalDedupeKey,
   buildExternalT3SignalSummary,
   canEnrichExternalObservation,
+  enqueueExternalT3Signal,
   handleExternalT3PushObservation,
   resolveT3ExternalTargetBot,
   scanCloudT3ExternalSessions,
@@ -15,7 +16,7 @@ import {
   T3_EXTERNAL_SIGNAL_DEBOUNCE_MS,
 } from "./t3-external-signals.js";
 import type { T3ThreadReader } from "./t3-thread-poll.js";
-import type { T3Observation } from "./t3-thread-wake.js";
+import { readT3ThreadObservation, type T3Observation } from "./t3-thread-wake.js";
 
 type StoredSignal = {
   id: string;
@@ -475,6 +476,45 @@ describe("external T3 sessions -> signal-pool", () => {
     expect(result).toEqual({ enqueued: 0, skippedBound: 1 });
     expect(h.signals).toHaveLength(0);
     expect(h.jobs.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("preserves only same-thread read evidence when storing an external completion", async () => {
+    const targetBot = { id: "bot", spaceId: "space", userId: "user" };
+    const h = makeHarness({
+      bots: [{ ...targetBot, name: "Bot", createdAt: new Date() }],
+      servers: [],
+    });
+    const observation = readT3ThreadObservation({
+      source: "read",
+      read: {
+        thread: {
+          threadId: "thread",
+          status: "completed",
+          latestRunId: "run",
+          activeRunId: null,
+          pendingRequestCount: 0,
+        },
+        items: [
+          {
+            type: "assistant_message",
+            createdBy: "assistant",
+            runId: "run",
+            status: "completed",
+            text: "Done",
+          },
+        ],
+      },
+    })!;
+    for (const threadId of ["thread", "other"]) {
+      await enqueueExternalT3Signal(h, { targetBot, threadId, serverId: "server", observation });
+    }
+    expect(h.signals).toHaveLength(2);
+    expect(h.signals[0]?.metadata).toMatchObject({
+      activeRunId: null,
+      blocking: false,
+      result: { serverId: "server", threadId: "thread", runId: "run" },
+    });
+    expect(h.signals[1]?.metadata).not.toHaveProperty("result");
   });
 
   it("coalesces 5 concurrent external completions into 1 Chief wake with <= 250-char pre-digests", async () => {

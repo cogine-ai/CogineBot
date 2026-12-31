@@ -4,6 +4,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./catch-up": "./src/catch-up.ts",
     "./native": "./src/markdown.native.tsx",
     "./copy-text-web": "./src/copy-text.web.ts",
     "./web": "./src/markdown.web.tsx",

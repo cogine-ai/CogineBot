@@ -3126,6 +3126,65 @@ postgres("complete database policies (isolated PostgreSQL)", () => {
     }
   }, 20_000);
 
+  it("keeps catch-up receipts private across readers on a single restricted connection", async () => {
+    const prisma = runtime!.prisma;
+    expect(installed.connectionEnforced).toBe(true);
+    const first = (await auditRouterFor(userA, spaceA)).catchUp;
+    const second = (await auditRouterFor(userB, spaceA)).catchUp;
+    const asSecond = <T>(fn: () => Promise<T>) =>
+      runAsTenant({ userId: userB, spaceId: spaceA }, fn);
+    const scope = { mode: "all" as const };
+    const members = [id("membership-a"), id("membership-c")];
+    const states = () =>
+      owner.prisma.spaceMember.findMany({
+        where: { spaceId: { in: [spaceA, spaceC] } },
+        select: { id: true, catchUpState: true },
+        orderBy: { id: "asc" },
+      });
+    const before = await states();
+    onTestFinished(async () => {
+      await owner.prisma.spaceMember.updateMany({
+        where: { id: { in: members } },
+        data: { catchUpState: {} },
+      });
+    });
+
+    const brief = await inA(() => first.get({ scope }));
+    expect(brief.window.spaces.map((s) => s.spaceId).sort()).toEqual([spaceA, spaceC].sort());
+    expect(brief.inProgress.map((item) => item.runId)).toContain(id("run-a"));
+    expect(brief.partialErrors).toEqual([]);
+    expect(brief.snapshotToken).toBeTruthy();
+    const receipt = { scope, snapshotToken: brief.snapshotToken! };
+    const peer = await asSecond(() => second.get({ scope: { mode: "space", spaceId: spaceA } }));
+    expect(peer.inProgress.map((item) => item.runId)).not.toContain(id("run-a"));
+    await expect(asSecond(() => second.markSeen(receipt))).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    // No application-level user filter: the database must keep the peer's receipt private.
+    expect(
+      await asSecond(() =>
+        prisma.spaceMember.updateMany({
+          where: { id: { in: members } },
+          data: { catchUpState: { seen: { foreign: 1 } } },
+        }),
+      ),
+    ).toEqual({ count: 0 });
+    expect(await states()).toEqual(before);
+
+    await inA(() => first.markSeen(receipt));
+    const after = await states();
+    for (const member of after) {
+      if (members.includes(member.id))
+        expect(member.catchUpState).toMatchObject({ lastSeenAt: expect.any(Number) });
+      else expect(member).toEqual(before.find((row) => row.id === member.id));
+    }
+    const reloaded = await inA(() => first.get({ scope }));
+    expect(reloaded.isSeen).toBe(true);
+    expect(reloaded.inProgress.map((item) => item.runId)).toContain(id("run-a"));
+    await expect(inA(() => first.markSeen(receipt))).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await states()).toEqual(after);
+  });
+
   it("installs the exact schema-wide policy set for a real restricted connection", async () => {
     expect(beforePolicies.policyInstalled).toBe(false);
     expect(installed).toMatchObject({

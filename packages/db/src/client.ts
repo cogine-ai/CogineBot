@@ -60,7 +60,7 @@ export function createDb(
   // queries cannot retain unbounded compiled plans in long-lived worker heaps.
   const prisma = new PrismaClient<Prisma.PrismaClientOptions>({
     adapter,
-    omit: { bot: { settingsHistory: true } },
+    omit: { bot: { settingsHistory: true }, spaceMember: { catchUpState: true } },
     queryPlanCacheMaxSize: 256,
   });
   return {
