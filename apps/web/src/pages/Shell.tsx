@@ -8375,6 +8375,13 @@ export function ShellPage() {
             key={t3Session.openCount}
             session={t3Session.session}
             spaceId={bootstrapMe.spaceId}
+            botId={onHandBotId}
+            sessions={currentOnHand?.items?.flatMap((item) =>
+              item.t3Session ? [item.t3Session] : [],
+            )}
+            onSelectSession={(nextSession) => {
+              setT3Session((current) => (current ? { ...current, session: nextSession } : current));
+            }}
             onOpenComputer={openComputer}
             onClose={() => setPanel(null)}
           />
