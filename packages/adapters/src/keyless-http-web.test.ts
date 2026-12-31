@@ -118,6 +118,22 @@ describe("keyless HTTP web provider", () => {
     ]);
   });
 
+  it("resolves relative links using the response URL and inherited XML bases", () => {
+    const { text } = extractReadableText(
+      `<feed xml:base="../posts/">
+         <entry xml:base="notes/"><link href="release"/></entry>
+         <entry><link xml:base="https://example.org/" href="index"/></entry>
+         <entry><link href="news"/></entry>
+       </feed>`,
+      "https://example.test/rss/feed.xml",
+    );
+    expect(text.split(/\s+/)).toEqual([
+      "https://example.test/posts/notes/release",
+      "https://example.org/index",
+      "https://example.test/posts/news",
+    ]);
+  });
+
   it.each(["text/plain", "text/markdown"])(
     "reads %s literally and continues without gaps",
     async (mediaType) => {

@@ -205,7 +205,7 @@ function watchBody(body: string, mediaType?: string) {
 
 export function extractReadableText(html: string, url: string): { title: string; text: string } {
   if (/<(?:[^\s<>/:]+:)?(?:rss|feed|RDF)(?=[\s/>])/i.test(html)) {
-    const feed = readSyndicationFeed(html);
+    const feed = readSyndicationFeed(html, url);
     if (feed) return feed;
   }
   const readable = extractWithReadability(html, url);
@@ -213,8 +213,27 @@ export function extractReadableText(html: string, url: string): { title: string;
   return stripHtmlFallback(html);
 }
 
+function feedLink(field: Element, value: string, responseUrl: string): string {
+  if (!value.trim()) return "";
+  const bases: string[] = [];
+  for (let element: Element | null = field; element; element = element.parentElement) {
+    const base = element.getAttribute("xml:base");
+    if (base) bases.unshift(base);
+  }
+  try {
+    const base = bases.reduce((url, part) => new URL(part, url).href, responseUrl);
+    const link = new URL(value, base);
+    return link.protocol === "https:" || link.protocol === "http:" ? link.href : "";
+  } catch {
+    return "";
+  }
+}
+
 /** Feed entries are siblings. Article extraction would keep only the most prominent one. */
-function readSyndicationFeed(xml: string): { title: string; text: string } | undefined {
+function readSyndicationFeed(
+  xml: string,
+  responseUrl: string,
+): { title: string; text: string } | undefined {
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) return;
   let dom: JSDOM;
   try {
@@ -256,7 +275,7 @@ function readSyndicationFeed(xml: string): { title: string; text: string } | und
       for (const field of fields(item)) {
         if (field.localName === "link") {
           if (!field.hasAttribute("rel") || field.getAttribute("rel") === "alternate")
-            entry.add(field.getAttribute("href") || read(field));
+            entry.add(feedLink(field, field.getAttribute("href") || read(field), responseUrl));
         } else if (
           [
             "title",
