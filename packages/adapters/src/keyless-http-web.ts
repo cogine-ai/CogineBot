@@ -204,7 +204,7 @@ function watchBody(body: string, mediaType?: string) {
 }
 
 export function extractReadableText(html: string, url: string): { title: string; text: string } {
-  if (/^\s*(?:<\?xml\s|<(?:rss|feed|rdf:RDF)\b|<!--)/i.test(html)) {
+  if (/<(?:[^\s<>/:]+:)?(?:rss|feed|RDF)(?=[\s/>])/i.test(html)) {
     const feed = readSyndicationFeed(html);
     if (feed) return feed;
   }
@@ -215,7 +215,7 @@ export function extractReadableText(html: string, url: string): { title: string;
 
 /** Feed entries are siblings. Article extraction would keep only the most prominent one. */
 function readSyndicationFeed(xml: string): { title: string; text: string } | undefined {
-  if (!/<(?:rss|feed|rdf:RDF)\b/i.test(xml) || /<!DOCTYPE|<!ENTITY/i.test(xml)) return;
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) return;
   let dom: JSDOM;
   try {
     dom = new JSDOM(xml, { contentType: "application/xml" });
@@ -226,6 +226,7 @@ function readSyndicationFeed(xml: string): { title: string; text: string } | und
     const root = dom.window.document.documentElement;
     const atom = root.localName === "feed";
     if (!atom && root.localName !== "rss" && root.localName !== "RDF") return;
+    if (atom && root.namespaceURI && root.namespaceURI !== "http://www.w3.org/2005/Atom") return;
     const fields = (node: Element) => Array.from(node.children);
     const channel = fields(root).find((el) => el.localName === "channel");
     const html = dom.window.document.implementation.createHTMLDocument();

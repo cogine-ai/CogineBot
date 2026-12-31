@@ -98,6 +98,26 @@ describe("keyless HTTP web provider", () => {
     expect(result.text).not.toMatch(/hidden|CDATA|<b>/);
   });
 
+  it("keeps namespaced Atom entries in order without navigation links", () => {
+    const { text } = extractReadableText(
+      `<?xml version="1.0"?>
+      <atom:feed xmlns:atom="http://www.w3.org/2005/Atom">
+        <atom:title>News</atom:title>
+        <atom:entry><atom:title>One</atom:title><atom:link href="https://example.test/1"/></atom:entry>
+        <atom:entry><atom:title>Two</atom:title><atom:link rel="self" href="https://example.test/private"/>
+          <atom:link rel="alternate" href="https://example.test/2"/></atom:entry>
+      </atom:feed>`,
+      "https://example.test/feed",
+    );
+    expect(text.split(/\s+/)).toEqual([
+      "News",
+      "One",
+      "https://example.test/1",
+      "Two",
+      "https://example.test/2",
+    ]);
+  });
+
   it.each(["text/plain", "text/markdown"])(
     "reads %s literally and continues without gaps",
     async (mediaType) => {
