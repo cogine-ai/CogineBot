@@ -2440,6 +2440,10 @@ export const ES_MESSAGES: Record<string, string> = {
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "Se pausó automáticamente tras fallos repetidos. Revisa el historial de ejecuciones o la configuración del modelo y vuelve a activarla para reanudar.",
   "Show full message": "Mostrar mensaje completo",
+  "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out.":
+    "Todos los modelos de respaldo usan el mismo proveedor que tu modelo predeterminado. Agrega un modelo de {providers} para conmutar si se agota la cuota o los límites.",
+  "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
+    "Todos los modelos de respaldo usan el mismo proveedor que tu modelo predeterminado. Conecta otro proveedor para conmutar si se agota la cuota o los límites.",
   "Top bots · last {days} days": "Bots con más uso · últimos {days} días",
   "Deleted bot": "Bot eliminado",
   "Other usage": "Otro uso",

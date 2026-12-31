@@ -11205,6 +11205,14 @@ msgstr "캐시 읽기"
 msgid "Output tokens"
 msgstr "출력 토큰"
 
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
+msgstr "모든 백업 모델이 기본 모델과 동일한 제공업체를 사용합니다. 할당량이나 한도가 소진될 때 전환할 수 있도록 {providers}의 모델을 추가하세요."
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
+msgstr "모든 백업 모델이 기본 모델과 동일한 제공업체를 사용합니다. 할당량이나 한도가 소진될 때 전환할 수 있도록 다른 제공업체를 연결하세요."
+
 #: src/pages/UsageSettingsPanel.tsx
 msgid "Top bots · last {days} days"
 msgstr "상위 봇 · 최근 {days}일"

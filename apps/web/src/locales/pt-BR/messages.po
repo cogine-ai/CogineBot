@@ -11205,6 +11205,14 @@ msgstr "Leitura do cache"
 msgid "Output tokens"
 msgstr "Saída"
 
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
+msgstr "Todos os modelos de backup usam o mesmo provedor do seu modelo padrão. Adicione um modelo de {providers} para fazer failover se a cota ou os limites acabarem."
+
+#: src/pages/ModelBackupsSettings.tsx
+msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
+msgstr "Todos os modelos de backup usam o mesmo provedor do seu modelo padrão. Conecte outro provedor para fazer failover se a cota ou os limites acabarem."
+
 #: src/pages/UsageSettingsPanel.tsx
 msgid "Top bots · last {days} days"
 msgstr "Bots com mais uso · últimos {days} dias"

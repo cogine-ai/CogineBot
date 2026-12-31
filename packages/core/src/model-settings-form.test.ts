@@ -9,6 +9,7 @@ import {
   modelSettingsFields,
   modelSettingsRequest,
   modelThinkingLevels,
+  sameProviderBackupWarning,
 } from "./model-settings-form.js";
 
 const COMPATIBLE = "openai-compatible";
@@ -231,5 +232,111 @@ describe("catalogEntryFor", () => {
         imageGeneration: "chat-completions",
       },
     });
+  });
+});
+
+describe("sameProviderBackupWarning", () => {
+  const connected = [
+    { provider: "opencode-go", modelId: "gpt-6-luna", providerName: "OpenCode Go" },
+    { provider: "opencode-go", modelId: "deepseek-v4.1-flash", providerName: "OpenCode Go" },
+    { provider: "deepseek", modelId: "deepseek-chat", providerName: "DeepSeek" },
+  ];
+
+  it("warns and suggests other connected providers when all connected backups share the default provider", () => {
+    expect(
+      sameProviderBackupWarning({
+        defaultProvider: "opencode-go",
+        backups: [
+          { provider: "opencode-go", modelId: "gpt-6-luna" },
+          { provider: "opencode-go", modelId: "deepseek-v4.1-flash" },
+        ],
+        connectedOptions: connected,
+      }),
+    ).toEqual({
+      provider: "opencode-go",
+      alternateProviders: ["DeepSeek"],
+    });
+  });
+
+  it("still warns with empty alternateProviders when no other provider is connected", () => {
+    expect(
+      sameProviderBackupWarning({
+        defaultProvider: "opencode-go",
+        backups: [{ provider: "opencode-go", modelId: "gpt-6-luna" }],
+        connectedOptions: connected.slice(0, 2),
+      }),
+    ).toEqual({
+      provider: "opencode-go",
+      alternateProviders: [],
+    });
+  });
+
+  it("clears the warning once a connected cross-provider backup is present, but ignores disconnected ones", () => {
+    expect(
+      sameProviderBackupWarning({
+        defaultProvider: "opencode-go",
+        backups: [
+          { provider: "opencode-go", modelId: "gpt-6-luna" },
+          { provider: "deepseek", modelId: "deepseek-chat" },
+        ],
+        connectedOptions: connected,
+      }),
+    ).toBeNull();
+
+    expect(
+      sameProviderBackupWarning({
+        defaultProvider: "opencode-go",
+        backups: [
+          { provider: "opencode-go", modelId: "gpt-6-luna" },
+          { provider: "anthropic", modelId: "claude-sonnet-4-5" },
+        ],
+        connectedOptions: connected,
+      }),
+    ).toEqual({
+      provider: "opencode-go",
+      alternateProviders: ["DeepSeek"],
+    });
+  });
+
+  it("treats distinct openai-compatible credentials as separate failover pools", () => {
+    const customOptions = [
+      {
+        provider: COMPATIBLE,
+        modelId: "local-a",
+        providerName: "Local A",
+        modelCredentialId: "cred-a",
+      },
+      {
+        provider: COMPATIBLE,
+        modelId: "local-b",
+        providerName: "Local B",
+        modelCredentialId: "cred-b",
+      },
+    ];
+    expect(
+      sameProviderBackupWarning({
+        defaultProvider: COMPATIBLE,
+        defaultCredentialId: "cred-a",
+        backups: [{ provider: COMPATIBLE, modelId: "local-b", modelCredentialId: "cred-b" }],
+        connectedOptions: customOptions,
+      }),
+    ).toBeNull();
+  });
+
+  it("returns null when no default provider or no connected backups exist", () => {
+    expect(
+      sameProviderBackupWarning({
+        defaultProvider: null,
+        backups: [{ provider: "opencode-go", modelId: "gpt-6-luna" }],
+        connectedOptions: connected,
+      }),
+    ).toBeNull();
+    expect(
+      sameProviderBackupWarning({
+        defaultProvider: "opencode-go",
+        backups: [],
+        connectedOptions: connected,
+      }),
+    ).toBeNull();
   });
 });

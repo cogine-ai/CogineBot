@@ -58,6 +58,7 @@ import {
   modelPickerRows,
   modelThinkingLevels,
   prioritizeProviderListedModels,
+  sameProviderBackupWarning,
   savedCompatibleModelIds,
   selectedModelDirectoryStatus,
   toggleEnabledModelId,
@@ -673,6 +674,22 @@ function ModelsForm({
   const currentBackupKeys = new Set(backupModels.map(backupChoiceKey));
   const addableBackupOptions = backupOptions.filter(
     (option) => !currentBackupKeys.has(backupChoiceKey(option)),
+  );
+  const sameProviderWarning = useMemo(
+    () =>
+      sameProviderBackupWarning({
+        defaultProvider: me?.defaultModelUnavailable ? null : me?.defaultProvider,
+        defaultCredentialId: me?.defaultModelUnavailable ? null : me?.defaultModelCredentialId,
+        backups: backupModels,
+        connectedOptions: backupOptions,
+      }),
+    [
+      backupModels,
+      backupOptions,
+      me?.defaultModelCredentialId,
+      me?.defaultModelUnavailable,
+      me?.defaultProvider,
+    ],
   );
   const backupDirty = !sameBackupChoices(savedBackupModels, backupModels);
   const backupLocked = !backupReady || backupLoading || backupSaving;
@@ -2722,6 +2739,7 @@ function ModelsForm({
           backupSaving={backupSaving}
           backupError={backupError}
           backupNotice={backupNotice}
+          sameProviderWarning={sameProviderWarning}
           addableCount={addableBackupOptions.length}
           moveChoice={(key, direction) =>
             editBackupChoices((current) =>
