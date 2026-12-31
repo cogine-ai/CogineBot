@@ -204,9 +204,81 @@ function watchBody(body: string, mediaType?: string) {
 }
 
 export function extractReadableText(html: string, url: string): { title: string; text: string } {
+  if (/^\s*(?:<\?xml\s|<(?:rss|feed|rdf:RDF)\b|<!--)/i.test(html)) {
+    const feed = readSyndicationFeed(html);
+    if (feed) return feed;
+  }
   const readable = extractWithReadability(html, url);
   if (readable) return readable;
   return stripHtmlFallback(html);
+}
+
+/** Feed entries are siblings. Article extraction would keep only the most prominent one. */
+function readSyndicationFeed(xml: string): { title: string; text: string } | undefined {
+  if (!/<(?:rss|feed|rdf:RDF)\b/i.test(xml) || /<!DOCTYPE|<!ENTITY/i.test(xml)) return;
+  let dom: JSDOM;
+  try {
+    dom = new JSDOM(xml, { contentType: "application/xml" });
+  } catch {
+    return;
+  }
+  try {
+    const root = dom.window.document.documentElement;
+    const atom = root.localName === "feed";
+    if (!atom && root.localName !== "rss" && root.localName !== "RDF") return;
+    const fields = (node: Element) => Array.from(node.children);
+    const channel = fields(root).find((el) => el.localName === "channel");
+    const html = dom.window.document.implementation.createHTMLDocument();
+    function read(field: Element) {
+      const raw = field.textContent ?? "";
+      const type = field.getAttribute("type");
+      if (
+        atom
+          ? type !== "html" && type !== "xhtml"
+          : !["description", "encoded"].includes(field.localName)
+      ) {
+        return normalizeWhitespace(raw);
+      }
+      html.body.innerHTML = type === "xhtml" ? field.innerHTML : raw;
+      for (const el of html.querySelectorAll("script,style,template,noscript")) el.remove();
+      for (const el of html.querySelectorAll("br,p,li,div")) el.after(" ");
+      return normalizeWhitespace(html.body.textContent ?? "");
+    }
+    const title = fields(channel ?? root).find((el) => el.localName === "title");
+    const heading = title && read(title);
+    const lines = [heading];
+    const container = root.localName === "rss" ? channel : root;
+    if (!container) return;
+    for (const item of fields(container)) {
+      if (item.localName !== (atom ? "entry" : "item")) continue;
+      const entry = new Set<string>();
+      for (const field of fields(item)) {
+        if (field.localName === "link") {
+          if (!field.hasAttribute("rel") || field.getAttribute("rel") === "alternate")
+            entry.add(field.getAttribute("href") || read(field));
+        } else if (
+          [
+            "title",
+            "description",
+            "summary",
+            "encoded",
+            "content",
+            "pubDate",
+            "published",
+            "updated",
+            "date",
+          ].includes(field.localName)
+        ) {
+          entry.add(read(field));
+        }
+      }
+      lines.push(Array.from(entry).filter(Boolean).join("\n"));
+    }
+    const text = lines.filter(Boolean).join("\n\n");
+    if (text) return { title: heading || "Untitled", text };
+  } finally {
+    dom.window.close();
+  }
 }
 
 function extractWithReadability(html: string, url: string): { title: string; text: string } | null {

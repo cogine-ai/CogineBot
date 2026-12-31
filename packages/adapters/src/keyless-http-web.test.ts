@@ -76,6 +76,28 @@ describe("keyless HTTP web provider", () => {
     expect(result.text + next.text).toBe(full.text.slice(0, 240));
   });
 
+  it.each([
+    [
+      "application/rss+xml",
+      "<rss><channel><title>News</title><item><title><![CDATA[Release]]></title><description><![CDATA[<b>Added</b> feeds<script>hidden()</script>]]></description><link>https://example.test/post</link></item></channel></rss>",
+    ],
+    [
+      "application/atom+xml",
+      '<feed xmlns="http://www.w3.org/2005/Atom"><title>News</title><entry><title>Release</title><summary type="html">&lt;b&gt;Added&lt;/b&gt; feeds</summary><link href="https://example.test/post"/></entry></feed>',
+    ],
+  ])("reads entries in %s including markup and links", async (mediaType, body) => {
+    const provider = new KeylessHttpWebProvider({
+      fetch: async () => new Response(body, { headers: { "content-type": mediaType } }),
+      resolveHostname: publicResolver,
+    });
+    const result = await provider.fetch({ url: "https://example.test/feed" }, ctx);
+    expect(result.title).toBe("News");
+    expect(result.text).toContain("Release");
+    expect(result.text).toContain("Added feeds");
+    expect(result.text).toContain("https://example.test/post");
+    expect(result.text).not.toMatch(/hidden|CDATA|<b>/);
+  });
+
   it.each(["text/plain", "text/markdown"])(
     "reads %s literally and continues without gaps",
     async (mediaType) => {
