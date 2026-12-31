@@ -11248,3 +11248,19 @@ msgstr "Nach wiederholten Fehlern automatisch pausiert. Prüfe den Ausführungsv
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Vollständige Nachricht anzeigen"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Top bots · last {days} days"
+msgstr "Top-Bots · letzte {days} Tage"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Deleted bot"
+msgstr "Gelöschter Bot"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Other usage"
+msgstr "Sonstige Nutzung"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low."
+msgstr "{bot} hat in den letzten {days} Tagen {percent}% der Tokens verbraucht. Prüfen Sie die Routinen, wenn das Kontingent knapp wird."

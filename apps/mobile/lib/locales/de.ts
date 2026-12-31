@@ -2440,4 +2440,9 @@ export const DE_MESSAGES: Record<string, string> = {
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "Nach wiederholten Fehlern automatisch pausiert. Prüfe den Ausführungsverlauf oder die Modelleinstellungen und aktiviere sie anschließend wieder.",
   "Show full message": "Vollständige Nachricht anzeigen",
+  "Top bots · last {days} days": "Top-Bots · letzte {days} Tage",
+  "Deleted bot": "Gelöschter Bot",
+  "Other usage": "Sonstige Nutzung",
+  "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.":
+    "{bot} hat in den letzten {days} Tagen {percent}% der Tokens verbraucht. Prüfen Sie die Routinen, wenn das Kontingent knapp wird.",
 };

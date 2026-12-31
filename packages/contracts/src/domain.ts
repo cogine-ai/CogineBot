@@ -1191,10 +1191,27 @@ const UsageListRecordSchema = UsageRecordSchema.pick({
   createdAt: z.iso.datetime({ precision: 3 }),
   totalTokens: z.number().int().nullable(),
 });
+export const UsageBotHotspotSchema = z.object({
+  botId: Id.nullable(),
+  botName: z.string().nullable(),
+  totalTokens: z.number().int().nonnegative(),
+  modelCalls: z.number().int().nonnegative(),
+  share: z.number().min(0).max(1),
+});
+export type UsageBotHotspot = z.infer<typeof UsageBotHotspotSchema>;
+
+export const UsageHotspotsSchema = z.object({
+  windowDays: z.number().int().positive(),
+  totalTokens: z.number().int().nonnegative(),
+  bots: z.array(UsageBotHotspotSchema),
+});
+export type UsageHotspots = z.infer<typeof UsageHotspotsSchema>;
+
 export const UsageRecordsCursorSchema = UsageListRecordSchema.pick({ createdAt: true, id: true });
 export const UsageRecordsPageSchema = z.object({
   records: z.array(UsageListRecordSchema),
   nextCursor: UsageRecordsCursorSchema.nullable(),
+  hotspots: UsageHotspotsSchema.optional(),
 });
 export type UsageRecordsPage = z.infer<typeof UsageRecordsPageSchema>;
 

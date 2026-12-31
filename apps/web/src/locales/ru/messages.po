@@ -11248,3 +11248,19 @@ msgstr "Автоматически приостановлена после по�
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Показать сообщение полностью"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Top bots · last {days} days"
+msgstr "Топ ботов · последние {days} дн."
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Deleted bot"
+msgstr "Удалённый бот"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Other usage"
+msgstr "Прочее использование"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low."
+msgstr "{bot} использовал {percent}% токенов за последние {days} дн. Проверьте его рутины, если квота заканчивается."

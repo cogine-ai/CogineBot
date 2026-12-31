@@ -11192,3 +11192,19 @@ msgstr "Tekrarlanan hataların ardından otomatik olarak duraklatıldı. Çalı�
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "Tüm mesajı göster"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Top bots · last {days} days"
+msgstr "En çok kullanan botlar · son {days} gün"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Deleted bot"
+msgstr "Silinen bot"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Other usage"
+msgstr "Diğer kullanım"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low."
+msgstr "{bot} son {days} günde tokenlerin %{percent} kadarını kullandı. Kota azalıyorsa rutinlerini kontrol edin."

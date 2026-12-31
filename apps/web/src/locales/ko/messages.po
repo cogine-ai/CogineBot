@@ -11192,3 +11192,19 @@ msgstr "반복된 오류로 자동 일시 중지되었습니다. 실행 기록 �
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "전체 메시지 보기"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Top bots · last {days} days"
+msgstr "상위 봇 · 최근 {days}일"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Deleted bot"
+msgstr "삭제된 봇"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Other usage"
+msgstr "기타 사용량"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low."
+msgstr "{bot}이(가) 최근 {days}일 동안 토큰의 {percent}%를 사용했습니다. 할당량이 부족하면 루틴을 확인하세요."

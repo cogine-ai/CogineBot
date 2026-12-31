@@ -1,5 +1,6 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { UsageRecordsPage } from "@rakazo/contracts";
+import { formatUsageSharePercent, primaryUsageHotspot } from "@rakazo/core";
 import { Button } from "@rakazo/ui-web";
 import type { RefObject } from "react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -28,7 +29,7 @@ export function UsageSettingsPanel({
 }
 
 function UsageRecords({ scope, timezone }: { scope: string; timezone?: string | null }) {
-  const { i18n } = useLingui();
+  const { i18n, t } = useLingui();
   const [page, setPage] = useState<UsageRecordsPage | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const activeRequest = useRef<AbortController | null>(null);
@@ -48,7 +49,11 @@ function UsageRecords({ scope, timezone }: { scope: string; timezone?: string | 
         if (!isCurrent()) return;
         setPage((previous) =>
           cursor && previous
-            ? { records: [...previous.records, ...next.records], nextCursor: next.nextCursor }
+            ? {
+                records: [...previous.records, ...next.records],
+                nextCursor: next.nextCursor,
+                hotspots: next.hotspots ?? previous.hotspots,
+              }
             : next,
         );
         setStatus("ready");
@@ -76,8 +81,82 @@ function UsageRecords({ scope, timezone }: { scope: string; timezone?: string | 
     timeZone: timezone ?? localTimezone(),
   });
 
+  const hotspots = page?.hotspots;
+  const hotspotDriver = primaryUsageHotspot(hotspots);
+  const compactNumber = new Intl.NumberFormat(i18n.locale, {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  });
+
   return (
     <>
+      {hotspots && hotspots.totalTokens > 0 && hotspots.bots.length > 0 ? (
+        <section
+          data-testid="usage-hotspots"
+          aria-label={t`Top bots · last ${hotspots.windowDays} days`}
+          className="mb-5 rounded-xl border border-border bg-card/50 p-3.5"
+        >
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="text-xs font-medium text-muted-foreground">
+              {(() => {
+                const days = hotspots.windowDays;
+                return <Trans>Top bots · last {days} days</Trans>;
+              })()}
+            </h3>
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {compactNumber.format(hotspots.totalTokens)}
+            </span>
+          </div>
+          <ul className="mt-2.5 space-y-2">
+            {hotspots.bots.map((entry) => {
+              const label =
+                entry.botId === null ? t`Other usage` : (entry.botName ?? t`Deleted bot`);
+              const percent = formatUsageSharePercent(entry.share);
+              return (
+                <li
+                  key={entry.botId ?? "__unattributed__"}
+                  data-testid="usage-hotspot-row"
+                  className="space-y-1"
+                >
+                  <div className="flex items-baseline justify-between gap-2 text-xs">
+                    <span className="min-w-0 truncate font-medium text-foreground" dir="auto">
+                      {label}
+                    </span>
+                    <span className="shrink-0 tabular-nums text-muted-foreground">
+                      {compactNumber.format(entry.totalTokens)} · {percent}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full bg-foreground/70"
+                      style={{ width: `${Math.max(2, percent)}%` }}
+                    />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          {hotspotDriver ? (
+            <p
+              role="note"
+              data-testid="usage-hotspot-warning"
+              className="mt-3 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs leading-relaxed text-warning"
+            >
+              {(() => {
+                const bot = hotspotDriver.botName ?? t`Deleted bot`;
+                const percent = formatUsageSharePercent(hotspotDriver.share);
+                const days = hotspots.windowDays;
+                return (
+                  <Trans>
+                    {bot} used {percent}% of tokens in the last {days} days. Check its routines if
+                    quota runs low.
+                  </Trans>
+                );
+              })()}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
       {page?.records.length ? (
         <table className="w-full table-fixed text-left text-sm">
           <thead className="border-b border-border text-xs text-muted-foreground">

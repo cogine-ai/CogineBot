@@ -2418,4 +2418,9 @@ export const ZH_MESSAGES: Record<string, string> = {
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "因连续失败已自动暂停。请查看运行记录或模型设置，确认无误后重新打开「启用」即可恢复。",
   "Show full message": "展开全文",
+  "Top bots · last {days} days": "最近 {days} 天消耗最高的 Bot",
+  "Deleted bot": "已删除的 Bot",
+  "Other usage": "其他调用",
+  "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.":
+    "{bot} 占用了最近 {days} 天 {percent}% 的 token 消耗；如果额度吃紧，建议检查它的定时任务。",
 };

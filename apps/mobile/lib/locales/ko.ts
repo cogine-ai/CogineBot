@@ -2380,4 +2380,9 @@ export const KO_MESSAGES: Record<string, string> = {
   "Paused automatically after repeated failures. Check Run history or model settings, then turn Active back on to resume.":
     "반복된 오류로 자동 일시 중지되었습니다. 실행 기록 또는 모델 설정을 확인한 뒤 활성화를 다시 켜서 재개하세요.",
   "Show full message": "전체 메시지 보기",
+  "Top bots · last {days} days": "상위 봇 · 최근 {days}일",
+  "Deleted bot": "삭제된 봇",
+  "Other usage": "기타 사용량",
+  "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.":
+    "{bot}이(가) 최근 {days}일 동안 토큰의 {percent}%를 사용했습니다. 할당량이 부족하면 루틴을 확인하세요.",
 };

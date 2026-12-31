@@ -11470,3 +11470,19 @@ msgstr "因连续失败已自动暂停。请查看运行记录或模型设置，
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "展开全文"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Top bots · last {days} days"
+msgstr "最近 {days} 天消耗最高的 Bot"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Deleted bot"
+msgstr "已删除的 Bot"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Other usage"
+msgstr "其他调用"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low."
+msgstr "{bot} 占用了最近 {days} 天 {percent}% 的 token 消耗；如果额度吃紧，建议检查它的定时任务。"

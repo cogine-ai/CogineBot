@@ -37,7 +37,13 @@ import {
   IDENTITY_CONFIRMATION_REQUIRED,
   UsagePricingSnapshotSchema,
 } from "@rakazo/contracts";
-import { AttachmentValidationError, containsSecret, formatMemoryMarkdown } from "@rakazo/core";
+import {
+  AttachmentValidationError,
+  buildUsageHotspots,
+  containsSecret,
+  formatMemoryMarkdown,
+  USAGE_HOTSPOT_WINDOW_DAYS,
+} from "@rakazo/core";
 import type { createGroupRepos, createRepos, PrismaClient } from "@rakazo/db";
 import {
   CannotChangeCollaborationError,
@@ -2110,23 +2116,63 @@ export function createRouter(deps: RouterDeps) {
           id: input.cursor.id,
         };
         const pageSize = 50;
-        const rows = await deps.prisma.usageRecord.findMany({
-          where: {
-            spaceId: context.actor.spaceId,
-            userId: context.actor.userId,
-            ...(before
-              ? {
-                  OR: [
-                    { createdAt: { lt: before.createdAt } },
-                    { createdAt: before.createdAt, id: { lt: before.id } },
-                  ],
-                }
-              : {}),
-          },
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-          take: pageSize + 1,
-          select: { id: true, model: true, provider: true, createdAt: true, totalTokens: true },
-        });
+        const hotspotSince = before
+          ? undefined
+          : new Date(Date.now() - USAGE_HOTSPOT_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+        const [rows, grouped] = await Promise.all([
+          deps.prisma.usageRecord.findMany({
+            where: {
+              spaceId: context.actor.spaceId,
+              userId: context.actor.userId,
+              ...(before
+                ? {
+                    OR: [
+                      { createdAt: { lt: before.createdAt } },
+                      { createdAt: before.createdAt, id: { lt: before.id } },
+                    ],
+                  }
+                : {}),
+            },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            take: pageSize + 1,
+            select: { id: true, model: true, provider: true, createdAt: true, totalTokens: true },
+          }),
+          hotspotSince
+            ? deps.prisma.usageRecord.groupBy({
+                by: ["botId"],
+                where: {
+                  spaceId: context.actor.spaceId,
+                  userId: context.actor.userId,
+                  createdAt: { gte: hotspotSince },
+                  totalTokens: { not: null },
+                },
+                _sum: { totalTokens: true },
+                _count: { _all: true },
+              })
+            : Promise.resolve(undefined),
+        ]);
+        let hotspots: ReturnType<typeof buildUsageHotspots> | undefined;
+        if (grouped) {
+          const botIds = grouped
+            .map((row) => row.botId)
+            .filter((id): id is string => typeof id === "string" && id.length > 0);
+          const bots = botIds.length
+            ? await deps.prisma.bot.findMany({
+                where: { spaceId: context.actor.spaceId, id: { in: botIds } },
+                select: { id: true, name: true },
+              })
+            : [];
+          const nameById = new Map(bots.map((bot) => [bot.id, bot.name]));
+          hotspots = buildUsageHotspots(
+            grouped.map((row) => ({
+              botId: row.botId,
+              botName: row.botId ? (nameById.get(row.botId) ?? null) : null,
+              totalTokens: row._sum.totalTokens ?? 0,
+              modelCalls: row._count._all,
+            })),
+            USAGE_HOTSPOT_WINDOW_DAYS,
+          );
+        }
         const records = rows.slice(0, pageSize).map((row) => ({
           ...row,
           createdAt: row.createdAt.toISOString(),
@@ -2136,6 +2182,7 @@ export function createRouter(deps: RouterDeps) {
           records,
           nextCursor:
             rows.length > pageSize && last ? { createdAt: last.createdAt, id: last.id } : null,
+          ...(hotspots ? { hotspots } : {}),
         };
       }),
       summary: authed.usage.summary.handler(async ({ context }) => {
