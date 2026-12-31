@@ -3,12 +3,9 @@
   "description": "Frozen structural test-debt ratchet baseline. Counts may only decrease; new violations fail CI.",
   "rules": {
     "internal-vi-mock": {
-      "apps/api/src/chatgpt-plan-router.test.ts": 2,
-      "apps/api/src/chatgpt-plan.test.ts": 1,
       "apps/api/src/cli/row-security.test.ts": 2,
       "apps/api/src/cli/secrets-infisical.test.ts": 1,
       "apps/api/src/page-runtime.test.ts": 1,
-      "apps/api/src/slack-workspace-messaging.test.ts": 1,
       "apps/mobile/lib/account-settings-timezone.test.tsx": 21,
       "apps/mobile/lib/account-timezone.test.tsx": 6,
       "apps/mobile/lib/activity-filters.test.tsx": 7,
