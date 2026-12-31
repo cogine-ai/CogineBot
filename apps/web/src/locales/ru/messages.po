@@ -11231,3 +11231,7 @@ msgstr "Личных компьютеров к удалению · {0}. Файл
 #: src/components/TeamAudience.tsx
 msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
 msgstr "Личных компьютеров к удалению · {0}. Файлы, сохранённые только на них, будут потеряны. Вложения в чате сохранятся."
+
+#: src/pages/KnowledgeSection.tsx
+msgid "Use all shared skills"
+msgstr "Использовать все общие навыки"

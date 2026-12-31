@@ -40,6 +40,7 @@ import {
 } from "./model-output-recovery.js";
 import type { EventQueue, ToolCallBudget, ToolHost } from "./pi-agent-tools.js";
 import {
+  BACKGROUND_TOOL_CALL_WARN_RATIO,
   describeToolActivity,
   legacyDirectDeferredMap,
   maxToolCallsPerTurn,
@@ -97,6 +98,7 @@ export {
   backgroundMaxToolCallsPerTurn,
   consumeToolCallBudgetNotice,
   describeToolActivity,
+  formatT3InspectLoopNotice,
   jsonField,
   jsonSchemaParameters,
   maxToolCallsPerTurn,
@@ -106,6 +108,7 @@ export {
   parametersFor,
   partitionRuntimeTools,
   prepareRequestSecretArguments,
+  resolveBackgroundToolCallBudget,
   serializeToolResult,
 } from "./pi-agent-tools.js";
 export type { StreamIdleWatchdog } from "./pi-model-stream.js";
@@ -1435,7 +1438,7 @@ export function resolveEffectiveToolCallBudget(
         ? envLimit
         : reqLimit;
   if (limit <= 0) return { limit: 0, warnAt: 0 };
-  const defaultWarnAt = limit >= 10 ? Math.floor(limit * 0.7) : 0;
+  const defaultWarnAt = limit >= 10 ? Math.floor(limit * BACKGROUND_TOOL_CALL_WARN_RATIO) : 0;
   const requestedWarn =
     requestBudget?.warnAt && Number.isFinite(requestBudget.warnAt) && requestBudget.warnAt > 0
       ? Math.floor(requestBudget.warnAt)

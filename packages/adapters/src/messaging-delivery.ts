@@ -13,6 +13,7 @@ import type { MessageBlock } from "@rakazo/contracts";
 import {
   askUserSelectionMode,
   botMessageHopExhausted,
+  hasMentionToken,
   isOrdinaryTextAnswerableAsk,
   nextBotMessageHop,
   projectExternalPageMessages,
@@ -693,9 +694,7 @@ async function mirrorChannelRun(
           hop,
         };
         const clientNonce = `messaging-peer:${message.id}:${peerIdentity.botId}`;
-        const mentioned = peerBot?.name
-          ? new RegExp(`@${escapeRegExp(peerBot.name)}\\b`, "i").test(authoredText)
-          : false;
+        const mentioned = hasMentionToken(authoredText, peerBot.name);
         if (mentioned && !botMessageHopExhausted(hop)) {
           const sent = await deps.events.sendUserMessage({
             spaceId: peerIdentity.spaceId,
@@ -743,10 +742,6 @@ async function mirrorChannelRun(
       }
     }
   });
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /** `connect:{requesterBotId}:{targetBotId}` — agent-connection approval DMs. */

@@ -2115,6 +2115,7 @@ export const KO_MESSAGES: Record<string, string> = {
   "Resume import": "가져오기 재개",
   "Retry package settings": "패키지 설정 재시도",
   "Review import": "가져오기 검토",
+  "Use all shared skills": "공유된 모든 스킬 사용",
   "Shared skills": "공유 스킬",
   "My skills": "내 스킬",
   "New skill": "새 스킬",

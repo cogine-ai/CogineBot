@@ -1138,7 +1138,11 @@ it.each([true, false])(
     expect(container.textContent).not.toContain("Chat settings");
     expect(container.textContent).toContain("Computer");
     expect(container.textContent).not.toContain("Shared skills");
-    expect(container.textContent).not.toContain("New routine");
+    await act(async () => button("New routine").click());
+    expect(state.push).toHaveBeenCalledWith({
+      pathname: "/routine-edit",
+      params: { botId: "bot-1", spaceId: "space-1", memberGrant: "g" },
+    });
     expect(container.textContent?.includes("Turn off team access")).toBe(canWithdraw);
     expect(toggle()).toBeNull();
   },
@@ -1163,6 +1167,7 @@ it.each([true, false])(
     expect(state.rpc.mock.calls.some(([p]) => p === "memory/list")).toBe(false);
     expect(container.textContent?.includes("Your private memory")).toBe(!sharedChat);
     expect(container.textContent?.includes("Computer")).toBe(!sharedChat);
+    expect(container.textContent?.includes("New routine")).toBe(!sharedChat);
     expect(state.rpc.mock.calls.some(([path]) => path === "routines/list")).toBe(!sharedChat);
     if (sharedChat) return;
     await act(async () => button("Your private memory").click());

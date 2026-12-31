@@ -2233,6 +2233,7 @@ export const DE_MESSAGES: Record<string, string> = {
   "Resume import": "Import fortsetzen",
   "Retry package settings": "Paketeinstellungen erneut laden",
   "Review import": "Import prüfen",
+  "Use all shared skills": "Alle geteilten Skills verwenden",
   "Shared skills": "Geteilte Skills",
   "My skills": "Meine Skills",
   "New skill": "Neuer Skill",

@@ -1302,6 +1302,7 @@ export async function rpc<T>(
 
 export type MobileBot = Pick<
   Bot,
+  | "skillIds"
   | "id"
   | "name"
   | "preview"

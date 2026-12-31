@@ -1283,6 +1283,18 @@ describe("deliverMessagingOutbound channel runs", () => {
     expect(deps.contextMessages).toHaveLength(0);
   });
 
+  it.each([
+    ["小助手", "请 @小助手，跟进", 1],
+    ["Zoë", "Hi @Zoe\u0308!", 1],
+    ["Helper", "@Helper-2 ping", 0],
+    ["小助手", "@小助手机器人", 0],
+  ] as const)("targets only the complete name %s in %s", async (peerBotName, text, count) => {
+    const deps = createChannelDeps({ text, peerBotName });
+    await deliverMessagingOutbound(deps, { runId: "run-1" }, context);
+    expect(deps.sendUserMessage).toHaveBeenCalledTimes(count);
+    expect(deps.contextMessages).toHaveLength(1 - count);
+  });
+
   it("wakes an @-mentioned peer even when the casing differs", async () => {
     const deps = createChannelDeps({ text: "@helper ping" });
     await deliverMessagingOutbound(deps, { runId: "run-1" }, context);

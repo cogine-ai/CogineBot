@@ -109,7 +109,7 @@ const projectListSchema = z
   .passthrough();
 
 const ALLOWED_CLOUD_T3_PROJECT_ROOT_RE =
-  /^\/home\/rakazo\/(?:T3-Starter|t3-projects\/[A-Za-z0-9._-]+|\.rakazo-t3\/(?:worktrees\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+|scratch\/[A-Za-z0-9._-]+))$/;
+  /^\/home\/rakazo\/(?:T3-Starter|t3-projects\/[A-Za-z0-9._-]+|\.rakazo-t3\/(?:worktrees\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+|scratch(?:\/[A-Za-z0-9._-]+)?))$/;
 
 export function isAllowedCloudT3ProjectRoot(root: string): boolean {
   return (
@@ -663,7 +663,7 @@ const INSPECT_PROJECT_SCRIPT = String.raw`import json, os, re, stat, sys
 req = json.loads(sys.argv[1])
 root = req["root"]
 action = req["action"]
-rel = (req.get("path") or "").strip().strip("/")
+raw_path = req.get("path")
 query = req.get("query") or ""
 start_line = req.get("startLine") or 1
 end_line = req.get("endLine") or 0
@@ -673,6 +673,29 @@ HOME_BASE = "/home/rakazo"
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+
+def normalize_rel_path(path_value, root_path):
+    if path_value is None:
+        return ""
+    if not isinstance(path_value, str):
+        raise ValueError("Invalid path")
+    if "\0" in path_value:
+        raise ValueError("Path cannot be inspected")
+    p = path_value.strip()
+    if not p:
+        return ""
+    if p == root_path:
+        return ""
+    if p.startswith(root_path + "/"):
+        p = p[len(root_path) + 1:]
+    elif p.startswith("/"):
+        raise ValueError("Path must be relative to the project root")
+    while p.startswith("./"):
+        p = p[2:]
+    p = p.strip("/")
+    if p == ".":
+        return ""
+    return p
 
 def is_forbidden_segment(part):
     return (
@@ -685,14 +708,16 @@ def is_forbidden_segment(part):
     )
 
 ALLOWED_ROOT_RE = re.compile(
-    r"^/home/rakazo/(?:T3-Starter|t3-projects/[A-Za-z0-9._-]+|\.rakazo-t3/(?:worktrees/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|scratch/[A-Za-z0-9._-]+))$"
+    r"^/home/rakazo/(?:T3-Starter|t3-projects/[A-Za-z0-9._-]+|\.rakazo-t3/(?:worktrees/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|scratch(?:/[A-Za-z0-9._-]+)?))$"
 )
 
 def open_project_root(path_str):
+    segments = path_str.split("/") if isinstance(path_str, str) else []
     if (
         not isinstance(path_str, str)
         or not ALLOWED_ROOT_RE.match(path_str)
-        or ".." in path_str.split("/")
+        or "." in segments
+        or ".." in segments
         or "\0" in path_str
     ):
         raise ValueError("Project root outside allowed Cloud T3 directories")
@@ -798,9 +823,11 @@ def append_grep_matches(fpath, raw, pattern, matches, used):
             used += len(entry) + 1
     return used, truncated
 
+rel = ""
 try:
     root_fd = open_project_root(root)
     try:
+        rel = normalize_rel_path(raw_path, root)
         if action == "list":
             target_fd, owned = resolve_rel_dir(root_fd, rel)
             try:

@@ -2137,6 +2137,7 @@ export const TR_MESSAGES: Record<string, string> = {
   "Resume import": "İçe aktarmaya devam et",
   "Retry package settings": "Paket ayarlarını yeniden dene",
   "Review import": "İçe aktarmayı incele",
+  "Use all shared skills": "Tüm paylaşılan becerileri kullan",
   "Shared skills": "Paylaşılan beceriler",
   "My skills": "Becerilerim",
   "New skill": "Yeni beceri",

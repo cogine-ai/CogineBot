@@ -192,11 +192,13 @@ export function RoutineTimingEditor({
   routine,
   readOnly,
   saving,
+  onEditingChange,
   onSave,
 }: {
   routine: Routine;
   readOnly: boolean;
   saving: boolean;
+  onEditingChange: (active: boolean) => void;
   onSave: (patch: RoutineTimingPatch) => Promise<boolean>;
 }) {
   const { t, locale } = useI18n();
@@ -232,6 +234,11 @@ export function RoutineTimingEditor({
     if (date) setStartAt(date.toISOString());
   }
 
+  function finish() {
+    setBaseline(null);
+    onEditingChange(false);
+  }
+
   async function save() {
     const saved = await onSave(
       editingOneShot
@@ -242,7 +249,7 @@ export function RoutineTimingEditor({
             ...(startAt === undefined ? {} : { startAt }),
           },
     );
-    if (saved) setBaseline(null);
+    if (saved) finish();
   }
 
   return (
@@ -319,7 +326,7 @@ export function RoutineTimingEditor({
             prominence="plain"
             label={t("Cancel")}
             disabled={saving}
-            onPress={() => setBaseline(null)}
+            onPress={finish}
           />
         </>
       ) : (
@@ -333,6 +340,7 @@ export function RoutineTimingEditor({
               onPress={() => {
                 const presets = routineCronPresets(routine.crons, routine.intervalBased);
                 setSchedules(presets);
+                onEditingChange(true);
                 setBaseline({
                   crons: presets.map(cronFromPreset),
                   intervalBased: routine.intervalBased,

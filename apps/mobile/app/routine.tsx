@@ -86,6 +86,7 @@ export default function RoutineDetail() {
   const [historyVersion, setHistoryVersion] = useState(0);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const editing = useRef<RoutineScope | null>(null);
+  const [timingScope, setTimingScope] = useState<RoutineScope | null>(null);
 
   useFocusEffect(
     useCallback(() => {
@@ -276,6 +277,7 @@ export default function RoutineDetail() {
   function edit() {
     if (
       !shownScope?.owner.spaceId ||
+      timingScope === shownScope ||
       !current(shownScope) ||
       !routine ||
       readOnly ||
@@ -285,7 +287,12 @@ export default function RoutineDetail() {
     editing.current = shownScope;
     router.push({
       pathname: "/routine-edit",
-      params: { botId: routine.botId, routineId: routine.id, spaceId: shownScope.owner.spaceId },
+      params: {
+        botId: routine.botId,
+        routineId: routine.id,
+        spaceId: shownScope.owner.spaceId,
+        ...(memberGrant && { memberGrant }),
+      },
     });
   }
 
@@ -311,8 +318,8 @@ export default function RoutineDetail() {
       <Stack.Screen
         options={{
           ...glassHeaderOptions(routine?.name ?? t("Routine")),
-          ...(!readOnly && !memberGrant && routine
-            ? trailingHeaderOptions(t("Edit"), edit, saving)
+          ...(!readOnly && routine
+            ? trailingHeaderOptions(t("Edit"), edit, saving || timingScope === shownScope)
             : {}),
         }}
       />
@@ -329,6 +336,9 @@ export default function RoutineDetail() {
             readOnly={readOnly}
             saving={saving}
             onSave={saveRoutine}
+            onEditingChange={(active) => {
+              if (shownScope && current(shownScope)) setTimingScope(active ? shownScope : null);
+            }}
           />
           <SettingsGroup label={t("Instructions")}>
             <Text

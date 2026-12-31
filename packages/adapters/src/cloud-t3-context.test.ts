@@ -537,6 +537,137 @@ describe("cloud-t3-context", () => {
       );
       expect(symlinkGrep.status).toBe(1);
       expect(symlinkGrep.stderr).not.toContain("Traceback");
+
+      // Benign relative paths (".", "./", "./bin/app.mjs") and absolute paths inside projectRoot normalize cleanly.
+      for (const rootAlias of [".", "./", projectRoot, `${projectRoot}/`]) {
+        const listDot = spawnSync(
+          "python3",
+          [
+            "-I",
+            "-c",
+            testScript,
+            JSON.stringify({ root: projectRoot, action: "list", path: rootAlias }),
+          ],
+          { encoding: "utf8" },
+        );
+        expect(listDot.status).toBe(0);
+        expect(JSON.parse(listDot.stdout)).toEqual({
+          ok: true,
+          files: ["bin/app.mjs"],
+          truncated: false,
+        });
+      }
+
+      for (const fileAlias of ["./bin/app.mjs", `${projectRoot}/bin/app.mjs`]) {
+        const readAlias = spawnSync(
+          "python3",
+          [
+            "-I",
+            "-c",
+            testScript,
+            JSON.stringify({ root: projectRoot, action: "read", path: fileAlias }),
+          ],
+          { encoding: "utf8" },
+        );
+        expect(readAlias.status).toBe(0);
+        const parsed = JSON.parse(readAlias.stdout) as {
+          ok: boolean;
+          path: string;
+          content: string;
+        };
+        expect(parsed.ok).toBe(true);
+        expect(parsed.path).toBe("bin/app.mjs");
+        expect(parsed.content).toContain("findNeedle");
+      }
+
+      const grepDot = spawnSync(
+        "python3",
+        [
+          "-I",
+          "-c",
+          testScript,
+          JSON.stringify({ root: projectRoot, action: "grep", path: ".", query: "findNeedle" }),
+        ],
+        { encoding: "utf8" },
+      );
+      expect(grepDot.status).toBe(0);
+      expect(JSON.parse(grepDot.stdout)).toEqual({
+        ok: true,
+        matches: ["bin/app.mjs:2: export function findNeedle() { return 'ok'; }"],
+        truncated: false,
+      });
+
+      // Cloud T3 base scratch root (.rakazo-t3/scratch) is inspectable while .rakazo-t3/userdata stays blocked.
+      const scratchRoot = path.join(baseDir, ".rakazo-t3", "scratch");
+      mkdirSync(scratchRoot, { recursive: true });
+      writeFileSync(path.join(scratchRoot, "notes.txt"), "scratch hello\n");
+      const listScratch = spawnSync(
+        "python3",
+        ["-I", "-c", testScript, JSON.stringify({ root: scratchRoot, action: "list" })],
+        { encoding: "utf8" },
+      );
+      expect(listScratch.status).toBe(0);
+      expect(JSON.parse(listScratch.stdout)).toEqual({
+        ok: true,
+        files: ["notes.txt"],
+        truncated: false,
+      });
+
+      // Absolute paths outside projectRoot, sibling prefix escapes, and ./ escapes still fail closed.
+      for (const badPath of [
+        "/etc/passwd",
+        `${projectRoot}-evil/secret.txt`,
+        `${projectRoot}/../.ssh/id_rsa`,
+        "./.env",
+        "./../secret.txt",
+      ]) {
+        const bad = spawnSync(
+          "python3",
+          [
+            "-I",
+            "-c",
+            testScript,
+            JSON.stringify({ root: projectRoot, action: "read", path: badPath }),
+          ],
+          { encoding: "utf8" },
+        );
+        expect(bad.status).toBe(1);
+        expect(bad.stderr).not.toContain("Traceback");
+      }
+
+      const userdataRoot = path.join(baseDir, ".rakazo-t3", "userdata");
+      mkdirSync(userdataRoot, { recursive: true });
+      const badRoot = spawnSync(
+        "python3",
+        ["-I", "-c", testScript, JSON.stringify({ root: userdataRoot, action: "list" })],
+        { encoding: "utf8" },
+      );
+      expect(badRoot.status).toBe(1);
+      expect(badRoot.stderr.trim()).toBe("Project root outside allowed Cloud T3 directories");
+
+      const parsedScratch = parseCloudT3Projects({
+        projects: [
+          {
+            id: "scratch-root",
+            title: "No project",
+            workspaceRoot: "/home/rakazo/.rakazo-t3/scratch",
+            deletedAt: null,
+          },
+          {
+            id: "scratch-bad-nested",
+            title: "Nested",
+            workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/a/b",
+            deletedAt: null,
+          },
+          {
+            id: "scratch-bad-dot",
+            title: "Dot",
+            workspaceRoot: "/home/rakazo/.rakazo-t3/scratch/.",
+            deletedAt: null,
+          },
+        ],
+      });
+      expect(parsedScratch.map((p) => p.id)).toEqual(["scratch-root"]);
     } finally {
       rmSync(baseDir, { recursive: true, force: true });
     }

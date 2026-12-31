@@ -59,6 +59,7 @@ import {
   replyableSubagent,
   resolveComposerSendPlan,
   resolvePersonaColorDef,
+  selectBotSkills,
   selectRunStatus,
   shouldResetHistoryAfterClear,
   subagentReplyIssue,
@@ -4107,7 +4108,11 @@ function Thread({
           onDraftChange={saveDraftText}
           key={threadKey}
           ref={composerRef}
-          agentSkills={memberChat ? [] : agentSkills}
+          agentSkills={
+            memberChat || (botId && !currentBot)
+              ? []
+              : selectBotSkills(agentSkills, currentBot?.skillIds)
+          }
           allowUsageCheck={Boolean(
             botId &&
               !groupId &&

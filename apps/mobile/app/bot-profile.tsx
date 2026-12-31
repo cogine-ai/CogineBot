@@ -490,7 +490,7 @@ function Profile({
       ) : null}
       {bot && (!member || privateGrant) ? (
         <SettingsGroup label={t("Routines")}>
-          {!readOnly && !member ? (
+          {!readOnly ? (
             <SettingsRow
               accessibilityRole="button"
               title={t("New routine")}
@@ -499,7 +499,11 @@ function Profile({
                 if (current())
                   router.push({
                     pathname: "/routine-edit",
-                    params: { botId, spaceId: bot.spaceId },
+                    params: {
+                      botId,
+                      spaceId: bot.spaceId,
+                      ...(privateGrant && { memberGrant: privateGrant }),
+                    },
                   });
               }}
             />

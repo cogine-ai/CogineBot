@@ -30,10 +30,81 @@ class CdpBoundaryTest(unittest.TestCase):
     def test_bounds_frame_before_reading_payload(self):
         client = secrets.CdpClient("ws://127.0.0.1:9222/test")
         client._sock = Mock()
-        client._buf.extend(b"\x81\x7f" + struct.pack("!Q", 10_000_000))
+        client._buf.extend(b"\x81\x7f" + struct.pack("!Q", secrets.MAX_CDP_MESSAGE_BYTES + 1))
         with self.assertRaisesRegex(RuntimeError, "too large"):
             client._read_frame()
         client._sock.recv.assert_not_called()
+
+    def test_reads_large_ax_tree_frame_above_legacy_2mb_limit(self):
+        payload = b'{"id":1,"result":{"nodes":[' + (b'{"role":"generic"},' * 160_000) + b'{}]}}'
+        self.assertGreater(len(payload), 2 * 1024 * 1024)
+        self.assertLessEqual(len(payload), secrets.MAX_CDP_MESSAGE_BYTES)
+        client = secrets.CdpClient("ws://127.0.0.1:9222/test")
+        client._sock = Mock()
+        client._buf.extend(b"\x81\x7f" + struct.pack("!Q", len(payload)) + payload)
+        self.assertEqual(client._read_frame(), payload)
+
+    def test_reassembles_fragmented_frames_with_interleaved_ping_and_bounds_total(self):
+        def frame(fin: bool, opcode: int, body: bytes) -> bytes:
+            b1 = (0x80 if fin else 0x00) | opcode
+            n = len(body)
+            if n < 126:
+                hdr = bytes([b1, n])
+            elif n < 65536:
+                hdr = bytes([b1, 126]) + struct.pack("!H", n)
+            else:
+                hdr = bytes([b1, 127]) + struct.pack("!Q", n)
+            return hdr + body
+
+        client = secrets.CdpClient("ws://127.0.0.1:9222/test")
+        client._sock = Mock()
+        client._buf.extend(
+            frame(False, 0x1, b'{"id":7,')
+            + frame(True, 0x9, b"hi")
+            + frame(False, 0x0, b'"result":')
+            + frame(True, 0x0, b'{"ok":true}}')
+        )
+        self.assertEqual(client._read_frame(), b'{"id":7,"result":{"ok":true}}')
+        # Interleaved ping must receive a masked pong reply.
+        client._sock.sendall.assert_called_once()
+
+        # Cumulative size exceeding MAX_CDP_MESSAGE_BYTES fails before reading the offending fragment.
+        oversize = secrets.CdpClient("ws://127.0.0.1:9222/test")
+        oversize._sock = Mock()
+        first = b"a" * 1024
+        oversize._buf.extend(
+            frame(False, 0x1, first)
+            + b"\x80\x7f"
+            + struct.pack("!Q", secrets.MAX_CDP_MESSAGE_BYTES - len(first) + 1)
+        )
+        with self.assertRaisesRegex(RuntimeError, "too large"):
+            oversize._read_frame()
+        oversize._sock.recv.assert_not_called()
+
+        # Protocol violations fail closed without reading further.
+        for bad_name, bad_bytes, pattern in (
+            ("unexpected_continuation", frame(True, 0x0, b"x"), "continuation"),
+            ("interleaved_data", frame(False, 0x1, b"a") + frame(True, 0x1, b"b"), "Interleaved"),
+            ("fragmented_control", frame(False, 0x9, b"hi"), "control frame"),
+            ("reserved_control_standalone", frame(True, 0xB, b"x"), "control opcode"),
+            ("reserved_control_interleaved", frame(False, 0x1, b"a") + frame(True, 0xB, b"x"), "control opcode"),
+            ("empty_fragment_flood", frame(False, 0x1, b"") + frame(False, 0x0, b"") * secrets.MAX_CDP_FRAGMENTS, "too many fragments"),
+        ):
+            with self.subTest(bad_name=bad_name):
+                bad_client = secrets.CdpClient("ws://127.0.0.1:9222/test")
+                bad_client._sock = Mock()
+                bad_client._buf.extend(bad_bytes)
+                with self.assertRaisesRegex(RuntimeError, pattern):
+                    bad_client._read_frame()
+
+        # Fragment reassembly survives a transient socket timeout between fragments.
+        resumed = secrets.CdpClient("ws://127.0.0.1:9222/test")
+        resumed._sock = Mock()
+        resumed._sock.recv.side_effect = [secrets.socket.timeout(), frame(True, 0x0, b'"ok":true}')]
+        resumed._buf.extend(frame(False, 0x1, b'{"id":9,'))
+        with self.assertRaises(secrets.socket.timeout):
+            resumed._read_frame()
+        self.assertEqual(resumed._read_frame(), b'{"id":9,"ok":true}')
 
     def test_discovery_cannot_leave_the_requested_loopback_endpoint(self):
         for endpoint in (
