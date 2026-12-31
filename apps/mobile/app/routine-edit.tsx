@@ -44,11 +44,12 @@ import type { RoutineDraft } from "../lib/routine-draft";
 import { hasRoutineTrigger, newRoutineDraft, routineChanges } from "../lib/routine-draft";
 import { spaceRequestContext } from "../lib/space-request-context";
 import { routineFromSkill } from "../lib/teaching";
-import { errorText } from "../lib/user-error";
+import { errorText, memberAccessDenied } from "../lib/user-error";
 
 type Source = {
   skill?: { skillId: string; name: string; prompt: string };
   bot: Bot;
+  memberGrant?: string;
   routine?: Routine;
   timezone: string;
   requestContext: ApiRequestContext;
@@ -57,6 +58,7 @@ type Source = {
 };
 type Destination = {
   botId?: string;
+  memberGrant?: string;
   spaceId?: string;
   routineId?: string;
   skillId?: string;
@@ -64,7 +66,7 @@ type Destination = {
 };
 
 export default function RoutineEditor() {
-  const { botId, spaceId, routineId, skillId, offerMessageId } =
+  const { botId, spaceId, routineId, skillId, offerMessageId, memberGrant } =
     useLocalSearchParams<Destination>();
   const router = useRouter();
   const { t } = useI18n();
@@ -89,17 +91,28 @@ export default function RoutineEditor() {
       const options = { requestContext, signal };
       const bot = await rpc<Bot>("bots/get", { botId }, options);
       if (!isCurrent()) return;
+      const member = bot.chatAccess?.kind === "member" ? bot.chatAccess : null;
       if (
         bot.id !== botId ||
         bot.spaceId !== spaceId ||
         bot.archivedAt ||
-        bot.chatAccess?.kind === "member"
+        (member
+          ? !memberGrant ||
+            member.sharedChat ||
+            member.grant !== memberGrant ||
+            skillId ||
+            offerMessageId
+          : memberGrant !== undefined)
       )
         throw new Error(t("This page isn't available"));
       let routine: Routine | undefined;
       let timezone: string;
       if (routineId) {
-        const rows = await rpc<Routine[]>("routines/list", { botId }, options);
+        const rows = await rpc<Routine[]>(
+          "routines/list",
+          { botId, ...(memberGrant && { memberGrant }) },
+          options,
+        );
         routine = rows.find((row) => row.id === routineId && row.botId === botId);
         if (!routine) throw new Error(t("This routine no longer exists"));
         timezone = routine.timezone;
@@ -124,12 +137,21 @@ export default function RoutineEditor() {
         skill = { skillId, ...seed };
       }
       if (isCurrent())
-        setSource({ bot, routine, timezone, requestContext, skill, offer, offerMessageId });
+        setSource({
+          bot,
+          memberGrant,
+          routine,
+          timezone,
+          requestContext,
+          skill,
+          offer,
+          offerMessageId,
+        });
     })().catch((cause) => {
       if (isCurrent()) setError(errorText(cause, t("Could not load routine")));
     });
     return () => controller.abort();
-  }, [owner, botId, spaceId, routineId, skillId, offerMessageId, attempt, t]);
+  }, [owner, botId, spaceId, routineId, skillId, offerMessageId, memberGrant, attempt, t]);
   if (
     valid &&
     source &&
@@ -137,11 +159,16 @@ export default function RoutineEditor() {
     source.bot.spaceId === spaceId &&
     source.skill?.skillId === skillId &&
     source.routine?.id === routineId &&
+    source.memberGrant === memberGrant &&
     source.offerMessageId === offerMessageId
   ) {
     return (
       <Editor
-        key={JSON.stringify([botId, spaceId, routineId, skillId, offerMessageId])}
+        key={JSON.stringify([botId, spaceId, routineId, skillId, offerMessageId, memberGrant])}
+        onAccessDenied={() => {
+          setSource(undefined);
+          setError(t("This page isn't available"));
+        }}
         source={source}
       />
     );
@@ -169,11 +196,11 @@ export default function RoutineEditor() {
   );
 }
 
-function Editor({ source }: { source: Source }) {
+function Editor({ source, onAccessDenied }: { source: Source; onAccessDenied: () => void }) {
   const { t } = useI18n();
   const router = useRouter();
   const tokens = useMobileTokens();
-  const { bot, routine, timezone, requestContext } = source;
+  const { bot, routine, timezone, requestContext, memberGrant } = source;
   const [initial] = useState(() => {
     const draft = newRoutineDraft(routine);
     const { offer } = source;
@@ -218,6 +245,7 @@ function Editor({ source }: { source: Source }) {
     !!draft.prompt.trim() &&
     hasRoutineTrigger(draft);
   useEffect(() => {
+    if (memberGrant) return;
     const controller = new AbortController();
     const { signal } = controller;
     const opts = { signal, requestContext };
@@ -233,9 +261,9 @@ function Editor({ source }: { source: Source }) {
         if (!signal.aborted) setModelFailure(true);
       });
     return () => controller.abort();
-  }, [requestContext, modelAttempt]);
+  }, [requestContext, modelAttempt, memberGrant]);
   useEffect(() => {
-    if (routine?.groupScoped) return;
+    if (memberGrant || routine?.groupScoped) return;
     const controller = new AbortController();
     const { signal } = controller;
     const opts = { requestContext, signal };
@@ -268,7 +296,7 @@ function Editor({ source }: { source: Source }) {
       }
     });
     return () => controller.abort();
-  }, [bot.id, routine?.groupScoped, requestContext]);
+  }, [bot.id, routine?.groupScoped, requestContext, memberGrant]);
 
   function change(patch: Partial<RoutineDraft>) {
     if (!pending.current && current()) setDraft((d) => ({ ...d, ...patch }));
@@ -323,7 +351,12 @@ function Editor({ source }: { source: Source }) {
           : source.offerMessageId
             ? "routines/createFromOffer"
             : "routines/create",
-        { ...target, ...changes, ...modelChanges },
+        {
+          ...target,
+          ...changes,
+          ...modelChanges,
+          ...(memberGrant && { memberGrant }),
+        },
         { requestContext },
       );
       if (!current()) return;
@@ -334,6 +367,10 @@ function Editor({ source }: { source: Source }) {
       router.back();
     } catch (cause) {
       if (!current()) return;
+      if (memberGrant && memberAccessDenied(cause)) {
+        onAccessDenied();
+        return;
+      }
       pending.current = false;
       setBusy(false);
       // Only offer-backed creates can recover a committed result after a lost response.
@@ -494,7 +531,9 @@ function Editor({ source }: { source: Source }) {
               value={draft.notify}
               onChange={(notify) => change({ notify })}
             />
-            {!routine?.groupScoped && (hasLinkedMessaging || draft.deliverToMessaging) ? (
+            {!memberGrant &&
+            !routine?.groupScoped &&
+            (hasLinkedMessaging || draft.deliverToMessaging) ? (
               <SettingsSwitch
                 label={t("Send replies to linked chat")}
                 value={draft.deliverToMessaging}
@@ -502,7 +541,7 @@ function Editor({ source }: { source: Source }) {
               />
             ) : null}
           </SettingsGroup>
-          {models ? (
+          {memberGrant ? null : models ? (
             <RoutineModelFields
               {...models}
               value={model}

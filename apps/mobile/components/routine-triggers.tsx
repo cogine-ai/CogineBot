@@ -143,6 +143,10 @@ export function RoutineTriggers({
       ? [{ key: "slack", label: t("Slack message") }]
       : []),
   ];
+  const availableChoices =
+    bot.chatAccess?.kind === "member"
+      ? choices.filter((choice) => choice.key === "schedule")
+      : choices;
   const start = draft.startAt ? new Date(draft.startAt) : null;
   const showStart = start && (start.getTime() > Date.now() || draft.startAt !== routine?.startAt);
   const external = draft.webhookEnabled || draft.githubEnabled;
@@ -438,13 +442,13 @@ export function RoutineTriggers({
           ) : null}
         </SettingsGroup>
       ) : null}
-      {choices.length ? (
+      {availableChoices.length ? (
         <SettingsGroup>
           <MenuPicker
             fullWidth
             label={t("Add a trigger")}
             value=""
-            choices={choices}
+            choices={availableChoices}
             displayValue=""
             onChange={(key) => {
               if (key === "schedule")
