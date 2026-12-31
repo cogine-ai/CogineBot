@@ -13850,7 +13850,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               stopLocale,
               ...(() => {
                 const backgroundBudget = resolveBackgroundToolCallBudget(
-                  runAllowsSilentEmpty(run.trigger),
+                  messagingChannelRun || runAllowsSilentEmpty(run.trigger),
                 );
                 return backgroundBudget ? { toolCallBudget: backgroundBudget } : {};
               })(),
