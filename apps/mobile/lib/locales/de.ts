@@ -2447,4 +2447,9 @@ export const DE_MESSAGES: Record<string, string> = {
     "Alle Backup-Modelle nutzen denselben Anbieter wie Ihr Standardmodell. Fügen Sie ein Modell von {providers} hinzu, um bei erschöpftem Kontingent oder Limits ausweichen zu können.",
   "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
     "Alle Backup-Modelle nutzen denselben Anbieter wie Ihr Standardmodell. Verbinden Sie einen weiteren Anbieter, um bei erschöpftem Kontingent oder Limits ausweichen zu können.",
+  "Top bots · last {days} days": "Top-Bots · letzte {days} Tage",
+  "Deleted bot": "Gelöschter Bot",
+  "Other usage": "Sonstige Nutzung",
+  "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.":
+    "{bot} hat in den letzten {days} Tagen {percent}% der Tokens verbraucht. Prüfen Sie die Routinen, wenn das Kontingent knapp wird.",
 };

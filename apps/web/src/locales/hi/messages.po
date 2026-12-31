@@ -11212,3 +11212,19 @@ msgstr "सभी बैकअप मॉडल आपके डिफ़ॉल�
 #: src/pages/ModelBackupsSettings.tsx
 msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
 msgstr "सभी बैकअप मॉडल आपके डिफ़ॉल्ट मॉडल वाले ही प्रदाता का उपयोग करते हैं। कोटा या सीमा समाप्त होने पर फेलओवर के लिए एक अन्य प्रदाता कनेक्ट करें।"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Top bots · last {days} days"
+msgstr "शीर्ष बॉट · पिछले {days} दिन"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Deleted bot"
+msgstr "हटाया गया बॉट"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Other usage"
+msgstr "अन्य उपयोग"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low."
+msgstr "{bot} ने पिछले {days} दिनों में {percent}% टोकन का उपयोग किया। कोटा कम होने पर इसकी रूटीन जांचें।"

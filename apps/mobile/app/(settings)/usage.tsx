@@ -1,5 +1,6 @@
 import type { UsageRecordsPage } from "@rakazo/contracts";
 import { UsageRecordsPageSchema } from "@rakazo/contracts";
+import { formatUsageSharePercent, primaryUsageHotspot } from "@rakazo/core";
 import { Stack, useIsFocused, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Platform, StyleSheet, Text, View } from "react-native";
@@ -60,7 +61,11 @@ function UsageRecords({ spaceId, timezone }: { spaceId: string; timezone?: strin
         const next = UsageRecordsPageSchema.parse(raw);
         setPage((previous) =>
           cursor && previous
-            ? { records: [...previous.records, ...next.records], nextCursor: next.nextCursor }
+            ? {
+                records: [...previous.records, ...next.records],
+                nextCursor: next.nextCursor,
+                hotspots: next.hotspots ?? previous.hotspots,
+              }
             : next,
         );
       } catch {
@@ -99,6 +104,99 @@ function UsageRecords({ spaceId, timezone }: { spaceId: string; timezone?: strin
           onPress={() => void load(failure === "refresh" ? undefined : page?.nextCursor)}
         />
       </View>
+    ) : null;
+  const hotspots = page?.hotspots;
+  const hotspotDriver = primaryUsageHotspot(hotspots);
+  const hotspotsCard =
+    hotspots && hotspots.totalTokens > 0 && hotspots.bots.length > 0 ? (
+      <View
+        testID="usage-hotspots"
+        style={{
+          marginHorizontal: 16,
+          marginTop: 12,
+          marginBottom: 8,
+          borderRadius: 14,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: native.separator,
+          backgroundColor: native.fill,
+          padding: 12,
+          gap: 8,
+        }}
+      >
+        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
+          <Text style={{ fontSize: 12.5, fontWeight: "600", color: native.secondaryLabel }}>
+            {t("Top bots · last {days} days", { days: hotspots.windowDays })}
+          </Text>
+          <Text style={{ fontSize: 12.5, color: native.secondaryLabel }}>
+            {number.format(hotspots.totalTokens)}
+          </Text>
+        </View>
+        {hotspots.bots.map((entry) => {
+          const label =
+            entry.botId === null ? t("Other usage") : (entry.botName ?? t("Deleted bot"));
+          const percent = formatUsageSharePercent(entry.share);
+          return (
+            <View key={entry.botId ?? "__unattributed__"} style={{ gap: 4 }}>
+              <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
+                <Text
+                  numberOfLines={1}
+                  style={{ flex: 1, fontSize: 13.5, fontWeight: "500", color: native.label }}
+                >
+                  {label}
+                </Text>
+                <Text style={{ fontSize: 12.5, color: native.secondaryLabel }}>
+                  {number.format(entry.totalTokens)} · {percent}%
+                </Text>
+              </View>
+              <View
+                style={{
+                  height: 5,
+                  borderRadius: 999,
+                  backgroundColor: native.separator,
+                  overflow: "hidden",
+                }}
+              >
+                <View
+                  style={{
+                    height: "100%",
+                    width: `${Math.max(2, percent)}%`,
+                    borderRadius: 999,
+                    backgroundColor: native.label,
+                  }}
+                />
+              </View>
+            </View>
+          );
+        })}
+        {hotspotDriver ? (
+          <Text
+            testID="usage-hotspot-warning"
+            style={{
+              marginTop: 4,
+              fontSize: 12.5,
+              lineHeight: 18,
+              fontWeight: "500",
+              color: native.label,
+            }}
+          >
+            {t(
+              "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.",
+              {
+                bot: hotspotDriver.botName ?? t("Deleted bot"),
+                percent: formatUsageSharePercent(hotspotDriver.share),
+                days: hotspots.windowDays,
+              },
+            )}
+          </Text>
+        ) : null}
+      </View>
+    ) : null;
+  const listHeader =
+    failure === "refresh" || hotspotsCard ? (
+      <>
+        {failure === "refresh" ? pagingAction : null}
+        {hotspotsCard}
+      </>
     ) : null;
   return (
     <>
@@ -158,7 +256,7 @@ function UsageRecords({ spaceId, timezone }: { spaceId: string; timezone?: strin
             <Text style={styles.notice}>{t("No usage records")}</Text>
           ) : null
         }
-        ListHeaderComponent={failure === "refresh" ? pagingAction : null}
+        ListHeaderComponent={listHeader}
         ListFooterComponent={failure === "refresh" ? null : pagingAction}
       />
     </>

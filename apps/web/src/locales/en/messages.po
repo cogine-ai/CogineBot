@@ -11667,3 +11667,19 @@ msgstr "All backup models use the same provider as your default model. Add a mod
 #: src/pages/ModelBackupsSettings.tsx
 msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
 msgstr "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Top bots · last {days} days"
+msgstr "Top bots · last {days} days"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Deleted bot"
+msgstr "Deleted bot"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Other usage"
+msgstr "Other usage"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low."
+msgstr "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low."

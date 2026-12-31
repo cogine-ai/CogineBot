@@ -2425,4 +2425,9 @@ export const ZH_MESSAGES: Record<string, string> = {
     "当前所有备用模型都与默认模型属于同一服务商。建议添加一个来自 {providers} 的模型，以便额度用尽或限流时自动切换。",
   "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
     "当前所有备用模型都与默认模型属于同一服务商。建议再连接其他服务商，以便额度用尽或限流时自动切换。",
+  "Top bots · last {days} days": "最近 {days} 天消耗最高的 Bot",
+  "Deleted bot": "已删除的 Bot",
+  "Other usage": "其他调用",
+  "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.":
+    "{bot} 占用了最近 {days} 天 {percent}% 的 token 消耗；如果额度吃紧，建议检查它的定时任务。",
 };

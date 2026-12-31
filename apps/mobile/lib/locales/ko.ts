@@ -2387,4 +2387,9 @@ export const KO_MESSAGES: Record<string, string> = {
     "모든 백업 모델이 기본 모델과 동일한 제공업체를 사용합니다. 할당량이나 한도가 소진될 때 전환할 수 있도록 {providers}의 모델을 추가하세요.",
   "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
     "모든 백업 모델이 기본 모델과 동일한 제공업체를 사용합니다. 할당량이나 한도가 소진될 때 전환할 수 있도록 다른 제공업체를 연결하세요.",
+  "Top bots · last {days} days": "상위 봇 · 최근 {days}일",
+  "Deleted bot": "삭제된 봇",
+  "Other usage": "기타 사용량",
+  "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.":
+    "{bot}이(가) 최근 {days}일 동안 토큰의 {percent}%를 사용했습니다. 할당량이 부족하면 루틴을 확인하세요.",
 };

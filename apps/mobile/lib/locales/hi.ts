@@ -2362,4 +2362,9 @@ export const HI_MESSAGES: Record<string, string> = {
     "सभी बैकअप मॉडल आपके डिफ़ॉल्ट मॉडल वाले ही प्रदाता का उपयोग करते हैं। कोटा या सीमा समाप्त होने पर फेलओवर के लिए {providers} से एक मॉडल जोड़ें।",
   "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
     "सभी बैकअप मॉडल आपके डिफ़ॉल्ट मॉडल वाले ही प्रदाता का उपयोग करते हैं। कोटा या सीमा समाप्त होने पर फेलओवर के लिए एक अन्य प्रदाता कनेक्ट करें।",
+  "Top bots · last {days} days": "शीर्ष बॉट · पिछले {days} दिन",
+  "Deleted bot": "हटाया गया बॉट",
+  "Other usage": "अन्य उपयोग",
+  "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.":
+    "{bot} ने पिछले {days} दिनों में {percent}% टोकन का उपयोग किया। कोटा कम होने पर इसकी रूटीन जांचें।",
 };

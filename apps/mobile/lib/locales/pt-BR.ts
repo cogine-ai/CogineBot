@@ -2434,4 +2434,9 @@ export const PT_BR_MESSAGES: Record<string, string> = {
     "Todos os modelos de backup usam o mesmo provedor do seu modelo padrão. Adicione um modelo de {providers} para fazer failover se a cota ou os limites acabarem.",
   "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
     "Todos os modelos de backup usam o mesmo provedor do seu modelo padrão. Conecte outro provedor para fazer failover se a cota ou os limites acabarem.",
+  "Top bots · last {days} days": "Bots com mais uso · últimos {days} dias",
+  "Deleted bot": "Bot excluído",
+  "Other usage": "Outro uso",
+  "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.":
+    "{bot} usou {percent}% dos tokens nos últimos {days} dias. Verifique suas rotinas se a cota estiver baixa.",
 };

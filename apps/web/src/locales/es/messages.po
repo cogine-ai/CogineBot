@@ -11212,3 +11212,19 @@ msgstr "Todos los modelos de respaldo usan el mismo proveedor que tu modelo pred
 #: src/pages/ModelBackupsSettings.tsx
 msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
 msgstr "Todos los modelos de respaldo usan el mismo proveedor que tu modelo predeterminado. Conecta otro proveedor para conmutar si se agota la cuota o los límites."
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Top bots · last {days} days"
+msgstr "Bots con más uso · últimos {days} días"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Deleted bot"
+msgstr "Bot eliminado"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Other usage"
+msgstr "Otro uso"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low."
+msgstr "{bot} consumió el {percent}% de los tokens en los últimos {days} días. Revisa sus rutinas si la cuota es baja."

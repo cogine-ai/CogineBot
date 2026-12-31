@@ -2410,4 +2410,9 @@ export const TR_MESSAGES: Record<string, string> = {
     "Tüm yedek modeller varsayılan modelinizle aynı sağlayıcıyı kullanıyor. Kota veya limitler dolduğunda geçiş yapabilmek için {providers} üzerinden bir model ekleyin.",
   "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
     "Tüm yedek modeller varsayılan modelinizle aynı sağlayıcıyı kullanıyor. Kota veya limitler dolduğunda geçiş yapabilmek için başka bir sağlayıcı bağlayın.",
+  "Top bots · last {days} days": "En çok kullanan botlar · son {days} gün",
+  "Deleted bot": "Silinen bot",
+  "Other usage": "Diğer kullanım",
+  "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.":
+    "{bot} son {days} günde tokenlerin %{percent} kadarını kullandı. Kota azalıyorsa rutinlerini kontrol edin.",
 };

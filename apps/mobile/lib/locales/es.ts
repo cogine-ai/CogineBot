@@ -2444,4 +2444,9 @@ export const ES_MESSAGES: Record<string, string> = {
     "Todos los modelos de respaldo usan el mismo proveedor que tu modelo predeterminado. Agrega un modelo de {providers} para conmutar si se agota la cuota o los límites.",
   "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
     "Todos los modelos de respaldo usan el mismo proveedor que tu modelo predeterminado. Conecta otro proveedor para conmutar si se agota la cuota o los límites.",
+  "Top bots · last {days} days": "Bots con más uso · últimos {days} días",
+  "Deleted bot": "Bot eliminado",
+  "Other usage": "Otro uso",
+  "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.":
+    "{bot} consumió el {percent}% de los tokens en los últimos {days} días. Revisa sus rutinas si la cuota es baja.",
 };

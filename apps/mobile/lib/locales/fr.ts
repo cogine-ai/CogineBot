@@ -2456,4 +2456,9 @@ export const FR_MESSAGES: Record<string, string> = {
     "Tous les modèles de secours utilisent le même fournisseur que votre modèle par défaut. Ajoutez un modèle de {providers} pour basculer si le quota ou les limites sont atteints.",
   "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
     "Tous les modèles de secours utilisent le même fournisseur que votre modèle par défaut. Connectez un autre fournisseur pour basculer si le quota ou les limites sont atteints.",
+  "Top bots · last {days} days": "Bots les plus actifs · {days} derniers jours",
+  "Deleted bot": "Bot supprimé",
+  "Other usage": "Autre utilisation",
+  "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.":
+    "{bot} a utilisé {percent}% des jetons au cours des {days} derniers jours. Vérifiez ses routines si le quota devient faible.",
 };

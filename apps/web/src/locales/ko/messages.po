@@ -11212,3 +11212,19 @@ msgstr "모든 백업 모델이 기본 모델과 동일한 제공업체를 사�
 #: src/pages/ModelBackupsSettings.tsx
 msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
 msgstr "모든 백업 모델이 기본 모델과 동일한 제공업체를 사용합니다. 할당량이나 한도가 소진될 때 전환할 수 있도록 다른 제공업체를 연결하세요."
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Top bots · last {days} days"
+msgstr "상위 봇 · 최근 {days}일"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Deleted bot"
+msgstr "삭제된 봇"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Other usage"
+msgstr "기타 사용량"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low."
+msgstr "{bot}이(가) 최근 {days}일 동안 토큰의 {percent}%를 사용했습니다. 할당량이 부족하면 루틴을 확인하세요."

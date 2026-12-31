@@ -263,3 +263,34 @@ it.each(["space", "session", "blur"])("drops a delayed page on %s change", async
   expect(container.textContent).not.toContain("Model A");
   expect(container.textContent).not.toContain("Model C");
 });
+
+it("renders 7-day bot usage hotspots and concentration guidance when provided on page 1", async () => {
+  state.rpc.mockResolvedValueOnce({
+    ...first,
+    hotspots: {
+      windowDays: 7,
+      totalTokens: 500_000,
+      bots: [
+        {
+          botId: "b1",
+          botName: "Market Sentinel",
+          totalTokens: 350_000,
+          modelCalls: 25,
+          share: 0.7,
+        },
+        {
+          botId: "b2",
+          botName: "Chief",
+          totalTokens: 150_000,
+          modelCalls: 15,
+          share: 0.3,
+        },
+      ],
+    },
+  });
+  await render();
+  expect(container.textContent).toContain("Top bots · last 7 days");
+  expect(container.textContent).toContain("Market Sentinel");
+  expect(container.textContent).toContain("70%");
+  expect(container.textContent).toContain("Check its routines if quota runs low.");
+});

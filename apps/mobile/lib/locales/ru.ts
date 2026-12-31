@@ -2418,4 +2418,9 @@ export const RU_MESSAGES: Record<string, string> = {
     "Все резервные модели используют того же провайдера, что и модель по умолчанию. Добавьте модель от {providers} для переключения при исчерпании квоты или лимитов.",
   "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out.":
     "Все резервные модели используют того же провайдера, что и модель по умолчанию. Подключите другого провайдера для переключения при исчерпании квоты или лимитов.",
+  "Top bots · last {days} days": "Топ ботов · последние {days} дн.",
+  "Deleted bot": "Удалённый бот",
+  "Other usage": "Прочее использование",
+  "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low.":
+    "{bot} использовал {percent}% токенов за последние {days} дн. Проверьте его рутины, если квота заканчивается.",
 };

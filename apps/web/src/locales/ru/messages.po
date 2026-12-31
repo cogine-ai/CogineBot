@@ -11268,3 +11268,19 @@ msgstr "Все резервные модели используют того ж�
 #: src/pages/ModelBackupsSettings.tsx
 msgid "All backup models use the same provider as your default model. Connect another provider to fail over if quota or limits run out."
 msgstr "Все резервные модели используют того же провайдера, что и модель по умолчанию. Подключите другого провайдера для переключения при исчерпании квоты или лимитов."
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Top bots · last {days} days"
+msgstr "Топ ботов · последние {days} дн."
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Deleted bot"
+msgstr "Удалённый бот"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "Other usage"
+msgstr "Прочее использование"
+
+#: src/pages/UsageSettingsPanel.tsx
+msgid "{bot} used {percent}% of tokens in the last {days} days. Check its routines if quota runs low."
+msgstr "{bot} использовал {percent}% токенов за последние {days} дн. Проверьте его рутины, если квота заканчивается."
