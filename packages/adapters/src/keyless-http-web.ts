@@ -144,6 +144,7 @@ export function parseDuckDuckGoResults(html: string, maxResults: number): WebSea
   const results: WebSearchHit[] = [];
 
   for (const node of Array.from(document.querySelectorAll(".result"))) {
+    if (node.classList.contains("result--ad")) continue;
     const link = node.querySelector("a.result__a");
     if (!link) continue;
     const title = normalizeWhitespace(link.textContent ?? "");

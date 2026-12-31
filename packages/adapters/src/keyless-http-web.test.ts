@@ -271,6 +271,21 @@ describe("keyless HTTP web provider", () => {
     expect(extracted.text).toContain("just text here");
   });
 
+  it("skips sponsored results before applying the search limit", async () => {
+    const ad =
+      '<div class="result result--ad"><a class="result__a" href="https://example.test/ad">Ad</a></div>';
+    const organic =
+      '<div class="result"><a class="result__a" href="https://example.test/doc">Docs</a></div>';
+    const provider = new KeylessHttpWebProvider({
+      fetch: async () => new Response(ad + organic, { headers: { "content-type": "text/html" } }),
+      resolveHostname: publicResolver,
+    });
+    expect(await provider.search({ query: "docs", maxResults: 1 }, ctx)).toEqual([
+      { title: "Docs", url: "https://example.test/doc", snippet: "" },
+    ]);
+    expect(parseDuckDuckGoResults(ad, 1)).toEqual([]);
+  });
+
   it("parses HTML search results with a cap", () => {
     const html = Array.from({ length: 12 }, (_, i) => {
       return `<div class="result"><a class="result__a" href="https://example.test/${i}">T${i}</a><div class="result__snippet">S${i}</div></div>`;
