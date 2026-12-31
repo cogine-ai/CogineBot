@@ -19,7 +19,7 @@ import {
   messageBlockForArtifact,
   validateAttachmentMimeType,
 } from "@rakazo/core";
-import type { Prisma, PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
+import type { PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
 import { assertRunCanWriteHistory, lockMemberGrant, withResolvedArtifactVersion } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { requireComputerProvider } from "./computer-power.js";
@@ -67,7 +67,6 @@ export async function attachWorkspaceFileToThread(
     prisma: PrismaClient;
     artifacts: ArtifactStore;
     publish?: { threadId: string; lease?: RunLease; notify: ThreadEvents["notify"] };
-    inTransaction?: (tx: Prisma.TransactionClient) => Promise<void>;
   },
   input: {
     spaceId: string;
@@ -172,7 +171,6 @@ export async function attachWorkspaceFileToThread(
           false,
           publish.lease,
         ));
-      await deps.inTransaction?.(tx);
       return { artifactId: row.id, version: row.version, block, committed };
     },
   ).catch(async (error) => {
