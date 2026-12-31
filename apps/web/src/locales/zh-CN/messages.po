@@ -11470,3 +11470,139 @@ msgstr "因连续失败已自动暂停。请查看运行记录或模型设置，
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "展开全文"
+
+#: src/pages/catch-up-labels.ts
+msgid "While you were away"
+msgstr "离开期间"
+
+#: src/pages/catch-up-labels.ts
+msgid "Work updates"
+msgstr "工作进展"
+
+#: src/pages/catch-up-labels.ts
+msgid "Current space"
+msgstr "当前空间"
+
+#: src/pages/catch-up-labels.ts
+msgid "All spaces"
+msgstr "全部空间"
+
+#: src/pages/catch-up-labels.ts
+msgid "Since last viewed"
+msgstr "自上次查看"
+
+#: src/pages/catch-up-labels.ts
+msgid "Delivered"
+msgstr "已交付"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed"
+msgstr "已查看"
+
+#: src/pages/catch-up-labels.ts
+msgid "Checks with no changes"
+msgstr "没有新变化的巡检"
+
+#: src/pages/catch-up-labels.ts
+msgid "No new updates"
+msgstr "没有新进展"
+
+#: src/pages/catch-up-labels.ts
+msgid "Mark as seen"
+msgstr "标为已看"
+
+#: src/pages/catch-up-labels.ts
+msgid "Seen"
+msgstr "已看过"
+
+#: src/pages/catch-up-labels.ts
+msgid "Acknowledge"
+msgstr "我知道了"
+
+#: src/pages/catch-up-labels.ts
+msgid "Ask Chief"
+msgstr "交给 Chief 推进"
+
+#: src/pages/catch-up-labels.ts
+msgid "Select items in this space"
+msgstr "选择当前空间的事项"
+
+#: src/pages/catch-up-labels.ts
+msgid "Preview handoff"
+msgstr "预览交接"
+
+#: src/pages/catch-up-labels.ts
+msgid "Open draft"
+msgstr "打开草稿"
+
+#: src/pages/catch-up-labels.ts
+msgid "Could not load updates"
+msgstr "无法加载工作进展"
+
+#: src/pages/catch-up-labels.ts
+msgid "Updates changed. Check again."
+msgstr "进展已变化，请重新核对。"
+
+#: src/pages/catch-up-labels.ts
+msgid "No private assistant available in this space"
+msgstr "当前空间没有可用的私人助理"
+
+#: src/pages/catch-up-labels.ts
+msgid "Finish your existing draft first"
+msgstr "请先处理已有草稿"
+
+#: src/pages/catch-up-labels.ts
+msgid "Some records are unavailable"
+msgstr "部分记录暂时不可用"
+
+#: src/pages/catch-up-labels.ts
+msgid "Waiting for your reply"
+msgstr "等你答复"
+
+#: src/pages/catch-up-labels.ts
+msgid "Check the original destination before retrying"
+msgstr "结果待核实，请先核对原渠道再重试"
+
+#: src/pages/catch-up-labels.ts
+msgid "File"
+msgstr "文件"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result"
+msgstr "外部成果"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session needs input"
+msgstr "外部会话等待确认"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session failed"
+msgstr "外部会话执行失败"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session in progress"
+msgstr "外部会话正在执行"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session stopped"
+msgstr "外部会话已停止"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result unverified"
+msgstr "外部结果待核实"
+
+#: src/pages/catch-up-labels.ts
+msgid "Run ended"
+msgstr "运行结束"
+
+#: src/pages/catch-up-labels.ts
+msgid "Review these references in this space and suggest next steps. Check any uncertain results first. Do not take external actions."
+msgstr "请核对当前空间的以下事项，给出下一步建议。有待核实的结果先查证，不要执行外部操作。"
+
+#: src/pages/catch-up-labels.ts
+msgid "Paused schedules"
+msgstr "暂停的日程"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed, still unresolved"
+msgstr "已查看，尚未恢复"

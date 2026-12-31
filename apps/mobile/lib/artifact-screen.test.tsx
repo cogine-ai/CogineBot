@@ -671,6 +671,17 @@ it("retains the existing Android share action without embedding a PDF viewer", a
   expect(state.options.unstable_headerRightItems?.().map((item) => item.label)).toEqual(["Share"]);
 });
 
+it("requests the exact revision selected from a delivery", async () => {
+  state.params = { artifactId: "file-1", exact: "1" };
+  state.rpc.mockResolvedValueOnce([
+    { id: "file-2", version: 2, createdAt: artifact.createdAt },
+    { id: "file-1", version: 1, createdAt: artifact.createdAt },
+  ]);
+  await render(true);
+  const requests = state.rpc.mock.calls.filter(([name]) => name === "artifacts/getById");
+  expect(requests.map(([, input]) => input.artifactId)).toEqual(["file-1"]);
+});
+
 it("does not write old preview bytes after a pending same-ID Space selection invalidates the owner", async () => {
   state.params = { artifactId: "file-1" };
   const downloaded = deferred<typeof artifact>();

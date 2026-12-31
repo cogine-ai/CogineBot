@@ -74,16 +74,18 @@ async function computePreview(name: string, mimeType: string, file: File): Promi
 }
 
 export default function ArtifactDetailScreen() {
-  const { artifactId, readOnly } = useLocalSearchParams<{
+  const { artifactId, readOnly, exact } = useLocalSearchParams<{
     artifactId: string;
     readOnly?: string;
+    exact?: string;
   }>();
   const scopeKey = useSyncExternalStore(subscribeMobileScope, mobileScopeKey, mobileScopeKey);
   const scope = useMemo(captureMobileScope, [scopeKey]);
   return (
     <ArtifactDetail
-      key={JSON.stringify([scopeKey, artifactId, readOnly])}
+      key={JSON.stringify([scopeKey, artifactId, readOnly, exact])}
       artifactId={artifactId}
+      exact={exact === "1"}
       readOnly={readOnly === "1"}
       scope={scope}
     />
@@ -92,10 +94,12 @@ export default function ArtifactDetailScreen() {
 
 function ArtifactDetail({
   artifactId,
+  exact,
   readOnly,
   scope,
 }: {
   artifactId: string;
+  exact: boolean;
   readOnly: boolean;
   scope: MobileScope;
 }) {
@@ -146,7 +150,9 @@ function ArtifactDetail({
           setSelectedVersionId((selected) =>
             selected && list.some((version) => version.id === selected)
               ? selected
-              : (list[0]?.id ?? artifactId),
+              : exact
+                ? artifactId
+                : (list[0]?.id ?? artifactId),
           );
         })
         .catch(() => {
@@ -155,7 +161,7 @@ function ArtifactDetail({
       return () => {
         cancelled = true;
       };
-    }, [artifactId, current, scope]),
+    }, [artifactId, current, exact, scope]),
   );
 
   useFocusEffect(

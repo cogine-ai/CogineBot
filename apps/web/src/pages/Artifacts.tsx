@@ -32,7 +32,7 @@ import {
 } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { PdfViewer } from "../components/PdfViewer";
 import { SandboxedHtmlViewer } from "../components/SandboxedHtmlViewer";
 import { decodeArtifactBase64, downloadArtifactBytes } from "../lib/artifact-open";
@@ -987,6 +987,8 @@ function PreviewPane({
   onToggleMaximize: () => void;
 }) {
   const { t } = useLingui();
+  const [params] = useSearchParams();
+  const exact = params.get("exact") === "1";
   const [versions, setVersions] = useState<ArtifactVersion[] | null>(null);
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
   const [versionsReload, setVersionsReload] = useState(0);
@@ -1007,7 +1009,7 @@ function PreviewPane({
       .then((list) => {
         if (cancelled) return;
         setVersions(list);
-        setSelectedVersionId(list[0]?.id ?? artifactId);
+        setSelectedVersionId(exact ? artifactId : (list[0]?.id ?? artifactId));
       })
       .catch((error: unknown) => {
         if (!cancelled)
@@ -1019,7 +1021,7 @@ function PreviewPane({
     return () => {
       cancelled = true;
     };
-  }, [artifactId, versionsReload, t]);
+  }, [artifactId, exact, versionsReload, t]);
 
   useEffect(() => {
     if (!selectedVersionId) return;

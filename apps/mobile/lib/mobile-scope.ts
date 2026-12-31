@@ -3,6 +3,7 @@ import {
   currentApiBaseGeneration,
   currentSpaceSelectionGeneration,
   selectedSpaceId,
+  selectSpace,
   spaceSelectionSeq,
   subscribeApiBase,
   subscribeSelectedSpace,
@@ -59,4 +60,28 @@ export function subscribeMobileScope(listener: () => void): () => void {
     unsubscribeSession();
     unsubscribeSpace();
   };
+}
+
+// A completed storage write can outlive the selection or even the signed-in session.
+export async function openSpaceTarget(
+  spaceId: string | undefined,
+  open: () => void,
+  onFailure: () => void,
+) {
+  if (!spaceId) {
+    open();
+    return;
+  }
+  const start = captureMobileScope();
+  const selected = await selectSpace(spaceId);
+  if (!isMobileSessionCurrent(start) || spaceSelectionSeq() !== start.selectionSeq + 1) return;
+  if (!selected) {
+    onFailure();
+    return;
+  }
+  if (
+    selectedSpaceId() === spaceId &&
+    currentSpaceSelectionGeneration() === start.spaceGeneration + 1
+  )
+    open();
 }

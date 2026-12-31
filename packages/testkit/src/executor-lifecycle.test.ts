@@ -1731,16 +1731,20 @@ describeIntegration("run executor lifecycle", () => {
         const pending = await handles.prisma.steeringMessage.findMany({
           where: { botId: seeded.bot.id },
         });
-        expect({ pending: pending.length, wokenRuns: new Set(held.published).size }).toEqual({
+        // A recovery scan can also publish the original run while it is queued.
+        // Only a distinct run can answer the pending message.
+        const wakes = held.published.filter((id) => id !== seeded.run.id);
+        expect({ pending: pending.length, wokenRuns: new Set(wakes).size }).toEqual({
           pending: 1,
           wokenRuns: 1,
         });
-        expect(held.published.length).toBeLessThanOrEqual(2);
+        expect(wakes.length).toBeLessThanOrEqual(2);
+        const answerRunId = wakes[0]!;
         expect(pending).toEqual([
           expect.objectContaining({
             id: steering.id,
             messageId: message.messageId,
-            runId: held.published[0],
+            runId: answerRunId,
             claimedAt: null,
           }),
         ]);
@@ -1754,9 +1758,9 @@ describeIntegration("run executor lifecycle", () => {
           "Answer this follow-up separately.",
         );
         const wakesBeforeAnswer = [...held.published];
-        await handles.executor.continueRun(held.published[0]!, "answering-worker");
+        await handles.executor.continueRun(answerRunId, "answering-worker");
         const followUp = await handles.prisma.message.findMany({
-          where: { runId: held.published[0], role: "bot" },
+          where: { runId: answerRunId, role: "bot" },
         });
         expect(JSON.stringify(followUp.map((item) => item.blocks))).toContain(
           "done. i handled: Answer this follow-up separately.",
@@ -1773,7 +1777,8 @@ describeIntegration("run executor lifecycle", () => {
           }),
         ).toBe(2);
         expect(held.published).toEqual(wakesBeforeAnswer);
-        expect(await handles.prisma.attempt.count({ where: { runId: held.published[0] } })).toBe(1);
+        expect(await handles.prisma.attempt.count({ where: { runId: seeded.run.id } })).toBe(1);
+        expect(await handles.prisma.attempt.count({ where: { runId: answerRunId } })).toBe(1);
       } finally {
         await cleanupHeldRuns(seeded.bot.id, held.restore);
       }

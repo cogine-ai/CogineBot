@@ -7,7 +7,7 @@ import type {
   JobPublisher,
   SandboxProvider,
 } from "@rakazo/adapter-kit";
-import type { PrismaClient } from "@rakazo/db";
+import type { Prisma, PrismaClient } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { redactSecretText } from "@rakazo/logging/redaction";
@@ -21,7 +21,7 @@ import {
   cloudModeSetting,
   eligibleCloudComputer,
 } from "./cloud-t3-mcp.js";
-import { enqueueBotSignal } from "./signal-pool.js";
+import { enqueueBotSignal, signalDedupeKey } from "./signal-pool.js";
 import { parseT3EventsOrigin } from "./t3-environment.js";
 import { findBoundT3ServerIds, t3ToolPayload } from "./t3-thread-binding.js";
 import type { T3ThreadReader } from "./t3-thread-poll.js";
@@ -84,6 +84,15 @@ function isRetryableExternalReadFailure(verified: {
   if (!reason.trim()) return true;
   return !NON_RETRYABLE_EXTERNAL_READ_REASON_RE.test(reason);
 }
+
+const noRequests = {
+  pendingRuntimeRequest: z.null().optional(),
+  pendingRequests: z.array(z.unknown()).length(0).nullish(),
+};
+const externalResumeRead = z.object({
+  ...noRequests,
+  thread: z.object({ ...noRequests, threadId: z.string(), pendingRequestCount: z.literal(0) }),
+});
 
 const externalThreadRowSchema = z
   .object({
@@ -287,13 +296,94 @@ export async function resolveT3ExternalTargetBot(
   return { id: chosen.id, spaceId: chosen.spaceId, userId: chosen.userId };
 }
 
+type ExternalBot = { id: string; spaceId: string; userId: string };
+
+// A resumed session is not a new notification. Annotate the last pending
+// observation only; a stale scan must not clear a newer request.
+async function pendingExternalSignals(
+  prisma: Pick<PrismaClient, "$queryRaw">,
+  bot: ExternalBot,
+  serverId: string,
+  resumed: Map<string, Date>,
+  includeResumed = false,
+) {
+  if (!resumed.size) return [];
+  const scope = { botId: bot.id, userId: bot.userId, spaceId: bot.spaceId, source: "t3" };
+  const rows = await externalSignalRows(prisma, bot, null, resumed.size, {
+    botId: bot.id,
+    serverId,
+    threadIds: [...resumed.keys()],
+  });
+  const pending = [];
+  for (const { id, metadata, createdAt } of rows) {
+    const parsed = briefObservation.safeParse(metadata);
+    if (!parsed.success || !metadata || typeof metadata !== "object" || Array.isArray(metadata))
+      continue;
+    const meta = parsed.data;
+    const at = resumed.get(meta.t3ThreadId);
+    if (
+      !at ||
+      meta.serverId !== serverId ||
+      (meta.observedAt ?? createdAt.getTime()) >= at.getTime() ||
+      (meta.resumed && !includeResumed) ||
+      !(meta.blocking || WAITING_EXTERNAL_STATUSES.has(meta.status))
+    )
+      continue;
+    pending.push({ scope, id, metadata, observedAt: at.getTime() });
+  }
+  return pending;
+}
+
+// A lost comparison says nothing about the winning observation's time.
+// Reload within the same owner scope and re-evaluate before retrying.
+async function reconcileObservation(apply: () => Promise<boolean>) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (await apply()) return;
+  }
+  throw new Error("External session observations changed repeatedly");
+}
+
+async function markResumed(
+  prisma: Pick<PrismaClient, "botSignal" | "$queryRaw">,
+  bot: ExternalBot,
+  serverId: string,
+  resumed: Map<string, Date>,
+) {
+  if (!resumed.size) return;
+  await reconcileObservation(async () => {
+    let settled = true;
+    for (const { scope, id, metadata, observedAt } of await pendingExternalSignals(
+      prisma,
+      bot,
+      serverId,
+      resumed,
+      true,
+    )) {
+      const { count } = await prisma.botSignal.updateMany({
+        where: { ...scope, id, metadata: { equals: metadata } },
+        data: { metadata: { ...metadata, resumed: true, observedAt } },
+      });
+      if (!count) settled = false;
+    }
+    return settled;
+  });
+}
+
+function isResumed(observation: T3Observation) {
+  return (
+    !observation.pending?.blocking &&
+    ["running", "queued", "leased"].includes(observation.status.trim().toLowerCase())
+  );
+}
+
 export async function enqueueExternalT3Signal(
   deps: {
-    prisma: Pick<PrismaClient, "bot" | "botSignal">;
+    prisma: Pick<PrismaClient, "$queryRaw" | "bot" | "botSignal">;
     jobs: Pick<JobPublisher, "enqueue">;
   },
   input: {
-    targetBot: { id: string; spaceId: string; userId: string };
+    targetBot: ExternalBot;
+    observedAt?: Date;
     serverId: string;
     threadId: string;
     observation: T3Observation;
@@ -303,6 +393,21 @@ export async function enqueueExternalT3Signal(
     now?: Date;
   },
 ): Promise<{ enqueued: boolean; deduplicated: boolean }> {
+  const { observation, serverId, threadId, targetBot } = input;
+  const observedAt = input.observedAt ?? input.now ?? new Date();
+  if (!isT3ReportableExternalStatus(observation)) {
+    if (observation.source === "read" && isResumed(observation))
+      await markResumed(deps.prisma, targetBot, serverId, new Map([[threadId, observedAt]]));
+    return { enqueued: false, deduplicated: false };
+  }
+  const dedupeKey = buildExternalT3SignalDedupeKey(serverId, threadId, observation);
+  const verified =
+    observation.source === "read" &&
+    observation.status.trim().toLowerCase() === "completed" &&
+    !observation.pending?.blocking &&
+    observation.activeRunId === null &&
+    observation.completedResult?.threadId === threadId &&
+    observation.completedResult.runId === observation.latestRunId;
   const safeStatus = sanitizeExternalField(input.observation.status, 32).toLowerCase() || "unknown";
   const safeTitle =
     sanitizeExternalField(input.observation.title, T3_EXTERNAL_TITLE_MAX_CHARS) || "Untitled";
@@ -323,27 +428,96 @@ export async function enqueueExternalT3Signal(
     botId: input.targetBot.id,
     source: "t3",
     trusted: false,
-    dedupeKey: buildExternalT3SignalDedupeKey(input.serverId, input.threadId, input.observation),
+    dedupeKey,
     title: `T3 external session ${safeStatus}: ${safeTitle}`,
     summary,
     metadata: {
       origin: "external",
+      observedAt: observedAt.getTime(),
       serverId: input.serverId,
       t3ThreadId: input.threadId,
       title: safeTitle,
       status: safeStatus,
       latestRunId: input.observation.latestRunId ?? null,
+      activeRunId: input.observation.activeRunId,
+      blocking: Boolean(input.observation.pending?.blocking),
+      ...(verified && { result: { serverId, threadId, runId: observation.latestRunId } }),
       ...(input.environmentId ? { environmentId: input.environmentId } : {}),
     },
     debounceMs: input.debounceMs ?? T3_EXTERNAL_SIGNAL_DEBOUNCE_MS,
     now: input.now,
   });
+  // A list observation can win the insert before a verified read arrives.
+  // Only add attribution from the existing scoped row, never requeue the signal.
+  const waiting =
+    observation.source === "read" &&
+    (observation.pending?.blocking || WAITING_EXTERNAL_STATUSES.has(safeStatus));
+  if (result.deduplicated && (verified || waiting)) {
+    const scope = {
+      spaceId: targetBot.spaceId,
+      userId: targetBot.userId,
+      botId: targetBot.id,
+      source: "t3",
+      dedupeKey: signalDedupeKey(dedupeKey),
+    };
+    await reconcileObservation(async () => {
+      const [row] = await deps.prisma.botSignal.findMany({
+        where: scope,
+        select: { id: true, metadata: true, createdAt: true },
+        take: 1,
+      });
+      const metadata = row?.metadata;
+      const parsed = briefObservation.safeParse(metadata);
+      if (
+        !row ||
+        !metadata ||
+        typeof metadata !== "object" ||
+        Array.isArray(metadata) ||
+        !parsed.success
+      )
+        return true;
+      const meta = parsed.data;
+      if (
+        meta.serverId !== serverId ||
+        meta.t3ThreadId !== threadId ||
+        meta.latestRunId !== observation.latestRunId
+      )
+        return true;
+      const previous = meta.observedAt ?? row.createdAt.getTime();
+      const newer = observedAt.getTime() > previous;
+      // A blocking request can follow a verified completion on the same run.
+      const complete =
+        verified &&
+        meta.status === "completed" &&
+        (newer ||
+          (!meta.result && !meta.resumed && !meta.blocking && observedAt.getTime() === previous));
+      if (!complete && !(waiting && newer)) return true;
+      const { count } = await deps.prisma.botSignal.updateMany({
+        where: { ...scope, id: row.id, metadata: { equals: metadata } },
+        data: {
+          metadata: {
+            ...metadata,
+            resumed: false,
+            observedAt: observedAt.getTime(),
+            ...(complete
+              ? {
+                  activeRunId: null,
+                  blocking: false,
+                  result: { serverId, threadId, runId: meta.latestRunId },
+                }
+              : { blocking: true }),
+          },
+        },
+      });
+      return count === 1;
+    });
+  }
   return { enqueued: result.enqueued, deduplicated: result.deduplicated };
 }
 
 export async function handleExternalT3PushObservation(
   deps: {
-    prisma: Pick<PrismaClient, "bot" | "botSignal" | "mcpServer" | "t3ThreadBinding">;
+    prisma: Pick<PrismaClient, "$queryRaw" | "bot" | "botSignal" | "mcpServer" | "t3ThreadBinding">;
     jobs: Pick<JobPublisher, "enqueue">;
     readThread?: T3ThreadReader;
   },
@@ -362,7 +536,8 @@ export async function handleExternalT3PushObservation(
     now?: Date;
   },
 ): Promise<{ enqueued: number; skippedBound: number; retryableReadFailure?: boolean }> {
-  if (!isT3ReportableExternalStatus(observation)) {
+  const resumeHint = !isT3ReportableExternalStatus(observation);
+  if (resumeHint && !isResumed(observation)) {
     return { enqueued: 0, skippedBound: 0 };
   }
   const trustedOrigin = parseT3EventsOrigin(options.trustedOrigin);
@@ -461,6 +636,19 @@ export async function handleExternalT3PushObservation(
   if (!deps.readThread) {
     return { enqueued: 0, skippedBound: 0 };
   }
+  // Origin-wide pushes are hints. Do not read unrelated live threads.
+  if (
+    resumeHint &&
+    !(
+      await pendingExternalSignals(
+        deps.prisma,
+        targetBot,
+        primaryServer.id,
+        new Map([[threadId, options.updatedAt ?? now]]),
+      )
+    ).length
+  )
+    return { enqueued: 0, skippedBound: 0 };
   const verified = await deps
     .readThread({
       id: `external:${primaryServer.id}:${threadId}`,
@@ -513,8 +701,18 @@ export async function handleExternalT3PushObservation(
     read: verified.data,
     ...(pendingRequestIds ? { pendingRequestIds } : {}),
   });
-  if (!verifiedObservation || !isT3ReportableExternalStatus(verifiedObservation)) {
+  if (!verifiedObservation) {
     return { enqueued: 0, skippedBound: 0 };
+  }
+
+  if (resumeHint || isResumed(verifiedObservation)) {
+    const parsed = externalResumeRead.safeParse(verified.data);
+    if (
+      !parsed.success ||
+      parsed.data.thread.threadId !== threadId ||
+      !isResumed(verifiedObservation)
+    )
+      return { enqueued: 0, skippedBound: 0 };
   }
 
   const outcome = await enqueueExternalT3Signal(deps, {
@@ -522,6 +720,7 @@ export async function handleExternalT3PushObservation(
     serverId: primaryServer.id,
     threadId,
     observation: verifiedObservation,
+    observedAt: now,
     environmentId: options.environmentId,
     debounceMs: options.debounceMs,
     now,
@@ -774,9 +973,11 @@ export async function scanCloudT3ExternalSessions(deps: {
           environmentId: string | null;
           latestCommitTitle: string | null;
           observation: T3Observation;
+          observedAt: Date;
           dedupeKey: string;
         };
         const candidates: ExternalCandidate[] = [];
+        const resumed = new Map<string, Date>();
         for (const rawRow of rawThreads) {
           const parsedRow = externalThreadRowSchema.safeParse(rawRow);
           if (!parsedRow.success) continue;
@@ -815,18 +1016,33 @@ export async function scanCloudT3ExternalSessions(deps: {
                   }
                 : null,
           };
-          if (!isT3ReportableExternalStatus(observation)) continue;
+          if (!isT3ReportableExternalStatus(observation)) {
+            if (
+              isResumed(observation) &&
+              row.pendingRequestCount === 0 &&
+              !row.pendingRuntimeRequest &&
+              (row.pendingRequests == null ||
+                (Array.isArray(row.pendingRequests) && row.pendingRequests.length === 0))
+            )
+              resumed.set(threadId, updatedAt);
+            continue;
+          }
           candidates.push({
             threadId,
+            observedAt: updatedAt,
             environmentId: row.environmentId ?? null,
             latestCommitTitle: row.latestCommitTitle ?? null,
             observation,
-            dedupeKey: buildExternalT3SignalDedupeKey(server.id, threadId, observation),
+            dedupeKey: signalDedupeKey(
+              buildExternalT3SignalDedupeKey(server.id, threadId, observation),
+            ),
           });
         }
+        await markResumed(deps.prisma, bot, server.id, resumed);
         if (candidates.length === 0) continue;
 
         const existingSignalKeys = new Set<string>();
+        const awaitingProof = new Set<string>();
         if (typeof deps.prisma.botSignal?.findMany === "function") {
           const existingSignals = await runAsSystem(
             "check existing external T3 signal dedupe keys",
@@ -834,23 +1050,44 @@ export async function scanCloudT3ExternalSessions(deps: {
               deps.prisma.botSignal.findMany({
                 where: {
                   botId: bot.id,
+                  spaceId: bot.spaceId,
+                  userId: bot.userId,
                   source: "t3",
                   dedupeKey: { in: candidates.map((item) => item.dedupeKey) },
                 },
-                select: { dedupeKey: true },
+                select: { dedupeKey: true, metadata: true },
               }),
           );
-          for (const item of existingSignals) existingSignalKeys.add(item.dedupeKey);
+          for (const item of existingSignals) {
+            existingSignalKeys.add(item.dedupeKey);
+            const parsed = briefObservation.safeParse(item.metadata);
+            if (
+              parsed.success &&
+              (parsed.data.resumed || parsed.data.blocking) &&
+              parsed.data.status === "completed"
+            ) {
+              const candidate = candidates.find((c) => c.dedupeKey === item.dedupeKey);
+              if (
+                candidate &&
+                parsed.data.serverId === server.id &&
+                parsed.data.t3ThreadId === candidate.threadId &&
+                parsed.data.latestRunId === candidate.observation.latestRunId &&
+                candidate.observedAt.getTime() > (parsed.data.observedAt ?? 0)
+              )
+                awaitingProof.add(item.dedupeKey);
+            }
+          }
         }
 
         let digestReads = 0;
         for (const candidate of candidates) {
           let observation = candidate.observation;
           const needsDigest =
-            !existingSignalKeys.has(candidate.dedupeKey) &&
-            !observation.latestMessage?.text &&
-            !candidate.latestCommitTitle?.trim() &&
-            !observation.pending?.blocking;
+            !observation.pending?.blocking &&
+            ((!existingSignalKeys.has(candidate.dedupeKey) &&
+              !observation.latestMessage?.text &&
+              !candidate.latestCommitTitle?.trim()) ||
+              (awaitingProof.has(candidate.dedupeKey) && observation.status === "completed"));
           const remainingForRead = passDeadlineMs - Date.now();
           if (
             needsDigest &&
@@ -870,6 +1107,7 @@ export async function scanCloudT3ExternalSessions(deps: {
               observation = {
                 ...observation,
                 latestMessage: enriched.latestMessage,
+                ...(enriched.completedResult && { completedResult: enriched.completedResult }),
               };
             }
           }
@@ -878,6 +1116,7 @@ export async function scanCloudT3ExternalSessions(deps: {
             targetBot: { id: bot.id, spaceId: bot.spaceId, userId: bot.userId },
             serverId: server.id,
             threadId: candidate.threadId,
+            observedAt: candidate.observedAt,
             observation,
             environmentId: candidate.environmentId,
             latestCommitTitle: candidate.latestCommitTitle,
@@ -900,4 +1139,90 @@ export async function scanCloudT3ExternalSessions(deps: {
   }
 
   return { scannedComputers, enqueued, deduplicated };
+}
+
+const briefObservation = z.object({
+  origin: z.literal("external"),
+  resumed: z.boolean().optional(),
+  observedAt: z.number().optional(),
+  serverId: z.string().min(1),
+  t3ThreadId: z.string().min(1),
+  latestRunId: z.string().nullish(),
+  status: z.string(),
+  activeRunId: z.string().nullish(),
+  blocking: z.boolean().optional(),
+  result: z.object({ serverId: z.string(), threadId: z.string(), runId: z.string() }).nullish(),
+});
+
+// Rank before applying the history window. Dedupe prevents an unchanged
+// pending observation from acquiring a fresh timestamp on every poll.
+function externalSignalRows(
+  prisma: Pick<PrismaClient, "$queryRaw">,
+  owner: { spaceId: string; userId: string },
+  from: Date | null,
+  take: number,
+  filter?: { botId: string; serverId: string; threadIds: string[] },
+) {
+  return prisma.$queryRaw<
+    {
+      id: string;
+      botId: string;
+      botName: string;
+      createdAt: Date;
+      current: boolean;
+      metadata: Prisma.JsonValue;
+    }[]
+  >`
+    WITH observations AS (
+      SELECT s.id, s."botId", b.name AS "botName", s."createdAt", s.metadata,
+        CASE WHEN jsonb_typeof(s.metadata->'observedAt') = 'number'
+          THEN (s.metadata->>'observedAt')::numeric
+          ELSE extract(epoch FROM s."createdAt") * 1000 END AS observed_ms
+      FROM bot_signals s JOIN bots b
+        ON b.id = s."botId" AND b."spaceId" = s."spaceId" AND b."userId" = s."userId"
+      WHERE s."spaceId" = ${owner.spaceId} AND s."userId" = ${owner.userId}
+        AND b."archivedAt" IS NULL AND NOT b."deletionPending"
+        AND (${filter?.botId ?? null}::text IS NULL OR (
+          s."botId"=${filter?.botId ?? null}
+          AND s.metadata->>'serverId'=${filter?.serverId ?? null}
+          AND s.metadata->>'t3ThreadId'=ANY(${filter?.threadIds ?? []}::text[])
+        ))
+        AND s.source = 't3' AND s.metadata->>'origin' = 'external'
+    ), signals AS (
+      SELECT *, (row_number() OVER (
+        PARTITION BY "botId", metadata->>'serverId', metadata->>'t3ThreadId'
+        ORDER BY observed_ms DESC, "createdAt" DESC, id DESC
+      ) = 1) AS "current"
+      FROM observations
+    )
+    SELECT id, "botId", "botName", "createdAt", metadata, "current"
+    FROM signals WHERE "current" OR "createdAt" >= ${from}::timestamp
+    ORDER BY observed_ms DESC, "createdAt" DESC, id DESC LIMIT ${take}
+  `;
+}
+export async function readExternalBriefSignals(
+  prisma: Pick<PrismaClient, "$queryRaw">,
+  owner: { spaceId: string; userId: string },
+  from: Date,
+  take: number,
+) {
+  const rows = await externalSignalRows(prisma, owner, from, take);
+  return rows.map(({ metadata, ...row }) => {
+    const parsed = briefObservation.safeParse(metadata);
+    if (!parsed.success) return { ...row, observation: null };
+    const { serverId, t3ThreadId, status, latestRunId, activeRunId, blocking, result } =
+      parsed.data;
+    return {
+      ...row,
+      observation: {
+        serverId,
+        threadId: t3ThreadId,
+        status: parsed.data.resumed ? "running" : status,
+        latestRunId: latestRunId ?? null,
+        activeRunId,
+        blocking: parsed.data.resumed ? false : blocking,
+        result: result ?? null,
+      },
+    };
+  });
 }

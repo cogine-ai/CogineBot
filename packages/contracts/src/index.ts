@@ -10,6 +10,7 @@ export * from "./bot-secrets.js";
 export * from "./bot-settings.js";
 export * from "./bot-templates.js";
 export * from "./builtin-tools.js";
+export * from "./catch-up.js";
 export * from "./cloudflare-ai-gateway.js";
 export * from "./computer-files.js";
 export * from "./computer-storage.js";

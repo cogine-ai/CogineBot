@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { openSpaceTarget } from "./mobile-scope";
 
 vi.mock("./ai-consent", () => ({ promptAiConsent: vi.fn() }));
 
@@ -281,6 +282,45 @@ describe("mobile API authentication", () => {
     } finally {
       stop();
     }
+  });
+
+  it.each(["session", "space", "same space", "API", "round trip"])(
+    "does not navigate after a stale %s selection",
+    async (boundary) => {
+      let release!: () => void;
+      vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const open = vi.fn(),
+        failure = vi.fn();
+      const pending = openSpaceTarget("space-held", open, failure);
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      if (boundary === "session") await restoreSessionToken("other-owner");
+      else if (boundary === "API") await saveApiBase("https://replacement.example.test");
+      else if (boundary === "round trip") {
+        await selectSpace("space-other");
+        await selectSpace("space-held");
+      } else await selectSpace(boundary === "space" ? "space-new" : "space-held");
+      release();
+      await pending;
+      expect(open).not.toHaveBeenCalled();
+      expect(failure).not.toHaveBeenCalled();
+      if (boundary === "API") await resetApiBase();
+    },
+  );
+
+  it("opens only the current selected target and surfaces a current storage failure", async () => {
+    const open = vi.fn(),
+      failure = vi.fn();
+    await openSpaceTarget("space-new", open, failure);
+    expect(open).toHaveBeenCalledTimes(1);
+    vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error("locked"));
+    await openSpaceTarget("space-other", open, failure);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(failure).toHaveBeenCalledTimes(1);
   });
 
   it.each(["clear", "adopt", "load"])(

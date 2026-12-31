@@ -62,6 +62,7 @@ export type FinalizeRunInput = FinalizeRunBase &
     | {
         outcome: "completed";
         blocks: MessageBlock[];
+        confirmedSilent?: boolean;
         routineOffer?: RoutineOfferDraft;
         peerOutcomeText?: string;
         workPoolStopReason?: string;
@@ -296,6 +297,11 @@ async function finalizeRunOnce(
       },
       data: {
         status: input.outcome,
+        confirmedSilent:
+          input.outcome === "completed" &&
+          input.confirmedSilent === true &&
+          !historyRevoked &&
+          input.blocks.length === 0,
         error,
         ...(pool && {
           workPoolFinalText:

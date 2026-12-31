@@ -372,6 +372,46 @@ describe("T3 wake prompt", () => {
   });
 });
 
+it("only attributes a completed executor result to its explicit thread and run", () => {
+  const thread = {
+    threadId: "one",
+    status: "completed",
+    latestRunId: "r",
+    activeRunId: null,
+    pendingRequestCount: 0,
+  };
+  const item = {
+    type: "assistant_message",
+    createdBy: "assistant",
+    status: "completed",
+    text: "Done",
+    runId: "r",
+  };
+  const read = (change = {}, itemChange = {}) =>
+    readT3ThreadObservation({
+      source: "read",
+      read: { thread: { ...thread, ...change }, items: [{ ...item, ...itemChange }] },
+    })?.completedResult;
+  expect(read()).toEqual({ threadId: "one", runId: "r" });
+  for (const delta of [
+    { activeRunId: "r" },
+    { activeRunId: undefined },
+    { pendingRequestCount: 1 },
+    { pendingRequestCount: undefined },
+    { status: "failed" },
+  ])
+    expect(read(delta)).toBeUndefined();
+  for (const delta of [
+    { runId: undefined },
+    { runId: "old" },
+    { createdBy: "user" },
+    { type: "tool" },
+    { status: "running" },
+    { textTruncated: true },
+  ])
+    expect(read({}, delta)).toBeUndefined();
+});
+
 describe("reading T3 payloads", () => {
   it("reads a shell thread update", () => {
     const result = readT3ThreadObservation({

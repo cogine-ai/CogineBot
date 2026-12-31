@@ -20,25 +20,10 @@ import {
   withResolvedArtifactVersion,
 } from "@rakazo/db";
 
-// Both the uploader and subsequent readers need a current grant to this conversation.
-export function readableFiles(userId: string): Prisma.ArtifactWhereInput {
-  return {
-    OR: [
-      {
-        userId,
-        memberThreadId: null,
-        OR: [
-          { groupId: { not: null } },
-          { botId: null },
-          { bot: { sharedChat: false } },
-          { bot: { teamAccessKey: null } },
-        ],
-      },
-      { userId, memberThread: { userId, memberGrant: { not: null } } },
-      { memberThread: { teamBotId: { not: null }, teamReaders: { some: { userId } } } },
-    ],
-  };
-}
+import { readableFiles } from "./readable-files.js";
+
+export { readableFiles } from "./readable-files.js";
+
 function fileAccess(userId: string) {
   return Prisma.sql`LEFT JOIN threads t ON t.id=a."memberThreadId" AND t."spaceId"=a."spaceId"
     LEFT JOIN team_readers r ON r."threadId"=t.id AND r."userId"=${userId}

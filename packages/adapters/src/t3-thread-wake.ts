@@ -157,6 +157,8 @@ export type T3Observation = {
   latestMessage: { id?: string | null; role: string; text: string } | null;
   /** The newest messages a read returned, oldest first. Absent when the source cannot list them. */
   messages?: T3TimelineMessage[];
+  /** Only present for a terminal read with an explicitly attributed executor message. */
+  completedResult?: { threadId: string; runId: string };
   messagesIncomplete?: boolean;
   /** When the currently followed run started/was requested (used for adaptive Cloud T3 polling). */
   runStartedAt?: Date | null;
@@ -699,6 +701,21 @@ export function readT3ThreadObservation(payload: T3ThreadPayload): T3Observation
     latestMessage: latest?.text
       ? { role: latest.createdBy ?? "assistant", text: latest.text }
       : null,
+    ...(thread.status === "completed" &&
+      status === "completed" &&
+      thread.activeRunId === null &&
+      thread.pendingRequestCount === 0 &&
+      !thread.pendingRuntimeRequest &&
+      !parsed.data.pendingRuntimeRequest &&
+      (!parsed.data.pendingRequests ||
+        (Array.isArray(parsed.data.pendingRequests) && !parsed.data.pendingRequests.length)) &&
+      latestRunId &&
+      latest?.runId === latestRunId &&
+      latest.type === "assistant_message" &&
+      latest.status === "completed" &&
+      latest.textTruncated !== true && {
+        completedResult: { threadId: thread.threadId, runId: latestRunId },
+      }),
     ...(messages ? { messages } : {}),
     ...(runStartedAt ? { runStartedAt } : {}),
   };

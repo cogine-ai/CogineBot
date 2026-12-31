@@ -8,6 +8,7 @@ import {
   buildExternalT3SignalDedupeKey,
   buildExternalT3SignalSummary,
   canEnrichExternalObservation,
+  enqueueExternalT3Signal,
   handleExternalT3PushObservation,
   resolveT3ExternalTargetBot,
   scanCloudT3ExternalSessions,
@@ -15,7 +16,7 @@ import {
   T3_EXTERNAL_SIGNAL_DEBOUNCE_MS,
 } from "./t3-external-signals.js";
 import type { T3ThreadReader } from "./t3-thread-poll.js";
-import type { T3Observation } from "./t3-thread-wake.js";
+import { readT3ThreadObservation, type T3Observation } from "./t3-thread-wake.js";
 
 type StoredSignal = {
   id: string;
@@ -138,6 +139,7 @@ function makeHarness(init: {
       return signals.filter((item) => {
         if (where.botId && item.botId !== where.botId) return false;
         if (where.source && item.source !== where.source) return false;
+        if (typeof where.dedupeKey === "string" && item.dedupeKey !== where.dedupeKey) return false;
         if (where.status && item.status !== where.status) return false;
         if (where.id && typeof where.id === "object" && "in" in (where.id as object)) {
           return (where.id as { in: string[] }).in.includes(item.id);
@@ -160,6 +162,8 @@ function makeHarness(init: {
           if (where.id && typeof where.id === "object" && "in" in (where.id as object)) {
             if (!(where.id as { in: string[] }).in.includes(item.id)) continue;
           }
+          if (typeof where.id === "string" && item.id !== where.id) continue;
+          if (data.metadata !== undefined) item.metadata = data.metadata;
           if (data.status !== undefined) item.status = data.status;
           if (data.batchId !== undefined) item.batchId = data.batchId;
           if (data.processedAt !== undefined) item.processedAt = data.processedAt;
@@ -354,10 +358,11 @@ function makeHarness(init: {
       findUniqueOrThrow: vi.fn(async () => ({ id: runs[0]?.id ?? "wake-1" })),
     },
     $queryRaw: vi.fn(async () =>
-      signals
+      [...signals]
+        .reverse()
         .filter((item) => item.status === "pending")
         .slice(0, 20)
-        .map((item) => ({ id: item.id })),
+        .map((item) => ({ id: item.id, metadata: item.metadata, createdAt: item.createdAt })),
     ),
     $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
   } as unknown as PrismaClient;
@@ -475,6 +480,45 @@ describe("external T3 sessions -> signal-pool", () => {
     expect(result).toEqual({ enqueued: 0, skippedBound: 1 });
     expect(h.signals).toHaveLength(0);
     expect(h.jobs.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("preserves only same-thread read evidence when storing an external completion", async () => {
+    const targetBot = { id: "bot", spaceId: "space", userId: "user" };
+    const h = makeHarness({
+      bots: [{ ...targetBot, name: "Bot", createdAt: new Date() }],
+      servers: [],
+    });
+    const observation = readT3ThreadObservation({
+      source: "read",
+      read: {
+        thread: {
+          threadId: "thread",
+          status: "completed",
+          latestRunId: "run",
+          activeRunId: null,
+          pendingRequestCount: 0,
+        },
+        items: [
+          {
+            type: "assistant_message",
+            createdBy: "assistant",
+            runId: "run",
+            status: "completed",
+            text: "Done",
+          },
+        ],
+      },
+    })!;
+    for (const threadId of ["thread", "other"]) {
+      await enqueueExternalT3Signal(h, { targetBot, threadId, serverId: "server", observation });
+    }
+    expect(h.signals).toHaveLength(2);
+    expect(h.signals[0]?.metadata).toMatchObject({
+      activeRunId: null,
+      blocking: false,
+      result: { serverId: "server", threadId: "thread", runId: "run" },
+    });
+    expect(h.signals[1]?.metadata).not.toHaveProperty("result");
   });
 
   it("coalesces 5 concurrent external completions into 1 Chief wake with <= 250-char pre-digests", async () => {
@@ -684,6 +728,9 @@ describe("external T3 sessions -> signal-pool", () => {
       bindings: [{ serverId: runningIdentity, t3ThreadId: "demo-bound-cloud", watching: false }],
     });
 
+    let pendingCount: number | undefined = 1;
+    let update = 30;
+    let terminal = false;
     let threadReadCalls = 0;
     const connector = {
       execute: vi.fn(async function* (call: {
@@ -693,6 +740,31 @@ describe("external T3 sessions -> signal-pool", () => {
         expect(call.route?.resourceId).toBe(runningIdentity);
         if (call.route?.toolName === "t3_thread_read") {
           threadReadCalls += 1;
+          if (call.args?.threadId === "demo-resume") {
+            yield {
+              type: "result" as const,
+              data: {
+                thread: {
+                  threadId: "demo-resume",
+                  status: "completed",
+                  latestRunId: "run",
+                  activeRunId: null,
+                  pendingRequestCount: 0,
+                },
+                items: [
+                  {
+                    position: 1,
+                    type: "assistant_message",
+                    status: "completed",
+                    createdBy: "assistant",
+                    runId: "run",
+                    text: "Done",
+                  },
+                ],
+              },
+            };
+            return;
+          }
           expect(call.args).toEqual({
             threadId: "demo-real-cloud-shape",
             view: "messages",
@@ -761,6 +833,14 @@ describe("external T3 sessions -> signal-pool", () => {
                 latestRunId: "run:thread:demo-real-cloud-shape:ordinal:1",
                 updatedAt: "2026-12-30T10:09:30.000Z",
               },
+              {
+                id: "demo-resume",
+                status: terminal ? "completed" : "running",
+                activeRunId: terminal ? null : "run",
+                latestRunId: "run",
+                pendingRequestCount: pendingCount,
+                updatedAt: `2026-12-30T10:09:${update}.000Z`,
+              },
             ],
           },
         };
@@ -779,8 +859,8 @@ describe("external T3 sessions -> signal-pool", () => {
       processReadyCutoff: new Date("2026-12-30T10:00:00.000Z"),
       now: new Date("2026-12-30T10:10:00.000Z"),
     });
-    expect(first).toEqual({ scannedComputers: 1, enqueued: 2, deduplicated: 0 });
-    expect(h.signals).toHaveLength(2);
+    expect(first).toEqual({ scannedComputers: 1, enqueued: 3, deduplicated: 0 });
+    expect(h.signals).toHaveLength(3);
     expect(h.signals[0]?.dedupeKey).toBe(`t3:external:${runningIdentity}:demo-fresh-ext:r-fresh`);
     expect(h.signals[1]?.dedupeKey).toBe(
       `t3:external:${runningIdentity}:demo-real-cloud-shape:run:thread:demo-real-cloud-shape:ordinal:1`,
@@ -800,9 +880,65 @@ describe("external T3 sessions -> signal-pool", () => {
       processReadyCutoff: new Date("2026-12-30T10:05:00.000Z"),
       now: new Date("2026-12-30T10:11:00.000Z"),
     });
-    expect(second).toEqual({ scannedComputers: 1, enqueued: 0, deduplicated: 2 });
-    expect(h.signals).toHaveLength(2);
+    expect(second).toEqual({ scannedComputers: 1, enqueued: 0, deduplicated: 3 });
+    expect(h.signals).toHaveLength(3);
+    expect(h.signals[2]?.metadata).not.toHaveProperty("resumed");
+    const rescan = () =>
+      scanCloudT3ExternalSessions({
+        prisma: h.prisma,
+        jobs: h.jobs,
+        connector,
+        sandbox,
+        mode: "full-access",
+        processReadyCutoff: new Date("2026-12-30T10:05:00.000Z"),
+        now: new Date("2026-12-30T10:11:00.000Z"),
+      });
+    expect(h.signals).toHaveLength(3);
+    update = 31;
+    pendingCount = undefined;
+    await rescan();
+    expect(h.signals[2]?.metadata).not.toHaveProperty("resumed");
+    pendingCount = 0;
+    update = 32;
+    await rescan();
+    expect(h.signals[2]?.metadata).toMatchObject({ resumed: true });
+    pendingCount = 1;
+    update = 30;
+    await rescan();
+    expect(h.signals[2]?.metadata).toMatchObject({ resumed: true });
+    update = 33;
+    await rescan();
+    expect(h.signals[2]?.metadata).toMatchObject({ resumed: false });
+    update = 32;
+    pendingCount = 0;
+    await rescan();
+    expect(h.signals[2]?.metadata).toMatchObject({ resumed: false });
+    const observe = async (second: number, count: number, done = false) => {
+      update = second;
+      pendingCount = count;
+      terminal = done;
+      await rescan();
+    };
+    await observe(36, 1);
+    await observe(35, 0);
+    expect(h.signals[2]?.metadata).toMatchObject({ resumed: false });
+    await observe(37, 0);
+    await observe(39, 0);
+    await observe(38, 1);
+    expect(h.signals[2]?.metadata).toMatchObject({ resumed: true });
+    expect(h.signals).toHaveLength(3);
     expect(threadReadCalls).toBe(1);
+    await observe(40, 1, true);
+    await observe(41, 0);
+    await observe(42, 0, true);
+    await observe(42, 0, true);
+    expect(h.signals).toHaveLength(4);
+    expect(h.signals[3]?.metadata).toMatchObject({
+      resumed: false,
+      blocking: false,
+      result: { threadId: "demo-resume", runId: "run" },
+    });
+    expect(threadReadCalls).toBe(2);
   });
 
   it("fails closed on origin-wide push events when multiple tenants share the trusted T3 origin", async () => {
@@ -1115,6 +1251,68 @@ describe("external T3 sessions -> signal-pool", () => {
     );
     expect(unauthRes).toEqual({ enqueued: 0, skippedBound: 0 });
     expect(hUnauthorized.signals).toHaveLength(0);
+  });
+
+  it("only clears a pushed wait after a matching unblocked owner read", async () => {
+    const h = makeHarness({
+      bots: [{ id: "bot-chief", spaceId: "space-1", userId: "user-1", name: "Chief" }],
+      servers: [
+        {
+          id: "srv-1",
+          spaceId: "space-1",
+          userId: "user-1",
+          endpoint: "https://t3.example.test/mcp",
+          enabled: true,
+        },
+      ],
+    });
+    const now = new Date("2026-12-30T10:10:00Z");
+    const push = (status: string, seconds: number) =>
+      handleExternalT3PushObservation(
+        h,
+        { serverIds: ["srv-1"] },
+        "pending",
+        completedObs("p", { source: "push", status, activeRunId: "r", latestRunId: "r" }),
+        {
+          trustedOrigin: "https://t3.example.test",
+          isSnapshot: false,
+          updatedAt: new Date(+now + seconds * 1000),
+          processReadyCutoff: new Date(+now - 10000),
+          now: new Date(+now + seconds * 1000),
+        },
+      );
+    await push("running", 0);
+    expect(h.readThread).not.toHaveBeenCalled();
+    const read = (threadId: string, count?: number, request = false) =>
+      h.readThread.mockResolvedValueOnce({
+        ok: true,
+        data: {
+          thread: {
+            threadId,
+            status: count ? "waiting_input" : "running",
+            latestRunId: "r",
+            activeRunId: "r",
+            pendingRequestCount: count,
+            ...(request ? { pendingRuntimeRequest: { id: "ask", blocking: true } } : {}),
+          },
+          items: [],
+        },
+      });
+    read("pending", 1);
+    await push("waiting_input", 1);
+    read("other", 0);
+    await push("running", 2);
+    read("pending");
+    await push("running", 3);
+    read("pending", 0, true);
+    await push("running", 4);
+    expect(h.signals[0]?.metadata).not.toHaveProperty("resumed");
+    read("pending", 0);
+    await push("running", 5);
+    expect(h.signals[0]?.metadata).toMatchObject({ resumed: true });
+    await push("running", 6);
+    expect(h.readThread).toHaveBeenCalledTimes(5);
+    expect(h.signals).toHaveLength(1);
   });
 
   it("retains distinct pending-request dedupe keys across multiple approval requests in one run", async () => {

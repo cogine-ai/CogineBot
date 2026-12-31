@@ -55,6 +55,7 @@ import {
   UndoBotSettingsInput,
   UndoBotSettingsResult,
 } from "./bot-settings.js";
+import { catchUpContract } from "./catch-up.js";
 import {
   ComputerCleanupPlanSchema,
   ComputerDiskUsageInputSchema,
@@ -1894,6 +1895,7 @@ export const appContract = {
       .input(z.object({ origin: z.string().max("https://".length + 253 + ":65535".length) }))
       .output(z.object({ icon: z.string().nullable(), retry: z.boolean().optional() })),
   },
+  catchUp: catchUpContract,
   runs: {
     list: oc.input(z.object({ filter: z.enum(["active", "recent"]) })).output(RunsListOutputSchema),
   },

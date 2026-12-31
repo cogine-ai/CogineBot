@@ -14728,6 +14728,11 @@ export function createRunExecutor(deps: ExecutorDeps) {
               outcome: "completed",
               ...(run.trigger === "routine" && run.routineId ? { routineId: run.routineId } : {}),
               blocks,
+              ...(run.trigger === "routine" &&
+                !historyRevoked &&
+                !publishedMidTurnUserMessage &&
+                !blocks.length &&
+                isExactNoResponse(assembled) && { confirmedSilent: true }),
               ...(routineOffer &&
                 !historyEvidence &&
                 !scheduleTouched &&

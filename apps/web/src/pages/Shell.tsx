@@ -300,6 +300,7 @@ import {
 } from "../lib/visibility-poll";
 import { ActivityList } from "./ActivityList";
 import type { ContextMenuPosition } from "./BotContextMenu";
+import { CatchUp } from "./CatchUp";
 import { GroupSettings, memberName } from "./GroupPanel";
 import { HostComputerPrompt } from "./HostComputerPrompt";
 import { PeerMessagesPanel } from "./PeerMessagesPanel";
@@ -6829,6 +6830,21 @@ export function ShellPage() {
             />
           ) : (
             <>
+              {userId && creationSpaceId && (
+                <CatchUp
+                  key={JSON.stringify([
+                    userId,
+                    creationSpaceId,
+                    session.data?.session.id,
+                    computerSelection,
+                  ])}
+                  userId={userId}
+                  spaceId={creationSpaceId}
+                  compact={compactSidebar}
+                  activity={activityMode}
+                  onOpen={openSpaceChat}
+                />
+              )}
               {activityMode && !compactSidebar ? (
                 <ActivityList
                   onOpenRun={(run) => {

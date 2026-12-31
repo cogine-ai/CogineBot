@@ -11192,3 +11192,135 @@ msgstr "लगातार त्रुटियों के बाद अप�
 #: src/pages/shell/MessageView.tsx
 msgid "Show full message"
 msgstr "पूरा संदेश दिखाएं"
+
+#: src/pages/catch-up-labels.ts
+msgid "While you were away"
+msgstr "आपकी अनुपस्थिति में"
+
+#: src/pages/catch-up-labels.ts
+msgid "Work updates"
+msgstr "काम के अपडेट"
+
+#: src/pages/catch-up-labels.ts
+msgid "Current space"
+msgstr "मौजूदा स्पेस"
+
+#: src/pages/catch-up-labels.ts
+msgid "All spaces"
+msgstr "सभी स्पेस"
+
+#: src/pages/catch-up-labels.ts
+msgid "Since last viewed"
+msgstr "पिछली बार देखने के बाद से"
+
+#: src/pages/catch-up-labels.ts
+msgid "Delivered"
+msgstr "पहुँचाया गया"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed"
+msgstr "समीक्षा की गई"
+
+#: src/pages/catch-up-labels.ts
+msgid "Checks with no changes"
+msgstr "ऐसी जाँच जिनमें कोई बदलाव नहीं मिला"
+
+#: src/pages/catch-up-labels.ts
+msgid "No new updates"
+msgstr "कोई नया अपडेट नहीं"
+
+#: src/pages/catch-up-labels.ts
+msgid "Mark as seen"
+msgstr "देखा गया चिह्नित करें"
+
+#: src/pages/catch-up-labels.ts
+msgid "Seen"
+msgstr "देखा गया"
+
+#: src/pages/catch-up-labels.ts
+msgid "Acknowledge"
+msgstr "समझ गया"
+
+#: src/pages/catch-up-labels.ts
+msgid "Ask Chief"
+msgstr "Chief से पूछें"
+
+#: src/pages/catch-up-labels.ts
+msgid "Select items in this space"
+msgstr "इस स्पेस में आइटम चुनें"
+
+#: src/pages/catch-up-labels.ts
+msgid "Preview handoff"
+msgstr "हस्तांतरण का पूर्वावलोकन"
+
+#: src/pages/catch-up-labels.ts
+msgid "Open draft"
+msgstr "ड्राफ़्ट खोलें"
+
+#: src/pages/catch-up-labels.ts
+msgid "Could not load updates"
+msgstr "अपडेट लोड नहीं हो सके"
+
+#: src/pages/catch-up-labels.ts
+msgid "Updates changed. Check again."
+msgstr "अपडेट बदल गए हैं। फिर से जाँचें।"
+
+#: src/pages/catch-up-labels.ts
+msgid "No private assistant available in this space"
+msgstr "इस स्पेस में कोई निजी सहायक उपलब्ध नहीं है"
+
+#: src/pages/catch-up-labels.ts
+msgid "Finish your existing draft first"
+msgstr "पहले मौजूदा ड्राफ़्ट पूरा करें"
+
+#: src/pages/catch-up-labels.ts
+msgid "Some records are unavailable"
+msgstr "कुछ रिकॉर्ड उपलब्ध नहीं हैं"
+
+#: src/pages/catch-up-labels.ts
+msgid "Waiting for your reply"
+msgstr "आपके जवाब का इंतज़ार है"
+
+#: src/pages/catch-up-labels.ts
+msgid "Check the original destination before retrying"
+msgstr "फिर से कोशिश करने से पहले मूल गंतव्य जाँचें"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result"
+msgstr "बाहरी परिणाम"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session needs input"
+msgstr "बाहरी सत्र में आपका जवाब चाहिए"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session failed"
+msgstr "बाहरी सत्र विफल रहा"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session in progress"
+msgstr "बाहरी सत्र जारी है"
+
+#: src/pages/catch-up-labels.ts
+msgid "External session stopped"
+msgstr "बाहरी सत्र रोक दिया गया"
+
+#: src/pages/catch-up-labels.ts
+msgid "External result unverified"
+msgstr "बाहरी परिणाम की पुष्टि नहीं हुई"
+
+#: src/pages/catch-up-labels.ts
+msgid "Run ended"
+msgstr "रन समाप्त हुआ"
+
+#: src/pages/catch-up-labels.ts
+msgid "Review these references in this space and suggest next steps. Check any uncertain results first. Do not take external actions."
+msgstr "इस स्पेस में इन संदर्भों की समीक्षा करें और अगले कदम सुझाएँ। पहले अनिश्चित परिणाम जाँचें। कोई बाहरी कार्रवाई न करें।"
+
+#: src/pages/catch-up-labels.ts
+msgid "Paused schedules"
+msgstr "रोकी गई समय-सारणियाँ"
+
+#: src/pages/catch-up-labels.ts
+msgid "Reviewed, still unresolved"
+msgstr "समीक्षा हुई, समाधान अभी बाकी है"
