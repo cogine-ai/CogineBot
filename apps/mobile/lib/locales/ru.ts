@@ -143,6 +143,8 @@ export const RU_MESSAGES: Record<string, string> = {
   "Close ticket": "Закрыть задачу",
   Comments: "Комментарии",
   "Add comment": "Добавить комментарий",
+  "Replied {time}": "Ответ в {time}",
+  "Waiting for next reply": "Ожидание следующего ответа",
   Replied: "Ответ получен",
   "Waiting for {name}": "Ждём ответа от {name}",
   "Waiting for a teammate": "Ждём ответа от коллеги",

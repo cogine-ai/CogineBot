@@ -249,6 +249,7 @@ import { ThreadScrollBehavior } from "../lib/thread-scroll";
 import { reconcileVisibleThreadSnapshot } from "../lib/thread-snapshot";
 import { useToolActivity } from "../lib/tool-activity-preference";
 import { prepareUnsentSends } from "../lib/unsent-sends";
+import { useGroupReplyTimes } from "../lib/use-group-reply-times";
 import { useMessageSpeechAvailable } from "../lib/use-message-speech";
 import { useReplyAnnouncements } from "../lib/use-reply-announcements";
 import { errorText } from "../lib/user-error";
@@ -1023,6 +1024,12 @@ function Thread({
     [dismissedChoiceQuestions, showToolActivity, userMessages],
   );
   const visibleMessages = reactionView.visibleMessages;
+  const groupReplyTimes = useGroupReplyTimes(
+    profileScope,
+    groupId && groupId === snap?.groupId ? groupId : undefined,
+    snap?.threadId,
+    visibleMessages,
+  );
   const [selectedHelper, setSelectedHelper] = useState<SubagentSelection | null>(null);
   const activeHelper = selectedHelper ? findSubagent(visibleMessages, selectedHelper) : undefined;
   useEffect(() => {
@@ -3566,6 +3573,7 @@ function Thread({
           replyFallbackText={parent ? previewMessageText(parent) : undefined}
           messageReactions={messageReactions}
           repliedBlocks={peerReplies?.byMessage.get(message.id)}
+          groupReplyTimes={groupReplyTimes?.get(message.id)}
           activityBotId={activityBotId}
           activityColor={activityBot?.color}
           activityStatus={activityStatus}
@@ -3582,6 +3590,7 @@ function Thread({
       activeHelper,
       messagesById,
       peerReplies,
+      groupReplyTimes,
       snap?.memberGrant,
       snap?.members,
       snap?.activeRuns,

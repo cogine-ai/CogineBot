@@ -147,6 +147,8 @@ export const DE_MESSAGES: Record<string, string> = {
   "Close ticket": "Ticket schließen",
   Comments: "Kommentare",
   "Add comment": "Kommentar hinzufügen",
+  "Replied {time}": "Antwort um {time}",
+  "Waiting for next reply": "Warte auf nächste Antwort",
   Replied: "Geantwortet",
   "Waiting for {name}": "Warten auf {name}",
   "Waiting for a teammate": "Warten auf ein Teammitglied",

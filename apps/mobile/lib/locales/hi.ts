@@ -146,6 +146,8 @@ export const HI_MESSAGES: Record<string, string> = {
   "Close ticket": "टिकट बंद करें",
   Comments: "टिप्पणियाँ",
   "Add comment": "टिप्पणी जोड़ें",
+  "Replied {time}": "{time} पर जवाब मिला",
+  "Waiting for next reply": "अगले जवाब का इंतज़ार है",
   Replied: "जवाब मिला",
   "Waiting for {name}": "{name} के जवाब का इंतज़ार है",
   "Waiting for a teammate": "टीम के साथी के जवाब का इंतज़ार है",

@@ -25,7 +25,13 @@ const state = vi.hoisted(() => ({
   rpc: vi.fn(),
   router: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() },
   navigation: { isFocused: () => true, setOptions: vi.fn(), goBack: vi.fn() },
-  params: { botId: "bot-a", spaceId: "space-a", name: "Writer", readOnly: "1" },
+  params: {
+    botId: "bot-a",
+    spaceId: "space-a",
+    name: "Writer",
+    readOnly: "1",
+    groupId: undefined as string | undefined,
+  },
   approvals: [] as DelegatedApproval[],
   files: [] as MessageBlock[],
   openArtifact: vi.fn(async () => undefined),
@@ -58,6 +64,10 @@ vi.mock("./api", async (importOriginal) => {
   return {
     ...actual,
     rpc: state.rpc,
+    subscribeGroupReplies: async (_context: unknown, _input: unknown, signal: AbortSignal) =>
+      new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      ),
     subscribeThread: async (...[, , , signal]: Parameters<typeof Api.subscribeThread>) =>
       new Promise<void>((resolve) =>
         signal.addEventListener("abort", () => resolve(), { once: true }),
@@ -388,6 +398,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   resetI18nForTests("en");
   state.params.botId = "bot-a";
+  state.params.groupId = undefined;
   state.params.readOnly = "1";
   state.platform = "android";
   state.actionSheet.mockClear();
@@ -1082,6 +1093,52 @@ for (const { block, origin } of receipts) {
     },
   );
 }
+
+it.each([
+  ["waiting_peer", "Replied 09:42 · Waiting for next reply"],
+  ["completed", "Replied 09:42"],
+  ["policy_disabled", "Automatic collaboration stopped"],
+] as const)("shows the matching group reply time for %s", async (deliveryStatus, label) => {
+  const original = state.rpc.getMockImplementation()!;
+  Object.assign(state.params, { botId: undefined, groupId: "group-a", readOnly: "0" });
+  state.block = {
+    kind: "bot_message_sent",
+    toBotId: "bot-b",
+    toBotName: "Research",
+    text: "Private peer body",
+    deliveryStatus,
+  };
+  state.rpc.mockImplementation(async (procedure, input) => {
+    if (procedure === "threads/head") return { threadId: "direct", cursor: 10 };
+    if (procedure === "threads/groupPeerReplies")
+      return [
+        {
+          messageId: "message-a",
+          peerBotId: "bot-b",
+          repliedAt: new Date(2026, 1, 14, 9, 42).toISOString(),
+        },
+        {
+          messageId: "message-a",
+          peerBotId: "other",
+          repliedAt: new Date(2026, 1, 14, 8, 10).toISOString(),
+        },
+      ];
+    const result = await original(procedure, input);
+    return procedure === "threads/get"
+      ? { ...result, botId: undefined, groupId: "group-a" }
+      : result;
+  });
+  await act(async () => root.render(<ThreadRoute />));
+  expect(container.textContent).toContain(`Messaged Research · ${label}`);
+  expect(container.textContent).not.toContain("Private peer body");
+  if (deliveryStatus !== "policy_disabled") {
+    expect(state.rpc).toHaveBeenCalledWith(
+      "threads/groupPeerReplies",
+      { groupId: "group-a", botId: "bot-a", messageIds: ["message-a"] },
+      expect.anything(),
+    );
+  }
+});
 
 it("marks a confidential receipt without exposing its body to accessibility or routing", async () => {
   state.params.readOnly = "0";

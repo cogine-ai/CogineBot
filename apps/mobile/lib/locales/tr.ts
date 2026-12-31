@@ -146,6 +146,8 @@ export const TR_MESSAGES: Record<string, string> = {
   "Close ticket": "Talebi kapat",
   Comments: "Yorumlar",
   "Add comment": "Yorum ekle",
+  "Replied {time}": "{time} yanıt geldi",
+  "Waiting for next reply": "Sonraki yanıt bekleniyor",
   Replied: "Yanıt geldi",
   "Waiting for {name}": "{name} bekleniyor",
   "Waiting for a teammate": "Takım arkadaşı bekleniyor",
