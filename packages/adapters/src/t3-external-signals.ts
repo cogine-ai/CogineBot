@@ -334,24 +334,39 @@ async function pendingExternalSignals(
   return pending;
 }
 
+// A lost comparison says nothing about the winning observation's time.
+// Reload within the same owner scope and re-evaluate before retrying.
+async function reconcileObservation(apply: () => Promise<boolean>) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (await apply()) return;
+  }
+  throw new Error("External session observations changed repeatedly");
+}
+
 async function markResumed(
   prisma: Pick<PrismaClient, "botSignal" | "$queryRaw">,
   bot: ExternalBot,
   serverId: string,
   resumed: Map<string, Date>,
 ) {
-  for (const { scope, id, metadata, observedAt } of await pendingExternalSignals(
-    prisma,
-    bot,
-    serverId,
-    resumed,
-    true,
-  )) {
-    await prisma.botSignal.updateMany({
-      where: { ...scope, id, metadata: { equals: metadata } },
-      data: { metadata: { ...metadata, resumed: true, observedAt } },
-    });
-  }
+  if (!resumed.size) return;
+  await reconcileObservation(async () => {
+    let settled = true;
+    for (const { scope, id, metadata, observedAt } of await pendingExternalSignals(
+      prisma,
+      bot,
+      serverId,
+      resumed,
+      true,
+    )) {
+      const { count } = await prisma.botSignal.updateMany({
+        where: { ...scope, id, metadata: { equals: metadata } },
+        data: { metadata: { ...metadata, resumed: true, observedAt } },
+      });
+      if (!count) settled = false;
+    }
+    return settled;
+  });
 }
 
 function isResumed(observation: T3Observation) {
@@ -445,57 +460,57 @@ export async function enqueueExternalT3Signal(
       source: "t3",
       dedupeKey: signalDedupeKey(dedupeKey),
     };
-    const [row] = await deps.prisma.botSignal.findMany({
-      where: scope,
-      select: { id: true, metadata: true, createdAt: true },
-      take: 1,
-    });
-    const metadata = row?.metadata;
-    const parsed = briefObservation.safeParse(metadata);
-    if (
-      row &&
-      metadata &&
-      typeof metadata === "object" &&
-      !Array.isArray(metadata) &&
-      parsed.success
-    ) {
+    await reconcileObservation(async () => {
+      const [row] = await deps.prisma.botSignal.findMany({
+        where: scope,
+        select: { id: true, metadata: true, createdAt: true },
+        take: 1,
+      });
+      const metadata = row?.metadata;
+      const parsed = briefObservation.safeParse(metadata);
+      if (
+        !row ||
+        !metadata ||
+        typeof metadata !== "object" ||
+        Array.isArray(metadata) ||
+        !parsed.success
+      )
+        return true;
       const meta = parsed.data;
-      const sameRun =
-        meta.serverId === serverId &&
-        meta.t3ThreadId === threadId &&
-        meta.latestRunId === observation.latestRunId;
+      if (
+        meta.serverId !== serverId ||
+        meta.t3ThreadId !== threadId ||
+        meta.latestRunId !== observation.latestRunId
+      )
+        return true;
       const previous = meta.observedAt ?? row.createdAt.getTime();
       const newer = observedAt.getTime() > previous;
-      // Repeated observations still advance the ordering boundary: an
-      // intervening older state can arrive after two identical observations.
-      const restore =
-        waiting &&
-        newer &&
-        (meta.blocking || WAITING_EXTERNAL_STATUSES.has(meta.status) || meta.resumed);
+      // A blocking request can follow a verified completion on the same run.
       const complete =
         verified &&
         meta.status === "completed" &&
-        (newer || (!meta.result && !meta.resumed && observedAt.getTime() === previous));
-      if (sameRun && (restore || complete)) {
-        await deps.prisma.botSignal.updateMany({
-          where: { ...scope, id: row.id, metadata: { equals: metadata } },
-          data: {
-            metadata: {
-              ...metadata,
-              resumed: false,
-              observedAt: observedAt.getTime(),
-              ...(complete
-                ? {
-                    activeRunId: null,
-                    blocking: false,
-                    result: { serverId, threadId, runId: meta.latestRunId },
-                  }
-                : { blocking: true }),
-            },
+        (newer ||
+          (!meta.result && !meta.resumed && !meta.blocking && observedAt.getTime() === previous));
+      if (!complete && !(waiting && newer)) return true;
+      const { count } = await deps.prisma.botSignal.updateMany({
+        where: { ...scope, id: row.id, metadata: { equals: metadata } },
+        data: {
+          metadata: {
+            ...metadata,
+            resumed: false,
+            observedAt: observedAt.getTime(),
+            ...(complete
+              ? {
+                  activeRunId: null,
+                  blocking: false,
+                  result: { serverId, threadId, runId: meta.latestRunId },
+                }
+              : { blocking: true }),
           },
-        });
-      }
-    }
+        },
+      });
+      return count === 1;
+    });
   }
   return { enqueued: result.enqueued, deduplicated: result.deduplicated };
 }

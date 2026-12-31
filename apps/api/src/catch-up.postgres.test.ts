@@ -334,9 +334,11 @@ postgres("private catch-up snapshots", () => {
             latestRunId: "run",
             activeRunId: null,
             pending:
-              step === 1 ? { id: "ask", kind: "input", blocking: true, userOnly: true } : null,
+              step === 1 || step === 4
+                ? { id: "ask", kind: "input", blocking: true, userOnly: true }
+                : null,
             latestMessage: null,
-            ...(step === 3 ? { completedResult: { threadId, runId: "run" } } : {}),
+            ...(step === 3 || step === 5 ? { completedResult: { threadId, runId: "run" } } : {}),
           },
         },
       );
@@ -345,8 +347,70 @@ postgres("private catch-up snapshots", () => {
     expect((await get(actor)).inProgress.filter((x) => x.botId === botId)).toHaveLength(1);
     await send(3);
     expect((await get(actor)).delivered.filter((x) => x.botId === botId)).toHaveLength(1);
+    await send(4);
+    const blocked = await get(actor);
+    expect(blocked.needsYou.filter((x) => x.botId === botId)).toHaveLength(1);
+    expect(blocked.delivered.filter((x) => x.botId === botId)).toHaveLength(0);
+    await send(5);
+    expect((await get(actor)).delivered.filter((x) => x.botId === botId)).toHaveLength(1);
     expect(drains).toBe(1);
   });
+
+  it.each([true, false])(
+    "rechecks a lost observation write before applying the newest wait: %s",
+    async (waiting) => {
+      const { botId, userId } = await fixture(actor);
+      const at = Date.now() - 10000;
+      let drains = 0;
+      const send = (blocked: boolean, step: number, prisma = db.prisma) =>
+        enqueueExternalT3Signal(
+          {
+            prisma,
+            jobs: {
+              async enqueue() {
+                drains++;
+              },
+            },
+          },
+          {
+            targetBot: { id: botId, spaceId, userId },
+            serverId: "server",
+            threadId: "thread",
+            now: new Date(at + step * 1000),
+            observation: {
+              source: "read",
+              status: "running",
+              activeRunId: "run",
+              latestRunId: "run",
+              latestMessage: null,
+              pending: blocked ? { id: null, kind: "input", blocking: true, userOnly: true } : null,
+            },
+          },
+        );
+      await send(true, 1);
+      let raced = false;
+      const racing = db.prisma.$extends({
+        query: {
+          botSignal: {
+            async updateMany({ args, query }) {
+              if (!raced) {
+                raced = true;
+                await send(!waiting, 2);
+              }
+              return query(args);
+            },
+          },
+        },
+      });
+      await send(waiting, 4, racing as unknown as typeof db.prisma);
+      expect(raced).toBe(true);
+      await send(!waiting, 3);
+      const brief = await get(actor);
+      expect(brief.needsYou.filter((x) => x.botId === botId)).toHaveLength(waiting ? 1 : 0);
+      expect(brief.inProgress.filter((x) => x.botId === botId)).toHaveLength(waiting ? 0 : 1);
+      expect(drains).toBe(1);
+    },
+  );
 
   it("retires a resumed external wait without enqueueing work or disturbing other sessions", async () => {
     const { botId, userId } = await fixture(actor);
