@@ -86,6 +86,8 @@ class CdpBoundaryTest(unittest.TestCase):
             ("unexpected_continuation", frame(True, 0x0, b"x"), "continuation"),
             ("interleaved_data", frame(False, 0x1, b"a") + frame(True, 0x1, b"b"), "Interleaved"),
             ("fragmented_control", frame(False, 0x9, b"hi"), "control frame"),
+            ("reserved_control_standalone", frame(True, 0xB, b"x"), "control opcode"),
+            ("reserved_control_interleaved", frame(False, 0x1, b"a") + frame(True, 0xB, b"x"), "control opcode"),
             ("empty_fragment_flood", frame(False, 0x1, b"") + frame(False, 0x0, b"") * secrets.MAX_CDP_FRAGMENTS, "too many fragments"),
         ):
             with self.subTest(bad_name=bad_name):
@@ -94,6 +96,15 @@ class CdpBoundaryTest(unittest.TestCase):
                 bad_client._buf.extend(bad_bytes)
                 with self.assertRaisesRegex(RuntimeError, pattern):
                     bad_client._read_frame()
+
+        # Fragment reassembly survives a transient socket timeout between fragments.
+        resumed = secrets.CdpClient("ws://127.0.0.1:9222/test")
+        resumed._sock = Mock()
+        resumed._sock.recv.side_effect = [secrets.socket.timeout(), frame(True, 0x0, b'"ok":true}')]
+        resumed._buf.extend(frame(False, 0x1, b'{"id":9,'))
+        with self.assertRaises(secrets.socket.timeout):
+            resumed._read_frame()
+        self.assertEqual(resumed._read_frame(), b'{"id":9,"ok":true}')
 
     def test_discovery_cannot_leave_the_requested_loopback_endpoint(self):
         for endpoint in (

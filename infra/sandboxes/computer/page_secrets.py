@@ -224,6 +224,8 @@ class CdpClient:
         self._ws_url = ws_url
         self._sock: socket.socket | None = None
         self._buf = bytearray()
+        self._frag_chunks: list[bytes] = []
+        self._frag_total = 0
         self._next_id = 1
         self.context_id: int | None = None
         self.navigation: NavigationState | None = None
@@ -270,6 +272,8 @@ class CdpClient:
             raise
 
     def close(self) -> None:
+        self._frag_chunks.clear()
+        self._frag_total = 0
         if self._sock is not None:
             try:
                 self._sock.close()
@@ -303,8 +307,6 @@ class CdpClient:
             self._buf.extend(chunk)
 
     def _read_frame(self) -> bytes:
-        chunks: list[bytes] = []
-        total = 0
         while True:
             self._need(2)
             b1, b2 = self._buf[0], self._buf[1]
@@ -318,19 +320,21 @@ class CdpClient:
                 length, offset = struct.unpack("!Q", self._buf[2:10])[0], 10
             is_control = opcode >= 0x8
             if is_control:
+                if opcode not in (0x8, 0x9, 0xA):
+                    raise RuntimeError(f"Unsupported CDP control opcode: {opcode}")
                 if not fin or length > 125:
                     raise RuntimeError("Invalid CDP control frame")
             else:
-                if opcode == 0x0 and not chunks:
+                if opcode == 0x0 and not self._frag_chunks:
                     raise RuntimeError("Unexpected CDP continuation frame")
-                if opcode in (0x1, 0x2) and chunks:
+                if opcode in (0x1, 0x2) and self._frag_chunks:
                     raise RuntimeError("Interleaved CDP data frame")
                 if opcode not in (0x0, 0x1, 0x2):
                     raise RuntimeError(f"Unsupported CDP websocket opcode: {opcode}")
                 # Bounded before payload bytes are read (including across fragmented messages).
-                if length > MAX_CDP_MESSAGE_BYTES - total:
+                if length > MAX_CDP_MESSAGE_BYTES - self._frag_total:
                     raise RuntimeError("CDP frame too large")
-                if chunks and len(chunks) >= MAX_CDP_FRAGMENTS:
+                if self._frag_chunks and len(self._frag_chunks) >= MAX_CDP_FRAGMENTS:
                     raise RuntimeError("CDP message has too many fragments")
             mask = b""
             if masked:
@@ -349,12 +353,15 @@ class CdpClient:
                 continue
             if opcode == 0xA:
                 continue
-            if fin and not chunks:
+            if fin and not self._frag_chunks:
                 return payload
-            chunks.append(payload)
-            total += len(payload)
+            self._frag_chunks.append(payload)
+            self._frag_total += len(payload)
             if fin:
-                return b"".join(chunks)
+                message = b"".join(self._frag_chunks)
+                self._frag_chunks.clear()
+                self._frag_total = 0
+                return message
 
     def _handle_event(self, message: dict[str, Any]) -> None:
         if self.navigation is not None:
