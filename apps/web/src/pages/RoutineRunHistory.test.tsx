@@ -104,6 +104,53 @@ async function mounted(routineId = "routine-1", onAddKey?: () => void, grant?: s
     },
   };
 }
+it("expands usage by model without treating missing counters as zero", async () => {
+  api.history.mockResolvedValue(
+    page([
+      {
+        ...run,
+        usage: [
+          {
+            provider: "fixture",
+            model: "small",
+            inputTokens: 840,
+            cacheReadTokens: 800,
+            outputTokens: 312,
+          },
+          {
+            provider: "fixture",
+            model: "large",
+            inputTokens: 0,
+            cacheReadTokens: null,
+            outputTokens: 11,
+          },
+        ],
+      },
+    ]),
+  );
+  const view = await mounted();
+  try {
+    const usage = view.container.querySelector("details")!;
+    expect(usage.open).toBe(false);
+    usage.querySelector("summary")!.click();
+    expect(usage.open).toBe(true);
+    expect(usage.textContent).toContain("fixture / small");
+    expect(usage.textContent).toContain("fixture / large");
+    expect(Array.from(usage.querySelectorAll("dd"), (item) => item.textContent)).toEqual([
+      "840",
+      "800",
+      "312",
+      "0",
+      "—",
+      "11",
+    ]);
+    usage.querySelector("summary")!.click();
+    expect(usage.open).toBe(false);
+  } finally {
+    await view.close();
+  }
+});
+
 it("shows loading, then the real run and its exact message link", async () => {
   let finish!: (rows: RoutineRun[]) => void;
   api.history.mockReturnValue(
