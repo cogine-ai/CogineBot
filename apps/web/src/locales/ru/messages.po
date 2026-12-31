@@ -11249,6 +11249,18 @@ msgstr "Автоматически приостановлена после по�
 msgid "Show full message"
 msgstr "Показать сообщение полностью"
 
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "Ввод"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "Из кеша"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "Вывод"
+
 #: src/pages/ModelBackupsSettings.tsx
 msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
 msgstr "Все резервные модели используют того же провайдера, что и модель по умолчанию. Добавьте модель от {providers} для переключения при исчерпании квоты или лимитов."

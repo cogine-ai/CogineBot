@@ -11193,6 +11193,18 @@ msgstr "Pausada automaticamente após falhas repetidas. Verifique o histórico d
 msgid "Show full message"
 msgstr "Mostrar mensagem completa"
 
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "Entrada"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "Leitura do cache"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "Saída"
+
 #: src/pages/ModelBackupsSettings.tsx
 msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
 msgstr "Todos os modelos de backup usam o mesmo provedor do seu modelo padrão. Adicione um modelo de {providers} para fazer failover se a cota ou os limites acabarem."

@@ -546,6 +546,21 @@ describe("skill prompt helpers", () => {
     ]);
   });
 
+  it.each([":", ";", "!", "?"])("expands a routine skill before %s", (mark) => {
+    const skill = {
+      name: "Briefing",
+      description: "Summary",
+      source: "user" as const,
+      readOnly: false,
+      content: "Summarize this week.",
+    };
+    const prompt = `@Briefing${mark} keep mailbox@Briefing and @BriefingExtra`;
+    expect(extractRoutineSkillMentions(`@Briefing${mark} write`)).toEqual(["Briefing"]);
+    expect(expandSkillReferencesInPrompt(prompt, [skill])).toBe(
+      `Use skill: Briefing\n\nSummarize this week.\n\n${prompt.slice(9)}`,
+    );
+  });
+
   it("selects only the longest catalog name within Chinese punctuation", () => {
     const skills = ["日报", "日报 模板", "Review (v2)"].map((name) => ({
       name,

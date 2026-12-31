@@ -60,6 +60,9 @@ export const TR_MESSAGES: Record<string, string> = {
     "Son 24 saatte {total} çalıştırmanın {failed} tanesi başarısız oldu. Yeniden denemeden önce son hatayı kontrol edin.",
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "Son 24 saatte {total} ilk yanıtın {slow} tanesi en az 30 saniye sürdü. Kuyrukta bekleme süresini kontrol edin.",
+  "Input tokens": "Giriş",
+  "Cache reads": "Önbellekten",
+  "Output tokens": "Çıkış",
   "Token usage": "Token kullanımı",
   "{count} total": "Toplam {count}",
   "{count} failed": "{count} başarısız",

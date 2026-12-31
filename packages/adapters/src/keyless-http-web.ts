@@ -130,10 +130,9 @@ export class KeylessHttpWebProvider implements WebProvider {
       const text = watchBody(body, mediaType);
       return { url, title: "", ...readWebPage(text, maxChars, offset) };
     }
-    const extracted =
-      mediaType === "text/plain" || mediaType === "text/markdown"
-        ? { title: "Untitled", text: body }
-        : extractReadableText(body, url);
+    const extracted = isLiteralDocument(mediaType)
+      ? { title: "Untitled", text: body }
+      : extractReadableText(body, url, mediaType);
     request.onResponseStatus?.(status);
     return { url, title: extracted.title, ...readWebPage(extracted.text, maxChars, offset) };
   }
@@ -203,10 +202,33 @@ function watchBody(body: string, mediaType?: string) {
   }
 }
 
-export function extractReadableText(html: string, url: string): { title: string; text: string } {
+function isLiteralDocument(mediaType?: string) {
+  if (!mediaType) return false;
+  if (mediaType.startsWith("text/")) return mediaType !== "text/html" && mediaType !== "text/xml";
+  return (
+    mediaType.endsWith("+json") ||
+    [
+      "application/json",
+      "application/yaml",
+      "application/x-yaml",
+      "application/javascript",
+      "application/typescript",
+    ].includes(mediaType)
+  );
+}
+
+export function extractReadableText(
+  html: string,
+  url: string,
+  mediaType?: string,
+): { title: string; text: string } {
   if (/<(?:[^\s<>/:]+:)?(?:rss|feed|RDF)(?=[\s/>])/i.test(html)) {
     const feed = readSyndicationFeed(html, url);
     if (feed) return feed;
+  }
+  // Generic XML can carry a feed. Preserve its markup when it is a data document.
+  if (mediaType === "text/xml" || mediaType === "application/xml") {
+    return { title: "Untitled", text: html };
   }
   const readable = extractWithReadability(html, url);
   if (readable) return readable;

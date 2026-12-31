@@ -60,6 +60,9 @@ export const HI_MESSAGES: Record<string, string> = {
     "पिछले 24 घंटों में {total} में से {failed} रन विफल हुए। फिर से कोशिश करने से पहले आखिरी विफलता जाँचें।",
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "पिछले 24 घंटों में {total} में से {slow} पहले जवाबों में कम से कम 30 सेकंड लगे। कतार में प्रतीक्षा का समय जाँचें।",
+  "Input tokens": "इनपुट टोकन",
+  "Cache reads": "कैश से पढ़े",
+  "Output tokens": "आउटपुट टोकन",
   "Token usage": "टोकन उपयोग",
   "{count} total": "कुल {count}",
   "{count} failed": "{count} विफल",

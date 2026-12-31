@@ -11193,6 +11193,18 @@ msgstr "लगातार त्रुटियों के बाद अप�
 msgid "Show full message"
 msgstr "पूरा संदेश दिखाएं"
 
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "इनपुट टोकन"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "कैश से पढ़े"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "आउटपुट टोकन"
+
 #: src/pages/ModelBackupsSettings.tsx
 msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
 msgstr "सभी बैकअप मॉडल आपके डिफ़ॉल्ट मॉडल वाले ही प्रदाता का उपयोग करते हैं। कोटा या सीमा समाप्त होने पर फेलओवर के लिए {providers} से एक मॉडल जोड़ें।"

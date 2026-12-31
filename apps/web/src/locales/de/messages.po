@@ -11249,6 +11249,18 @@ msgstr "Nach wiederholten Fehlern automatisch pausiert. Prüfe den Ausführungsv
 msgid "Show full message"
 msgstr "Vollständige Nachricht anzeigen"
 
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "Eingabetokens"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "Aus dem Cache gelesene Token"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "Ausgabetokens"
+
 #: src/pages/ModelBackupsSettings.tsx
 msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
 msgstr "Alle Backup-Modelle nutzen denselben Anbieter wie Ihr Standardmodell. Fügen Sie ein Modell von {providers} hinzu, um bei erschöpftem Kontingent oder Limits ausweichen zu können."

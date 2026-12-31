@@ -11193,6 +11193,18 @@ msgstr "반복된 오류로 자동 일시 중지되었습니다. 실행 기록 �
 msgid "Show full message"
 msgstr "전체 메시지 보기"
 
+#: src/pages/RoutineRunHistory.tsx
+msgid "Input tokens"
+msgstr "입력 토큰"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Cache reads"
+msgstr "캐시 읽기"
+
+#: src/pages/RoutineRunHistory.tsx
+msgid "Output tokens"
+msgstr "출력 토큰"
+
 #: src/pages/ModelBackupsSettings.tsx
 msgid "All backup models use the same provider as your default model. Add a model from {providers} to fail over if quota or limits run out."
 msgstr "모든 백업 모델이 기본 모델과 동일한 제공업체를 사용합니다. 할당량이나 한도가 소진될 때 전환할 수 있도록 {providers}의 모델을 추가하세요."

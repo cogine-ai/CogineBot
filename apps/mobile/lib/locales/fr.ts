@@ -63,6 +63,9 @@ export const FR_MESSAGES: Record<string, string> = {
     "Au cours des dernières 24 heures, {failed} exécutions sur {total} ont échoué. Vérifiez le dernier échec avant de réessayer.",
   "In the last 24 hours, {slow} of {total} first replies took at least 30 seconds. Check the queue time.":
     "Au cours des dernières 24 heures, {slow} premières réponses sur {total} ont pris au moins 30 secondes. Vérifiez le temps en file.",
+  "Input tokens": "Entrée",
+  "Cache reads": "Lecture du cache",
+  "Output tokens": "Sortie",
   "Token usage": "Consommation de jetons",
   "{count} total": "{count} au total",
   "{count} failed": "Échecs : {count}",

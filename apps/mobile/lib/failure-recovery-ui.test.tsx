@@ -175,6 +175,42 @@ it("offers the fixed ChatGPT usage action only for a ChatGPT plan usage failure"
   expect(container.textContent).not.toContain("Manage usage");
 });
 
+it("expands metered runs and distinguishes zero from unavailable counters", async () => {
+  state.rpc.mockResolvedValueOnce({
+    runs: [
+      row("run-a", {
+        usage: [
+          {
+            provider: "fixture",
+            model: "small",
+            inputTokens: 0,
+            cacheReadTokens: null,
+            outputTokens: 312,
+          },
+        ],
+      }),
+      row("run-b"),
+    ],
+    nextCursor: null,
+  });
+  await render(
+    <RoutineRunHistory
+      routineId="routine-a"
+      owner={owner}
+      spaceId="space-a"
+      isCurrent={() => true}
+    />,
+  );
+  await press("Run history");
+  expect(container.textContent?.match(/Token usage/g)).toHaveLength(1);
+  expect(container.textContent).not.toContain("fixture / small");
+  await press("Token usage");
+  expect(container.textContent).toContain("fixture / small");
+  expect(container.textContent).toContain("Input tokens 0 · Cache reads — · Output tokens 312");
+  await press("Token usage");
+  expect(container.textContent).not.toContain("fixture / small");
+});
+
 it("pages history without duplicating rows or inventing links for silent runs", async () => {
   state.rpc
     .mockResolvedValueOnce({
