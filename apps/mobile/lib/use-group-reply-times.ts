@@ -1,5 +1,5 @@
 import { GROUP_PEER_REPLY_BATCH_SIZE, GROUP_PEER_REPLY_SOURCE_LIMIT } from "@rakazo/contracts";
-import { abortableDelay, peerReceiptStatus } from "@rakazo/core";
+import { abortableDelay, memberAccessDenied, peerReceiptStatus } from "@rakazo/core";
 import { useEffect, useMemo, useState } from "react";
 import type { MobileMessage } from "./api";
 import { rpc, subscribeGroupReplies } from "./api";
@@ -10,6 +10,14 @@ import { spaceRequestContext } from "./space-request-context";
 
 type Reply = { messageId: string; peerBotId: string; repliedAt: string };
 type Times = Map<string, Map<string, string>>;
+
+function scopeDenied(error: unknown) {
+  const failure = error as { status?: number; data?: { reason?: string } } | null;
+  return (
+    failure?.status === 401 ||
+    (failure?.status === 403 && failure.data?.reason === "space_forbidden")
+  );
+}
 
 export function useGroupReplyTimes(
   scope: MobileScope | null,
@@ -71,16 +79,13 @@ export function useGroupReplyTimes(
             { groupId: target.groupId, botId, messageIds },
             options,
           ).catch((error: unknown) => {
-            if (
-              error instanceof Error &&
-              "status" in error &&
-              (error.status === 401 || error.status === 403)
-            )
-              throw error;
+            if (memberAccessDenied(error)) throw error;
             complete = false;
-            return [];
+            return null;
           });
           if (!current()) return;
+          // A failed read cannot replace a verified batch with an empty snapshot.
+          if (replies === null) continue;
           for (const id of messageIds) times.delete(id);
           for (const reply of replies) {
             if (
@@ -105,18 +110,23 @@ export function useGroupReplyTimes(
         for (const [botId, ids] of selected) {
           if (!current()) return;
           try {
-            const head = await rpc<{ cursor: number }>(
-              "threads/head",
-              { botId, peerReceiptChangesOnly: true },
-              options,
-            );
-            if (current()) sources.push({ botId, cursor: head.cursor });
-          } catch {
-            /* Older servers may only support the snapshot. */
-          }
-          try {
+            try {
+              const head = await rpc<{ cursor: number }>(
+                "threads/head",
+                { botId, peerReceiptChangesOnly: true },
+                options,
+              );
+              if (current()) sources.push({ botId, cursor: head.cursor });
+            } catch (error) {
+              if (scopeDenied(error)) throw error;
+              /* Older servers may only support the snapshot. */
+            }
             if (!(await refresh(botId, ids))) incomplete = true;
-          } catch {
+          } catch (error) {
+            if (scopeDenied(error)) {
+              if (current()) setLoaded(undefined);
+              return;
+            }
             incomplete = true;
             for (const id of ids) times.delete(id);
             if (current()) setLoaded({ target, times: new Map(times) });

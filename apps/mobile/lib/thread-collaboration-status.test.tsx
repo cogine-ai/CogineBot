@@ -1624,6 +1624,63 @@ describe("group peer receipt lifetime", () => {
     await act(async () => vi.advanceTimersByTimeAsync(200));
     expect(container.textContent).toBe(timestamp);
   });
+  it.each([503, "timeout", 403, 404] as const)(
+    "keeps verified replies only through transient read failures (%s)",
+    async (failure) => {
+      vi.useFakeTimers();
+      await render();
+      expect(container.textContent).toBe(timestamp);
+      const error = Object.assign(
+        new Error("Read failed"),
+        failure === "timeout" ? { name: "TimeoutError" } : { status: failure },
+      );
+      state.rpc.mockImplementation(async (name) => {
+        if (name === "threads/head") return { cursor: 10 };
+        throw error;
+      });
+      await act(async () =>
+        state.watch.mock.calls[0]?.[3]({
+          type: "thread.message.created",
+          botId: "sender",
+          payload: { replyToMessageId: "one" },
+        }),
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(200));
+      expect(container.textContent).toBe(failure === 503 || failure === "timeout" ? timestamp : "");
+      state.rpc.mockImplementation(async (name) => (name === "threads/head" ? { cursor: 11 } : []));
+      await act(async () => vi.advanceTimersByTimeAsync(30500));
+      expect(state.watch).toHaveBeenCalledTimes(3);
+      expect(container.textContent).toBe("");
+    },
+  );
+
+  it.each([
+    ["threads/head", 401],
+    ["threads/head", 403],
+    ["threads/groupPeerReplies", 401],
+    ["threads/groupPeerReplies", 403],
+  ] as const)("clears all senders after a scope denial from %s (%s)", async (method, status) => {
+    state.rpc.mockImplementation(async (name, input) => {
+      if (name === method && input.botId === "sender-b")
+        throw Object.assign(new Error("Denied"), {
+          status,
+          data: status === 403 ? { reason: "space_forbidden" } : undefined,
+        });
+      return name === "threads/head" ? { cursor: 9 } : [reply];
+    });
+    await render("a", [send("one"), send("two", "sender-b")]);
+    expect(container.textContent).toBe("");
+    expect(state.watch).not.toHaveBeenCalled();
+    expect(state.rpc.mock.calls.at(-1)?.[0]).toBe(method);
+  });
+
+  it("clears verified replies when the stream denies access", async () => {
+    state.watch.mockResolvedValueOnce("denied");
+    await render();
+    expect(state.watch).toHaveBeenCalledOnce();
+    expect(container.textContent).toBe("");
+  });
+
   it("drops a late response after a group switch and ignores invalid dates", async () => {
     let resolveLate!: (result: unknown) => void;
     const late = new Promise<unknown>((resolve) => {
