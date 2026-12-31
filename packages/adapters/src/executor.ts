@@ -84,7 +84,6 @@ import {
   ThinkingLevelSchema,
   TimeZoneSchema,
   UNAVAILABLE_PERSONAL_MODEL,
-  WORK_POOL_ASSIGNMENT_TRIGGER,
   WORK_POOL_TRIGGER,
 } from "@rakazo/contracts";
 import type {
@@ -102,6 +101,7 @@ import {
   assertTransition,
   BOT_NOTIFICATION_PREVIEW_MAX_CHARS,
   botMessageContext,
+  botSkillIds,
   CALL_CLIENT_NONCE_PREFIX,
   COMPUTER_UNAVAILABLE_ERROR,
   CROSS_CHAT_RUN_WEB_READ_TOOLS,
@@ -147,6 +147,7 @@ import {
   resolveBatchActionApproval,
   sandboxCommandTimeoutMs,
   sanitizeJsonValue,
+  selectBotSkills,
   toolRequiresApproval,
   toolRequiresExplicitApproval,
   toolResultTaintsRun,
@@ -1710,6 +1711,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
       const skillRecords = quiet
         ? []
         : await listAgentSkillRecords(deps.prisma, {
+            skillIds: botSkillIds(bot),
             spaceId: routine.spaceId,
             userId: routine.userId,
           });
@@ -2975,7 +2977,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
           settings,
           resolvedMemory,
           savedSkills,
-          agentSkills,
+          ownerSkills,
           agentSecretRows,
           initialBotCommandEnvironment,
         ] = await Promise.all([
@@ -3039,6 +3041,8 @@ export function createRunExecutor(deps: ExecutorDeps) {
           }),
           loadBotCommandEnvironment(deps.prisma, deps.secretStore, run),
         ]);
+        const skillIds = botSkillIds(bot);
+        const agentSkills = selectBotSkills(ownerSkills, skillIds);
         const sourceMessagePeerContexts = Array.isArray(sourceMessage?.blocks)
           ? (sourceMessage.blocks as MessageBlock[]).filter(
               (block): block is Extract<MessageBlock, { kind: "bot_message_received" }> =>
@@ -10476,6 +10480,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
                 userId: run.userId,
                 ...(thread.groupId ? { threadId: thread.id } : {}),
                 tools,
+                skillIds,
                 skillsQuery: args.skillsQuery,
                 skillsOffset: args.skillsOffset,
                 skillsLimit: args.skillsLimit,
@@ -10908,6 +10913,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               await skillReadFromTool(
                 deps.prisma,
                 {
+                  skillIds,
                   spaceId: run.spaceId,
                   userId: run.userId,
                 },
@@ -10941,6 +10947,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               await skillUpdateFromTool(
                 deps.prisma,
                 {
+                  skillIds,
                   spaceId: run.spaceId,
                   userId: run.userId,
                 },
@@ -10961,6 +10968,7 @@ export function createRunExecutor(deps: ExecutorDeps) {
               await skillDeleteFromTool(
                 deps.prisma,
                 {
+                  skillIds,
                   spaceId: run.spaceId,
                   userId: run.userId,
                 },

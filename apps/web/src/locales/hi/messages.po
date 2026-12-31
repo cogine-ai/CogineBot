@@ -11175,3 +11175,7 @@ msgstr "हटाए जाने वाले निजी कंप्यू�
 #: src/components/TeamAudience.tsx
 msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
 msgstr "हटाए जाने वाले निजी कंप्यूटर · {0}। सिर्फ़ इन पर सहेजी गई फ़ाइलें खो जाएँगी। चैट के अटैचमेंट बने रहेंगे।"
+
+#: src/pages/KnowledgeSection.tsx
+msgid "Use all shared skills"
+msgstr "सभी साझा कौशल इस्तेमाल करें"

@@ -86,6 +86,7 @@ import {
   routineCronPresets,
   runThreadSubscription,
   searchHitThreadTarget,
+  selectBotSkills,
   selectRunStatus,
   shouldResetHistoryAfterClear,
   speechFromBlocks,
@@ -1271,6 +1272,12 @@ export function ShellPage() {
   useEffect(() => {
     if (threadCheckpoint.current?.scope !== draftScopeKey) threadCheckpoint.current = null;
   }, [draftScopeKey]);
+  useEffect(() => {
+    const selected = composerDraft.selectedSkill;
+    if (selected && active?.skillIds && !active.skillIds.includes(selected.id)) {
+      updateComposerDraft({ selectedSkill: null });
+    }
+  }, [active?.skillIds, composerDraft.selectedSkill, updateComposerDraft]);
   const pendingAttachments = composerDraft.attachments;
   const activePendingAttachments = pendingAttachments;
   const replyTarget = composerDraft.replyTarget;
@@ -8274,7 +8281,11 @@ export function ShellPage() {
               replyTargetName={replyTargetName}
               onClearReply={clearReply}
               mentionTargets={active?.chatAccess?.kind === "member" ? [] : composerMentionTargets}
-              agentSkills={active?.chatAccess?.kind === "member" ? [] : agentSkills}
+              agentSkills={
+                active?.chatAccess?.kind === "member"
+                  ? []
+                  : selectBotSkills(agentSkills, active?.skillIds)
+              }
               onSlashOpen={refreshAgentSkills}
               onSlashAction={(action) => {
                 if (action === "chat-settings") {

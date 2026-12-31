@@ -11175,3 +11175,7 @@ msgstr "{0} özel bilgisayar silinecek. Yalnızca bu bilgisayarlarda saklanan do
 #: src/components/TeamAudience.tsx
 msgid "Private computers to delete · {0}. Files stored only there will be lost. Chat attachments stay."
 msgstr "{0} özel bilgisayar silinecek. Yalnızca bu bilgisayarlarda saklanan dosyalar kaybolacak. Sohbet ekleri korunacak."
+
+#: src/pages/KnowledgeSection.tsx
+msgid "Use all shared skills"
+msgstr "Tüm paylaşılan becerileri kullan"
